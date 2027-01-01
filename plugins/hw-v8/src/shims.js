@@ -452,4 +452,63 @@
     }
   }
   g.XMLHttpRequest = XMLHttpRequest;
+
+  // ---- Incoming server WebSocket dispatch (conn.c -> __hw_ws_dispatch) ----
+  var _wsSockets = Object.create(null);
+  g.__hw_ws_handler = null;
+  g.__hw_ws_dispatch = function (event, connId, arg1, arg2) {
+    var id = String(connId);
+    if (event === "open") {
+      if (typeof g.__hw_ws_handler !== "function") return false;
+      var meta = arg1 || {};
+      var sock = {
+        id: id,
+        path: meta.path || "/",
+        query: meta.query || "",
+        clientIp: meta.clientIp || "",
+        headers: meta.headers || {},
+        readyState: 1,
+        onmessage: null,
+        onclose: null,
+        send: function (data) {
+          if (sock.readyState !== 1) return false;
+          return typeof g.__hw_ws_server_send === "function"
+            ? g.__hw_ws_server_send(id, data)
+            : false;
+        },
+        close: function (code, reason) {
+          if (sock.readyState === 3) return;
+          sock.readyState = 3;
+          delete _wsSockets[id];
+          if (typeof g.__hw_ws_server_close === "function") {
+            g.__hw_ws_server_close(id, code || 1000, reason || "");
+          }
+        },
+      };
+      _wsSockets[id] = sock;
+      var res = g.__hw_ws_handler(sock, meta);
+      if (res === false) {
+        delete _wsSockets[id];
+        return false;
+      }
+      return true;
+    }
+    var ws = _wsSockets[id];
+    if (!ws) return true;
+    if (event === "message") {
+      if (typeof ws.onmessage === "function") {
+        ws.onmessage({ data: arg1, target: ws });
+      }
+      return true;
+    }
+    if (event === "close") {
+      ws.readyState = 3;
+      delete _wsSockets[id];
+      if (typeof ws.onclose === "function") {
+        ws.onclose({ code: arg1 || 1000, reason: arg2 || "", target: ws });
+      }
+      return true;
+    }
+    return true;
+  };
 })(globalThis);

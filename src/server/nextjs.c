@@ -1595,7 +1595,7 @@ static void resolve_module_abs(const hw_nextjs_snapshot *snap, const nextjs_rout
 // ==============================================================================================
 
 static hw_nextjs_app *nextjs_new_common(const char *site_root, const hw_js_runtime_v1 *rt, hw_js_plugin *plugin,
-                                        char *err, size_t err_cap) {
+                                        const char *config_json, char *err, size_t err_cap) {
 	if (!site_root || !*site_root || !validate_runtime_vtable(rt)) {
 		if (err && err_cap) snprintf(err, err_cap, "invalid Next.js site_root or js runtime");
 		return NULL;
@@ -1603,7 +1603,7 @@ static hw_nextjs_app *nextjs_new_common(const char *site_root, const hw_js_runti
 	hw_nextjs_snapshot *snap = load_snapshot(site_root, 1, err, err_cap);
 	if (!snap) return NULL;
 
-	void *rt_ctx = rt->create(site_root, NULL, err, err_cap);
+	void *rt_ctx = rt->create(site_root, config_json, err, err_cap);
 	if (!rt_ctx) {
 		snapshot_unref(snap);
 		return NULL;
@@ -1628,7 +1628,8 @@ static hw_nextjs_app *nextjs_new_common(const char *site_root, const hw_js_runti
 	return app;
 }
 
-hw_nextjs_app *hw_nextjs_new(const char *site_root, const char *runtime_spec, char *err, size_t err_cap) {
+hw_nextjs_app *hw_nextjs_new_with_config(const char *site_root, const char *runtime_spec, const char *config_json,
+                                         char *err, size_t err_cap) {
 	hw_js_plugin *plugin = NULL;
 	const hw_js_runtime_v1 *rt = NULL;
 
@@ -1652,14 +1653,18 @@ hw_nextjs_app *hw_nextjs_new(const char *site_root, const char *runtime_spec, ch
 		rt = hw_js_runtime_builtin();
 	}
 
-	hw_nextjs_app *app = nextjs_new_common(site_root, rt, plugin, err, err_cap);
+	hw_nextjs_app *app = nextjs_new_common(site_root, rt, plugin, config_json, err, err_cap);
 	if (!app && plugin) hw_js_plugin_unload(plugin);
 	return app;
 }
 
+hw_nextjs_app *hw_nextjs_new(const char *site_root, const char *runtime_spec, char *err, size_t err_cap) {
+	return hw_nextjs_new_with_config(site_root, runtime_spec, NULL, err, err_cap);
+}
+
 hw_nextjs_app *hw_nextjs_new_with_runtime(const char *site_root, const hw_js_runtime_v1 *rt, char *err,
                                           size_t err_cap) {
-	return nextjs_new_common(site_root, rt, NULL, err, err_cap);
+	return nextjs_new_common(site_root, rt, NULL, NULL, err, err_cap);
 }
 
 void hw_nextjs_free(hw_nextjs_app *app) {
@@ -2090,4 +2095,26 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 
 	snapshot_unref(snap);
 	return HW_NEXTJS_NOT_FOUND;
+}
+
+int hw_nextjs_has_ws_support(const hw_nextjs_app *app) {
+	if (!app || !app->rt || !app->rt_ctx) return 0;
+	return app->rt->on_ws_open != NULL && app->rt->on_ws_message != NULL;
+}
+
+int hw_nextjs_ws_open(hw_nextjs_app *app, uint64_t conn_id, const char *path, const char *query, const char *client_ip,
+                      const hw_js_kv *headers, size_t header_count, char *err, size_t err_cap) {
+	if (!hw_nextjs_has_ws_support(app)) return -1;
+	return app->rt->on_ws_open(app->rt_ctx, conn_id, path, query, client_ip, headers, header_count, err, err_cap);
+}
+
+int hw_nextjs_ws_message(hw_nextjs_app *app, uint64_t conn_id, int is_binary, const uint8_t *data, size_t len,
+                         char *err, size_t err_cap) {
+	if (!hw_nextjs_has_ws_support(app)) return -1;
+	return app->rt->on_ws_message(app->rt_ctx, conn_id, is_binary, data, len, err, err_cap);
+}
+
+void hw_nextjs_ws_close(hw_nextjs_app *app, uint64_t conn_id, uint16_t code, const char *reason) {
+	if (!app || !app->rt || !app->rt_ctx || !app->rt->on_ws_close) return;
+	app->rt->on_ws_close(app->rt_ctx, conn_id, code, reason);
 }

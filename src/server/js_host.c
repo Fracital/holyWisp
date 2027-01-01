@@ -8,6 +8,8 @@
  */
 #include "js_host.h"
 
+#include "app_pools.h"
+
 #include "holywisp/base64.h"
 #include "holywisp/net.h"
 #include "holywisp/sha1.h"
@@ -30,6 +32,7 @@
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 #ifdef HW_HAVE_OPENSSL
 #include <openssl/evp.h>
@@ -42,6 +45,8 @@
 #define HW_JS_MAX_PG_ROLES    16
 #define HW_JS_MAX_PG_TX       64
 #define HW_JS_MAX_WS_CLIENTS  32
+#define HW_JS_MAX_ENV         128
+#define HW_JS_MAX_SERVER_WS   512
 #define HW_JS_FETCH_MAX_BODY  (4u * 1024u * 1024u)
 #define HW_JS_FETCH_DEF_TMO_M 15000u
 
@@ -71,7 +76,21 @@ typedef struct krunk_rpc_slot {
 typedef struct pg_role_slot {
 	char role[64];
 	hw_app_pg_pool *pool;
+	int owns_pool;
 } pg_role_slot;
+
+typedef struct js_env_slot {
+	char *key;
+	char *val;
+} js_env_slot;
+
+typedef struct js_server_ws_slot {
+	int active;
+	uint64_t conn_id;
+	hw_js_server_ws_send_fn send_fn;
+	hw_js_server_ws_close_fn close_fn;
+	void *conn_ud;
+} js_server_ws_slot;
 
 typedef struct pg_tx_slot {
 	uint64_t id;
@@ -98,6 +117,9 @@ struct hw_js_host_ctx {
 	uint64_t next_tx_id;
 	js_ws_client *ws_clients[HW_JS_MAX_WS_CLIENTS];
 	uint64_t next_ws_id;
+	js_env_slot envs[HW_JS_MAX_ENV];
+	size_t env_count;
+	js_server_ws_slot server_ws[HW_JS_MAX_SERVER_WS];
 	int allow_loopback_fetch;
 	hw_js_host_v1 vtable;
 };
@@ -444,12 +466,57 @@ static int redis_cmd_eq_ci(const char *cmd, size_t cmd_len, const char *name) {
 	return 1;
 }
 
-static int redis_cmd_is_denied(const char *cmd, size_t cmd_len) {
-	if (!cmd || cmd_len == 0) return 1;
-	return redis_cmd_eq_ci(cmd, cmd_len, "EVAL") || redis_cmd_eq_ci(cmd, cmd_len, "EVALSHA") ||
-	       redis_cmd_eq_ci(cmd, cmd_len, "KEYS") || redis_cmd_eq_ci(cmd, cmd_len, "SCAN") ||
-	       redis_cmd_eq_ci(cmd, cmd_len, "FLUSHDB") || redis_cmd_eq_ci(cmd, cmd_len, "FLUSHALL") ||
-	       redis_cmd_eq_ci(cmd, cmd_len, "CONFIG") || redis_cmd_eq_ci(cmd, cmd_len, "SCRIPT");
+static int redis_cmd_is_single_key(const char *cmd, size_t cmd_len) {
+	static const char *const cmds[] = {
+	    "GET",      "SET",      "DEL",      "GETDEL",   "EXISTS",   "INCR",     "DECR",     "INCRBY",
+	    "DECRBY",   "EXPIRE",   "PEXPIRE",  "TTL",      "PTTL",     "PERSIST",  "TYPE",     "APPEND",
+	    "STRLEN",   "HGET",     "HSET",     "HDEL",     "HGETALL",  "HINCRBY",  "HEXISTS",  "HLEN",
+	    "LPUSH",    "RPUSH",    "LPOP",     "RPOP",     "LRANGE",   "LLEN",     "SADD",     "SREM",
+	    "SMEMBERS", "SISMEMBER","SCARD",    "ZADD",     "ZREM",     "ZRANGE",   "ZCARD",    "ZSCORE",
+	    "PUBLISH",
+	};
+	for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+		if (redis_cmd_eq_ci(cmd, cmd_len, cmds[i])) return 1;
+	}
+	return 0;
+}
+
+static int redis_cmd_is_all_keys(const char *cmd, size_t cmd_len) {
+	return redis_cmd_eq_ci(cmd, cmd_len, "MGET") || redis_cmd_eq_ci(cmd, cmd_len, "UNLINK");
+}
+
+static int redis_cmd_is_mset(const char *cmd, size_t cmd_len) {
+	return redis_cmd_eq_ci(cmd, cmd_len, "MSET");
+}
+
+void hw_js_host_sanitize_slug(const char *slug, char *out, size_t out_cap) {
+	if (!out || out_cap == 0) return;
+	size_t o = 0;
+	if (slug) {
+		for (size_t i = 0; slug[i] && o + 1 < out_cap && o < 48; i++) {
+			unsigned char ch = (unsigned char)slug[i];
+			if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' ||
+			    ch == '_' || ch == '-') {
+				out[o++] = (char)ch;
+			} else {
+				out[o++] = '_';
+			}
+		}
+	}
+	if (o == 0 && out_cap > 7) {
+		memcpy(out, "default", 8);
+		return;
+	}
+	out[o] = '\0';
+}
+
+void hw_js_host_set_redis_prefix(hw_js_host_ctx *ctx, const char *site_slug) {
+	if (!ctx) return;
+	char clean[64];
+	hw_js_host_sanitize_slug(site_slug, clean, sizeof(clean));
+	pthread_mutex_lock(&ctx->mu);
+	snprintf(ctx->redis_prefix, sizeof(ctx->redis_prefix), "hw:site:%s:", clean);
+	pthread_mutex_unlock(&ctx->mu);
 }
 
 static char *redis_prefix_key(const hw_js_host_ctx *c, const char *key, char *stack_buf, size_t stack_cap,
@@ -540,14 +607,80 @@ static void host_redis_unsubscribe(void *host_ctx, void *sub) {
 	c->redis->ops->unsubscribe(c->redis->impl, sub);
 }
 
+static int host_redis_cmd_json_raw(hw_js_host_ctx *c, int argc, const char *const *argv, const size_t *lens,
+                                   char *out_json, size_t out_cap, size_t *out_len) {
+	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->cmd_json) return -1;
+	if (argc <= 0 || !argv || !argv[0]) return -1;
+	return c->redis->ops->cmd_json(c->redis->impl, argc, argv, lens, out_json, out_cap, out_len);
+}
+
 static int host_redis_cmd_json(void *host_ctx, int argc, const char *const *argv, const size_t *lens, char *out_json,
                                size_t out_cap, size_t *out_len) {
 	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
 	if (!c || !c->redis || !c->redis->ops || !c->redis->ops->cmd_json) return -1;
-	if (argc <= 0 || !argv || !argv[0]) return -1;
+	if (argc <= 0 || argc > 256 || !argv || !argv[0]) return -1;
 	size_t cmd_len = lens ? lens[0] : strlen(argv[0]);
-	if (redis_cmd_is_denied(argv[0], cmd_len)) return -1;
-	return c->redis->ops->cmd_json(c->redis->impl, argc, argv, lens, out_json, out_cap, out_len);
+	if (cmd_len == 0) return -1;
+
+	// Keyless safe command.
+	if (redis_cmd_eq_ci(argv[0], cmd_len, "PING")) {
+		return host_redis_cmd_json_raw(c, argc, argv, lens, out_json, out_cap, out_len);
+	}
+
+	int mode = 0; // 1 = single key argv[1], 2 = all argv[1..], 3 = odd indices (MSET)
+	if (redis_cmd_is_single_key(argv[0], cmd_len)) {
+		if (argc < 2 || !argv[1]) return -1;
+		mode = 1;
+	} else if (redis_cmd_is_all_keys(argv[0], cmd_len)) {
+		if (argc < 2) return -1;
+		mode = 2;
+	} else if (redis_cmd_is_mset(argv[0], cmd_len)) {
+		if (argc < 3 || ((argc - 1) % 2) != 0) return -1;
+		mode = 3;
+	} else {
+		// Fail-closed: reject non-allowlisted commands (EVAL, EVALSHA, KEYS, SCAN, FLUSH*, CONFIG, SCRIPT, ACL, ...).
+		return -1;
+	}
+
+	const char *rewritten_argv[256];
+	size_t rewritten_lens[256];
+	char *owned[256];
+	memset(owned, 0, sizeof(owned));
+	rewritten_argv[0] = argv[0];
+	rewritten_lens[0] = cmd_len;
+	for (int i = 1; i < argc; i++) {
+		int is_key = (mode == 1 && i == 1) || (mode == 2) || (mode == 3 && (i % 2) == 1);
+		size_t alen = lens ? lens[i] : (argv[i] ? strlen(argv[i]) : 0);
+		if (is_key) {
+			if (!argv[i] || alen == 0) {
+				for (int j = 1; j < i; j++) free(owned[j]);
+				return -1;
+			}
+			char *kcopy = malloc(alen + 1);
+			if (!kcopy) {
+				for (int j = 1; j < i; j++) free(owned[j]);
+				return -1;
+			}
+			memcpy(kcopy, argv[i], alen);
+			kcopy[alen] = '\0';
+			int heap = 1;
+			char *pkey = redis_prefix_key(c, kcopy, NULL, 0, &heap);
+			free(kcopy);
+			if (!pkey) {
+				for (int j = 1; j < i; j++) free(owned[j]);
+				return -1;
+			}
+			owned[i] = pkey;
+			rewritten_argv[i] = pkey;
+			rewritten_lens[i] = strlen(pkey);
+		} else {
+			rewritten_argv[i] = argv[i] ? argv[i] : "";
+			rewritten_lens[i] = alen;
+		}
+	}
+	int rc = host_redis_cmd_json_raw(c, argc, rewritten_argv, rewritten_lens, out_json, out_cap, out_len);
+	for (int i = 1; i < argc; i++) free(owned[i]);
+	return rc;
 }
 
 static int host_redis_eval(void *host_ctx, const char *script, int nkeys, const char *const *keys, int nargs,
@@ -572,7 +705,7 @@ static int host_redis_getdel(void *host_ctx, const char *key, char *out_json, si
 	char *pkey = redis_prefix_key(c, key, kbuf, sizeof(kbuf), &heap);
 	if (!pkey) return -1;
 	const char *argv[2] = {"GETDEL", pkey};
-	int rc = host_redis_cmd_json(host_ctx, 2, argv, NULL, out_json, out_cap, out_len);
+	int rc = host_redis_cmd_json_raw(c, 2, argv, NULL, out_json, out_cap, out_len);
 	if (heap) free(pkey);
 	return rc;
 }
@@ -604,7 +737,7 @@ static int host_redis_set_nx(void *host_ctx, const char *key, const void *val, s
 		lens[argc++] = (size_t)pn;
 	}
 	char out[64] = "";
-	int rc = host_redis_cmd_json(host_ctx, argc, argv, lens, out, sizeof(out), NULL);
+	int rc = host_redis_cmd_json_raw(c, argc, argv, lens, out, sizeof(out), NULL);
 	if (heap) free(pkey);
 	if (rc != 0) return -1;
 	return (strcmp(out, "\"OK\"") == 0) ? 1 : 0;
@@ -628,7 +761,7 @@ static int host_redis_mget(void *host_ctx, int nkeys, const char *const *keys, c
 		owned[i] = pkey;
 		argv[i + 1] = pkey;
 	}
-	int rc = host_redis_cmd_json(host_ctx, nkeys + 1, argv, NULL, out_json, out_cap, out_len);
+	int rc = host_redis_cmd_json_raw(c, nkeys + 1, argv, NULL, out_json, out_cap, out_len);
 	for (int i = 0; i < nkeys; i++) free(owned[i]);
 	return rc;
 }
@@ -995,12 +1128,16 @@ static int host_pg_tx_rollback(void *host_ctx, uint64_t tx_id, char *err, size_t
 	return host_pg_tx_end(host_ctx, tx_id, "ROLLBACK", err, err_cap);
 }
 
-int hw_js_host_add_pg_pool(hw_js_host_ctx *ctx, const char *role, hw_app_pg_pool *pool) {
+static int add_pg_pool_impl(hw_js_host_ctx *ctx, const char *role, hw_app_pg_pool *pool, int owns_pool) {
 	if (!ctx || !role || !*role || !pool) return -1;
 	pthread_mutex_lock(&ctx->mu);
 	for (size_t i = 0; i < ctx->pg_role_count; i++) {
 		if (strcmp(ctx->pg_roles[i].role, role) == 0) {
+			if (ctx->pg_roles[i].owns_pool && ctx->pg_roles[i].pool && ctx->pg_roles[i].pool != pool) {
+				hw_app_pg_pool_free(ctx->pg_roles[i].pool);
+			}
 			ctx->pg_roles[i].pool = pool;
+			ctx->pg_roles[i].owns_pool = owns_pool;
 			pthread_mutex_unlock(&ctx->mu);
 			return 0;
 		}
@@ -1011,9 +1148,18 @@ int hw_js_host_add_pg_pool(hw_js_host_ctx *ctx, const char *role, hw_app_pg_pool
 	}
 	snprintf(ctx->pg_roles[ctx->pg_role_count].role, sizeof(ctx->pg_roles[0].role), "%s", role);
 	ctx->pg_roles[ctx->pg_role_count].pool = pool;
+	ctx->pg_roles[ctx->pg_role_count].owns_pool = owns_pool;
 	ctx->pg_role_count++;
 	pthread_mutex_unlock(&ctx->mu);
 	return 0;
+}
+
+int hw_js_host_add_pg_pool(hw_js_host_ctx *ctx, const char *role, hw_app_pg_pool *pool) {
+	return add_pg_pool_impl(ctx, role, pool, 0);
+}
+
+int hw_js_host_add_owned_pg_pool(hw_js_host_ctx *ctx, const char *role, hw_app_pg_pool *pool) {
+	return add_pg_pool_impl(ctx, role, pool, 1);
 }
 
 void hw_js_host_set_allowed_pg_role(hw_js_host_ctx *ctx, const char *role) {
@@ -1021,6 +1167,310 @@ void hw_js_host_set_allowed_pg_role(hw_js_host_ctx *ctx, const char *role) {
 	pthread_mutex_lock(&ctx->mu);
 	snprintf(ctx->allowed_pg_role, sizeof(ctx->allowed_pg_role), "%s", role ? role : "");
 	pthread_mutex_unlock(&ctx->mu);
+}
+
+// ---- Per-site isolated environment / secrets store -------------------------------------------
+
+static void secure_zero(void *p, size_t n) {
+	volatile unsigned char *vp = (volatile unsigned char *)p;
+	while (n--) *vp++ = 0;
+}
+
+static int valid_env_key(const char *key) {
+	if (!key || !key[0]) return 0;
+	unsigned char c0 = (unsigned char)key[0];
+	if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return 0;
+	for (size_t i = 1; key[i]; i++) {
+		unsigned char c = (unsigned char)key[i];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return 0;
+	}
+	return 1;
+}
+
+int hw_js_host_set_env(hw_js_host_ctx *ctx, const char *key, const char *val) {
+	if (!ctx || !valid_env_key(key) || !val) return -1;
+	size_t klen = strlen(key);
+	size_t vlen = strlen(val);
+	if (klen > 128 || vlen > 8192) return -1;
+	char *vdup = malloc(vlen + 1);
+	if (!vdup) return -1;
+	memcpy(vdup, val, vlen + 1);
+	pthread_mutex_lock(&ctx->mu);
+	for (size_t i = 0; i < ctx->env_count; i++) {
+		if (strcmp(ctx->envs[i].key, key) == 0) {
+			if (ctx->envs[i].val) {
+				secure_zero(ctx->envs[i].val, strlen(ctx->envs[i].val));
+				free(ctx->envs[i].val);
+			}
+			ctx->envs[i].val = vdup;
+			pthread_mutex_unlock(&ctx->mu);
+			return 0;
+		}
+	}
+	if (ctx->env_count >= HW_JS_MAX_ENV) {
+		pthread_mutex_unlock(&ctx->mu);
+		secure_zero(vdup, vlen);
+		free(vdup);
+		return -1;
+	}
+	char *kdup = malloc(klen + 1);
+	if (!kdup) {
+		pthread_mutex_unlock(&ctx->mu);
+		secure_zero(vdup, vlen);
+		free(vdup);
+		return -1;
+	}
+	memcpy(kdup, key, klen + 1);
+	ctx->envs[ctx->env_count].key = kdup;
+	ctx->envs[ctx->env_count].val = vdup;
+	ctx->env_count++;
+	pthread_mutex_unlock(&ctx->mu);
+	return 0;
+}
+
+int hw_js_host_get_env(const hw_js_host_ctx *ctx, const char *key, char *val_out, size_t val_cap) {
+	if (!ctx || !key || !key[0] || !val_out || val_cap == 0) return -1;
+	hw_js_host_ctx *mc = (hw_js_host_ctx *)ctx;
+	pthread_mutex_lock(&mc->mu);
+	for (size_t i = 0; i < ctx->env_count; i++) {
+		if (strcmp(ctx->envs[i].key, key) == 0) {
+			size_t vlen = strlen(ctx->envs[i].val);
+			if (vlen >= val_cap) {
+				pthread_mutex_unlock(&mc->mu);
+				return -1;
+			}
+			memcpy(val_out, ctx->envs[i].val, vlen + 1);
+			pthread_mutex_unlock(&mc->mu);
+			return 0;
+		}
+	}
+	pthread_mutex_unlock(&mc->mu);
+	return -1;
+}
+
+static int host_env_get(void *host_ctx, const char *key, char *val_out, size_t val_cap) {
+	return hw_js_host_get_env((const hw_js_host_ctx *)host_ctx, key, val_out, val_cap);
+}
+
+int hw_js_host_load_env_file(hw_js_host_ctx *ctx, const char *path, int enforce_perms, char *err, size_t err_cap) {
+	if (!ctx || !path || !path[0]) {
+		if (err && err_cap) snprintf(err, err_cap, "invalid env file path");
+		return -1;
+	}
+	struct stat st;
+	if (lstat(path, &st) != 0) {
+		if (err && err_cap) snprintf(err, err_cap, "cannot stat secrets file %s: %s", path, strerror(errno));
+		return -1;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		if (err && err_cap) snprintf(err, err_cap, "secrets file %s must be a regular file (no symlinks)", path);
+		return -1;
+	}
+	if (enforce_perms && (st.st_mode & 0007) != 0) {
+		if (err && err_cap)
+			snprintf(err, err_cap, "secrets file %s has world permissions (%04o); require 0640 or 0600", path,
+			         (unsigned)(st.st_mode & 07777));
+		return -1;
+	}
+	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0) {
+		if (err && err_cap) snprintf(err, err_cap, "cannot open secrets file %s: %s", path, strerror(errno));
+		return -1;
+	}
+	FILE *f = fdopen(fd, "r");
+	if (!f) {
+		close(fd);
+		return -1;
+	}
+	char line[8400];
+	while (fgets(line, sizeof(line), f)) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#') continue;
+		if (strncmp(p, "export ", 7) == 0 || strncmp(p, "export\t", 7) == 0) {
+			p += 7;
+			while (*p == ' ' || *p == '\t') p++;
+		}
+		char *eq = strchr(p, '=');
+		if (!eq) continue;
+		*eq = '\0';
+		char *k = p;
+		size_t klen = strlen(k);
+		while (klen > 0 && (k[klen - 1] == ' ' || k[klen - 1] == '\t')) k[--klen] = '\0';
+		if (!valid_env_key(k)) continue;
+		char *v = eq + 1;
+		while (*v == ' ' || *v == '\t') v++;
+		size_t vlen = strlen(v);
+		while (vlen > 0 && (v[vlen - 1] == '\n' || v[vlen - 1] == '\r' || v[vlen - 1] == ' ' || v[vlen - 1] == '\t'))
+			v[--vlen] = '\0';
+		if (vlen >= 2 && ((v[0] == '"' && v[vlen - 1] == '"') || (v[0] == '\'' && v[vlen - 1] == '\''))) {
+			v[vlen - 1] = '\0';
+			v++;
+		}
+		(void)hw_js_host_set_env(ctx, k, v);
+	}
+	secure_zero(line, sizeof(line));
+	fclose(f);
+	return 0;
+}
+
+static int jcfg_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+	if (*len + n + 1 > *cap) {
+		size_t ncap = *cap ? *cap * 2 : 256;
+		while (ncap < *len + n + 1) ncap *= 2;
+		char *nb = realloc(*buf, ncap);
+		if (!nb) return -1;
+		*buf = nb;
+		*cap = ncap;
+	}
+	memcpy(*buf + *len, s, n);
+	*len += n;
+	(*buf)[*len] = '\0';
+	return 0;
+}
+
+static int jcfg_append_esc(char **buf, size_t *len, size_t *cap, const char *s) {
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c == '"' || c == '\\') {
+			char tmp[2] = {'\\', (char)c};
+			if (jcfg_append(buf, len, cap, tmp, 2) != 0) return -1;
+		} else if (c == '\n') {
+			if (jcfg_append(buf, len, cap, "\\n", 2) != 0) return -1;
+		} else if (c == '\r') {
+			if (jcfg_append(buf, len, cap, "\\r", 2) != 0) return -1;
+		} else if (c == '\t') {
+			if (jcfg_append(buf, len, cap, "\\t", 2) != 0) return -1;
+		} else if (c < 0x20) {
+			char esc[8];
+			int n = snprintf(esc, sizeof(esc), "\\u%04x", c);
+			if (n <= 0 || jcfg_append(buf, len, cap, esc, (size_t)n) != 0) return -1;
+		} else {
+			char ch = (char)c;
+			if (jcfg_append(buf, len, cap, &ch, 1) != 0) return -1;
+		}
+	}
+	return 0;
+}
+
+int hw_js_host_format_config_json(const hw_js_host_ctx *ctx, const char *site_name, uint32_t exec_timeout_ms,
+                                  char **out_json, size_t *out_len) {
+	if (!ctx || !out_json) return -1;
+	char *buf = NULL;
+	size_t len = 0, cap = 0;
+	char hdr[128];
+	int hn = snprintf(hdr, sizeof(hdr), "{\"execTimeoutMs\":%u,\"siteName\":\"", (unsigned)exec_timeout_ms);
+	if (hn <= 0 || jcfg_append(&buf, &len, &cap, hdr, (size_t)hn) != 0 ||
+	    jcfg_append_esc(&buf, &len, &cap, site_name ? site_name : "") != 0 ||
+	    jcfg_append(&buf, &len, &cap, "\",\"env\":{", 9) != 0) {
+		free(buf);
+		return -1;
+	}
+	hw_js_host_ctx *mc = (hw_js_host_ctx *)ctx;
+	pthread_mutex_lock(&mc->mu);
+	for (size_t i = 0; i < ctx->env_count; i++) {
+		if (i > 0 && jcfg_append(&buf, &len, &cap, ",", 1) != 0) {
+			pthread_mutex_unlock(&mc->mu);
+			secure_zero(buf, len);
+			free(buf);
+			return -1;
+		}
+		if (jcfg_append(&buf, &len, &cap, "\"", 1) != 0 ||
+		    jcfg_append_esc(&buf, &len, &cap, ctx->envs[i].key) != 0 ||
+		    jcfg_append(&buf, &len, &cap, "\":\"", 3) != 0 ||
+		    jcfg_append_esc(&buf, &len, &cap, ctx->envs[i].val) != 0 ||
+		    jcfg_append(&buf, &len, &cap, "\"", 1) != 0) {
+			pthread_mutex_unlock(&mc->mu);
+			secure_zero(buf, len);
+			free(buf);
+			return -1;
+		}
+	}
+	pthread_mutex_unlock(&mc->mu);
+	if (jcfg_append(&buf, &len, &cap, "}}", 2) != 0) {
+		secure_zero(buf, len);
+		free(buf);
+		return -1;
+	}
+	*out_json = buf;
+	if (out_len) *out_len = len;
+	return 0;
+}
+
+// ---- Incoming server WebSocket registry -------------------------------------------------------
+
+int hw_js_host_register_server_ws(hw_js_host_ctx *ctx, uint64_t conn_id, hw_js_server_ws_send_fn send_fn,
+                                  hw_js_server_ws_close_fn close_fn, void *conn_ud) {
+	if (!ctx || conn_id == 0 || !send_fn) return -1;
+	pthread_mutex_lock(&ctx->mu);
+	int free_idx = -1;
+	for (int i = 0; i < HW_JS_MAX_SERVER_WS; i++) {
+		if (ctx->server_ws[i].active && ctx->server_ws[i].conn_id == conn_id) {
+			ctx->server_ws[i].send_fn = send_fn;
+			ctx->server_ws[i].close_fn = close_fn;
+			ctx->server_ws[i].conn_ud = conn_ud;
+			pthread_mutex_unlock(&ctx->mu);
+			return 0;
+		}
+		if (!ctx->server_ws[i].active && free_idx < 0) free_idx = i;
+	}
+	if (free_idx < 0) {
+		pthread_mutex_unlock(&ctx->mu);
+		return -1;
+	}
+	ctx->server_ws[free_idx].active = 1;
+	ctx->server_ws[free_idx].conn_id = conn_id;
+	ctx->server_ws[free_idx].send_fn = send_fn;
+	ctx->server_ws[free_idx].close_fn = close_fn;
+	ctx->server_ws[free_idx].conn_ud = conn_ud;
+	pthread_mutex_unlock(&ctx->mu);
+	return 0;
+}
+
+void hw_js_host_unregister_server_ws(hw_js_host_ctx *ctx, uint64_t conn_id) {
+	if (!ctx || conn_id == 0) return;
+	pthread_mutex_lock(&ctx->mu);
+	for (int i = 0; i < HW_JS_MAX_SERVER_WS; i++) {
+		if (ctx->server_ws[i].active && ctx->server_ws[i].conn_id == conn_id) {
+			memset(&ctx->server_ws[i], 0, sizeof(ctx->server_ws[i]));
+			break;
+		}
+	}
+	pthread_mutex_unlock(&ctx->mu);
+}
+
+static int host_ws_server_send(void *host_ctx, uint64_t conn_id, int is_binary, const uint8_t *data, size_t len) {
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
+	if (!c || conn_id == 0) return -1;
+	hw_js_server_ws_send_fn fn = NULL;
+	void *ud = NULL;
+	pthread_mutex_lock(&c->mu);
+	for (int i = 0; i < HW_JS_MAX_SERVER_WS; i++) {
+		if (c->server_ws[i].active && c->server_ws[i].conn_id == conn_id) {
+			fn = c->server_ws[i].send_fn;
+			ud = c->server_ws[i].conn_ud;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&c->mu);
+	return fn ? fn(ud, is_binary, data, len) : -1;
+}
+
+static void host_ws_server_close(void *host_ctx, uint64_t conn_id, uint16_t code, const char *reason) {
+	hw_js_host_ctx *c = (hw_js_host_ctx *)host_ctx;
+	if (!c || conn_id == 0) return;
+	hw_js_server_ws_close_fn fn = NULL;
+	void *ud = NULL;
+	pthread_mutex_lock(&c->mu);
+	for (int i = 0; i < HW_JS_MAX_SERVER_WS; i++) {
+		if (c->server_ws[i].active && c->server_ws[i].conn_id == conn_id) {
+			fn = c->server_ws[i].close_fn;
+			ud = c->server_ws[i].conn_ud;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&c->mu);
+	if (fn) fn(ud, code, reason);
 }
 
 // ---- Outbound HTTP + HTTPS/TLS fetch (powers JS fetch() & XMLHttpRequest, SSRF-hardened) ------
@@ -1791,6 +2241,9 @@ hw_js_host_ctx *hw_js_host_new(hw_app_redis *shared_redis, hw_app_pg_pool *share
 	ctx->vtable.ws_send = host_ws_send;
 	ctx->vtable.ws_close = host_ws_close;
 	ctx->vtable.krunk_call = host_krunk_call;
+	ctx->vtable.env_get = host_env_get;
+	ctx->vtable.ws_server_send = host_ws_server_send;
+	ctx->vtable.ws_server_close = host_ws_server_close;
 	return ctx;
 }
 
@@ -1801,6 +2254,18 @@ void hw_js_host_free(hw_js_host_ctx *ctx) {
 	}
 	for (size_t i = 0; i < HW_JS_MAX_PG_TX; i++) {
 		if (ctx->txs[i].active) (void)host_pg_tx_rollback(ctx, ctx->txs[i].id, NULL, 0);
+	}
+	for (size_t i = 0; i < ctx->pg_role_count; i++) {
+		if (ctx->pg_roles[i].owns_pool && ctx->pg_roles[i].pool) {
+			hw_app_pg_pool_free(ctx->pg_roles[i].pool);
+		}
+	}
+	for (size_t i = 0; i < ctx->env_count; i++) {
+		if (ctx->envs[i].val) {
+			secure_zero(ctx->envs[i].val, strlen(ctx->envs[i].val));
+			free(ctx->envs[i].val);
+		}
+		free(ctx->envs[i].key);
 	}
 	pthread_mutex_destroy(&ctx->mu);
 	free(ctx);

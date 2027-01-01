@@ -1047,6 +1047,38 @@ static void test_location_add_headers_preserved(void) {
 	hw_nginx_config_free(cfg);
 }
 
+static void test_js_tenant_isolation_directives(void) {
+	const char *conf =
+	    "http {\n"
+	    "  server {\n"
+	    "    listen 8080;\n"
+	    "    server_name tenant.example.com;\n"
+	    "    root /tmp;\n"
+	    "    js_runtime /usr/local/lib/libhw_v8.so;\n"
+	    "    js_pg_role tenant_role;\n"
+	    "    js_pg_dsn postgres://tenant@terp.db/tenant;\n"
+	    "    js_secrets_file /etc/holywisp/secrets/tenant.env;\n"
+	    "    js_exec_timeout_ms 45000;\n"
+	    "    js_ws_route /ws/desk;\n"
+	    "    js_ws_route /api/live;\n"
+	    "  }\n"
+	    "}\n";
+	char err[256] = "";
+	hw_nginx_config *cfg = hw_nginx_config_parse_str_ex(conf, "tenant.conf", NULL, 1, err, sizeof(err));
+	CHECK(cfg != NULL, "parsed tenant isolation conf: %s", err);
+	CHECK_EQ(cfg->server_count, 1);
+	const hw_nginx_server *s = &cfg->servers[0];
+	CHECK_STR(s->js_runtime, "/usr/local/lib/libhw_v8.so");
+	CHECK_STR(s->pg_role, "tenant_role");
+	CHECK_STR(s->pg_dsn, "postgres://tenant@terp.db/tenant");
+	CHECK_STR(s->secrets_file, "/etc/holywisp/secrets/tenant.env");
+	CHECK_EQ(s->js_exec_timeout_ms, (uint32_t)45000);
+	CHECK_EQ(s->js_ws_route_count, 2);
+	CHECK_STR(s->js_ws_routes[0], "/ws/desk");
+	CHECK_STR(s->js_ws_routes[1], "/api/live");
+	hw_nginx_config_free(cfg);
+}
+
 int main(void) {
 	RUN(test_full_openresty_parse_and_lua_hooks);
 	RUN(test_first_class_holywisp_directives_and_dump);
@@ -1062,5 +1094,6 @@ int main(void) {
 	RUN(test_abstract_conf_topology_and_git_autobake_parse);
 	RUN(test_server_name_many_hosts_and_check_only);
 	RUN(test_location_add_headers_preserved);
+	RUN(test_js_tenant_isolation_directives);
 	return 0;
 }

@@ -23,6 +23,19 @@ pub struct HwJsHdr {
     pub value: [c_char; 4096],
 }
 
+pub type HwStreamHeadFn = unsafe extern "C" fn(
+    stream_ud: *mut c_void,
+    status: c_int,
+    content_type: *const c_char,
+    headers: *const HwJsHdr,
+    header_count: size_t,
+) -> c_int;
+
+pub type HwStreamWriteFn =
+    unsafe extern "C" fn(stream_ud: *mut c_void, chunk: *const u8, len: size_t) -> c_int;
+
+pub type HwStreamEndFn = unsafe extern "C" fn(stream_ud: *mut c_void, ok: c_int);
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct HwJsRequest {
@@ -41,6 +54,11 @@ pub struct HwJsRequest {
     pub body: *const u8,
     pub body_len: size_t,
     pub is_rsc: c_int,
+    pub timeout_ms: u32,
+    pub stream_head: Option<HwStreamHeadFn>,
+    pub stream_write: Option<HwStreamWriteFn>,
+    pub stream_end: Option<HwStreamEndFn>,
+    pub stream_ud: *mut c_void,
 }
 
 #[repr(C)]
@@ -426,6 +444,33 @@ pub struct HwJsHostV1 {
             err_cap: size_t,
         ) -> c_int,
     >,
+
+    pub env_get: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            key: *const c_char,
+            val_out: *mut c_char,
+            val_cap: size_t,
+        ) -> c_int,
+    >,
+
+    pub ws_server_send: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            conn_id: u64,
+            is_binary: c_int,
+            data: *const u8,
+            len: size_t,
+        ) -> c_int,
+    >,
+    pub ws_server_close: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            conn_id: u64,
+            code: u16,
+            reason: *const c_char,
+        ),
+    >,
 }
 
 #[repr(C)]
@@ -472,6 +517,39 @@ pub struct HwJsRuntimeV1 {
 
     pub set_host:
         Option<unsafe extern "C" fn(ctx: *mut c_void, host: *const HwJsHostV1)>,
+
+    pub on_ws_open: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            conn_id: u64,
+            path: *const c_char,
+            query: *const c_char,
+            client_ip: *const c_char,
+            headers: *const HwJsKv,
+            header_count: size_t,
+            err: *mut c_char,
+            err_cap: size_t,
+        ) -> c_int,
+    >,
+    pub on_ws_message: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            conn_id: u64,
+            is_binary: c_int,
+            data: *const u8,
+            len: size_t,
+            err: *mut c_char,
+            err_cap: size_t,
+        ) -> c_int,
+    >,
+    pub on_ws_close: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            conn_id: u64,
+            code: u16,
+            reason: *const c_char,
+        ),
+    >,
 }
 
 // HwJsRuntimeV1 only holds static function pointers and a static C string.

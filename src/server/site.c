@@ -346,6 +346,26 @@ static int parse_site_kv(hw_site *site, const char *key, const char *val, char *
 	if (!strcmp(key, "prebake-minify") || !strcmp(key, "minify")) return parse_bool_str(val, &site->prebake_minify);
 	if (!strcmp(key, "prebake-compress")) return parse_bool_str(val, &site->prebake_compress);
 	if (!strcmp(key, "js-runtime")) return set_safe_str(site->js_runtime, sizeof(site->js_runtime), val);
+	if (!strcmp(key, "js-pg-role")) return set_safe_str(site->pg_role, sizeof(site->pg_role), val);
+	if (!strcmp(key, "js-pg-dsn")) return set_safe_str(site->pg_dsn, sizeof(site->pg_dsn), val);
+	if (!strcmp(key, "js-secrets-file")) return set_safe_str(site->secrets_file, sizeof(site->secrets_file), val);
+	if (!strcmp(key, "js-exec-timeout-ms")) {
+		char *end = NULL;
+		unsigned long ms = strtoul(val, &end, 10);
+		if (end == val || *end != '\0' || (ms != 0 && (ms < 500UL || ms > 300000UL))) {
+			snprintf(err, err_cap, "invalid js-exec-timeout-ms (0 or 500..300000)");
+			return -1;
+		}
+		site->js_exec_timeout_ms = (uint32_t)ms;
+		return 0;
+	}
+	if (!strcmp(key, "js-ws-route")) {
+		if (site->js_ws_route_count >= 8) {
+			snprintf(err, err_cap, "too many js-ws-route entries (max 8)");
+			return -1;
+		}
+		return set_safe_str(site->js_ws_routes[site->js_ws_route_count++], sizeof(site->js_ws_routes[0]), val);
+	}
 	if (!strcmp(key, "hmr")) return parse_bool_str(val, &site->hmr_enabled);
 	if (!strcmp(key, "git-sync-url")) return set_safe_str(site->git_sync_url, sizeof(site->git_sync_url), val);
 	if (!strcmp(key, "git-sync-branch")) return set_safe_str(site->git_sync_branch, sizeof(site->git_sync_branch), val);
@@ -549,9 +569,7 @@ hw_site_table *hw_site_table_load(const hw_server_config *cfg, char *err, size_t
 				t->sites[i].hmr = hw_dev_hmr_new();
 			}
 			if (t->sites[i].mode == HW_SITE_NEXTJS && t->sites[i].root[0]) {
-				const char *rt_spec = t->sites[i].js_runtime[0] ? t->sites[i].js_runtime : NULL;
-				t->sites[i].nextjs = hw_nextjs_new(t->sites[i].root, rt_spec, err, err_cap);
-				if (!t->sites[i].nextjs) {
+				if (hw_site_init_nextjs(&t->sites[i], t, err, err_cap) != 0) {
 					hw_site_table_unref(t);
 					goto fail;
 				}
@@ -587,6 +605,87 @@ void hw_site_table_stop_watchers(hw_site_table *t) {
 	}
 }
 
+int hw_site_init_nextjs(hw_site *site, hw_site_table *st, char *err, size_t err_cap) {
+	if (!site || !site->root[0]) return -1;
+	hw_js_host_ctx *jh = hw_js_host_new(st ? st->shared_redis : NULL, NULL, 0);
+	if (!jh) {
+		if (err && err_cap) snprintf(err, err_cap, "out of memory allocating per-site js_host");
+		return -1;
+	}
+	char slug[64];
+	hw_js_host_sanitize_slug(site->name, slug, sizeof(slug));
+	hw_js_host_set_redis_prefix(jh, slug);
+
+	if (site->secrets_file[0]) {
+		char serr[256] = "";
+		if (hw_js_host_load_env_file(jh, site->secrets_file, 1, serr, sizeof(serr)) != 0) {
+			hw_js_host_free(jh);
+			if (err && err_cap) snprintf(err, err_cap, "%s", serr[0] ? serr : "failed to load secrets file");
+			return -1;
+		}
+	} else {
+		char def_sec[512];
+		snprintf(def_sec, sizeof(def_sec), "/etc/holywisp/secrets/%s.env", slug);
+		if (access(def_sec, F_OK) == 0) {
+			char serr[256] = "";
+			if (hw_js_host_load_env_file(jh, def_sec, 1, serr, sizeof(serr)) != 0) {
+				hw_js_host_free(jh);
+				if (err && err_cap) snprintf(err, err_cap, "%s", serr[0] ? serr : "failed to load default secrets file");
+				return -1;
+			}
+		}
+	}
+
+	char pg_dsn_buf[512] = "";
+	const char *dsn = NULL;
+	if (site->pg_dsn[0]) {
+		dsn = site->pg_dsn;
+	} else if (hw_js_host_get_env(jh, "HOLYWISP_PG_DSN", pg_dsn_buf, sizeof(pg_dsn_buf)) == 0 && pg_dsn_buf[0]) {
+		dsn = pg_dsn_buf;
+	}
+	char role_buf[64] = "";
+	if (site->pg_role[0]) {
+		snprintf(role_buf, sizeof(role_buf), "%s", site->pg_role);
+	} else if (hw_js_host_get_env(jh, "HOLYWISP_PG_ROLE", role_buf, sizeof(role_buf)) != 0 || !role_buf[0]) {
+		snprintf(role_buf, sizeof(role_buf), "%s", slug);
+	}
+	if (dsn && dsn[0]) {
+		hw_app_pg_pool *pp = hw_app_pg_pool_new(dsn, 4);
+		if (pp) {
+			if (hw_js_host_add_owned_pg_pool(jh, role_buf, pp) == 0) {
+				hw_js_host_set_allowed_pg_role(jh, role_buf);
+			} else {
+				hw_app_pg_pool_free(pp);
+			}
+		}
+	} else if (site->pg_role[0] && st && st->shared_pg) {
+		if (hw_js_host_add_pg_pool(jh, site->pg_role, st->shared_pg) == 0) {
+			hw_js_host_set_allowed_pg_role(jh, site->pg_role);
+		}
+	}
+	volatile unsigned char *vp = (volatile unsigned char *)pg_dsn_buf;
+	for (size_t i = 0; i < sizeof(pg_dsn_buf); i++) vp[i] = 0;
+
+	char *cfg_json = NULL;
+	size_t cfg_len = 0;
+	(void)hw_js_host_format_config_json(jh, slug, site->js_exec_timeout_ms, &cfg_json, &cfg_len);
+	const char *rt_spec = site->js_runtime[0] ? site->js_runtime : NULL;
+	hw_nextjs_app *nj = hw_nextjs_new_with_config(site->root, rt_spec, cfg_json, err, err_cap);
+	if (cfg_json) {
+		volatile unsigned char *cp = (volatile unsigned char *)cfg_json;
+		for (size_t i = 0; i < cfg_len; i++) cp[i] = 0;
+		free(cfg_json);
+	}
+	if (!nj) {
+		hw_js_host_free(jh);
+		return -1;
+	}
+	hw_nextjs_set_host(nj, hw_js_host_vtable(jh));
+	site->js_host = jh;
+	site->nextjs = nj;
+	return 0;
+}
+
 static void site_table_destroy_now(hw_site_table *t) {
 	// Stop and destroy watchers/git_sync FIRST so no background thread touches nextjs/hmr during teardown.
 	if (t->watcher) hw_worktree_watch_free(t->watcher);
@@ -595,6 +694,7 @@ static void site_table_destroy_now(hw_site_table *t) {
 	}
 	for (int i = 0; i < t->count; i++) {
 		if (t->sites[i].nextjs) hw_nextjs_free(t->sites[i].nextjs);
+		if (t->sites[i].js_host) hw_js_host_free(t->sites[i].js_host);
 		if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);
 		if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
 		for (int j = 0; j < t->sites[i].route_count; j++) {

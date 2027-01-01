@@ -885,6 +885,168 @@ static void test_nextjs_edge_cases_and_static_export(void) {
 	rm_rf(tmpdir);
 }
 
+static int g_mock_ws_opened = 0;
+static int g_mock_ws_msgs = 0;
+static int g_mock_ws_closed = 0;
+static int g_mock_stream_chunks = 0;
+
+static void *mock_rt_create(const char *root, const char *cfg, char *err, size_t err_cap) {
+	(void)root;
+	(void)cfg;
+	(void)err;
+	(void)err_cap;
+	return calloc(1, 1);
+}
+static void mock_rt_destroy(void *ctx) { free(ctx); }
+static int mock_rt_ssr(void *ctx, const hw_js_request *req, hw_js_response *resp, char *err, size_t err_cap) {
+	(void)ctx;
+	(void)req;
+	(void)resp;
+	(void)err;
+	(void)err_cap;
+	return 0;
+}
+static int mock_rt_api(void *ctx, const hw_js_request *req, hw_js_response *resp, char *err, size_t err_cap) {
+	(void)ctx;
+	(void)resp;
+	(void)err;
+	(void)err_cap;
+	if (req->stream_head && req->stream_write && req->stream_end) {
+		if (req->stream_head(req->stream_ud, 200, "text/event-stream", NULL, 0) == 0) {
+			(void)req->stream_write(req->stream_ud, (const uint8_t *)"data: hi\n\n", 10);
+			req->stream_end(req->stream_ud, 1);
+			return 1;
+		}
+	}
+	return 0;
+}
+static int mock_rt_ws_open(void *ctx, uint64_t cid, const char *path, const char *query, const char *ip,
+                           const hw_js_kv *hdrs, size_t hc, char *err, size_t err_cap) {
+	(void)ctx;
+	(void)cid;
+	(void)path;
+	(void)query;
+	(void)ip;
+	(void)hdrs;
+	(void)hc;
+	(void)err;
+	(void)err_cap;
+	g_mock_ws_opened++;
+	return 0;
+}
+static int mock_rt_ws_msg(void *ctx, uint64_t cid, int is_bin, const uint8_t *d, size_t n, char *err, size_t err_cap) {
+	(void)ctx;
+	(void)cid;
+	(void)is_bin;
+	(void)d;
+	(void)n;
+	(void)err;
+	(void)err_cap;
+	g_mock_ws_msgs++;
+	return 0;
+}
+static void mock_rt_ws_close(void *ctx, uint64_t cid, uint16_t code, const char *reason) {
+	(void)ctx;
+	(void)cid;
+	(void)code;
+	(void)reason;
+	g_mock_ws_closed++;
+}
+
+static int mock_stream_head(void *ud, int st, const char *ct, const hw_js_hdr *h, size_t hc) {
+	(void)ud;
+	(void)h;
+	(void)hc;
+	CHECK_EQ(st, 200);
+	CHECK_STR(ct, "text/event-stream");
+	return 0;
+}
+static int mock_stream_write(void *ud, const uint8_t *chunk, size_t len) {
+	(void)ud;
+	(void)chunk;
+	(void)len;
+	g_mock_stream_chunks++;
+	return 0;
+}
+static void mock_stream_end(void *ud, int ok) {
+	(void)ud;
+	CHECK_EQ(ok, 1);
+}
+
+static void test_nextjs_ws_and_streaming_hooks(void) {
+	char tmpdir[128];
+	snprintf(tmpdir, sizeof(tmpdir), "/tmp/hw-test-njws-%d", (int)getpid());
+	char ndir[256], adir[256];
+	snprintf(ndir, sizeof(ndir), "%s/.next", tmpdir);
+	snprintf(adir, sizeof(adir), "%s/.next/server/app/api/ai", tmpdir);
+	mkdir(tmpdir, 0755);
+	mkdir(ndir, 0755);
+	char sdir[256], appdir[256], apidir[256];
+	snprintf(sdir, sizeof(sdir), "%s/.next/server", tmpdir);
+	snprintf(appdir, sizeof(appdir), "%s/.next/server/app", tmpdir);
+	snprintf(apidir, sizeof(apidir), "%s/.next/server/app/api", tmpdir);
+	mkdir(sdir, 0755);
+	mkdir(appdir, 0755);
+	mkdir(apidir, 0755);
+	mkdir(adir, 0755);
+	char p[512];
+	snprintf(p, sizeof(p), "%s/BUILD_ID", ndir);
+	FILE *f = fopen(p, "w");
+	fprintf(f, "build-ws-1\n");
+	fclose(f);
+	snprintf(p, sizeof(p), "%s/app-path-routes-manifest.json", ndir);
+	f = fopen(p, "w");
+	fprintf(f, "{\"%s\":\"%s\"}\n", "/api/ai/route", "/api/ai");
+	fclose(f);
+	snprintf(p, sizeof(p), "%s/route.js", adir);
+	f = fopen(p, "w");
+	fprintf(f, "export async function GET() {}\n");
+	fclose(f);
+
+	hw_js_runtime_v1 mock_rt;
+	memset(&mock_rt, 0, sizeof(mock_rt));
+	mock_rt.abi_version = HW_JS_RUNTIME_ABI_VERSION;
+	mock_rt.name = "mock-ws-stream";
+	mock_rt.create = mock_rt_create;
+	mock_rt.destroy = mock_rt_destroy;
+	mock_rt.render_ssr = mock_rt_ssr;
+	mock_rt.exec_api = mock_rt_api;
+	mock_rt.on_ws_open = mock_rt_ws_open;
+	mock_rt.on_ws_message = mock_rt_ws_msg;
+	mock_rt.on_ws_close = mock_rt_ws_close;
+
+	char err[128] = "";
+	hw_nextjs_app *app = hw_nextjs_new_with_runtime(tmpdir, &mock_rt, err, sizeof(err));
+	CHECK(app != NULL, "created mock ws/stream nextjs app: %s", err);
+	CHECK_EQ(hw_nextjs_has_ws_support(app), 1);
+
+	CHECK_EQ(hw_nextjs_ws_open(app, 77, "/ws/desk", NULL, "127.0.0.1", NULL, 0, err, sizeof(err)), 0);
+	CHECK_EQ(hw_nextjs_ws_message(app, 77, 0, (const uint8_t *)"ping", 4, err, sizeof(err)), 0);
+	hw_nextjs_ws_close(app, 77, 1000, "done");
+	CHECK_EQ(g_mock_ws_opened, 1);
+	CHECK_EQ(g_mock_ws_msgs, 1);
+	CHECK_EQ(g_mock_ws_closed, 1);
+
+	hw_js_request req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/api/ai";
+	req.timeout_ms = 30000;
+	req.stream_head = mock_stream_head;
+	req.stream_write = mock_stream_write;
+	req.stream_end = mock_stream_end;
+	hw_static_target st;
+	hw_js_response resp;
+	hw_js_response_init(&resp);
+	g_mock_stream_chunks = 0;
+	CHECK_EQ(hw_nextjs_handle_http(app, &req, NULL, &st, &resp, err, sizeof(err)), HW_NEXTJS_DYNAMIC);
+	CHECK_EQ(g_mock_stream_chunks, 1);
+	hw_js_response_free(&resp);
+
+	hw_nextjs_free(app);
+	rm_rf(tmpdir);
+}
+
 int main(void) {
 	hw_log_set_level(HW_LOG_ERROR);
 	test_dynamic_route_matching();
@@ -892,5 +1054,6 @@ int main(void) {
 	test_git_sync_ci_hot_update();
 	test_nextjs_site_e2e();
 	test_nextjs_edge_cases_and_static_export();
+	test_nextjs_ws_and_streaming_hooks();
 	return 0;
 }

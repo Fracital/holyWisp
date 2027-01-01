@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct mock_pg_state {
 	int calls;
@@ -332,6 +334,100 @@ static void test_redis_prefix_isolation_and_denylist(void) {
 	CHECK_EQ(vt1->redis_getdel(vt1->host_ctx, "jti:1", out, sizeof(out), &olen), 0);
 	CHECK(strstr(st.last_cmd_key, "jti:1") != NULL && strcmp(st.last_cmd_key, "jti:1") != 0, "getdel key prefixed");
 
+	// 5. Deterministic slug prefix + raw cmd_json allowlist & key prefixing.
+	hw_js_host_set_redis_prefix(t1, "abstract.lat");
+	const char *get_argv[2] = {"GET", "desk:state"};
+	CHECK_EQ(vt1->redis_cmd_json(vt1->host_ctx, 2, get_argv, NULL, out, sizeof(out), &olen), 0);
+	CHECK_STR(st.last_cmd_key, "hw:site:abstract.lat:desk:state");
+	const char *acl_argv[2] = {"ACL", "WHOAMI"};
+	CHECK_EQ(vt1->redis_cmd_json(vt1->host_ctx, 2, acl_argv, NULL, out, sizeof(out), &olen), -1);
+	const char *ping_argv[1] = {"PING"};
+	CHECK_EQ(vt1->redis_cmd_json(vt1->host_ctx, 1, ping_argv, NULL, out, sizeof(out), &olen), 0);
+
+	hw_js_host_free(t2);
+	hw_js_host_free(t1);
+}
+
+static int g_sws_send_calls = 0;
+static char g_sws_last_msg[128];
+static int g_sws_close_calls = 0;
+static uint16_t g_sws_close_code = 0;
+
+static int mock_sws_send(void *ud, int is_binary, const uint8_t *data, size_t len) {
+	(void)ud;
+	(void)is_binary;
+	g_sws_send_calls++;
+	if (len >= sizeof(g_sws_last_msg)) len = sizeof(g_sws_last_msg) - 1;
+	memcpy(g_sws_last_msg, data, len);
+	g_sws_last_msg[len] = '\0';
+	return 0;
+}
+
+static void mock_sws_close(void *ud, uint16_t code, const char *reason) {
+	(void)ud;
+	(void)reason;
+	g_sws_close_calls++;
+	g_sws_close_code = code;
+}
+
+static void test_secrets_env_and_server_ws_registry(void) {
+	hw_js_host_ctx *t1 = hw_js_host_new(NULL, NULL, 0);
+	hw_js_host_ctx *t2 = hw_js_host_new(NULL, NULL, 0);
+	CHECK(t1 != NULL && t2 != NULL, "created host contexts");
+
+	char path[128];
+	snprintf(path, sizeof(path), "/tmp/hw-test-secrets-%d.env", (int)getpid());
+	FILE *f = fopen(path, "w");
+	CHECK(f != NULL, "create temp env file");
+	fprintf(f, "# comment\nexport AI_KEY=\"sk-secret-123\"\nOWNER_PW='hunter2'\n");
+	fclose(f);
+
+	char err[128] = "";
+	// World-readable file (0644) must fail closed when enforce_perms=1.
+	CHECK_EQ(chmod(path, 0644), 0);
+	CHECK_EQ(hw_js_host_load_env_file(t1, path, 1, err, sizeof(err)), -1);
+
+	// Symlink must be rejected even with strict perms.
+	char linkp[128];
+	snprintf(linkp, sizeof(linkp), "/tmp/hw-test-secrets-link-%d.env", (int)getpid());
+	unlink(linkp);
+	CHECK_EQ(symlink(path, linkp), 0);
+	CHECK_EQ(hw_js_host_load_env_file(t1, linkp, 0, err, sizeof(err)), -1);
+	unlink(linkp);
+
+	// 0640 file loads cleanly and stays isolated to t1.
+	CHECK_EQ(chmod(path, 0640), 0);
+	CHECK_EQ(hw_js_host_load_env_file(t1, path, 1, err, sizeof(err)), 0);
+	unlink(path);
+
+	char val[128] = "";
+	CHECK_EQ(hw_js_host_vtable(t1)->env_get(t1, "AI_KEY", val, sizeof(val)), 0);
+	CHECK_STR(val, "sk-secret-123");
+	CHECK_EQ(hw_js_host_get_env(t1, "OWNER_PW", val, sizeof(val)), 0);
+	CHECK_STR(val, "hunter2");
+	CHECK_EQ(hw_js_host_get_env(t2, "AI_KEY", val, sizeof(val)), -1);
+
+	char *cfg = NULL;
+	size_t clen = 0;
+	CHECK_EQ(hw_js_host_format_config_json(t1, "abstract.lat", 45000, &cfg, &clen), 0);
+	CHECK(cfg && strstr(cfg, "\"execTimeoutMs\":45000") != NULL, "config_json has execTimeoutMs");
+	CHECK(strstr(cfg, "\"AI_KEY\":\"sk-secret-123\"") != NULL, "config_json has AI_KEY");
+	free(cfg);
+
+	// Server WS registry routes push/close cleanly and stops after unregister.
+	g_sws_send_calls = 0;
+	g_sws_close_calls = 0;
+	CHECK_EQ(hw_js_host_register_server_ws(t1, 42, mock_sws_send, mock_sws_close, NULL), 0);
+	const hw_js_host_v1 *vt1 = hw_js_host_vtable(t1);
+	CHECK_EQ(vt1->ws_server_send(t1, 42, 0, (const uint8_t *)"hi-desk", 7), 0);
+	CHECK_EQ(g_sws_send_calls, 1);
+	CHECK_STR(g_sws_last_msg, "hi-desk");
+	vt1->ws_server_close(t1, 42, 1000, "bye");
+	CHECK_EQ(g_sws_close_calls, 1);
+	CHECK_EQ(g_sws_close_code, 1000);
+	hw_js_host_unregister_server_ws(t1, 42);
+	CHECK_EQ(vt1->ws_server_send(t1, 42, 0, (const uint8_t *)"gone", 4), -1);
+
 	hw_js_host_free(t2);
 	hw_js_host_free(t1);
 }
@@ -340,5 +436,6 @@ int main(void) {
 	RUN(test_pg_fail_closed);
 	RUN(test_fetch_egress_blocks_non_public);
 	RUN(test_redis_prefix_isolation_and_denylist);
+	RUN(test_secrets_env_and_server_ws_registry);
 	return 0;
 }

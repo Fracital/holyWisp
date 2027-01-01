@@ -144,11 +144,18 @@ typedef struct hw_site {
 	hw_app_registry *apps;
 	// Next.js backend runtime (`mode = nextjs` or auto-detected `.next/`), full-site HMR, and CI git-sync.
 	char js_runtime[256];
+	char pg_role[64];
+	char pg_dsn[512];
+	char secrets_file[512];
+	uint32_t js_exec_timeout_ms;
+	char js_ws_routes[8][128];
+	int js_ws_route_count;
 	int hmr_enabled;
 	char git_sync_url[512];
 	char git_sync_branch[128];
 	char git_sync_secret[256];
 	uint32_t git_sync_poll_s;
+	struct hw_js_host_ctx *js_host;
 	struct hw_nextjs_app *nextjs;
 	struct hw_dev_hmr *hmr;
 	struct hw_git_sync *git_sync;
@@ -195,6 +202,9 @@ int hw_site_load_file(const char *path, hw_site *out, char *err, size_t err_cap)
 // Like hw_site_load_file, optionally allowing a missing `root` directory (used by `holywisp bake`
 // before `prebake-cmd` creates `<prebake-out>/current`).
 int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root, char *err, size_t err_cap);
+
+// Initialize a site's isolated hw_js_host_ctx (Redis prefix, secrets file, PG role/DSN) and hw_nextjs_app.
+int hw_site_init_nextjs(hw_site *site, hw_site_table *st, char *err, size_t err_cap);
 void hw_site_table_unref(hw_site_table *t);
 // Non-blocking unref for worker event-loop threads: offloads blocking teardown
 // (app module destroy, watchers, DB pools) to a detached reaper thread when refs hit 0.

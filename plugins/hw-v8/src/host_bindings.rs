@@ -1367,9 +1367,15 @@ fn cb_crypto_timing_safe_equal<'s, 'i>(
 pub fn install_host_bindings<'s, 'i>(scope: &mut v8::PinScope<'s, 'i>) {
     let global = scope.get_current_context().global(scope);
 
-    // __hw_log & __hw_fetch
+    // __hw_log, __hw_fetch, __hw_env_get, streaming & incoming server WS
     set_fn(scope, global, "__hw_log", cb_hw_log);
     set_fn(scope, global, "__hw_fetch", cb_hw_fetch);
+    set_fn(scope, global, "__hw_env_get", cb_env_get);
+    set_fn(scope, global, "__hw_stream_start", cb_stream_start);
+    set_fn(scope, global, "__hw_stream_write", cb_stream_write);
+    set_fn(scope, global, "__hw_stream_end", cb_stream_end);
+    set_fn(scope, global, "__hw_ws_server_send", cb_ws_server_send);
+    set_fn(scope, global, "__hw_ws_server_close", cb_ws_server_close);
 
     // __krunk
     let krunk = v8::Object::new(scope);
@@ -1419,4 +1425,295 @@ pub fn install_host_bindings<'s, 'i>(scope: &mut v8::PinScope<'s, 'i>) {
     set_fn(scope, crypto, "timingSafeEqual", cb_crypto_timing_safe_equal);
     let k_crypto = v8::String::new(scope, "crypto").unwrap();
     global.set(scope, k_crypto.into(), crypto.into());
+}
+
+#[derive(Clone, Copy)]
+pub struct ActiveStream {
+    pub stream_head: Option<crate::abi::HwStreamHeadFn>,
+    pub stream_write: Option<crate::abi::HwStreamWriteFn>,
+    pub stream_end: Option<crate::abi::HwStreamEndFn>,
+    pub stream_ud: *mut c_void,
+}
+
+unsafe impl Send for ActiveStream {}
+unsafe impl Sync for ActiveStream {}
+
+#[derive(Clone)]
+pub struct StreamSlot(std::sync::Arc<std::sync::Mutex<(Option<ActiveStream>, bool)>>);
+
+impl StreamSlot {
+    pub fn new() -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new((None, false))))
+    }
+
+    pub fn set(&self, s: Option<ActiveStream>) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = (s, false);
+        }
+    }
+
+    pub fn get(&self) -> Option<ActiveStream> {
+        self.0.lock().ok().and_then(|g| g.0)
+    }
+
+    pub fn mark_started(&self) {
+        if let Ok(mut g) = self.0.lock() {
+            g.1 = true;
+        }
+    }
+
+    pub fn was_started(&self) -> bool {
+        self.0.lock().ok().map(|g| g.1).unwrap_or(false)
+    }
+}
+
+fn cb_env_get<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let host = match get_host(scope) {
+        Some(h) => h,
+        None => {
+            rv.set(v8::undefined(scope).into());
+            return;
+        }
+    };
+    let f = match host.env_get {
+        Some(f) => f,
+        None => {
+            rv.set(v8::undefined(scope).into());
+            return;
+        }
+    };
+    let key = match CString::new(args.get(0).to_rust_string_lossy(scope)) {
+        Ok(k) => k,
+        Err(_) => {
+            rv.set(v8::undefined(scope).into());
+            return;
+        }
+    };
+    let mut buf = vec![0u8; 8192];
+    let rc = unsafe { f(host.host_ctx, key.as_ptr(), buf.as_mut_ptr() as *mut c_char, buf.len()) };
+    if rc == 0 {
+        let s = unsafe { crate::abi::cstr_to_str(buf.as_ptr() as *const c_char) }.unwrap_or("");
+        let vs = v8::String::new(scope, s).unwrap();
+        rv.set(vs.into());
+    } else {
+        rv.set(v8::undefined(scope).into());
+    }
+}
+
+fn cb_stream_start<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let slot = match scope.get_slot::<StreamSlot>() {
+        Some(s) => s.clone(),
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let active = match slot.get() {
+        Some(a) => a,
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let head_fn = match active.stream_head {
+        Some(f) => f,
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let status = if args.length() >= 1 && args.get(0).is_number() {
+        args.get(0).int32_value(scope).unwrap_or(200)
+    } else {
+        200
+    };
+    let ct_s = if args.length() >= 2 && !args.get(1).is_null_or_undefined() {
+        args.get(1).to_rust_string_lossy(scope)
+    } else {
+        "text/plain; charset=utf-8".to_string()
+    };
+    let ct_c = CString::new(ct_s).unwrap_or_else(|_| CString::new("text/plain").unwrap());
+    let mut hdrs: Vec<crate::abi::HwJsHdr> = Vec::new();
+    if args.length() >= 3 && args.get(2).is_object() {
+        let h_obj = args.get(2).to_object(scope).unwrap();
+        if let Some(names) = h_obj.get_own_property_names(scope, Default::default()) {
+            for i in 0..names.length().min(crate::abi::HW_JS_MAX_HEADERS as u32) {
+                if let Some(k) = names.get_index(scope, i) {
+                    let ks = k.to_rust_string_lossy(scope);
+                    if let Some(v) = h_obj.get(scope, k) {
+                        let vs = v.to_rust_string_lossy(scope);
+                        let mut h = crate::abi::HwJsHdr {
+                            name: [0; 64],
+                            value: [0; 4096],
+                        };
+                        crate::abi::copy_str_to_buf(&mut h.name, &ks);
+                        crate::abi::copy_str_to_buf(&mut h.value, &vs);
+                        hdrs.push(h);
+                    }
+                }
+            }
+        }
+    }
+    let rc = unsafe {
+        head_fn(
+            active.stream_ud,
+            status,
+            ct_c.as_ptr(),
+            if hdrs.is_empty() {
+                std::ptr::null()
+            } else {
+                hdrs.as_ptr()
+            },
+            hdrs.len(),
+        )
+    };
+    if rc == 0 {
+        slot.mark_started();
+        rv.set_bool(true);
+    } else {
+        rv.set_bool(false);
+    }
+}
+
+fn cb_stream_write<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let slot = match scope.get_slot::<StreamSlot>() {
+        Some(s) => s.clone(),
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let active = match slot.get() {
+        Some(a) => a,
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let write_fn = match active.stream_write {
+        Some(f) => f,
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let data = value_to_bytes(scope, args.get(0));
+    let rc = unsafe { write_fn(active.stream_ud, data.as_ptr(), data.len()) };
+    rv.set_bool(rc == 0);
+}
+
+fn cb_stream_end<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let slot = match scope.get_slot::<StreamSlot>() {
+        Some(s) => s.clone(),
+        None => return,
+    };
+    if let Some(active) = slot.get() {
+        if let Some(end_fn) = active.stream_end {
+            let ok = if args.length() >= 1 {
+                args.get(0).boolean_value(scope)
+            } else {
+                true
+            };
+            unsafe { end_fn(active.stream_ud, if ok { 1 } else { 0 }) };
+        }
+    }
+    rv.set_bool(true);
+}
+
+fn cb_ws_server_send<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let host = match get_host(scope) {
+        Some(h) => h,
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let f = match host.ws_server_send {
+        Some(f) => f,
+        None => {
+            rv.set_bool(false);
+            return;
+        }
+    };
+    let conn_id_s = args.get(0).to_rust_string_lossy(scope);
+    let conn_id: u64 = conn_id_s.parse().unwrap_or(0);
+    if conn_id == 0 {
+        rv.set_bool(false);
+        return;
+    }
+    let val = args.get(1);
+    let is_binary = val.is_uint8_array() || val.is_array_buffer();
+    let data = value_to_bytes(scope, val);
+    let rc = unsafe {
+        f(
+            host.host_ctx,
+            conn_id,
+            if is_binary { 1 } else { 0 },
+            data.as_ptr(),
+            data.len(),
+        )
+    };
+    rv.set_bool(rc == 0);
+}
+
+fn cb_ws_server_close<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let host = match get_host(scope) {
+        Some(h) => h,
+        None => return,
+    };
+    let f = match host.ws_server_close {
+        Some(f) => f,
+        None => return,
+    };
+    let conn_id_s = args.get(0).to_rust_string_lossy(scope);
+    let conn_id: u64 = conn_id_s.parse().unwrap_or(0);
+    if conn_id == 0 {
+        return;
+    }
+    let code = if args.length() >= 2 && args.get(1).is_number() {
+        args.get(1).int32_value(scope).unwrap_or(1000).clamp(1000, 4999) as u16
+    } else {
+        1000
+    };
+    let reason = if args.length() >= 3 && !args.get(2).is_null_or_undefined() {
+        CString::new(args.get(2).to_rust_string_lossy(scope)).ok()
+    } else {
+        None
+    };
+    unsafe {
+        f(
+            host.host_ctx,
+            conn_id,
+            code,
+            reason
+                .as_ref()
+                .map(|c| c.as_ptr())
+                .unwrap_or(std::ptr::null()),
+        )
+    };
+    rv.set_bool(true);
 }

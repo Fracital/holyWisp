@@ -1822,6 +1822,20 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 			srv->watches[srv->watch_count++] = wc;
 		} else if (strcmp(t.val, "js_runtime") == 0 && argc >= 1) {
 			copy_str(srv->js_runtime, sizeof(srv->js_runtime), args[0]);
+		} else if (strcmp(t.val, "js_pg_role") == 0 && argc >= 1) {
+			copy_str(srv->pg_role, sizeof(srv->pg_role), args[0]);
+		} else if (strcmp(t.val, "js_pg_dsn") == 0 && argc >= 1) {
+			copy_str(srv->pg_dsn, sizeof(srv->pg_dsn), args[0]);
+		} else if (strcmp(t.val, "js_secrets_file") == 0 && argc >= 1) {
+			copy_str(srv->secrets_file, sizeof(srv->secrets_file), args[0]);
+		} else if (strcmp(t.val, "js_exec_timeout_ms") == 0 && argc >= 1) {
+			char *end = NULL;
+			unsigned long ms = strtoul(args[0], &end, 10);
+			if (end != args[0] && *end == '\0' && (ms == 0 || (ms >= 500UL && ms <= 300000UL))) {
+				srv->js_exec_timeout_ms = (uint32_t)ms;
+			}
+		} else if (strcmp(t.val, "js_ws_route") == 0 && argc >= 1 && srv->js_ws_route_count < 8) {
+			copy_str(srv->js_ws_routes[srv->js_ws_route_count++], sizeof(srv->js_ws_routes[0]), args[0]);
 		} else if (strcmp(t.val, "stomp_edge") == 0 && argc >= 1) {
 			copy_str(srv->stomp_edge_so, sizeof(srv->stomp_edge_so), args[0]);
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
@@ -2134,6 +2148,20 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			srv->watches[srv->watch_count++] = wc;
 		} else if (strcmp(t.val, "js_runtime") == 0 && argc >= 1) {
 			copy_str(srv->js_runtime, sizeof(srv->js_runtime), args[0]);
+		} else if (strcmp(t.val, "js_pg_role") == 0 && argc >= 1) {
+			copy_str(srv->pg_role, sizeof(srv->pg_role), args[0]);
+		} else if (strcmp(t.val, "js_pg_dsn") == 0 && argc >= 1) {
+			copy_str(srv->pg_dsn, sizeof(srv->pg_dsn), args[0]);
+		} else if (strcmp(t.val, "js_secrets_file") == 0 && argc >= 1) {
+			copy_str(srv->secrets_file, sizeof(srv->secrets_file), args[0]);
+		} else if (strcmp(t.val, "js_exec_timeout_ms") == 0 && argc >= 1) {
+			char *end = NULL;
+			unsigned long ms = strtoul(args[0], &end, 10);
+			if (end != args[0] && *end == '\0' && (ms == 0 || (ms >= 500UL && ms <= 300000UL))) {
+				srv->js_exec_timeout_ms = (uint32_t)ms;
+			}
+		} else if (strcmp(t.val, "js_ws_route") == 0 && argc >= 1 && srv->js_ws_route_count < 8) {
+			copy_str(srv->js_ws_routes[srv->js_ws_route_count++], sizeof(srv->js_ws_routes[0]), args[0]);
 		} else if (strcmp(t.val, "stomp_edge") == 0 && argc >= 1) {
 			copy_str(srv->stomp_edge_so, sizeof(srv->stomp_edge_so), args[0]);
 		} else if (strcmp(t.val, "root") == 0 && argc >= 1) {
@@ -2969,15 +2997,18 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			}
 		}
 		if (srv->js_runtime[0]) copy_str(site->js_runtime, sizeof(site->js_runtime), srv->js_runtime);
+		if (srv->pg_role[0]) copy_str(site->pg_role, sizeof(site->pg_role), srv->pg_role);
+		if (srv->pg_dsn[0]) copy_str(site->pg_dsn, sizeof(site->pg_dsn), srv->pg_dsn);
+		if (srv->secrets_file[0]) copy_str(site->secrets_file, sizeof(site->secrets_file), srv->secrets_file);
+		site->js_exec_timeout_ms = srv->js_exec_timeout_ms;
+		for (int wi = 0; wi < srv->js_ws_route_count && wi < 8; wi++) {
+			copy_str(site->js_ws_routes[wi], sizeof(site->js_ws_routes[0]), srv->js_ws_routes[wi]);
+		}
+		site->js_ws_route_count = srv->js_ws_route_count;
 		if (!ctx->check_only && site->mode == HW_SITE_NEXTJS && site->root[0]) {
 			char nj_err[256] = "";
-			const char *rt_spec = site->js_runtime[0] ? site->js_runtime : NULL;
-			site->nextjs = hw_nextjs_new(site->root, rt_spec, nj_err, sizeof(nj_err));
-			if (!site->nextjs) {
+			if (hw_site_init_nextjs(site, st, nj_err, sizeof(nj_err)) != 0) {
 				HW_WARN("nginx", "nextjs init failed for %s: %s", site->root, nj_err);
-			} else {
-				if (!st->js_host) st->js_host = hw_js_host_new(st->shared_redis, st->shared_pg, 0);
-				if (st->js_host) hw_nextjs_set_host(site->nextjs, hw_js_host_vtable(st->js_host));
 			}
 		}
 

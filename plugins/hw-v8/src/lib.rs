@@ -60,6 +60,7 @@ unsafe fn v8_exec_common(
             }
             1
         }
+        ExecResult::Streamed => 1,
         ExecResult::Declined => 0,
         ExecResult::Error(msg) => {
             write_c_err(err, err_cap, &msg);
@@ -109,6 +110,86 @@ unsafe extern "C" fn v8_set_host(ctx: *mut c_void, host: *const HwJsHostV1) {
     rt.set_host(host);
 }
 
+unsafe extern "C" fn v8_on_ws_open(
+    ctx: *mut c_void,
+    conn_id: u64,
+    path: *const c_char,
+    query: *const c_char,
+    client_ip: *const c_char,
+    headers: *const abi::HwJsKv,
+    header_count: size_t,
+    err: *mut c_char,
+    err_cap: size_t,
+) -> c_int {
+    if ctx.is_null() {
+        write_c_err(err, err_cap, "null ctx in v8_on_ws_open");
+        return -1;
+    }
+    let rt = &*(ctx as *const V8Runtime);
+    let mut hdrs = Vec::new();
+    if !headers.is_null() && header_count > 0 {
+        for kv in std::slice::from_raw_parts(headers, header_count) {
+            if let (Some(k), Some(v)) = (cstr_to_str(kv.key), cstr_to_str(kv.value)) {
+                hdrs.push((k.to_string(), v.to_string()));
+            }
+        }
+    }
+    match rt.ws_open(
+        conn_id,
+        cstr_to_str(path).unwrap_or("/").to_string(),
+        cstr_to_str(query).map(|s| s.to_string()),
+        cstr_to_str(client_ip).map(|s| s.to_string()),
+        hdrs,
+    ) {
+        Ok(()) => 0,
+        Err(msg) => {
+            write_c_err(err, err_cap, &msg);
+            -1
+        }
+    }
+}
+
+unsafe extern "C" fn v8_on_ws_message(
+    ctx: *mut c_void,
+    conn_id: u64,
+    is_binary: c_int,
+    data: *const u8,
+    len: size_t,
+    err: *mut c_char,
+    err_cap: size_t,
+) -> c_int {
+    if ctx.is_null() {
+        write_c_err(err, err_cap, "null ctx in v8_on_ws_message");
+        return -1;
+    }
+    let rt = &*(ctx as *const V8Runtime);
+    let bytes = if !data.is_null() && len > 0 {
+        std::slice::from_raw_parts(data, len).to_vec()
+    } else {
+        Vec::new()
+    };
+    match rt.ws_message(conn_id, is_binary != 0, bytes) {
+        Ok(()) => 0,
+        Err(msg) => {
+            write_c_err(err, err_cap, &msg);
+            -1
+        }
+    }
+}
+
+unsafe extern "C" fn v8_on_ws_close(
+    ctx: *mut c_void,
+    conn_id: u64,
+    code: u16,
+    reason: *const c_char,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let rt = &*(ctx as *const V8Runtime);
+    rt.ws_close(conn_id, code, cstr_to_str(reason).map(|s| s.to_string()));
+}
+
 static VTABLE: HwJsRuntimeV1 = HwJsRuntimeV1 {
     abi_version: HW_JS_RUNTIME_ABI_VERSION,
     name: RUNTIME_NAME.as_ptr() as *const c_char,
@@ -118,6 +199,9 @@ static VTABLE: HwJsRuntimeV1 = HwJsRuntimeV1 {
     exec_api: Some(v8_exec_api),
     invalidate_module: Some(v8_invalidate_module),
     set_host: Some(v8_set_host),
+    on_ws_open: Some(v8_on_ws_open),
+    on_ws_message: Some(v8_on_ws_message),
+    on_ws_close: Some(v8_on_ws_close),
 };
 
 /// Build a serialized V8 startup heap snapshot (SHIMS_JS + optional extra UTF-8 script).
@@ -323,6 +407,9 @@ mod tests {
             ws_send: None,
             ws_close: None,
             krunk_call: Some(mock_krunk_call),
+            env_get: None,
+            ws_server_send: None,
+            ws_server_close: None,
         }
     }
 
@@ -414,6 +501,11 @@ mod tests {
             body: ptr::null(),
             body_len: 0,
             is_rsc: 0,
+            timeout_ms: 0,
+            stream_head: None,
+            stream_write: None,
+            stream_end: None,
+            stream_ud: ptr::null_mut(),
         };
 
         let mut resp_uninit = MaybeUninit::<HwJsResponse>::uninit();
@@ -524,6 +616,11 @@ mod tests {
             body: ptr::null(),
             body_len: 0,
             is_rsc: 0,
+            timeout_ms: 0,
+            stream_head: None,
+            stream_write: None,
+            stream_end: None,
+            stream_ud: ptr::null_mut(),
         };
         let mut resp_uninit = MaybeUninit::<HwJsResponse>::uninit();
         let resp = unsafe {

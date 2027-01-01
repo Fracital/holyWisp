@@ -49,6 +49,17 @@ typedef struct hw_js_request {
 	const uint8_t *body;
 	size_t body_len;
 	int is_rsc; // 1 when RSC: 1 header or _rsc query is present
+
+	// Optional per-request execution timeout (0 = runtime default).
+	uint32_t timeout_ms;
+	// Optional streaming HTTP response callbacks (SSE / chunked / ReadableStream).
+	// Runtime calls stream_head() once, stream_write() zero or more times, and stream_end() once.
+	// Returning non-zero from stream_head() or stream_write() signals client disconnect / abort.
+	int (*stream_head)(void *stream_ud, int status, const char *content_type, const hw_js_hdr *headers,
+	                   size_t header_count);
+	int (*stream_write)(void *stream_ud, const uint8_t *chunk, size_t len);
+	void (*stream_end)(void *stream_ud, int ok);
+	void *stream_ud;
 } hw_js_request;
 
 typedef struct hw_js_response {
@@ -167,6 +178,13 @@ typedef struct hw_js_host_v1 {
 	// Direct same-address-space call into in-process KrunkNative (globalThis.__krunk).
 	int (*krunk_call)(void *host_ctx, const char *op, const uint8_t *arg, size_t arg_len, uint8_t *out, size_t out_cap,
 	                  size_t *out_len, char *err, size_t err_cap);
+
+	// Per-site isolated environment / secrets lookup (returns 0 if found, -1 otherwise).
+	int (*env_get)(void *host_ctx, const char *key, char *val_out, size_t val_cap);
+
+	// Incoming RFC 6455 server WebSocket push/close (paired with hw_js_runtime_v1::on_ws_*).
+	int (*ws_server_send)(void *host_ctx, uint64_t conn_id, int is_binary, const uint8_t *data, size_t len);
+	void (*ws_server_close)(void *host_ctx, uint64_t conn_id, uint16_t code, const char *reason);
 } hw_js_host_v1;
 
 typedef struct hw_js_runtime_v1 {
@@ -185,6 +203,14 @@ typedef struct hw_js_runtime_v1 {
 
 	// Optional: receive holyWisp's C11 host services vtable (fetch, Redis, Postgres, crypto, KrunkNative).
 	void (*set_host)(void *ctx, const hw_js_host_v1 *host);
+
+	// Optional: incoming RFC 6455 server WebSocket callbacks routed from conn.c.
+	// Return 0 on success (or accept open), -1 to reject/close the connection.
+	int (*on_ws_open)(void *ctx, uint64_t conn_id, const char *path, const char *query, const char *client_ip,
+	                  const hw_js_kv *headers, size_t header_count, char *err, size_t err_cap);
+	int (*on_ws_message)(void *ctx, uint64_t conn_id, int is_binary, const uint8_t *data, size_t len, char *err,
+	                     size_t err_cap);
+	void (*on_ws_close)(void *ctx, uint64_t conn_id, uint16_t code, const char *reason);
 } hw_js_runtime_v1;
 
 // Dynamic plugin (.so) entry point signature:

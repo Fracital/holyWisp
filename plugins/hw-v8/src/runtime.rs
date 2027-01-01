@@ -4,7 +4,7 @@ use crate::abi::{
     copy_str_to_buf, cstr_to_str, resp_add_header, resp_set_body, HwJsHostV1, HwJsRequest,
     HwJsResponse,
 };
-use crate::host_bindings::{install_host_bindings, HostSlot};
+use crate::host_bindings::{install_host_bindings, ActiveStream, HostSlot, StreamSlot};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -66,6 +66,8 @@ pub struct OwnedRequest {
     pub body: Vec<u8>,
     pub is_rsc: bool,
     pub mode: ExecMode,
+    pub timeout_ms: u32,
+    pub stream: Option<ActiveStream>,
 }
 
 impl OwnedRequest {
@@ -107,6 +109,17 @@ impl OwnedRequest {
             body,
             is_rsc: req.is_rsc != 0,
             mode,
+            timeout_ms: req.timeout_ms,
+            stream: if req.stream_head.is_some() {
+                Some(ActiveStream {
+                    stream_head: req.stream_head,
+                    stream_write: req.stream_write,
+                    stream_end: req.stream_end,
+                    stream_ud: req.stream_ud,
+                })
+            } else {
+                None
+            },
         }
     }
 }
@@ -137,6 +150,7 @@ impl OwnedResponse {
 
 pub enum ExecResult {
     Handled(OwnedResponse),
+    Streamed,
     Declined,
     Error(String),
 }
@@ -145,6 +159,25 @@ enum Command {
     Exec {
         req: OwnedRequest,
         reply: Sender<ExecResult>,
+    },
+    WsOpen {
+        conn_id: u64,
+        path: String,
+        query: Option<String>,
+        client_ip: Option<String>,
+        headers: Vec<(String, String)>,
+        reply: Sender<Result<(), String>>,
+    },
+    WsMessage {
+        conn_id: u64,
+        is_binary: bool,
+        data: Vec<u8>,
+        reply: Sender<Result<(), String>>,
+    },
+    WsClose {
+        conn_id: u64,
+        code: u16,
+        reason: Option<String>,
     },
     Invalidate {
         module_path: Option<String>,
@@ -157,6 +190,7 @@ enum Command {
 pub struct V8Runtime {
     tx: Sender<Command>,
     host_slot: HostSlot,
+    default_timeout_ms: u64,
     isolate_handle: v8::IsolateHandle,
     thread: Option<JoinHandle<()>>,
 }
@@ -168,6 +202,20 @@ impl V8Runtime {
         let host_slot_worker = host_slot.clone();
         let (tx, rx) = mpsc::channel::<Command>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<v8::IsolateHandle, String>>();
+
+        let cfg_timeout_ms = config_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .and_then(|v| v.get("execTimeoutMs").and_then(|n| n.as_u64()))
+            .filter(|&n| n > 0);
+        let default_timeout_ms: u64 = cfg_timeout_ms
+            .or_else(|| {
+                std::env::var("HW_V8_EXEC_TIMEOUT_MS")
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+            })
+            .unwrap_or(8000)
+            .clamp(500, 300_000);
 
         let handle = thread::Builder::new()
             .name("hw-v8-isolate".to_string())
@@ -181,6 +229,7 @@ impl V8Runtime {
             Ok(Ok(isolate_handle)) => Ok(Self {
                 tx,
                 host_slot,
+                default_timeout_ms,
                 isolate_handle,
                 thread: Some(handle),
             }),
@@ -203,11 +252,11 @@ impl V8Runtime {
     }
 
     pub fn exec(&self, req: OwnedRequest) -> ExecResult {
-        let timeout_ms: u64 = std::env::var("HW_V8_EXEC_TIMEOUT_MS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(8000)
-            .clamp(500, 60000);
+        let timeout_ms: u64 = if req.timeout_ms > 0 {
+            (req.timeout_ms as u64).clamp(500, 300_000)
+        } else {
+            self.default_timeout_ms
+        };
         let (reply_tx, reply_rx) = mpsc::channel();
         if self.tx.send(Command::Exec { req, reply: reply_tx }).is_err() {
             return ExecResult::Error("V8 isolate thread is not running".to_string());
@@ -226,6 +275,71 @@ impl V8Runtime {
                 ExecResult::Error("V8 isolate thread terminated".to_string())
             }
         }
+    }
+
+    pub fn ws_open(
+        &self,
+        conn_id: u64,
+        path: String,
+        query: Option<String>,
+        client_ip: Option<String>,
+        headers: Vec<(String, String)>,
+    ) -> Result<(), String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Command::WsOpen {
+                conn_id,
+                path,
+                query,
+                client_ip,
+                headers,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return Err("V8 isolate thread is not running".to_string());
+        }
+        match reply_rx.recv_timeout(std::time::Duration::from_millis(self.default_timeout_ms)) {
+            Ok(res) => res,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.isolate_handle.terminate_execution();
+                Err("V8 ws_open timed out".to_string())
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("V8 isolate terminated".to_string()),
+        }
+    }
+
+    pub fn ws_message(&self, conn_id: u64, is_binary: bool, data: Vec<u8>) -> Result<(), String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Command::WsMessage {
+                conn_id,
+                is_binary,
+                data,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return Err("V8 isolate thread is not running".to_string());
+        }
+        match reply_rx.recv_timeout(std::time::Duration::from_millis(self.default_timeout_ms)) {
+            Ok(res) => res,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.isolate_handle.terminate_execution();
+                Err("V8 ws_message timed out".to_string())
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("V8 isolate terminated".to_string()),
+        }
+    }
+
+    pub fn ws_close(&self, conn_id: u64, code: u16, reason: Option<String>) {
+        let _ = self.tx.send(Command::WsClose {
+            conn_id,
+            code,
+            reason,
+        });
     }
 
     pub fn invalidate_module(&self, module_path: Option<String>, generation: u64) -> i32 {
@@ -698,8 +812,10 @@ fn isolate_thread_main(
         (v8::CreateParams::default(), false)
     };
 
+    let stream_slot = StreamSlot::new();
     let mut isolate = v8::Isolate::new(params);
     isolate.set_slot(host_slot);
+    isolate.set_slot(stream_slot.clone());
 
     let global_context: v8::Global<v8::Context> = {
         v8::scope!(let handle_scope, &mut isolate);
@@ -715,10 +831,30 @@ fn isolate_thread_main(
             }
         }
 
-        // Optional bootstrap script or entry file from config_json.
+        // Optional per-site env injection, bootstrap script, or entry file from config_json.
         if let Some(cfg_str) = &config_json {
             if !cfg_str.trim().is_empty() {
                 if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(cfg_str) {
+                    if let Some(serde_json::Value::Object(env_map)) = map.get("env") {
+                        let global = scope.get_current_context().global(scope);
+                        let pk = v8::String::new(scope, "process").unwrap();
+                        let ek = v8::String::new(scope, "env").unwrap();
+                        if let Some(pv) = global.get(scope, pk.into()) {
+                            if let Ok(pobj) = v8::Local::<v8::Object>::try_from(pv) {
+                                if let Some(ev) = pobj.get(scope, ek.into()) {
+                                    if let Ok(eobj) = v8::Local::<v8::Object>::try_from(ev) {
+                                        for (k, v) in env_map {
+                                            if let Some(vs) = v.as_str() {
+                                                let jk = v8::String::new(scope, k).unwrap();
+                                                let jv = v8::String::new(scope, vs).unwrap();
+                                                eobj.set(scope, jk.into(), jv.into());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Some(serde_json::Value::String(script)) = map.get("script") {
                         if let Err(e) = eval_script(scope, script, "<hw-v8:config.script>") {
                             let _ = ready_tx.send(Err(format!("config.script failed: {}", e)));
@@ -817,8 +953,132 @@ fn isolate_thread_main(
                 };
                 let _ = reply.send(rc);
             }
+            Command::WsOpen {
+                conn_id,
+                path,
+                query,
+                client_ip,
+                headers,
+                reply,
+            } => {
+                isolate.cancel_terminate_execution();
+                let res = {
+                    v8::scope_with_context!(let scope, &mut isolate, &global_context);
+                    let global = scope.get_current_context().global(scope);
+                    let dk = v8::String::new(scope, "__hw_ws_dispatch").unwrap();
+                    match global.get(scope, dk.into()).and_then(|v| v8::Local::<v8::Function>::try_from(v).ok()) {
+                        Some(func) => {
+                            v8::tc_scope!(let tc, scope);
+                            let meta = v8::Object::new(tc);
+                            let pk = v8::String::new(tc, "path").unwrap();
+                            let pv = v8::String::new(tc, &path).unwrap();
+                            meta.set(tc, pk.into(), pv.into());
+                            if let Some(q) = &query {
+                                let qk = v8::String::new(tc, "query").unwrap();
+                                let qv = v8::String::new(tc, q).unwrap();
+                                meta.set(tc, qk.into(), qv.into());
+                            }
+                            if let Some(ip) = &client_ip {
+                                let ik = v8::String::new(tc, "clientIp").unwrap();
+                                let iv = v8::String::new(tc, ip).unwrap();
+                                meta.set(tc, ik.into(), iv.into());
+                            }
+                            let hobj = v8::Object::new(tc);
+                            for (k, v) in &headers {
+                                let hk = v8::String::new(tc, k).unwrap();
+                                let hv = v8::String::new(tc, v).unwrap();
+                                hobj.set(tc, hk.into(), hv.into());
+                            }
+                            let hkey = v8::String::new(tc, "headers").unwrap();
+                            meta.set(tc, hkey.into(), hobj.into());
+
+                            let ev = v8::String::new(tc, "open").unwrap().into();
+                            let cid = v8::String::new(tc, &conn_id.to_string()).unwrap().into();
+                            let args = [ev, cid, meta.into()];
+                            let recv = tc.get_current_context().global(tc).into();
+                            match func.call(tc, recv, &args) {
+                                None => Err(format_tc(tc)),
+                                Some(ret) => {
+                                    tc.perform_microtask_checkpoint();
+                                    if ret.is_false() {
+                                        Err("rejected by WS handler".to_string())
+                                    } else {
+                                        Ok(())
+                                    }
+                                }
+                            }
+                        }
+                        None => Err("no __hw_ws_dispatch handler registered".to_string()),
+                    }
+                };
+                let _ = reply.send(res);
+            }
+            Command::WsMessage {
+                conn_id,
+                is_binary,
+                data,
+                reply,
+            } => {
+                isolate.cancel_terminate_execution();
+                let res = {
+                    v8::scope_with_context!(let scope, &mut isolate, &global_context);
+                    let global = scope.get_current_context().global(scope);
+                    let dk = v8::String::new(scope, "__hw_ws_dispatch").unwrap();
+                    match global.get(scope, dk.into()).and_then(|v| v8::Local::<v8::Function>::try_from(v).ok()) {
+                        Some(func) => {
+                            v8::tc_scope!(let tc, scope);
+                            let ev = v8::String::new(tc, "message").unwrap().into();
+                            let cid = v8::String::new(tc, &conn_id.to_string()).unwrap().into();
+                            let payload: v8::Local<v8::Value> = if is_binary {
+                                let bs = v8::ArrayBuffer::new_backing_store_from_vec(data).make_shared();
+                                let ab = v8::ArrayBuffer::with_backing_store(tc, &bs);
+                                v8::Uint8Array::new(tc, ab, 0, bs.byte_length()).unwrap().into()
+                            } else {
+                                let s = String::from_utf8_lossy(&data);
+                                v8::String::new(tc, &s).unwrap().into()
+                            };
+                            let args = [ev, cid, payload];
+                            let recv = tc.get_current_context().global(tc).into();
+                            match func.call(tc, recv, &args) {
+                                None => Err(format_tc(tc)),
+                                Some(_) => {
+                                    tc.perform_microtask_checkpoint();
+                                    Ok(())
+                                }
+                            }
+                        }
+                        None => Err("no __hw_ws_dispatch handler registered".to_string()),
+                    }
+                };
+                let _ = reply.send(res);
+            }
+            Command::WsClose {
+                conn_id,
+                code,
+                reason,
+            } => {
+                isolate.cancel_terminate_execution();
+                v8::scope_with_context!(let scope, &mut isolate, &global_context);
+                let global = scope.get_current_context().global(scope);
+                let dk = v8::String::new(scope, "__hw_ws_dispatch").unwrap();
+                if let Some(func) = global
+                    .get(scope, dk.into())
+                    .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+                {
+                    v8::tc_scope!(let tc, scope);
+                    let ev = v8::String::new(tc, "close").unwrap().into();
+                    let cid = v8::String::new(tc, &conn_id.to_string()).unwrap().into();
+                    let ccode = v8::Integer::new(tc, code as i32).into();
+                    let rs = v8::String::new(tc, reason.as_deref().unwrap_or("")).unwrap().into();
+                    let args = [ev, cid, ccode, rs];
+                    let recv = tc.get_current_context().global(tc).into();
+                    let _ = func.call(tc, recv, &args);
+                    tc.perform_microtask_checkpoint();
+                }
+            }
             Command::Exec { req, reply } => {
                 isolate.cancel_terminate_execution();
+                stream_slot.set(req.stream);
                 let res = {
                     v8::scope_with_context!(let scope, &mut isolate, &global_context);
                     let mut mod_exports: Option<v8::Local<v8::Value>> = None;
@@ -863,7 +1123,9 @@ fn isolate_thread_main(
                             None => ExecResult::Error(format_tc(tc)),
                             Some(mut ret) => {
                                 tc.perform_microtask_checkpoint();
-                                if let Ok(p) = v8::Local::<v8::Promise>::try_from(ret) {
+                                if stream_slot.was_started() {
+                                    ExecResult::Streamed
+                                } else if let Ok(p) = v8::Local::<v8::Promise>::try_from(ret) {
                                     match p.state() {
                                         v8::PromiseState::Fulfilled => {
                                             ret = p.result(tc);
@@ -885,6 +1147,7 @@ fn isolate_thread_main(
                     };
                     exec_res
                 };
+                stream_slot.set(None);
                 let _ = reply.send(res);
             }
         }

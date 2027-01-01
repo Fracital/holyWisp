@@ -696,8 +696,10 @@ typedef struct hw_conn {
 	// Zero-overhead raw UDP session (`krunk_raw_udp /knet/`) when upgraded over WS.
 	struct hw_knet_bridge *knet_br;
 	struct hw_knet_raw_session *knet_raw;
-	// Active in-process hw_app_module_v1 WebSocket session (`use <app>;` on_ws).
+	// Active in-process hw_app_module_v1 WebSocket session (`use <app>;` on_ws) or JS runtime WS.
 	struct hw_app_ws_state *app_ws;
+	// Active streaming HTTP response for Next.js / V8 runtime (SSE / chunked / ReadableStream).
+	struct hw_js_stream_state *js_stream;
 	// Pinned outbound IPv4 source for every stream of this connection (egress-source-pool), network order.
 	// 0 = not pinned: the kernel picks a source per socket.
 	uint32_t egress_src;

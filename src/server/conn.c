@@ -25,6 +25,7 @@
 #include "holt_guard.h"
 #include "holywisp_webclient.h" // generated: hw_webclient_html[], hw_webclient_html_len
 #include "internal.h"
+#include "js_host.h"
 #include "knet_bridge.h"
 #include "nextjs.h"
 #include "rproxy.h"
@@ -116,6 +117,8 @@ static inline void conn_release_file_fd(hw_conn *c) {
 typedef struct hw_app_ws_state {
 	hw_app_ws_conn conn;
 	const hw_app_registry *reg;
+	struct hw_nextjs_app *nextjs;
+	struct hw_js_host_ctx *js_host;
 	hw_site_table *sites_ref;
 	hw_loop *loop;
 	pthread_t owner_tid;
@@ -129,6 +132,26 @@ typedef struct hw_app_ws_state {
 	char open_close_reason[128];
 	char str_buf[]; // tightly packed NUL-terminated path, query, bearer, license
 } hw_app_ws_state;
+
+typedef struct hw_js_stream_state {
+	hw_conn *conn;
+	hw_loop *loop;
+	pthread_t owner_tid;
+	_Atomic int refs;
+	_Atomic int closed;
+	_Atomic int started;
+	_Atomic int ended;
+	int is_head;
+	char sec_hdrs[2048];
+} hw_js_stream_state;
+
+typedef struct js_stream_post_msg {
+	hw_js_stream_state *st;
+	size_t len;
+	uint8_t kind; // 0 = head, 1 = chunk, 2 = end
+	uint8_t ok;
+	uint8_t data[];
+} js_stream_post_msg;
 
 typedef struct app_ws_post_msg {
 	hw_app_ws_state *aws;
@@ -666,10 +689,22 @@ void conn_close(hw_conn *c) {
 		hw_app_ws_state *aws = c->app_ws;
 		c->app_ws = NULL;
 		atomic_store_explicit(&aws->closed, 1, memory_order_release);
-		hw_app_ws_frame cf = {.opcode = HW_APP_WS_CLOSE, .data = NULL, .len = 0};
-		(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &cf);
+		if (aws->nextjs) {
+			if (aws->js_host) hw_js_host_unregister_server_ws(aws->js_host, aws->conn.conn_id);
+			hw_nextjs_ws_close(aws->nextjs, aws->conn.conn_id, 1001, NULL);
+		} else {
+			hw_app_ws_frame cf = {.opcode = HW_APP_WS_CLOSE, .data = NULL, .len = 0};
+			(void)hw_app_registry_dispatch_ws(aws->reg, &aws->conn, &cf);
+		}
 		aws->conn.transport_ud = NULL;
 		app_ws_unref(aws);
+	}
+	if (c->js_stream) {
+		hw_js_stream_state *js = c->js_stream;
+		c->js_stream = NULL;
+		atomic_store_explicit(&js->closed, 1, memory_order_release);
+		js->conn = NULL;
+		if (atomic_fetch_sub_explicit(&js->refs, 1, memory_order_acq_rel) == 1) free(js);
 	}
 	conn_sse_close_for_conn(c);
 	if (c->wisp_sites_ref) {
@@ -2664,6 +2699,167 @@ static const char *http_status_reason(int status) {
 	}
 }
 
+static int conn_app_ws_send(hw_app_ws_conn *wc, enum hw_app_ws_opcode op, const uint8_t *data, size_t len);
+static void conn_app_ws_close(hw_app_ws_conn *wc, uint16_t code, const char *reason);
+
+static int conn_js_ws_send_cb(void *ud, int is_binary, const uint8_t *data, size_t len) {
+	return conn_app_ws_send((hw_app_ws_conn *)ud, is_binary ? HW_APP_WS_BINARY : HW_APP_WS_TEXT, data, len);
+}
+
+static void conn_js_ws_close_cb(void *ud, uint16_t code, const char *reason) {
+	conn_app_ws_close((hw_app_ws_conn *)ud, code, reason);
+}
+
+static int js_ws_path_matches(const hw_site *site, const char *path) {
+	if (!site || !path || !path[0]) return 0;
+	if (site->js_ws_route_count > 0) {
+		for (int i = 0; i < site->js_ws_route_count; i++) {
+			const char *pat = site->js_ws_routes[i];
+			size_t plen = strlen(pat);
+			if (plen == 0) continue;
+			if (strcmp(path, pat) == 0) return 1;
+			if (strncmp(path, pat, plen) == 0 && (pat[plen - 1] == '/' || path[plen] == '/')) return 1;
+		}
+		return 0;
+	}
+	return strcmp(path, "/ws") == 0 || strncmp(path, "/ws/", 4) == 0 || strcmp(path, "/api/ws") == 0 ||
+	       strncmp(path, "/api/ws/", 8) == 0;
+}
+
+static void js_stream_unref(hw_js_stream_state *js) {
+	if (!js) return;
+	if (atomic_fetch_sub_explicit(&js->refs, 1, memory_order_acq_rel) == 1) free(js);
+}
+
+static void js_stream_apply_local(hw_js_stream_state *js, uint8_t kind, uint8_t ok, const uint8_t *data, size_t len) {
+	if (atomic_load_explicit(&js->closed, memory_order_acquire) || !js->conn || js->conn->closing) return;
+	hw_conn *c = js->conn;
+	if (kind == 0) {
+		if (len > 0) (void)hw_buf_append(&c->wbuf, data, len);
+		c->state = CONN_HTTP_REPLY;
+		c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+		conn_flush(c);
+	} else if (kind == 1) {
+		if (!js->is_head && len > 0) {
+			char chdr[32];
+			int hn = snprintf(chdr, sizeof(chdr), "%zx\r\n", len);
+			if (hn > 0) {
+				(void)hw_buf_append(&c->wbuf, chdr, (size_t)hn);
+				(void)hw_buf_append(&c->wbuf, data, len);
+				(void)hw_buf_append(&c->wbuf, "\r\n", 2);
+				c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+				conn_flush(c);
+			}
+		}
+	} else {
+		(void)ok;
+		(void)hw_buf_append(&c->wbuf, "0\r\n\r\n", 5);
+		c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+		c->http_keepalive = 0;
+		conn_flush(c);
+		if (!c->closing && c->js_stream == js) {
+			c->js_stream = NULL;
+			atomic_store_explicit(&js->closed, 1, memory_order_release);
+			js->conn = NULL;
+			js_stream_unref(js);
+		}
+	}
+}
+
+static void js_stream_post_cb(hw_loop *loop, void *ud) {
+	(void)loop;
+	js_stream_post_msg *m = (js_stream_post_msg *)ud;
+	js_stream_apply_local(m->st, m->kind, m->ok, m->data, m->len);
+	js_stream_unref(m->st);
+	free(m);
+}
+
+static int js_stream_dispatch(hw_js_stream_state *js, uint8_t kind, uint8_t ok, const uint8_t *data, size_t len) {
+	if (!js || atomic_load_explicit(&js->closed, memory_order_acquire)) return -1;
+	if (pthread_equal(pthread_self(), js->owner_tid)) {
+		js_stream_apply_local(js, kind, ok, data, len);
+		return atomic_load_explicit(&js->closed, memory_order_acquire) ? -1 : 0;
+	}
+	js_stream_post_msg *m = malloc(sizeof(*m) + len);
+	if (!m) return -1;
+	m->st = js;
+	m->len = len;
+	m->kind = kind;
+	m->ok = ok;
+	if (len > 0 && data) memcpy(m->data, data, len);
+	atomic_fetch_add_explicit(&js->refs, 1, memory_order_relaxed);
+	if (hw_loop_post(js->loop, js_stream_post_cb, m) != 0) {
+		js_stream_unref(js);
+		free(m);
+		return -1;
+	}
+	return 0;
+}
+
+static int conn_js_stream_head(void *ud, int status, const char *content_type, const hw_js_hdr *headers,
+                               size_t header_count) {
+	hw_js_stream_state *js = (hw_js_stream_state *)ud;
+	if (!js || atomic_load_explicit(&js->closed, memory_order_acquire)) return -1;
+	int expected = 0;
+	if (!atomic_compare_exchange_strong_explicit(&js->started, &expected, 1, memory_order_acq_rel,
+	                                             memory_order_acquire)) {
+		return -1;
+	}
+	const char *ct = (content_type && content_type[0] && !strchr(content_type, '\r') && !strchr(content_type, '\n'))
+	                     ? content_type
+	                     : "text/plain; charset=utf-8";
+	char head[8192];
+	int n = snprintf(head, sizeof(head),
+	                 "HTTP/1.1 %d %s\r\n"
+	                 "Content-Type: %s\r\n"
+	                 "Transfer-Encoding: chunked\r\n"
+	                 "Connection: close\r\n"
+	                 "%s",
+	                 status > 0 ? status : 200, http_status_reason(status > 0 ? status : 200), ct, js->sec_hdrs);
+	if (n < 0 || (size_t)n >= sizeof(head)) return -1;
+	size_t pos = (size_t)n;
+	for (size_t i = 0; i < header_count && pos + 8 < sizeof(head); i++) {
+		const char *hn_s = headers[i].name;
+		const char *hv_s = headers[i].value;
+		if (!hn_s[0] || strchr(hn_s, '\r') || strchr(hn_s, '\n') || strchr(hn_s, ':') || strchr(hv_s, '\r') ||
+		    strchr(hv_s, '\n')) {
+			continue;
+		}
+		if (strcasecmp(hn_s, "Content-Length") == 0 || strcasecmp(hn_s, "Transfer-Encoding") == 0 ||
+		    strcasecmp(hn_s, "Connection") == 0) {
+			continue;
+		}
+		int hn = snprintf(head + pos, sizeof(head) - pos, "%s: %s\r\n", hn_s, hv_s);
+		if (hn > 0 && pos + (size_t)hn < sizeof(head)) pos += (size_t)hn;
+	}
+	if (pos + 2 >= sizeof(head)) return -1;
+	head[pos++] = '\r';
+	head[pos++] = '\n';
+	return js_stream_dispatch(js, 0, 1, (const uint8_t *)head, pos);
+}
+
+static int conn_js_stream_write(void *ud, const uint8_t *chunk, size_t len) {
+	hw_js_stream_state *js = (hw_js_stream_state *)ud;
+	if (!js || atomic_load_explicit(&js->closed, memory_order_acquire)) return -1;
+	if (!atomic_load_explicit(&js->started, memory_order_acquire)) return -1;
+	if (len == 0) return 0;
+	return js_stream_dispatch(js, 1, 1, chunk, len);
+}
+
+static void conn_js_stream_end(void *ud, int ok) {
+	hw_js_stream_state *js = (hw_js_stream_state *)ud;
+	if (!js) return;
+	int expected = 0;
+	if (!atomic_compare_exchange_strong_explicit(&js->ended, &expected, 1, memory_order_acq_rel,
+	                                             memory_order_acquire)) {
+		return;
+	}
+	if (atomic_load_explicit(&js->started, memory_order_acquire) &&
+	    !atomic_load_explicit(&js->closed, memory_order_acquire)) {
+		(void)js_stream_dispatch(js, 2, ok ? 1 : 0, NULL, 0);
+	}
+}
+
 static int conn_app_ws_send_local(hw_conn *c, enum hw_app_ws_opcode op, const uint8_t *data, size_t len) {
 	if (!c || c->closing) return -1;
 	if (len > 0 && !data) return -1;
@@ -3649,10 +3845,48 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		jreq.body = body_len > 0 ? hw_buf_head(&c->rbuf) : NULL;
 		jreq.body_len = body_len;
 
+		hw_js_stream_state *jstream = calloc(1, sizeof(*jstream));
+		if (jstream) {
+			jstream->conn = c;
+			jstream->loop = c->w->loop;
+			jstream->owner_tid = pthread_self();
+			atomic_init(&jstream->refs, 2); // 1 for conn, 1 for this call
+			atomic_init(&jstream->closed, 0);
+			atomic_init(&jstream->started, 0);
+			atomic_init(&jstream->ended, 0);
+			jstream->is_head = is_head;
+			if (sec_hdrs[0]) snprintf(jstream->sec_hdrs, sizeof(jstream->sec_hdrs), "%s", sec_hdrs);
+			c->js_stream = jstream;
+			jreq.stream_head = conn_js_stream_head;
+			jreq.stream_write = conn_js_stream_write;
+			jreq.stream_end = conn_js_stream_end;
+			jreq.stream_ud = jstream;
+		}
+		jreq.timeout_ms = site->js_exec_timeout_ms;
+
 		hw_js_response jresp;
 		hw_js_response_init(&jresp);
 		char nj_err[256] = "";
 		int nj_rc = hw_nextjs_handle_http(site->nextjs, &jreq, accept_enc, &target, &jresp, nj_err, sizeof(nj_err));
+		if (jstream) {
+			int was_started = atomic_load_explicit(&jstream->started, memory_order_acquire);
+			if (was_started) {
+				if (!atomic_load_explicit(&jstream->ended, memory_order_acquire)) {
+					conn_js_stream_end(jstream, nj_rc == HW_NEXTJS_DYNAMIC);
+				}
+				js_stream_unref(jstream);
+				hw_js_response_free(&jresp);
+				if (target.fd >= 0) close(target.fd);
+				return;
+			}
+			if (c->js_stream == jstream) {
+				c->js_stream = NULL;
+				atomic_store_explicit(&jstream->closed, 1, memory_order_release);
+				jstream->conn = NULL;
+				js_stream_unref(jstream);
+			}
+			js_stream_unref(jstream);
+		}
 		if (nj_rc == HW_NEXTJS_BAD_PATH) {
 			hw_js_response_free(&jresp);
 			http_reply_x(c, 400, "Bad Request", "text/plain; charset=utf-8", sec_hdrs, "bad path\n", 9);
@@ -4714,6 +4948,136 @@ static int http_process(hw_conn *c) {
 		}
 	}
 
+	// Incoming RFC 6455 WebSocket routes handled by a JS/V8 runtime plugin (on_ws_open/message/close).
+	if (site && site->mode == HW_SITE_NEXTJS && site->nextjs && hw_nextjs_has_ws_support(site->nextjs) &&
+	    !(route && route->action == HW_ACTION_WISP)) {
+		char jws_path[512];
+		const char *qmark = strchr(req->path, '?');
+		const char *app_path = req->path;
+		const char *app_query = NULL;
+		if (qmark) {
+			size_t plen = (size_t)(qmark - req->path);
+			if (plen >= sizeof(jws_path)) plen = sizeof(jws_path) - 1;
+			memcpy(jws_path, req->path, plen);
+			jws_path[plen] = '\0';
+			app_path = jws_path;
+			app_query = qmark + 1;
+		}
+		if (js_ws_path_matches(site, app_path)) {
+			size_t plen = strlen(app_path);
+			if (plen > APP_WS_PATH_MAX) plen = APP_WS_PATH_MAX;
+			size_t qlen = (app_query && app_query[0]) ? strlen(app_query) : 0;
+			if (qlen > APP_WS_QUERY_MAX) qlen = APP_WS_QUERY_MAX;
+			size_t str_total = (plen + 1) + (qlen ? qlen + 1 : 0);
+			hw_app_ws_state *aws = calloc(1, sizeof(*aws) + str_total);
+			if (!aws) {
+				http_reply(c, 503, "Service Unavailable", "text/plain; charset=utf-8", "out of memory\n");
+				return 0;
+			}
+			char accept[HW_WS_ACCEPT_LEN + 1];
+			hw_ws_accept_key(req->ws_key, accept);
+			char head[512];
+			int n = snprintf(head, sizeof(head),
+			                 "HTTP/1.1 101 Switching Protocols\r\n"
+			                 "Upgrade: websocket\r\n"
+			                 "Connection: Upgrade\r\n"
+			                 "Sec-WebSocket-Accept: %s\r\n"
+			                 "%s%s%s"
+			                 "\r\n",
+			                 accept, req->ws_protocol[0] ? "Sec-WebSocket-Protocol: " : "",
+			                 req->ws_protocol[0] ? req->ws_protocol : "", req->ws_protocol[0] ? "\r\n" : "");
+			size_t wbuf_before = c->wbuf.len;
+			if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+				free(aws);
+				conn_close(c);
+				return 0;
+			}
+			char *path_dst = aws->str_buf;
+			memcpy(path_dst, app_path, plen);
+			path_dst[plen] = '\0';
+			char *query_dst = NULL;
+			if (qlen > 0) {
+				query_dst = path_dst + plen + 1;
+				memcpy(query_dst, app_query, qlen);
+				query_dst[qlen] = '\0';
+			}
+
+			aws->nextjs = site->nextjs;
+			aws->js_host = site->js_host;
+			if (c->w->sites) {
+				atomic_fetch_add(&c->w->sites->refs, 1);
+				aws->sites_ref = c->w->sites;
+			}
+			aws->loop = c->w->loop;
+			aws->owner_tid = pthread_self();
+			atomic_init(&aws->refs, 1);
+			atomic_init(&aws->closed, 0);
+			aws->conn.conn_id = (uint64_t)(uintptr_t)c;
+			aws->conn.path = path_dst;
+			aws->conn.query = query_dst;
+			aws->conn.client_ip = c->ip;
+			aws->conn.send = conn_app_ws_send;
+			aws->conn.close = conn_app_ws_close;
+			aws->conn.transport_ud = c;
+
+			if (aws->js_host) {
+				(void)hw_js_host_register_server_ws(aws->js_host, aws->conn.conn_id, conn_js_ws_send_cb,
+				                                    conn_js_ws_close_cb, &aws->conn);
+			}
+			c->app_ws = aws;
+			c->state = CONN_WS;
+			aws->in_open = 1;
+			hw_js_kv jhdrs[HW_JS_MAX_HEADERS];
+			size_t jhc = 0;
+			for (int hi = 0; hi < req->header_count && jhc < HW_JS_MAX_HEADERS; hi++) {
+				jhdrs[jhc].key = req->headers[hi].name;
+				jhdrs[jhc].value = req->headers[hi].value;
+				jhc++;
+			}
+			char ws_err[256] = "";
+			int open_rc = hw_nextjs_ws_open(aws->nextjs, aws->conn.conn_id, path_dst, query_dst, c->ip, jhdrs, jhc,
+			                                ws_err, sizeof(ws_err));
+			aws->in_open = 0;
+			if (aws->rejected_on_open || open_rc < 0 || c->closing) {
+				if (aws->js_host) hw_js_host_unregister_server_ws(aws->js_host, aws->conn.conn_id);
+				c->wbuf.len = wbuf_before;
+				c->app_ws = NULL;
+				c->state = CONN_HTTP;
+				c->closing = 0;
+				uint16_t code = aws->open_close_code;
+				char body[160];
+				snprintf(body, sizeof(body), "%s\n", aws->open_close_reason[0] ? aws->open_close_reason : "forbidden");
+				app_ws_unref(aws);
+				int http_status = 403;
+				const char *http_text = "Forbidden";
+				if (code == 4001) {
+					http_status = 401;
+					http_text = "Unauthorized";
+				} else if (code == 1013) {
+					http_status = 503;
+					http_text = "Service Unavailable";
+				} else if (code == 1008 || code == 4000) {
+					http_status = 400;
+					http_text = "Bad Request";
+				}
+				http_reply(c, http_status, http_text, "text/plain; charset=utf-8", body);
+				return 0;
+			}
+			if (c->fd >= 0) (void)hw_sys_set_tcp_lowat(c->fd, 128 * 1024);
+			c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+			c->handshake_done = 1;
+			if (c->handshake_timer) {
+				hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
+				c->handshake_timer = NULL;
+			}
+			c->ws_counted = 1;
+			atomic_fetch_add(&srv->ws_connections_total, 1);
+			atomic_fetch_add(&srv->ws_connections_active, 1);
+			if (!c->closing && !c->write_armed) conn_flush(c);
+			return !c->closing;
+		}
+	}
+
 	// Stateless Holt Wisp handshake ticket verification (/s/<ticket>, holt-wisp-v1).
 	if (site && site->holt_wisp_ticket) {
 		const char *hg_secret = hw_holt_resolve_secret(site->holt_guard_secret);
@@ -5206,13 +5570,22 @@ void conn_arrive(hw_worker *w, hw_conn *c) {
 static void handle_message(hw_conn *c, const uint8_t *data, size_t len) {
 	if (c->app_ws) {
 		c->active_ms = hw_loop_now_us(c->w->loop) / 1000;
-		hw_app_ws_frame af = {
-		    .opcode = c->app_ws->frag_is_text ? HW_APP_WS_TEXT : HW_APP_WS_BINARY,
-		    .data = data,
-		    .len = len,
-		};
+		int is_text = c->app_ws->frag_is_text;
 		c->app_ws->frag_is_text = 0;
-		(void)hw_app_registry_dispatch_ws(c->app_ws->reg, &c->app_ws->conn, &af);
+		if (c->app_ws->nextjs) {
+			char ws_err[256] = "";
+			if (hw_nextjs_ws_message(c->app_ws->nextjs, c->app_ws->conn.conn_id, is_text ? 0 : 1, data, len, ws_err,
+			                         sizeof(ws_err)) < 0) {
+				conn_app_ws_close_local(c, 1011, "runtime error");
+			}
+		} else {
+			hw_app_ws_frame af = {
+			    .opcode = is_text ? HW_APP_WS_TEXT : HW_APP_WS_BINARY,
+			    .data = data,
+			    .len = len,
+			};
+			(void)hw_app_registry_dispatch_ws(c->app_ws->reg, &c->app_ws->conn, &af);
+		}
 		return;
 	}
 	if (c->knet_raw_mode && c->knet_raw) {
@@ -5452,7 +5825,7 @@ static int ws_frames(hw_conn *c) {
 			send_control(c, HW_WS_PONG, payload, len);
 			break;
 		case HW_WS_PONG:
-			if (c->app_ws) {
+			if (c->app_ws && !c->app_ws->nextjs) {
 				c->active_ms = hw_loop_now_us(c->w->loop) / 1000;
 				hw_app_ws_frame af = {
 				    .opcode = HW_APP_WS_PONG,

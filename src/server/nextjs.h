@@ -56,6 +56,8 @@ int hw_nextjs_match_pattern(const char *pattern, const char *path, hw_nextjs_mat
 // `runtime_spec` may be NULL or "builtin" for the built-in C11 evaluator, a registered runtime
 // name (via hw_js_runtime_register), or a `.so` path loaded via dlopen.
 hw_nextjs_app *hw_nextjs_new(const char *site_root, const char *runtime_spec, char *err, size_t err_cap);
+hw_nextjs_app *hw_nextjs_new_with_config(const char *site_root, const char *runtime_spec, const char *config_json,
+                                         char *err, size_t err_cap);
 
 // Create a Next.js app instance with an explicit hw_js_runtime_v1 vtable (e.g. mock or embedded plugin).
 hw_nextjs_app *hw_nextjs_new_with_runtime(const char *site_root, const hw_js_runtime_v1 *rt, char *err, size_t err_cap);
@@ -87,5 +89,13 @@ const char *hw_nextjs_runtime_name(const hw_nextjs_app *app);
 // On HW_NEXTJS_DYNAMIC, `resp_out` holds the rendered response (caller must hw_js_response_free()).
 int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const char *accept_encoding,
                           struct hw_static_target *static_out, hw_js_response *resp_out, char *err, size_t err_cap);
+
+// Incoming RFC 6455 server WebSocket dispatch into the JS runtime plugin.
+int hw_nextjs_has_ws_support(const hw_nextjs_app *app);
+int hw_nextjs_ws_open(hw_nextjs_app *app, uint64_t conn_id, const char *path, const char *query, const char *client_ip,
+                      const hw_js_kv *headers, size_t header_count, char *err, size_t err_cap);
+int hw_nextjs_ws_message(hw_nextjs_app *app, uint64_t conn_id, int is_binary, const uint8_t *data, size_t len,
+                         char *err, size_t err_cap);
+void hw_nextjs_ws_close(hw_nextjs_app *app, uint64_t conn_id, uint16_t code, const char *reason);
 
 #endif

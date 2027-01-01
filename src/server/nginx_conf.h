@@ -268,6 +268,12 @@ typedef struct hw_nginx_server {
 	int safari_compat;
 	int reviq;
 	char js_runtime[256];
+	char pg_role[64];
+	char pg_dsn[512];
+	char secrets_file[512];
+	uint32_t js_exec_timeout_ms;
+	char js_ws_routes[8][128];
+	int js_ws_route_count;
 	char stomp_edge_so[256];
 	unsigned lua_hooks;
 	hw_site_cidr ip_allows[HW_SITE_MAX_IP_ALLOWS];
