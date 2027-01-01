@@ -1542,9 +1542,17 @@ static int render_list_with_host(const hw_edge_service_row *rows, size_t n_rows,
 			snprintf(cells[i][0], sizeof(cells[i][0]), "%zu", i);
 
 			int is_on = (strcmp(r->status, "online") == 0);
-			hw_etui_paint(&theme, is_on ? HW_ETUI_TONE_CYAN : HW_ETUI_TONE_GRAY, r->name, cells[i][1],
+			hw_etui_paint(&theme, is_on ? HW_ETUI_TONE_FRVR_CYAN : HW_ETUI_TONE_GRAY, r->name, cells[i][1],
 			              sizeof(cells[i][1]));
-			copy_str(cells[i][2], sizeof(cells[i][2]), r->kind);
+			if (strncmp(r->kind, "container:", 10) == 0 && r->kind[10] != '\0') {
+				hw_etui_container_label(&theme, r->kind + 10, NULL, cells[i][2], sizeof(cells[i][2]));
+			} else if (strcmp(r->kind, "systemd") == 0) {
+				hw_etui_paint(&theme, HW_ETUI_TONE_FRVR_CYAN, r->kind, cells[i][2], sizeof(cells[i][2]));
+			} else if (strcmp(r->kind, "process") == 0) {
+				hw_etui_paint(&theme, HW_ETUI_TONE_FRVR_GOLD, r->kind, cells[i][2], sizeof(cells[i][2]));
+			} else {
+				copy_str(cells[i][2], sizeof(cells[i][2]), r->kind);
+			}
 			if (r->pid > 0)
 				snprintf(cells[i][3], sizeof(cells[i][3]), "%d", r->pid);
 			else
@@ -1622,17 +1630,16 @@ static int render_list_with_host(const hw_edge_service_row *rows, size_t n_rows,
 		tbl.rows = table_rows;
 		tbl.n_rows = emit;
 		tbl.total_row = tot_ptrs;
-		tbl.border_tone = HW_ETUI_TONE_DARK_GRAY;
+		tbl.border_tone = HW_ETUI_TONE_FRVR_VIOLET;
 		hw_etui_render_table(&tbl);
 	}
 
 	if (n_sites > 0) {
 		render_site_links_section(out, &theme, ctx, sites, n_sites, NULL,
 		                          sites_source ? sites_source : HW_EDGE_DEFAULT_SITES_DIR, 0);
-	} else {
+	} else if (sites_source && strstr(sites_source, "failed") != NULL) {
 		char foot_raw[256];
-		snprintf(foot_raw, sizeof(foot_raw), "Links: none found in %s",
-		         sites_source ? sites_source : HW_EDGE_DEFAULT_SITES_DIR);
+		snprintf(foot_raw, sizeof(foot_raw), "Links: %s", sites_source);
 		char foot_painted[384];
 		hw_etui_paint(&theme, HW_ETUI_TONE_GRAY, foot_raw, foot_painted, sizeof(foot_painted));
 		fprintf(out, "%s\n", foot_painted);
@@ -1738,22 +1745,25 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 	memset(&hm, 0, sizeof(hm));
 
 	if (!local_only && !proc_root_override && !skip_systemd) {
-		const char *edge_host = getenv("HOLYWISP_EDGE_HOST");
-		if (!edge_host || !edge_host[0]) edge_host = "edge";
-		if (strcmp(host, edge_host) != 0) {
-			int want_sites = (n_sites == 0 && !sites_dir_override) ? 1 : 0;
-			size_t before_sites = n_sites;
-			if (fetch_remote_edge_snapshot(edge_host, 1, want_sites, &hm, rows, HW_EDGE_MAX_SERVICES, &n_rows, sites,
-			                               HW_EDGE_MAX_SITES, &n_sites) == 0) {
-				if (want_sites && n_sites > before_sites) {
-					snprintf(sites_source, sizeof(sites_source), "%s:%s", edge_host, HW_EDGE_DEFAULT_SITES_DIR);
+		const char *env_edge = getenv("HOLYWISP_EDGE_HOST");
+		if (remote_only || (env_edge && env_edge[0])) {
+			const char *edge_host = (env_edge && env_edge[0]) ? env_edge : "frvr";
+			if (strcmp(host, edge_host) != 0) {
+				int want_sites = (n_sites == 0 && !sites_dir_override) ? 1 : 0;
+				size_t before_sites = n_sites;
+				if (fetch_remote_edge_snapshot(edge_host, 1, want_sites, &hm, rows, HW_EDGE_MAX_SERVICES, &n_rows,
+				                               sites, HW_EDGE_MAX_SITES, &n_sites) == 0) {
+					if (want_sites && n_sites > before_sites) {
+						snprintf(sites_source, sizeof(sites_source), "%s:%s", edge_host, HW_EDGE_DEFAULT_SITES_DIR);
+					} else if (want_sites) {
+						snprintf(sites_source, sizeof(sites_source), "%s:%s (empty)", edge_host,
+						         HW_EDGE_DEFAULT_SITES_DIR);
+					}
 				} else if (want_sites) {
-					snprintf(sites_source, sizeof(sites_source), "%s:%s (empty)", edge_host, HW_EDGE_DEFAULT_SITES_DIR);
+					snprintf(sites_source, sizeof(sites_source),
+					         "%s (and ssh to %s:%s failed; check SSH config or HOLYWISP_EDGE_HOST)",
+					         HW_EDGE_DEFAULT_SITES_DIR, edge_host, HW_EDGE_DEFAULT_SITES_DIR);
 				}
-			} else if (want_sites) {
-				snprintf(sites_source, sizeof(sites_source),
-				         "%s (and ssh to %s:%s failed; check SSH config or HOLYWISP_EDGE_HOST)",
-				         HW_EDGE_DEFAULT_SITES_DIR, edge_host, HW_EDGE_DEFAULT_SITES_DIR);
 			}
 		}
 	}
@@ -2485,8 +2495,16 @@ int hw_edge_render_stats(const char *stats_json, const char *source_label, long 
 				fmt_bps(u, up_s2, sizeof(up_s2));
 				hw_etui_paint(&theme, HW_ETUI_TONE_GREEN, dn_s, dn_p, sizeof(dn_p));
 				hw_etui_paint(&theme, HW_ETUI_TONE_BLUE, up_s2, up_p2, sizeof(up_p2));
+				char loc_s[128];
+				if (city[0] && country[0] && strcmp(city, country) != 0 && strcmp(city, "-") != 0) {
+					snprintf(loc_s, sizeof(loc_s), "%s, %s", city, country);
+				} else if (country[0] && strcmp(country, "-") != 0) {
+					snprintf(loc_s, sizeof(loc_s), "%s", country);
+				} else {
+					snprintf(loc_s, sizeof(loc_s), "%s", city[0] ? city : "-");
+				}
 				snprintf(s_lines_buf[ns], sizeof(s_lines_buf[ns]),
-				         "%s (%s, %s) %s down=%s up=%s sess=%llu streams=%llu", sname_p, city, country, bdg, dn_p,
+				         "%s (%s) %s down=%s up=%s sess=%llu streams=%llu", sname_p, loc_s, bdg, dn_p,
 				         up_p2, (unsigned long long)sess, (unsigned long long)strm);
 				s_lines[ns] = s_lines_buf[ns];
 				ns++;
@@ -2686,6 +2704,21 @@ int hw_edge_cmd_version(int argc, char **argv, FILE *out) {
 	snprintf(plat, sizeof(plat), "%s/%s", os_name, arch_name);
 	hw_tui_kv(&ctx, "platform", plat);
 
+	char role[32], node[64], parent[64];
+	if (hw_etui_read_shell_topology(role, sizeof(role), node, sizeof(node), parent, sizeof(parent)) == 0) {
+		hw_etui_theme et;
+		hw_etui_theme_init(&et, -1, 0, argc, argv, fp);
+		char topo[256];
+		if (strcmp(role, "container") == 0) {
+			hw_etui_container_label(&et, node, parent, topo, sizeof(topo));
+		} else if (strcmp(node, "frvr") == 0) {
+			hw_etui_frvr_wordmark(&et, topo, sizeof(topo));
+		} else {
+			hw_etui_paint_bold(&et, HW_ETUI_TONE_FRVR_CYAN, node, topo, sizeof(topo));
+		}
+		hw_tui_kv(&ctx, "topology", topo);
+	}
+
 	char caps[256];
 	snprintf(caps, sizeof(caps), "zero-js-cli, webtransport%s%s%s", cap_openssl ? ", openssl" : "",
 	         cap_curl ? ", curl" : "", cap_luau ? ", luau-upstream" : "");
@@ -2737,7 +2770,7 @@ int hw_edge_cmd_completion(int argc, char **argv, FILE *out) {
 		      "-- \"${cur}\") ) ;;\n"
 		      "    env)\n"
 		      "      if [[ ${COMP_CWORD} -eq 2 ]]; then\n"
-		      "        COMPREPLY=( $(compgen -W \"profiles up enter create list exec ssh url destroy snapshot "
+		      "        COMPREPLY=( $(compgen -W \"profiles up enter create list exec pool ssh url destroy snapshot "
 		      "export import capacity\" -- \"${cur}\") )\n"
 		      "      else\n"
 		      "        COMPREPLY=( $(compgen -f -- \"${cur}\") )\n"
@@ -2954,18 +2987,20 @@ int hw_edge_cmd_urls(int argc, char **argv, const char *sites_dir_override, FILE
 	copy_str(src_label, sizeof(src_label), dir);
 
 	if (n_sites == 0 && !sites_dir_override) {
-		const char *edge_host = getenv("HOLYWISP_EDGE_HOST");
-		if (!edge_host || !edge_host[0]) edge_host = "edge";
-		char host[128];
-		get_hostname_safe(host, sizeof(host));
-		if (strcmp(host, edge_host) != 0) {
-			size_t rcount = 0;
-			if (fetch_remote_sites(edge_host, sites, HW_EDGE_MAX_SITES, &rcount, ssh_err, sizeof(ssh_err)) == 0) {
-				n_sites = rcount;
-				snprintf(src_label, sizeof(src_label), "%s:%s", edge_host, HW_EDGE_DEFAULT_SITES_DIR);
-			} else {
-				snprintf(src_label, sizeof(src_label), "%s (ssh %s failed: check SSH or HOLYWISP_EDGE_HOST)", dir,
-				         edge_host);
+		const char *env_edge = getenv("HOLYWISP_EDGE_HOST");
+		if (env_edge && env_edge[0]) {
+			const char *edge_host = env_edge;
+			char host[128];
+			get_hostname_safe(host, sizeof(host));
+			if (strcmp(host, edge_host) != 0) {
+				size_t rcount = 0;
+				if (fetch_remote_sites(edge_host, sites, HW_EDGE_MAX_SITES, &rcount, ssh_err, sizeof(ssh_err)) == 0) {
+					n_sites = rcount;
+					snprintf(src_label, sizeof(src_label), "%s:%s", edge_host, HW_EDGE_DEFAULT_SITES_DIR);
+				} else {
+					snprintf(src_label, sizeof(src_label), "%s (ssh %s failed: check SSH or HOLYWISP_EDGE_HOST)", dir,
+					         edge_host);
+				}
 			}
 		}
 	}
@@ -3495,9 +3530,17 @@ static int run_ops_graph_cli(int argc, char **argv) {
 					fmt_bps(ub, ubs, sizeof(ubs));
 					hw_etui_badge(&theme, up ? "UP" : "DOWN", up ? HW_ETUI_TONE_OK : HW_ETUI_TONE_ERROR, badge_up,
 					              sizeof(badge_up));
+					char loc_s[128];
+					if (city[0] && country[0] && strcmp(city, country) != 0) {
+						snprintf(loc_s, sizeof(loc_s), "%s, %s", city, country);
+					} else if (country[0]) {
+						snprintf(loc_s, sizeof(loc_s), "%s", country);
+					} else {
+						snprintf(loc_s, sizeof(loc_s), "%s", city[0] ? city : "-");
+					}
 					snprintf(slines_buf[ns], sizeof(slines_buf[ns]),
-					         "%s (%s, %s) %s down=%s up=%s sess=%llu streams=%llu", site[0] ? site : "edge", city,
-					         country, badge_up, dbs, ubs, (unsigned long long)ss, (unsigned long long)st);
+					         "%s (%s) %s down=%s up=%s sess=%llu streams=%llu", site[0] ? site : "edge", loc_s,
+					         badge_up, dbs, ubs, (unsigned long long)ss, (unsigned long long)st);
 					slines[ns] = slines_buf[ns];
 					ns++;
 				}
@@ -3510,12 +3553,13 @@ static int run_ops_graph_cli(int argc, char **argv) {
 			hw_etui_render_box(stdout, &theme, "Sites", NULL, slines, ns, HW_ETUI_TONE_BLUE);
 		}
 		if (strcmp(mode, "system") == 0 && !local_only) {
-			const char *edge_host = getenv("HOLYWISP_EDGE_HOST");
-			if (!edge_host || !edge_host[0]) edge_host = "edge";
-			hw_edge_host_metrics hm;
-			memset(&hm, 0, sizeof(hm));
-			if (fetch_remote_edge_snapshot(edge_host, 0, 0, &hm, NULL, 0, NULL, NULL, 0, NULL) == 0 && hm.valid) {
-				render_host_banner(stdout, &theme, &hm, edge_host);
+			const char *env_edge = getenv("HOLYWISP_EDGE_HOST");
+			if (env_edge && env_edge[0]) {
+				hw_edge_host_metrics hm;
+				memset(&hm, 0, sizeof(hm));
+				if (fetch_remote_edge_snapshot(env_edge, 0, 0, &hm, NULL, 0, NULL, NULL, 0, NULL) == 0 && hm.valid) {
+					render_host_banner(stdout, &theme, &hm, env_edge);
+				}
 			}
 		}
 	}
@@ -3806,7 +3850,17 @@ static int run_ops_cf_cli(int argc, char **argv) {
 		(void)hw_buf_append_u8(&args, '\0');
 		rc = hw_ops_cf_deploy((const char *)hw_buf_head(&args), &out, &is_err);
 	} else if (strcmp(op, "status") == 0) {
-		rc = hw_ops_cf_deployment_status("{}", &out, &is_err);
+		const char *proj = get_opt(argc, argv, "--project");
+		if (!proj && argc >= 4 && argv[3][0] != '-') proj = argv[3];
+		if (proj && proj[0]) {
+			buf_append_str(&args, "{\"project\":");
+			hw_dt_buf_append_json_str(&args, proj);
+			buf_append_str(&args, "}");
+			(void)hw_buf_append_u8(&args, '\0');
+			rc = hw_ops_cf_deployment_status((const char *)hw_buf_head(&args), &out, &is_err);
+		} else {
+			rc = hw_ops_cf_pages_list("{}", &out, &is_err);
+		}
 	} else {
 		buf_append_str(&args, "{\"action\":\"list\"}");
 		(void)hw_buf_append_u8(&args, '\0');

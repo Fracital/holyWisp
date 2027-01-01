@@ -78,27 +78,32 @@ static inline const char *hw_tui_dim(const hw_tui_ctx *ctx) {
 
 static inline const char *hw_tui_cyan(const hw_tui_ctx *ctx) {
 	if (!ctx || !ctx->color) return "";
-	return ctx->truecolor ? "\x1b[38;2;34;211;238m" : "\x1b[38;5;45m";
+	return ctx->truecolor ? "\x1b[38;2;0;190;255m" : "\x1b[38;5;45m";
+}
+
+static inline const char *hw_tui_pink(const hw_tui_ctx *ctx) {
+	if (!ctx || !ctx->color) return "";
+	return ctx->truecolor ? "\x1b[38;2;255;30;140m" : "\x1b[38;5;198m";
 }
 
 static inline const char *hw_tui_violet(const hw_tui_ctx *ctx) {
 	if (!ctx || !ctx->color) return "";
-	return ctx->truecolor ? "\x1b[38;2;167;139;250m" : "\x1b[38;5;141m";
+	return ctx->truecolor ? "\x1b[38;2;185;65;255m" : "\x1b[38;5;141m";
 }
 
 static inline const char *hw_tui_emerald(const hw_tui_ctx *ctx) {
 	if (!ctx || !ctx->color) return "";
-	return ctx->truecolor ? "\x1b[38;2;52;211;153m" : "\x1b[38;5;42m";
+	return ctx->truecolor ? "\x1b[38;2;0;230;145m" : "\x1b[38;5;42m";
 }
 
 static inline const char *hw_tui_amber(const hw_tui_ctx *ctx) {
 	if (!ctx || !ctx->color) return "";
-	return ctx->truecolor ? "\x1b[38;2;251;191;36m" : "\x1b[38;5;214m";
+	return ctx->truecolor ? "\x1b[38;2;255;195;0m" : "\x1b[38;5;214m";
 }
 
 static inline const char *hw_tui_crimson(const hw_tui_ctx *ctx) {
 	if (!ctx || !ctx->color) return "";
-	return ctx->truecolor ? "\x1b[38;2;248;113;113m" : "\x1b[38;5;203m";
+	return ctx->truecolor ? "\x1b[38;2;255;75;110m" : "\x1b[38;5;203m";
 }
 
 /* Compute visible terminal column width, ignoring CSI SGR (\x1b[...m) and OSC 8 (\x1b]8;;...\x1b\\ or \x07). */
@@ -374,7 +379,8 @@ static inline void hw_tui_rule(const hw_tui_ctx *ctx, int width) {
 	if (width <= 0) width = 76;
 	if (width > 120) width = 120;
 	if (ctx->color) fputs(hw_tui_dim(ctx), ctx->out);
-	for (int i = 0; i < width; i++) fputc('-', ctx->out);
+	const char *ch = ctx->is_tty ? "\xe2\x94\x80" : "-";
+	for (int i = 0; i < width; i++) fputs(ch, ctx->out);
 	if (ctx->color) fputs(hw_tui_reset(ctx), ctx->out);
 	fputc('\n', ctx->out);
 }

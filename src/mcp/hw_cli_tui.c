@@ -226,18 +226,32 @@ static void print_help_line(FILE *fp, const hw_etui_theme *t, const char *cmd, c
 	}
 }
 
+static void print_help_section(FILE *fp, const hw_etui_theme *t, const char *title) {
+	char glyph[64], label[128];
+	hw_etui_paint_bold(t, HW_ETUI_TONE_FRVR_VIOLET, "\xe2\x97\x86", glyph, sizeof(glyph));
+	hw_etui_paint_bold(t, HW_ETUI_TONE_WHITE, title, label, sizeof(label));
+	fprintf(fp, "\n%s %s\n", glyph, label);
+}
+
 int hw_cli_cmd_help(int argc, char **argv, FILE *out) {
 	FILE *fp = out ? out : stdout;
 	hw_etui_theme t;
 	hw_etui_theme_init(&t, parse_color_override(argc, argv), 0, argc, argv, fp);
 
-	char title[96], hdr_usage[64], hdr_server[64], hdr_env[64];
+	char brand[192], inf[64], title[128], tag[192];
+	hw_etui_frvr_wordmark(&t, brand, sizeof(brand));
+	hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_PINK, "\xe2\x88\x9e", inf, sizeof(inf));
 	hw_etui_paint(&t, HW_ETUI_TONE_ACCENT, "holyWisp CLI", title, sizeof(title));
-	hw_etui_paint(&t, HW_ETUI_TONE_BOLD, "Usage:", hdr_usage, sizeof(hdr_usage));
-	hw_etui_paint(&t, HW_ETUI_TONE_BOLD, "Server / Build:", hdr_server, sizeof(hdr_server));
-	hw_etui_paint(&t, HW_ETUI_TONE_BOLD, "Environment:", hdr_env, sizeof(hdr_env));
+	hw_etui_paint(&t, HW_ETUI_TONE_GRAY, "Wisp v1/v2 relay, edge backbone, container pool & package CLI", tag,
+	              sizeof(tag));
 
-	fprintf(fp, "%s\n%s\n", title, hdr_usage);
+	fprintf(fp, "%s %s %s  %s\n", brand, inf, title, tag);
+
+	print_help_section(fp, &t, "Live Monitoring & Telemetry");
+	print_help_line(fp, &t, "holywisp top",
+	                "[--once] [--all] [--interval MS] [--limit N] [--sort cpu|mem|pid] [--all-nics] [--ascii] "
+	                "[--json]");
+	print_help_line(fp, &t, "holywisp live", "(alias for holywisp top realtime btop-style monitor)");
 	print_help_line(fp, &t, "holywisp list",
 	                "[--json] [--local-only] [--remote-only] [--watch [SEC]] [--width N] [--color|--no-color]");
 	print_help_line(fp, &t, "holywisp stats",
@@ -245,47 +259,54 @@ int hw_cli_cmd_help(int argc, char **argv, FILE *out) {
 	print_help_line(fp, &t, "holywisp graph",
 	                "[all|traffic|domains|system] [--window 10m|24h|7d] [--url URL] [--watch [SEC]] [--width N] "
 	                "[--height N] [--color|--no-color] [--json]");
-	print_help_line(fp, &t, "holywisp links",
-	                "[FILTER] [--private|--public] [--width N] [--color|--no-color] [--json]");
-	print_help_line(fp, &t, "holywisp filter",
-	                "<check|bulkcheck|vendors|extensions> [ARGS] [--vendor V] [--nocache] [--expanded] "
-	                "[--format json|discord] [--width N] [--color|--no-color] [--json]");
 	print_help_line(fp, &t, "holywisp audit",
 	                "[--lines N] [--action ACT] [--user USER] [--days N] [--width N] [--color|--no-color] [--json]");
 	print_help_line(fp, &t, "holywisp anomalies",
 	                "[--since EXPR] [--persist] [--width N] [--color|--no-color] [--json]");
 	print_help_line(fp, &t, "holywisp libs", "[--no-probe] [--width N] [--color|--no-color] [--json]");
-	print_help_line(fp, &t, "holywisp test",
-	                "[--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] "
-	                "[--parallel N] [--concurrency N] [--fail-fast] [--width N] [--color|--no-color] [--json]]");
-	print_help_line(fp, &t, "holywisp auth", "[--reset] [--host H] [-i KEY] [--json] [--color|--no-color]");
-	print_help_line(fp, &t, "holywisp whoami", "[--host H] [-i KEY] [--json] [--color|--no-color]");
+
+	print_help_section(fp, &t, "Edge, Sites, Domains & Security");
 	print_help_line(fp, &t, "holywisp site",
 	                "<list|read|create|update|edit|rollback|delete|enable|disable|logs|reload|restart> [ARGS] "
 	                "[--host H] [-i KEY] [--json]");
 	print_help_line(fp, &t, "holywisp domain",
 	                "<list|add|remove|switch|verify|transfer> [ARGS] [--host H] [-i KEY] [--json]");
+	print_help_line(fp, &t, "holywisp links",
+	                "[FILTER] [--private|--public] [--width N] [--color|--no-color] [--json]");
 	print_help_line(fp, &t, "holywisp deploy-static", "<site> <dir> [--host H] [-i KEY] [--json] [--color|--no-color]");
+	print_help_line(fp, &t, "holywisp cf",
+	                "<deploy|dns|cutover|sync-creds|pages|status> [ARGS] [--config FILE] [--edge-ip IP] [--no-proxy] "
+	                "[--dry-run] [--json]");
+	print_help_line(fp, &t, "holywisp filter",
+	                "<check|bulkcheck|vendors|extensions> [ARGS] [--vendor V] [--nocache] [--expanded] "
+	                "[--format json|discord] [--width N] [--color|--no-color] [--json]");
+	print_help_line(fp, &t, "holywisp auth", "[--reset] [--host H] [-i KEY] [--json] [--color|--no-color]");
+	print_help_line(fp, &t, "holywisp whoami", "[--host H] [-i KEY] [--json] [--color|--no-color]");
 	print_help_line(fp, &t, "holywisp rbac",
 	                "<list|grant|revoke|add-key|remove-key> [ARGS] [--host H] [-i KEY] [--json]");
-	print_help_line(fp, &t, "holywisp backup",
-	                "[explore|status|snapshots|ls|find|cat|pull|check] [ARGS] [--host H] [-i KEY] [--port N] "
-	                "[--bind ADDR] [--local] [--json] [--color|--no-color]");
-	print_help_line(fp, &t, "holywisp cold",
-	                "<status|pull|list|verify|mark-cold|eject> [ARGS] [--color|--no-color] [--json]");
+
+	print_help_section(fp, &t, "Dev Environments, Pool & CI");
+	print_help_line(fp, &t, "holywisp env",
+	                "<profiles|up|enter|create|list|exec|pool|capacity|ssh|url|destroy|snapshot|export|import> [ARGS]");
+	print_help_line(fp, &t, "holywisp ci",
+	                "<status|runs|latest|watch|logs|trigger|release|cancel|targets|repos|serve|hooks> [ARGS] [--json]");
+	print_help_line(fp, &t, "holywisp test",
+	                "[--list [proj]] | [<target> [--suite S] [--filter RE] [--worktree DIR] [--accelerate] "
+	                "[--parallel N] [--concurrency N] [--fail-fast] [--width N] [--color|--no-color] [--json]]");
+
+	print_help_section(fp, &t, "Packages, Backups & Tooling");
 	print_help_line(fp, &t, "holywisp pm",
 	                "<list|ls|info|search|install|add|remove|run|pack|build|verify|deploy|publish|sync|prune> [ARGS] "
 	                "[--registry URL] [--tag T] [--dry-run] [--width N] [--color|--no-color] [--json]");
 	print_help_line(fp, &t, "holywisp npm",
 	                "<browse|list|info|search|publish|sync|prune> [ARGS] [--registry URL] [--tag T] [--channel C] "
 	                "[--keep N] [--dry-run] [--apply] [--width N] [--color|--no-color] [--json]");
-	print_help_line(fp, &t, "holywisp cf",
-	                "<deploy|dns|cutover|sync-creds|pages|status> [ARGS] [--config FILE] [--edge-ip IP] [--no-proxy] "
-	                "[--dry-run] [--json]");
-	print_help_line(fp, &t, "holywisp ci", "<subcommand> [ARGS]");
-	print_help_line(fp, &t, "holywisp env",
-	                "<profiles|up|enter|create|list|exec|ssh|url|destroy|snapshot|export|import|capacity> [ARGS]");
-	print_help_line(fp, &t, "holywisp doctor|setup", "[ARGS]");
+	print_help_line(fp, &t, "holywisp backup",
+	                "[explore|status|snapshots|ls|find|cat|pull|check] [ARGS] [--host H] [-i KEY] [--port N] "
+	                "[--bind ADDR] [--local] [--json] [--color|--no-color]");
+	print_help_line(fp, &t, "holywisp cold",
+	                "<status|pull|list|verify|mark-cold|eject> [ARGS] [--color|--no-color] [--json]");
+	print_help_line(fp, &t, "holywisp doctor|setup", "[--json] [--offline]");
 	print_help_line(fp, &t, "holywisp mdn|node-docs|roblox|roblox-fetch|roblox-seed", "[ARGS]");
 	print_help_line(fp, &t, "holywisp update",
 	                "[--check] [--force] [--quiet] [--json] [--source DIR] [--repo OWNER/REPO] [--branch BRANCH]");
@@ -294,7 +315,7 @@ int hw_cli_cmd_help(int argc, char **argv, FILE *out) {
 	print_help_line(fp, &t, "holywisp mcp", "");
 	print_help_line(fp, &t, "holywisp help", "");
 
-	fprintf(fp, "\n%s\n", hdr_server);
+	print_help_section(fp, &t, "Server & Build Engine");
 	print_help_line(fp, &t, "holywisp -t | --check-config", "[--config FILE]");
 	print_help_line(fp, &t, "holywisp -T", "[/etc/holywisp/holywisp.conf]");
 	print_help_line(fp, &t, "holywisp -s reload|stop", "");
@@ -304,11 +325,11 @@ int hw_cli_cmd_help(int argc, char **argv, FILE *out) {
 	print_help_line(fp, &t, "holywisp vendor-update", "[PKG] [DIR]");
 	print_help_line(fp, &t, "holywisp vault-invite", "[ARGS]");
 
-	fprintf(fp, "\n%s\n", hdr_env);
+	print_help_section(fp, &t, "Environment");
 	const char *envs[][2] = {
 	    {"HOLYWISP_NO_AUTO_UPDATE=1", "disable background update check on CLI startup"},
 	    {"HOLYWISP_HOME=<dir>", "standalone CLI home (default: ~/.holywisp)"},
-	    {"HOLYWISP_EDGE_HOST=<host>", "SSH host for edge commands (default: edge)"},
+	    {"HOLYWISP_EDGE_HOST=<host>", "optional SSH host for remote commands (default: local)"},
 	    {"HOLYWISP_BACKUP_HOST=<host>", "SSH host for backup commands (default: root@91.199.82.174)"},
 	    {"HOLYWISP_SSH_KEY=<path>", "SSH private key path for edge RBAC auth"},
 	    {"NO_COLOR=1 / FORCE_COLOR=1", "override automatic ANSI color detection"},
@@ -462,7 +483,7 @@ int hw_cli_cmd_auth(int argc, char **argv, FILE *out) {
 		}
 	}
 
-	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "edge");
+	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "frvr");
 	int is_non_root = (strchr(target_host, '@') != NULL && strncmp(target_host, "root@", 5) != 0);
 
 	char cand_keys[6][PATH_MAX];
@@ -656,7 +677,7 @@ int hw_cli_cmd_deploy_static(int argc, char **argv, FILE *out) {
 	}
 
 	const char *env_host = getenv("HOLYWISP_EDGE_HOST");
-	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "edge");
+	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "frvr");
 	const char *env_key = getenv("HOLYWISP_SSH_KEY");
 	char key_buf[PATH_MAX] = "";
 	const char *raw_key = key_opt ? key_opt : (env_key && env_key[0] ? env_key : NULL);

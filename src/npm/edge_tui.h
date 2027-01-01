@@ -34,7 +34,14 @@ typedef enum {
 	HW_ETUI_TONE_CRIT,
 	HW_ETUI_TONE_ERROR,
 	HW_ETUI_TONE_INFO,
-	HW_ETUI_TONE_NEUTRAL
+	HW_ETUI_TONE_NEUTRAL,
+	/* Canonical FRVR palette tones. */
+	HW_ETUI_TONE_FRVR_PINK,
+	HW_ETUI_TONE_FRVR_CYAN,
+	HW_ETUI_TONE_FRVR_VIOLET,
+	HW_ETUI_TONE_FRVR_GOLD,
+	HW_ETUI_TONE_FRVR_EMERALD,
+	HW_ETUI_TONE_FRVR_CRIMSON
 } hw_etui_tone;
 
 typedef enum {
@@ -46,6 +53,7 @@ typedef enum {
 typedef struct {
 	int color;
 	int width;
+	int truecolor;
 } hw_etui_theme;
 
 typedef struct {
@@ -72,13 +80,18 @@ int hw_etui_should_color(int color_override, int argc, char **argv, FILE *out);
 int hw_etui_term_width(int width_override, int is_tty);
 void hw_etui_theme_init(hw_etui_theme *t, int color_override, int width_override, int argc, char **argv, FILE *out);
 
-/* ANSI 256-color palette and tone helpers. */
+/* ANSI 256-color/truecolor palette and tone helpers. */
 const char *hw_etui_tone_code(hw_etui_tone tone);
+const char *hw_etui_tone_code_for_theme(const hw_etui_theme *t, hw_etui_tone tone);
 hw_etui_tone hw_etui_pct_tone(double pct, double warn, double crit);
 hw_etui_tone hw_etui_rtt_tone(double ms);
 void hw_etui_paint(const hw_etui_theme *t, hw_etui_tone tone, const char *text, char *out, size_t cap);
 void hw_etui_paint_bold(const hw_etui_theme *t, hw_etui_tone tone, const char *text, char *out, size_t cap);
 void hw_etui_badge(const hw_etui_theme *t, const char *label, hw_etui_tone tone, char *out, size_t cap);
+void hw_etui_frvr_wordmark(const hw_etui_theme *t, char *out, size_t cap);
+void hw_etui_container_label(const hw_etui_theme *t, const char *name, const char *parent, char *out, size_t cap);
+int hw_etui_read_shell_topology(char *role, size_t role_cap, char *node, size_t node_cap, char *parent,
+                                size_t parent_cap);
 
 /* UTF-8 / ANSI-escape-aware width, truncation, and padding. */
 size_t hw_etui_visible_width(const char *s);

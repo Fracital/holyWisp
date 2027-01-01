@@ -269,19 +269,21 @@ int hw_env_sandbox_exec_stream(const hw_env_record *rec, const char *cmd, int ti
 	}
 
 	char env_id[HW_ENV_ID_MAX + 16];
+	char env_host[HW_ENV_HOST_MAX + 16];
 	char env_owner[HW_ENV_USER_MAX + 16];
 	char env_device[HW_ENV_DEVICE_MAX + 16];
 	char env_repo[HW_ENV_REPO_MAX + 16];
 	char env_toolchain[HW_ENV_TOOLCHAIN_MAX + 24];
 	char env_vibe_sess[HW_ENV_URL_MAX + 24];
 	snprintf(env_id, sizeof(env_id), "HW_ENV_ID=%s", rec->id);
+	snprintf(env_host, sizeof(env_host), "HW_ENV_HOST=%s", rec->host[0] ? rec->host : "devbox");
 	snprintf(env_owner, sizeof(env_owner), "HW_ENV_OWNER=%s", rec->owner);
 	snprintf(env_device, sizeof(env_device), "HW_ENV_DEVICE=%s", rec->device);
 	snprintf(env_repo, sizeof(env_repo), "HW_ENV_REPO=%s", rec->repo);
 	snprintf(env_toolchain, sizeof(env_toolchain), "HW_ENV_TOOLCHAIN=%s", rec->toolchain);
 	snprintf(env_vibe_sess, sizeof(env_vibe_sess), "HW_VIBE_SESS_URL=%s", rec->vibe_sess_url);
 
-	const char *envp[16] = {
+	const char *envp[18] = {
 	    "PATH=/tmp/hw-bin:/tmp/hw-tools/node/bin:/tmp/hw-tools/blender-5.3.0-linux-x64:/tmp/hw-tools/ida-pro-9.5:/tmp/hw-local-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 	    has_workspace ? "HOME=/tmp/workspace" : "HOME=/tmp",
 	    "TERM=xterm-256color",
@@ -292,6 +294,7 @@ int hw_env_sandbox_exec_stream(const hw_env_record *rec, const char *cmd, int ti
 	    "ZIG_GLOBAL_CACHE_DIR=/tmp/hw-cache/zig",
 	    "PNPM_HOME=/tmp/hw-cache/pnpm",
 	    env_id,
+	    env_host,
 	    env_owner,
 	    env_device,
 	    env_repo,

@@ -197,12 +197,13 @@ static void buf_nul(hw_buf *b) {
 //   LIB\t<file>\t<path>\t<size>\t<mtime>\t<prev>\t<abi>\t<health>\t<loaded>\t<stale>
 static const char *REMOTE_LIBS_SCRIPT =
     "mpid=\"\";"
-    "for u in abulxt-edge-wisp.service abulxt-edge-wisp-green.service abulxt-edge-wisp-blue.service; do "
+    "for u in holywisp.service abulxt-edge-wisp.service abulxt-edge-wisp-green.service abulxt-edge-wisp-blue.service; do "
     "  if [ \"$(systemctl is-active \"$u\" 2>/dev/null)\" = \"active\" ]; then "
     "    p=\"$(systemctl show -p MainPID --value \"$u\" 2>/dev/null)\"; "
     "    case \"$p\" in [1-9]*) mpid=\"$p\"; break;; esac; "
     "  fi; "
     "done; "
+    "if [ -z \"$mpid\" ]; then mpid=\"$(pidof holywisp 2>/dev/null | awk '{print $1}')\"; fi; "
     "printf 'PID\\t%s\\n' \"$mpid\"; "
     "maps=\"\"; [ -n \"$mpid\" ] && [ -r \"/proc/$mpid/maps\" ] && maps=\"$(cat \"/proc/$mpid/maps\" 2>/dev/null)\"; "
     "for p in /usr/lib/holywisp/apps/*.so; do "
@@ -225,17 +226,20 @@ static const char *REMOTE_LIBS_SCRIPT =
 int hw_ops_libs_health(const char *args_json, hw_buf *out, int *is_error) {
 	if (is_error) *is_error = 0;
 	int check_endpoints = hw_dt_json_get_bool(args_json, "checkEndpoints", 1);
-	const char *host = getenv("HOLYWISP_EDGE_HOST");
-	if (!host || !host[0]) host = "edge";
+	const char *env_host = getenv("HOLYWISP_EDGE_HOST");
+	int use_ssh = (env_host && env_host[0]);
+	const char *host = use_ssh ? env_host : "local";
 
-	if (!hw_dt_is_safe_id(host)) {
+	if (use_ssh && !hw_dt_is_safe_id(host)) {
 		if (is_error) *is_error = 1;
 		buf_puts(out, "{\"ok\":false,\"error\":\"Invalid HOLYWISP_EDGE_HOST\"}");
 		buf_nul(out);
 		return -1;
 	}
 
-	const char *argv[] = {"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, REMOTE_LIBS_SCRIPT, NULL};
+	const char *ssh_argv[] = {"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, REMOTE_LIBS_SCRIPT, NULL};
+	const char *local_argv[] = {"sh", "-c", REMOTE_LIBS_SCRIPT, NULL};
+	const char *const *argv = use_ssh ? ssh_argv : local_argv;
 	hw_buf so, se;
 	hw_buf_init(&so);
 	hw_buf_init(&se);

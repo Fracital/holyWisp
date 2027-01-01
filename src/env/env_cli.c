@@ -2,35 +2,49 @@
  * src/env/env_cli.c - CLI dispatch for `holywisp env <subcmd> [args...]`.
  */
 #include "holywisp/env.h"
+#include "../npm/edge_tui.h"
 
 #include <ctype.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 
 static void print_usage(void) {
-	printf("Usage: holywisp env <subcommand> [options]\n"
-	       "\n"
-	       "Subcommands:\n"
-	       "  profiles [--json]\n"
-	       "  up       <repo-or-name>\n"
-	       "  enter    <name> [-- <cmd...>]\n"
-	       "  create   [--id ID] [--owner USER] [--device DEV] [--os linux|windows|macos]\n"
-	       "           [--arch ARCH] [--preset PRESET] [--repo SLUG] [--repo-path DIR]\n"
-	       "           [--toolchain TC] [--rootfs DIR] [--isolated-net] [--json]\n"
-	       "  list     [--json]\n"
-	       "  exec     [--kind interactive|compile|test] [--host NODE] [--no-cache] [--timeout MS] <id> [--] <cmd...>\n"
-	       "  ssh      <id> [--jump] [--] [cmd...]\n"
-	       "  url      <id> [--json]\n"
-	       "  destroy  <id>\n"
-	       "  snapshot <create|restore> <id> <name>\n"
-	       "  export   <id> <out.tar.zst>\n"
-	       "  import   <in.tar.zst> [--id <new-id>]\n"
-	       "  capacity [--kind interactive|compile|test] [--refresh] [--json]\n"
-	       "  pool     [status|probe] [--json]\n");
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, 0, NULL, stdout);
+	char brand[192], title[128];
+	hw_etui_frvr_wordmark(&t, brand, sizeof(brand));
+	hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, "holyWisp Environments", title, sizeof(title));
+	printf("%s \xe2\xac\xa2 %s\n\n", brand, title);
+
+	static const char *const cmds[][2] = {
+	    {"profiles", "[--json]"},
+	    {"up", "<repo-or-name>"},
+	    {"enter", "<name> [-- <cmd...>]"},
+	    {"create", "[--id ID] [--os linux|windows|macos] [--repo SLUG] [--isolated-net] [--json]"},
+	    {"list", "[--json]"},
+	    {"exec", "[--kind interactive|compile|test] [--host NODE] [--no-cache] <id> [--] <cmd...>"},
+	    {"pool", "[status|probe] [--json]"},
+	    {"capacity", "[--kind interactive|compile|test] [--refresh] [--json]"},
+	    {"ssh", "<id> [--jump] [--] [cmd...]"},
+	    {"url", "<id> [--json]"},
+	    {"destroy", "<id>"},
+	    {"snapshot", "<create|restore> <id> <name>"},
+	    {"export", "<id> <out.tar.zst>"},
+	    {"import", "<in.tar.zst> [--id <new-id>]"},
+	};
+	for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+		char cb[96];
+		hw_etui_paint(&t, HW_ETUI_TONE_FRVR_CYAN, cmds[i][0], cb, sizeof(cb));
+		printf("  %s", cb);
+		size_t pad = strlen(cmds[i][0]) < 10 ? (10 - strlen(cmds[i][0])) : 1;
+		for (size_t p = 0; p < pad; p++) putchar(' ');
+		printf("%s\n", cmds[i][1]);
+	}
 }
 
 static int sanitize_env_id(const char *src, char *out, size_t cap) {
@@ -195,13 +209,60 @@ static int cmd_list(int argc, char **argv) {
 		printf("%.*s\n", (int)hw_buf_avail(&b), (const char *)hw_buf_head(&b));
 		hw_buf_free(&b);
 	} else if (count == 0) {
-		printf("no environments\n");
+		hw_etui_theme t;
+		hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+		char l1[192], l2[192];
+		hw_etui_paint(&t, HW_ETUI_TONE_WHITE, "No sandboxed environments registered yet.", l1, sizeof(l1));
+		hw_etui_paint(&t, HW_ETUI_TONE_GRAY, "Quick start: holywisp env up <repo-or-profile>", l2, sizeof(l2));
+		const char *lines[2] = {l1, l2};
+		hw_etui_render_box(stdout, &t, "holyWisp Environments", "0 active", lines, 2, HW_ETUI_TONE_FRVR_VIOLET);
 	} else {
-		printf("%-20s %-8s %-8s %-14s %-6s %-6s %s\n", "ID", "OS", "STATE", "IP", "SSH", "DEV", "INT_URL");
-		for (size_t i = 0; i < count; i++) {
-			printf("%-20s %-8s %-8s %-14s %-6u %-6u %s\n", recs[i].id, recs[i].os, recs[i].state, recs[i].private_ip,
-			       (unsigned int)recs[i].ssh_port, (unsigned int)recs[i].dev_port, recs[i].int_url);
+		hw_etui_theme t;
+		hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+		static const hw_etui_col cols[7] = {
+		    {"ID", HW_ETUI_ALIGN_LEFT, 1, 10, 32},
+		    {"OS", HW_ETUI_ALIGN_LEFT, 2, 5, 10},
+		    {"State", HW_ETUI_ALIGN_LEFT, 1, 7, 14},
+		    {"IP", HW_ETUI_ALIGN_LEFT, 3, 7, 18},
+		    {"SSH", HW_ETUI_ALIGN_RIGHT, 3, 4, 6},
+		    {"Dev", HW_ETUI_ALIGN_RIGHT, 3, 4, 6},
+		    {"URL", HW_ETUI_ALIGN_LEFT, 4, 8, 44},
+		};
+		char (*cells)[7][192] = calloc(count, sizeof(*cells));
+		const char *(*row_ptrs)[7] = calloc(count, sizeof(*row_ptrs));
+		const char *const **table_rows = calloc(count, sizeof(*table_rows));
+		if (cells && row_ptrs && table_rows) {
+			for (size_t i = 0; i < count; i++) {
+				hw_etui_container_label(&t, recs[i].id, recs[i].host[0] ? recs[i].host : NULL, cells[i][0],
+				                        sizeof(cells[i][0]));
+				snprintf(cells[i][1], sizeof(cells[i][1]), "%s", recs[i].os);
+				int running = (strcmp(recs[i].state, "running") == 0 || strcmp(recs[i].state, "ready") == 0 ||
+				               strcmp(recs[i].state, "active") == 0);
+				hw_etui_badge(&t, recs[i].state[0] ? recs[i].state : "unknown",
+				              running ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_GRAY, cells[i][2],
+				              sizeof(cells[i][2]));
+				snprintf(cells[i][3], sizeof(cells[i][3]), "%s", recs[i].private_ip);
+				snprintf(cells[i][4], sizeof(cells[i][4]), "%u", (unsigned int)recs[i].ssh_port);
+				snprintf(cells[i][5], sizeof(cells[i][5]), "%u", (unsigned int)recs[i].dev_port);
+				snprintf(cells[i][6], sizeof(cells[i][6]), "%s", recs[i].int_url);
+				for (size_t c = 0; c < 7; c++) row_ptrs[i][c] = cells[i][c];
+				table_rows[i] = row_ptrs[i];
+			}
+			hw_etui_table tbl = {
+			    .out = stdout,
+			    .theme = &t,
+			    .cols = cols,
+			    .n_cols = 7,
+			    .rows = table_rows,
+			    .n_rows = count,
+			    .total_row = NULL,
+			    .border_tone = HW_ETUI_TONE_FRVR_VIOLET,
+			};
+			hw_etui_render_table(&tbl);
 		}
+		free(cells);
+		free(row_ptrs);
+		free(table_rows);
 	}
 	free(recs);
 	return 0;
@@ -527,11 +588,19 @@ static int cmd_capacity(int argc, char **argv) {
 		       dec.target_host, hw_ci_bench_state_name(dec.bench_state), dec.bench_load1, dec.bench_mem_avail_gib,
 		       dec.bench_disk_free_gib, dec.devbox_saturated, dec.deferred, dec.reason);
 	} else {
-		printf("target: %s (deferred=%d)\n", dec.target_host, dec.deferred);
-		printf("bench:  state=%s load1=%.2f mem_avail=%.1fGiB disk_free=%.1fGiB\n",
-		       hw_ci_bench_state_name(dec.bench_state), dec.bench_load1, dec.bench_mem_avail_gib,
-		       dec.bench_disk_free_gib);
-		printf("reason: %s\n", dec.reason);
+		hw_etui_theme t;
+		hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+		char l1[256], l2[256], l3[320];
+		char tgt_p[96], st_p[64];
+		hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, dec.target_host, tgt_p, sizeof(tgt_p));
+		hw_etui_paint_bold(&t, dec.devbox_saturated ? HW_ETUI_TONE_FRVR_GOLD : HW_ETUI_TONE_FRVR_EMERALD,
+		                   hw_ci_bench_state_name(dec.bench_state), st_p, sizeof(st_p));
+		snprintf(l1, sizeof(l1), "Target: %s  (deferred: %s)", tgt_p, dec.deferred ? "yes" : "no");
+		snprintf(l2, sizeof(l2), "Bench:  %s  load1=%.2f  mem_avail=%.1f GiB  disk_free=%.1f GiB", st_p,
+		         dec.bench_load1, dec.bench_mem_avail_gib, dec.bench_disk_free_gib);
+		snprintf(l3, sizeof(l3), "Reason: %s", dec.reason);
+		const char *lines[3] = {l1, l2, l3};
+		hw_etui_render_box(stdout, &t, "Environment Capacity", NULL, lines, 3, HW_ETUI_TONE_FRVR_CYAN);
 	}
 	return 0;
 }
@@ -562,13 +631,59 @@ static int cmd_profiles(int argc, char **argv) {
 		return 0;
 	}
 
-	printf("%-18s %-14s %-34s %-9s %s\n", "SLUG", "TOOLCHAIN", "PATH", "VIBE_SESS", "AGY_HOST");
-	for (size_t i = 0; i < count; i++) {
-		char path[HW_ENV_PATH_MAX];
-		if (hw_env_profile_resolve_path(&profs[i], path, sizeof(path)) != 0) snprintf(path, sizeof(path), "-");
-		printf("%-18s %-14s %-34s %-9d %d\n", profs[i].slug, profs[i].toolchain, path, profs[i].uses_vibe_sess,
-		       profs[i].uses_agy_host);
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+	static const hw_etui_col cols[5] = {
+	    {"Profile", HW_ETUI_ALIGN_LEFT, 1, 10, 24},
+	    {"Toolchain", HW_ETUI_ALIGN_LEFT, 2, 8, 16},
+	    {"Workspace Path", HW_ETUI_ALIGN_LEFT, 3, 12, 48},
+	    {"Vibe", HW_ETUI_ALIGN_CENTER, 3, 4, 8},
+	    {"Agy", HW_ETUI_ALIGN_CENTER, 4, 4, 8},
+	};
+	char (*cells)[5][256] = calloc(count, sizeof(*cells));
+	const char *(*row_ptrs)[5] = calloc(count, sizeof(*row_ptrs));
+	const char *const **table_rows = calloc(count, sizeof(*table_rows));
+	if (cells && row_ptrs && table_rows) {
+		for (size_t i = 0; i < count; i++) {
+			char path[HW_ENV_PATH_MAX];
+			struct stat st;
+			int exists = 0;
+			if (hw_env_profile_resolve_path(&profs[i], path, sizeof(path)) != 0) {
+				snprintf(path, sizeof(path), "-");
+			} else if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+				exists = 1;
+			}
+			hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, profs[i].slug, cells[i][0], sizeof(cells[i][0]));
+			hw_etui_paint(&t, HW_ETUI_TONE_FRVR_VIOLET, profs[i].toolchain, cells[i][1], sizeof(cells[i][1]));
+			if (exists) {
+				char mark[48];
+				hw_etui_paint(&t, HW_ETUI_TONE_FRVR_EMERALD, "\xe2\x9c\x93", mark, sizeof(mark));
+				snprintf(cells[i][2], sizeof(cells[i][2]), "%s %s", mark, path);
+			} else {
+				hw_etui_paint(&t, HW_ETUI_TONE_GRAY, path, cells[i][2], sizeof(cells[i][2]));
+			}
+			hw_etui_paint(&t, profs[i].uses_vibe_sess ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_DARK_GRAY,
+			              profs[i].uses_vibe_sess ? "yes" : "-", cells[i][3], sizeof(cells[i][3]));
+			hw_etui_paint(&t, profs[i].uses_agy_host ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_DARK_GRAY,
+			              profs[i].uses_agy_host ? "yes" : "-", cells[i][4], sizeof(cells[i][4]));
+			for (size_t c = 0; c < 5; c++) row_ptrs[i][c] = cells[i][c];
+			table_rows[i] = row_ptrs[i];
+		}
+		hw_etui_table tbl = {
+		    .out = stdout,
+		    .theme = &t,
+		    .cols = cols,
+		    .n_cols = 5,
+		    .rows = table_rows,
+		    .n_rows = count,
+		    .total_row = NULL,
+		    .border_tone = HW_ETUI_TONE_FRVR_VIOLET,
+		};
+		hw_etui_render_table(&tbl);
 	}
+	free(cells);
+	free(row_ptrs);
+	free(table_rows);
 	return 0;
 }
 
@@ -820,25 +935,94 @@ static int cmd_pool(int argc, char **argv) {
 		return 0;
 	}
 
-	printf("holywisp env pool (boot_gen=%u, nodes=%zu, total_threads=%d)\n", pool.boot_gen, pool.node_count,
-	       total_threads);
-	printf("%-12s %-8s %5s %6s %6s %8s %7s %3s %7s %s\n", "NODE", "ROLE", "CORES", "LOAD1", "PSI%", "MEM_MIB",
-	       "TEMP_C", "AC", "SCORE", "STATE");
-	for (size_t i = 0; i < pool.node_count; i++) {
-		const hw_env_node *n = &pool.nodes[i];
-		double score = hw_env_pool_score_node(n, HW_ENV_WORK_COMPILE);
-		char temp_s[16];
-		if (n->temp_mc >= 0) {
-			snprintf(temp_s, sizeof(temp_s), "%.1f", (double)n->temp_mc / 1000.0);
-		} else {
-			snprintf(temp_s, sizeof(temp_s), "n/a");
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+	char sub[96], sum1[256], sum2[256];
+	snprintf(sub, sizeof(sub), "%zu nodes | %d threads | gen %u", pool.node_count, total_threads, pool.boot_gen);
+	char cs_p[128], ts_p[128];
+	if (sel_compile && strcmp(sel_compile->node_id, "frvr") == 0)
+		hw_etui_frvr_wordmark(&t, cs_p, sizeof(cs_p));
+	else
+		hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, sel_compile ? sel_compile->node_id : "none", cs_p, sizeof(cs_p));
+	if (sel_test && strcmp(sel_test->node_id, "frvr") == 0)
+		hw_etui_frvr_wordmark(&t, ts_p, sizeof(ts_p));
+	else
+		hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, sel_test ? sel_test->node_id : "none", ts_p, sizeof(ts_p));
+	snprintf(sum1, sizeof(sum1), "Compile target: %s (%s)", cs_p, c_reason);
+	snprintf(sum2, sizeof(sum2), "Test target:    %s (%s)", ts_p, t_reason);
+	const char *slines[2] = {sum1, sum2};
+	hw_etui_render_box(stdout, &t, "holyWisp Compute Pool", sub, slines, 2, HW_ETUI_TONE_FRVR_CYAN);
+
+	static const hw_etui_col cols[10] = {
+	    {"Node", HW_ETUI_ALIGN_LEFT, 1, 8, 22},
+	    {"Role", HW_ETUI_ALIGN_LEFT, 2, 6, 10},
+	    {"Cores", HW_ETUI_ALIGN_RIGHT, 1, 5, 7},
+	    {"Load1", HW_ETUI_ALIGN_RIGHT, 2, 5, 8},
+	    {"PSI%", HW_ETUI_ALIGN_RIGHT, 3, 5, 8},
+	    {"Mem MiB", HW_ETUI_ALIGN_RIGHT, 2, 7, 10},
+	    {"Temp C", HW_ETUI_ALIGN_RIGHT, 4, 6, 8},
+	    {"AC", HW_ETUI_ALIGN_CENTER, 4, 3, 4},
+	    {"Score", HW_ETUI_ALIGN_RIGHT, 1, 6, 9},
+	    {"State", HW_ETUI_ALIGN_LEFT, 1, 6, 12},
+	};
+	char (*cells)[10][192] = pool.node_count > 0 ? calloc(pool.node_count, sizeof(*cells)) : NULL;
+	const char *(*row_ptrs)[10] = pool.node_count > 0 ? calloc(pool.node_count, sizeof(*row_ptrs)) : NULL;
+	const char *const **table_rows = pool.node_count > 0 ? calloc(pool.node_count, sizeof(*table_rows)) : NULL;
+	if (cells && row_ptrs && table_rows) {
+		for (size_t i = 0; i < pool.node_count; i++) {
+			const hw_env_node *n = &pool.nodes[i];
+			double score = hw_env_pool_score_node(n, HW_ENV_WORK_COMPILE);
+			char np[128];
+			if (strcmp(n->node_id, "frvr") == 0) {
+				hw_etui_frvr_wordmark(&t, cells[i][0], sizeof(cells[i][0]));
+			} else if (strcmp(n->node_id, "swerble") == 0) {
+				hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_GOLD, n->node_id, cells[i][0], sizeof(cells[i][0]));
+			} else if (strcmp(n->node_id, "laptop") == 0 || strcmp(n->node_id, "host") == 0 ||
+			           strcmp(n->node_id, "local") == 0) {
+				hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, n->node_id, np, sizeof(np));
+				snprintf(cells[i][0], sizeof(cells[i][0]), "%s", np);
+			} else {
+				hw_etui_container_label(&t, n->node_id, NULL, cells[i][0], sizeof(cells[i][0]));
+			}
+			hw_etui_paint(&t, HW_ETUI_TONE_GRAY, role_name(n->role), cells[i][1], sizeof(cells[i][1]));
+			snprintf(cells[i][2], sizeof(cells[i][2]), "%d", n->nproc);
+			snprintf(cells[i][3], sizeof(cells[i][3]), "%.2f", n->load1);
+			char psi_s[16];
+			snprintf(psi_s, sizeof(psi_s), "%.2f", n->psi_cpu_avg10);
+			hw_etui_paint(&t, hw_etui_pct_tone(n->psi_cpu_avg10, 20.0, 50.0), psi_s, cells[i][4], sizeof(cells[i][4]));
+			snprintf(cells[i][5], sizeof(cells[i][5]), "%" PRIu64, n->mem_avail_mib);
+			if (n->temp_mc >= 0) {
+				snprintf(cells[i][6], sizeof(cells[i][6]), "%.1f", (double)n->temp_mc / 1000.0);
+			} else {
+				snprintf(cells[i][6], sizeof(cells[i][6]), "-");
+			}
+			snprintf(cells[i][7], sizeof(cells[i][7]), "%s", n->on_ac ? "ac" : "bat");
+			char sc_s[24];
+			snprintf(sc_s, sizeof(sc_s), "%.3f", score);
+			hw_etui_paint(&t, score >= 0.5 ? HW_ETUI_TONE_FRVR_EMERALD : (score > 0.15 ? HW_ETUI_TONE_FRVR_GOLD : HW_ETUI_TONE_FRVR_CRIMSON),
+			              sc_s, cells[i][8], sizeof(cells[i][8]));
+			hw_etui_tone st_tone = (n->state == HW_ENV_NODE_OK)
+			                           ? HW_ETUI_TONE_FRVR_EMERALD
+			                           : (n->state == HW_ENV_NODE_SUSPECT ? HW_ETUI_TONE_FRVR_GOLD : HW_ETUI_TONE_FRVR_CRIMSON);
+			hw_etui_badge(&t, node_state_name(n->state), st_tone, cells[i][9], sizeof(cells[i][9]));
+			for (size_t c = 0; c < 10; c++) row_ptrs[i][c] = cells[i][c];
+			table_rows[i] = row_ptrs[i];
 		}
-		printf("%-12s %-8s %5d %6.2f %6.2f %8" PRIu64 " %7s %3d %7.3f %s\n", n->node_id, role_name(n->role),
-		       n->nproc, n->load1, n->psi_cpu_avg10, n->mem_avail_mib, temp_s, n->on_ac, score,
-		       node_state_name(n->state));
+		hw_etui_table tbl = {
+		    .out = stdout,
+		    .theme = &t,
+		    .cols = cols,
+		    .n_cols = 10,
+		    .rows = table_rows,
+		    .n_rows = pool.node_count,
+		    .total_row = NULL,
+		    .border_tone = HW_ETUI_TONE_FRVR_VIOLET,
+		};
+		hw_etui_render_table(&tbl);
 	}
-	printf("selected compile: %s (%s)\n", sel_compile ? sel_compile->node_id : "none", c_reason);
-	printf("selected test:    %s (%s)\n", sel_test ? sel_test->node_id : "none", t_reason);
+	free(cells);
+	free(row_ptrs);
+	free(table_rows);
 	return 0;
 }
 

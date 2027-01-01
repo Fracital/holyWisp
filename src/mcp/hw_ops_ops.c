@@ -545,14 +545,18 @@ int hw_ops_audit(const char *args_json, hw_buf *out, int *is_error) {
 	(void)j_get_str(args, "user", usr_filter, sizeof(usr_filter));
 
 	const char *env_file = getenv("HOLYWISP_AUDIT_FILE");
+	const char *env_edge = getenv("HOLYWISP_EDGE_HOST");
 	const char *audit_path = (env_file && env_file[0]) ? env_file : HW_OPS_AUDIT_FILE;
-	if (env_file && env_file[0]) {
+	if ((env_file && env_file[0]) || !env_edge || !env_edge[0]) {
 		FILE *fp = fopen(audit_path, "r");
 		if (!fp) {
-			buf_puts(out, "{\"ok\":false,\"host\":\"" HW_OPS_EDGE_HOST "\",\"error\":\"audit file not readable\"}\n");
-			(void)hw_buf_append_u8(out, '\0');
-			if (is_error) *is_error = 1;
-			return -1;
+			if (env_file && env_file[0]) {
+				buf_puts(out, "{\"ok\":false,\"host\":\"local\",\"error\":\"audit file not readable\"}\n");
+				(void)hw_buf_append_u8(out, '\0');
+				if (is_error) *is_error = 1;
+				return -1;
+			}
+			return format_audit_entries("", lines, since_days, act_filter, usr_filter, audit_path, out);
 		}
 		hw_buf data;
 		hw_buf_init(&data);
@@ -572,9 +576,8 @@ int hw_ops_audit(const char *args_json, hw_buf *out, int *is_error) {
 	char a_bm[] = "BatchMode=yes";
 	char a_o2[] = "-o";
 	char a_ct[] = "ConnectTimeout=5";
-	char a_host[] = HW_OPS_EDGE_HOST;
 	char a_cmd[] = "cat /var/log/holywisp/audit.jsonl 2>/dev/null || true";
-	char *ssh_argv[] = {a_ssh, a_o1, a_bm, a_o2, a_ct, a_host, a_cmd, NULL};
+	char *ssh_argv[] = {a_ssh, a_o1, a_bm, a_o2, a_ct, (char *)env_edge, a_cmd, NULL};
 	hw_buf raw;
 	hw_buf_init(&raw);
 	int rc = run_proc_capture(ssh_argv, NULL, &raw);
@@ -623,7 +626,8 @@ int hw_ops_anomalies(const char *args_json, hw_buf *out, int *is_error) {
 	}
 
 	const char *local_mode = getenv("HOLYWISP_ANOMALIES_LOCAL_TEST");
-	if (local_mode && strcmp(local_mode, "1") == 0) {
+	const char *env_edge = getenv("HOLYWISP_EDGE_HOST");
+	if ((local_mode && strcmp(local_mode, "1") == 0) || !env_edge || !env_edge[0]) {
 		double load1 = 0.0;
 		FILE *lf = fopen("/proc/loadavg", "r");
 		if (lf) {
@@ -643,15 +647,14 @@ int hw_ops_anomalies(const char *args_json, hw_buf *out, int *is_error) {
 	snprintf(
 	    remote_cmd, sizeof(remote_cmd),
 	    "cat /proc/loadavg; echo '---'; nproc; echo '---'; cat /proc/pressure/io 2>/dev/null || true; "
-	    "echo '---'; journalctl -u abulxt-edge-wisp.service --since '%s' -n 200 --no-pager -o short-iso 2>/dev/null | wc -l",
+	    "echo '---'; journalctl -u holywisp.service --since '%s' -n 200 --no-pager -o short-iso 2>/dev/null | wc -l",
 	    since);
 	char a_ssh[] = "ssh";
 	char a_o1[] = "-o";
 	char a_bm[] = "BatchMode=yes";
 	char a_o2[] = "-o";
 	char a_ct[] = "ConnectTimeout=5";
-	char a_host[] = HW_OPS_EDGE_HOST;
-	char *ssh_argv[] = {a_ssh, a_o1, a_bm, a_o2, a_ct, a_host, remote_cmd, NULL};
+	char *ssh_argv[] = {a_ssh, a_o1, a_bm, a_o2, a_ct, (char *)env_edge, remote_cmd, NULL};
 	hw_buf raw;
 	hw_buf_init(&raw);
 	int rc = run_proc_capture(ssh_argv, NULL, &raw);

@@ -2515,7 +2515,7 @@ int hw_hnpm_cf_cli(int argc, char **argv) {
 	}
 
 	if (strcmp(op, "sync-creds") == 0) {
-		const char *host = "edge";
+		const char *host = "frvr";
 		int dry_run = 0;
 		for (int i = 2; i < argc; i++) {
 			if (strcmp(argv[i], "--host") == 0 && i + 1 < argc)

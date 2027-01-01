@@ -470,9 +470,9 @@ int hw_ops_cf_cutover(const char *args_json, hw_buf *out, int *is_error) {
 
 int hw_ops_cf_sync_creds(const char *args_json, hw_buf *out, int *is_error) {
 	if (!out) return -1;
-	char host[256] = "edge";
+	char host[256] = "frvr";
 	(void)j_get_str(args_json, "host", host, sizeof(host));
-	if (!host[0]) snprintf(host, sizeof(host), "edge");
+	if (!host[0]) snprintf(host, sizeof(host), "frvr");
 	int dry_run = j_get_bool(args_json, "dryRun", 0);
 
 	char *argv[8];

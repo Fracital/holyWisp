@@ -17,6 +17,7 @@
 #include "holywisp/shm_arena.h"
 
 #include "edge_cli.h"
+#include "edge_tui.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1303,14 +1304,57 @@ void hw_doctor_print(const hw_doctor_report *report, const char *mode, int json,
 		return;
 	}
 
+	if (!isatty(fileno(out))) {
+		for (size_t i = 0; i < report->count; i++) {
+			const hw_doctor_check *c = &report->checks[i];
+			fprintf(out, "[%-5s] %-14s %s%s\n", status_label(c->status), c->name, c->detail,
+			        c->needs_human ? " [manual]" : "");
+		}
+		fprintf(out, "summary: %s passed=%d fixed=%d failed=%d warnings=%d manual=%d%s\n", mode, report->passed,
+		        report->fixed, report->failed, report->warnings, report->manual,
+		        (strcmp(mode, "setup") == 0 && report->fixed == 0 && report->failed == 0) ? " (no-op)" : "");
+		return;
+	}
+
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, 0, NULL, out);
+	char sum_line[256], title[96];
+	snprintf(title, sizeof(title), "holyWisp %s", mode ? mode : "doctor");
+	snprintf(sum_line, sizeof(sum_line), "Passed: %d  |  Fixed: %d  |  Warnings: %d  |  Failed: %d  |  Manual: %d",
+	         report->passed, report->fixed, report->warnings, report->failed, report->manual);
+	const char *hlines[1] = {sum_line};
+	hw_etui_render_box(out, &t, title, report->failed == 0 ? "healthy" : "attention needed", hlines, 1,
+	                   report->failed == 0 ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_FRVR_CRIMSON);
 	for (size_t i = 0; i < report->count; i++) {
 		const hw_doctor_check *c = &report->checks[i];
-		fprintf(out, "[%-5s] %-14s %s%s\n", status_label(c->status), c->name, c->detail,
-		        c->needs_human ? " [manual]" : "");
+		hw_etui_tone tone = HW_ETUI_TONE_GRAY;
+		switch (c->status) {
+		case HW_CHECK_PASS:
+			tone = HW_ETUI_TONE_FRVR_EMERALD;
+			break;
+		case HW_CHECK_FIXED:
+			tone = HW_ETUI_TONE_FRVR_CYAN;
+			break;
+		case HW_CHECK_WARN:
+			tone = HW_ETUI_TONE_FRVR_GOLD;
+			break;
+		case HW_CHECK_FAIL:
+			tone = HW_ETUI_TONE_FRVR_CRIMSON;
+			break;
+		case HW_CHECK_SKIP:
+		default:
+			tone = HW_ETUI_TONE_GRAY;
+			break;
+		}
+		char bdg[96], name_p[128], man_p[64] = "";
+		hw_etui_badge(&t, status_label(c->status), tone, bdg, sizeof(bdg));
+		hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, c->name, name_p, sizeof(name_p));
+		if (c->needs_human) hw_etui_paint(&t, HW_ETUI_TONE_FRVR_GOLD, " [manual]", man_p, sizeof(man_p));
+		char bpad[128], npad[160];
+		hw_etui_pad_visible(bdg, 7, HW_ETUI_ALIGN_LEFT, bpad, sizeof(bpad));
+		hw_etui_pad_visible(name_p, 16, HW_ETUI_ALIGN_LEFT, npad, sizeof(npad));
+		fprintf(out, "  %s  %s  %s%s\n", bpad, npad, c->detail, man_p);
 	}
-	fprintf(out, "summary: %s passed=%d fixed=%d failed=%d warnings=%d manual=%d%s\n", mode, report->passed,
-	        report->fixed, report->failed, report->warnings, report->manual,
-	        (strcmp(mode, "setup") == 0 && report->fixed == 0 && report->failed == 0) ? " (no-op)" : "");
 }
 
 static void print_usage(const char *cmd, FILE *out) {

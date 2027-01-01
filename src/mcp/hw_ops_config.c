@@ -54,7 +54,7 @@ void hw_ops_copy_trunc(char *dst, size_t cap, const char *src) {
 
 const char *hw_ops_edge_host(void) {
 	const char *env = getenv("HOLYWISP_EDGE_HOST");
-	return (env && env[0]) ? env : "edge";
+	return (env && env[0]) ? env : "frvr";
 }
 
 int hw_ops_buf_append_str(hw_buf *b, const char *s) {

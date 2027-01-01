@@ -55,24 +55,24 @@
 #define ARR_UP_U  "\xe2\x86\x91" /* U+2191 up arrow */
 #define ARR_DN_U  "\xe2\x86\x93" /* U+2193 down arrow */
 
-/* Restrained btop-inspired ANSI 256-color palette (no rainbow rows). */
+/* FRVR truecolor ANSI palette for btop-style layout. */
 #define COL_RST      "\x1b[0m"
-#define COL_CPU_BRD  "\x1b[38;5;108m" /* muted sage green border */
-#define COL_MEM_BRD  "\x1b[38;5;110m" /* muted slate blue border */
-#define COL_NET_BRD  "\x1b[38;5;139m" /* muted mauve border */
-#define COL_HW_BRD   "\x1b[38;5;244m" /* subtle cool grey border */
-#define COL_TITLE    "\x1b[1;38;5;255m"
-#define COL_LABEL    "\x1b[1;38;5;152m"
-#define COL_SUB      "\x1b[38;5;245m"
-#define COL_TEXT     "\x1b[38;5;252m"
-#define COL_MUTED    "\x1b[38;5;239m"
-#define COL_SEL      "\x1b[48;5;237m\x1b[1;38;5;255m"
-#define COL_OK       "\x1b[38;5;114m" /* green: low util / online */
-#define COL_WARN     "\x1b[38;5;221m" /* yellow: mid util */
-#define COL_CRIT     "\x1b[38;5;203m" /* red: high util / offline */
-#define COL_RX       "\x1b[38;5;114m" /* net download */
-#define COL_TX       "\x1b[38;5;176m" /* net upload */
-#define COL_MEM_BAR  "\x1b[38;5;110m" /* mem avail/cache/swap accent */
+#define COL_CPU_BRD  "\x1b[38;2;0;190;255m"   /* FRVR electric cyan border */
+#define COL_MEM_BRD  "\x1b[38;2;185;65;255m"  /* FRVR violet border */
+#define COL_NET_BRD  "\x1b[38;2;255;30;140m"  /* FRVR hot pink border */
+#define COL_HW_BRD   "\x1b[38;2;255;195;0m"   /* FRVR gold border */
+#define COL_TITLE    "\x1b[1;38;2;215;235;255m"
+#define COL_LABEL    "\x1b[1;38;2;0;190;255m"
+#define COL_SUB      "\x1b[38;2;148;163;184m"
+#define COL_TEXT     "\x1b[38;2;226;232;240m"
+#define COL_MUTED    "\x1b[38;2;92;104;128m"
+#define COL_SEL      "\x1b[48;2;38;28;64m\x1b[1;38;2;255;255;255m"
+#define COL_OK       "\x1b[38;2;0;230;145m"   /* FRVR emerald */
+#define COL_WARN     "\x1b[38;2;255;195;0m"   /* FRVR gold */
+#define COL_CRIT     "\x1b[38;2;255;75;110m"  /* FRVR crimson */
+#define COL_RX       "\x1b[38;2;0;190;255m"   /* FRVR cyan download */
+#define COL_TX       "\x1b[38;2;255;30;140m"  /* FRVR hot pink upload */
+#define COL_MEM_BAR  "\x1b[38;2;185;65;255m"  /* FRVR violet mem accent */
 
 typedef enum {
     HW_SORT_CPU = 0,
@@ -852,8 +852,9 @@ static bool contains_ci(const char *hay, const char *needle) {
 
 static bool is_managed_proc(const hw_top_state_t *st, const char *comm, const char *cmdline) {
     static const char *const keys[] = {
-        "holywisp", "deblox", "kn-", "kn_", "edge-mail", "holt", "wispbaby",
-        "systemd-nspawn", "frvr", "nginx", "caddy", "postgres", "redis", "mullvad",
+        "holywisp", "deblox", "krunk", "edge-mail", "holt", "wispbaby",
+        "systemd-nspawn", "frvr", "nginx", "caddy", "postgres", "redis",
+        "mullvad", "warp-svc", "signal-bridge", "holywisp-armd",
     };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         if (contains_ci(comm, keys[i]) || contains_ci(cmdline, keys[i])) {
@@ -1498,16 +1499,52 @@ static void parse_containers_json(hw_top_state_t *st, const char *json) {
 }
 
 static void sample_containers(hw_top_state_t *st) {
+    st->n_containers = 0;
     char *buf = malloc(HW_TOP_HTTP_BUF);
-    if (!buf) {
+    if (buf) {
+        if (read_file_small("/var/lib/frvr-containers/registry.json", buf, HW_TOP_HTTP_BUF) > 0) {
+            parse_containers_json(st, buf);
+        }
+        free(buf);
+    }
+
+    /* Also discover live systemd-nspawn containers (e.g. on swerble without registry.json). */
+    DIR *md = opendir("/run/systemd/machines");
+    if (!md) {
         return;
     }
-    if (read_file_small("/var/lib/frvr-containers/registry.json", buf, HW_TOP_HTTP_BUF) > 0) {
-        parse_containers_json(st, buf);
-    } else {
-        st->n_containers = 0;
+    struct dirent *de;
+    while ((de = readdir(md)) != NULL && st->n_containers < HW_TOP_MAX_CONTAINERS) {
+        if (de->d_name[0] == '.' || strncmp(de->d_name, "unit:", 5) == 0) {
+            continue;
+        }
+        int dup = 0;
+        for (int i = 0; i < st->n_containers; i++) {
+            if (strcmp(st->containers[i].name, de->d_name) == 0) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        char mpath[320];
+        snprintf(mpath, sizeof(mpath), "/run/systemd/machines/%s", de->d_name);
+        char mbuf[1024];
+        if (read_file_small(mpath, mbuf, sizeof(mbuf)) <= 0) {
+            continue;
+        }
+        if (strstr(mbuf, "CLASS=container") == NULL) {
+            continue;
+        }
+        hw_container_t c;
+        memset(&c, 0, sizeof(c));
+        copy_str(c.name, sizeof(c.name), de->d_name);
+        copy_str(c.state, sizeof(c.state), "running");
+        copy_str(c.ip, sizeof(c.ip), "nspawn");
+        st->containers[st->n_containers++] = c;
     }
-    free(buf);
+    closedir(md);
 }
 
 static void parse_lobbies_json(hw_top_state_t *st, const char *source, const char *json) {
@@ -1574,16 +1611,23 @@ static void sample_remote_probes(hw_top_state_t *st) {
     }
 
     memset(&st->wisp, 0, sizeof(st->wisp));
-    if (http_probe_get("127.0.0.1", 6001, "/_hw/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
+    if (http_probe_get("127.0.0.1", 6001, "/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
+        http_probe_get("127.0.0.1", 6001, "/_hw/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
         http_probe_get("127.0.0.1", 6001, "/stats.json", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF)) {
         st->wisp.online = true;
         copy_str(st->wisp.source, sizeof(st->wisp.source), "127.0.0.1:6001");
         (void)json_find_int(buf, "workers", &st->wisp.workers);
-        if (!json_find_int(buf, "connections", &st->wisp.connections)) {
-            (void)json_find_int(buf, "active_connections", &st->wisp.connections);
+        const char *cp = strstr(buf, "\"connections\"");
+        if (!cp || !json_find_int(cp, "active", &st->wisp.connections)) {
+            if (!json_find_int(buf, "connections", &st->wisp.connections)) {
+                (void)json_find_int(buf, "active_connections", &st->wisp.connections);
+            }
         }
-        if (!json_find_int(buf, "streams", &st->wisp.streams)) {
-            (void)json_find_int(buf, "active_streams", &st->wisp.streams);
+        const char *sp = strstr(buf, "\"streams\"");
+        if (!sp || !json_find_int(sp, "active", &st->wisp.streams)) {
+            if (!json_find_int(buf, "streams", &st->wisp.streams)) {
+                (void)json_find_int(buf, "active_streams", &st->wisp.streams);
+            }
         }
         bool hr = json_find_double(buf, "rx_bps", &st->wisp.rx_bps);
         bool ht = json_find_double(buf, "tx_bps", &st->wisp.tx_bps);
@@ -1902,25 +1946,25 @@ static void ln_braille_grad_rgb(hw_line_t *ln, double frac, bool net_up, bool ne
     if (frac < 0.0) frac = 0.0;
     if (frac > 1.0) frac = 1.0;
     if (net_up) {
-        /* Cyan-to-teal gradient for download/RX graph (matches btop). */
-        int r = (int)(32.0 + frac * 48.0);
-        int g = (int)(155.0 + frac * 75.0);
-        int b = (int)(220.0 + frac * 30.0);
+        /* FRVR electric cyan -> violet gradient for RX graph. */
+        int r = (int)(0.0 + frac * 185.0);
+        int g = (int)(190.0 - frac * 125.0);
+        int b = 255;
         ln_fg_rgb(ln, r, g, b);
     } else if (net_down) {
-        /* Violet-to-magenta gradient for upload/TX graph (matches btop). */
-        int r = (int)(145.0 + frac * 90.0);
-        int g = (int)(85.0 + frac * 40.0);
-        int b = (int)(210.0 + frac * 40.0);
+        /* FRVR hot pink -> gold gradient for TX graph. */
+        int r = 255;
+        int g = (int)(30.0 + frac * 165.0);
+        int b = (int)(140.0 - frac * 140.0);
         ln_fg_rgb(ln, r, g, b);
     } else {
-        /* Emerald -> amber -> coral red vertical gradient for CPU graph (matches btop). */
+        /* FRVR cyan -> violet -> hot pink vertical gradient for CPU graph. */
         if (frac < 0.5) {
             double t = frac * 2.0;
-            ln_fg_rgb(ln, (int)(56.0 + t * 174.0), (int)(212.0 - t * 12.0), (int)(116.0 - t * 36.0));
+            ln_fg_rgb(ln, (int)(0.0 + t * 185.0), (int)(190.0 - t * 125.0), 255);
         } else {
             double t = (frac - 0.5) * 2.0;
-            ln_fg_rgb(ln, (int)(230.0 + t * 15.0), (int)(200.0 - t * 110.0), (int)(80.0 - t * 5.0));
+            ln_fg_rgb(ln, (int)(185.0 + t * 70.0), (int)(65.0 - t * 35.0), (int)(255.0 - t * 115.0));
         }
     }
 }
@@ -2574,9 +2618,19 @@ static void render_right_panel_line(hw_line_t *ln, const hw_top_state_t *st, con
 
         if (ref->kind == HW_ITEM_CONTAINER) {
             const hw_container_t *c = &st->containers[ref->idx];
-            ln_printf_clip(ln, inner_w - 2, "%6s %-13.13s %3s %-8.8s %7s %5s %s (%s)",
-                           "CT", c->name, "-", "nspawn", "-", c->state,
-                           c->ip[0] ? c->ip : "-", "container");
+            if (!ascii) {
+                ln_printf_clip(ln, 6, "%6s ", "CT");
+                ln_raw(ln, "\x1b[1;38;2;185;65;255m");
+                ln_glyph(ln, "\xe2\xac\xa2", 1);
+                ln_raw(ln, is_sel ? COL_SEL : COL_TEXT);
+                ln_printf_clip(ln, inner_w - 10, " %-11.11s %3s %-8.8s %7s %5s %s (%s)",
+                               c->name, "-", "nspawn", "-", c->state,
+                               c->ip[0] ? c->ip : "-", "container");
+            } else {
+                ln_printf_clip(ln, inner_w - 2, "%6s %-13.13s %3s %-8.8s %7s %5s %s (%s)",
+                               "CT", c->name, "-", "nspawn", "-", c->state,
+                               c->ip[0] ? c->ip : "-", "container");
+            }
         } else if (ref->kind == HW_ITEM_LOBBY) {
             const hw_lobby_t *l = &st->lobbies[ref->idx];
             char pstr[16];

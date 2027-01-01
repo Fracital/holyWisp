@@ -91,6 +91,14 @@ void hw_etui_theme_init(hw_etui_theme *t, int color_override, int width_override
 	int is_tty = (fd >= 0 && isatty(fd)) ? 1 : 0;
 	t->color = hw_etui_should_color(color_override, argc, argv, fp);
 	t->width = hw_etui_term_width(width_override, is_tty);
+	if (width_override <= 0 && t->width > 120) t->width = 120;
+	t->truecolor = 0;
+	if (t->color && is_tty) {
+		const char *ct = getenv("COLORTERM");
+		if (ct && (strstr(ct, "truecolor") != NULL || strstr(ct, "24bit") != NULL)) {
+			t->truecolor = 1;
+		}
+	}
 }
 
 const char *hw_etui_tone_code(hw_etui_tone tone) {
@@ -101,23 +109,32 @@ const char *hw_etui_tone_code(hw_etui_tone tone) {
 		return "2";
 	case HW_ETUI_TONE_CYAN:
 	case HW_ETUI_TONE_INFO:
+	case HW_ETUI_TONE_FRVR_CYAN:
 		return "38;5;45";
 	case HW_ETUI_TONE_BLUE:
 		return "38;5;75";
 	case HW_ETUI_TONE_GREEN:
 	case HW_ETUI_TONE_OK:
+	case HW_ETUI_TONE_FRVR_EMERALD:
 		return "38;5;84";
 	case HW_ETUI_TONE_YELLOW:
 	case HW_ETUI_TONE_WARN:
 		return "38;5;221";
+	case HW_ETUI_TONE_FRVR_GOLD:
+		return "38;5;214";
 	case HW_ETUI_TONE_ORANGE:
 		return "38;5;208";
 	case HW_ETUI_TONE_RED:
 	case HW_ETUI_TONE_CRIT:
 	case HW_ETUI_TONE_ERROR:
+	case HW_ETUI_TONE_FRVR_CRIMSON:
 		return "38;5;203";
 	case HW_ETUI_TONE_MAGENTA:
 		return "38;5;177";
+	case HW_ETUI_TONE_FRVR_VIOLET:
+		return "38;5;141";
+	case HW_ETUI_TONE_FRVR_PINK:
+		return "38;5;198";
 	case HW_ETUI_TONE_GRAY:
 	case HW_ETUI_TONE_NEUTRAL:
 		return "38;5;245";
@@ -132,6 +149,43 @@ const char *hw_etui_tone_code(hw_etui_tone tone) {
 	default:
 		return "";
 	}
+}
+
+const char *hw_etui_tone_code_for_theme(const hw_etui_theme *t, hw_etui_tone tone) {
+	if (t && t->truecolor) {
+		switch (tone) {
+		case HW_ETUI_TONE_FRVR_PINK:
+			return "38;2;255;30;140";
+		case HW_ETUI_TONE_CYAN:
+		case HW_ETUI_TONE_INFO:
+		case HW_ETUI_TONE_FRVR_CYAN:
+			return "38;2;0;190;255";
+		case HW_ETUI_TONE_MAGENTA:
+		case HW_ETUI_TONE_FRVR_VIOLET:
+			return "38;2;185;65;255";
+		case HW_ETUI_TONE_YELLOW:
+		case HW_ETUI_TONE_WARN:
+		case HW_ETUI_TONE_FRVR_GOLD:
+			return "38;2;255;195;0";
+		case HW_ETUI_TONE_GREEN:
+		case HW_ETUI_TONE_OK:
+		case HW_ETUI_TONE_FRVR_EMERALD:
+			return "38;2;0;230;145";
+		case HW_ETUI_TONE_RED:
+		case HW_ETUI_TONE_CRIT:
+		case HW_ETUI_TONE_ERROR:
+		case HW_ETUI_TONE_FRVR_CRIMSON:
+			return "38;2;255;75;110";
+		case HW_ETUI_TONE_GRAY:
+		case HW_ETUI_TONE_NEUTRAL:
+			return "38;2;148;163;184";
+		case HW_ETUI_TONE_DARK_GRAY:
+			return "38;2;92;104;128";
+		default:
+			break;
+		}
+	}
+	return hw_etui_tone_code(tone);
 }
 
 hw_etui_tone hw_etui_pct_tone(double pct, double warn, double crit) {
@@ -151,7 +205,7 @@ hw_etui_tone hw_etui_rtt_tone(double ms) {
 void hw_etui_paint(const hw_etui_theme *t, hw_etui_tone tone, const char *text, char *out, size_t cap) {
 	if (!out || cap == 0) return;
 	const char *s = text ? text : "";
-	const char *code = hw_etui_tone_code(tone);
+	const char *code = hw_etui_tone_code_for_theme(t, tone);
 	if (!t || !t->color || !code[0]) {
 		etui_copy(out, cap, s);
 		return;
@@ -162,7 +216,7 @@ void hw_etui_paint(const hw_etui_theme *t, hw_etui_tone tone, const char *text, 
 void hw_etui_paint_bold(const hw_etui_theme *t, hw_etui_tone tone, const char *text, char *out, size_t cap) {
 	if (!out || cap == 0) return;
 	const char *s = text ? text : "";
-	const char *code = hw_etui_tone_code(tone);
+	const char *code = hw_etui_tone_code_for_theme(t, tone);
 	if (!t || !t->color) {
 		etui_copy(out, cap, s);
 		return;
@@ -182,25 +236,78 @@ void hw_etui_badge(const hw_etui_theme *t, const char *label, hw_etui_tone tone,
 		return;
 	}
 	const char *code = "1;30;48;5;45";
+	if (t->truecolor) {
+		switch (tone) {
+		case HW_ETUI_TONE_OK:
+		case HW_ETUI_TONE_GREEN:
+		case HW_ETUI_TONE_FRVR_EMERALD:
+			code = "1;38;2;10;16;24;48;2;0;230;145";
+			break;
+		case HW_ETUI_TONE_WARN:
+		case HW_ETUI_TONE_YELLOW:
+		case HW_ETUI_TONE_FRVR_GOLD:
+			code = "1;38;2;10;16;24;48;2;255;195;0";
+			break;
+		case HW_ETUI_TONE_CRIT:
+		case HW_ETUI_TONE_ERROR:
+		case HW_ETUI_TONE_RED:
+		case HW_ETUI_TONE_FRVR_CRIMSON:
+			code = "1;38;2;255;255;255;48;2;255;75;110";
+			break;
+		case HW_ETUI_TONE_FRVR_PINK:
+			code = "1;38;2;255;255;255;48;2;255;30;140";
+			break;
+		case HW_ETUI_TONE_INFO:
+		case HW_ETUI_TONE_CYAN:
+		case HW_ETUI_TONE_FRVR_CYAN:
+			code = "1;38;2;10;16;24;48;2;0;190;255";
+			break;
+		case HW_ETUI_TONE_MAGENTA:
+		case HW_ETUI_TONE_FRVR_VIOLET:
+			code = "1;38;2;255;255;255;48;2;185;65;255";
+			break;
+		case HW_ETUI_TONE_BLUE:
+			code = "1;97;48;5;69";
+			break;
+		case HW_ETUI_TONE_GRAY:
+		case HW_ETUI_TONE_NEUTRAL:
+		case HW_ETUI_TONE_DARK_GRAY:
+			code = "38;2;226;232;240;48;2;51;65;85";
+			break;
+		default:
+			code = "1;38;2;10;16;24;48;2;0;190;255";
+			break;
+		}
+		snprintf(out, cap, "\x1b[%sm %s \x1b[0m", code, lbl);
+		return;
+	}
 	switch (tone) {
 	case HW_ETUI_TONE_OK:
 	case HW_ETUI_TONE_GREEN:
+	case HW_ETUI_TONE_FRVR_EMERALD:
 		code = "1;30;48;5;84";
 		break;
 	case HW_ETUI_TONE_WARN:
 	case HW_ETUI_TONE_YELLOW:
+	case HW_ETUI_TONE_FRVR_GOLD:
 		code = "1;30;48;5;221";
 		break;
 	case HW_ETUI_TONE_CRIT:
 	case HW_ETUI_TONE_ERROR:
 	case HW_ETUI_TONE_RED:
+	case HW_ETUI_TONE_FRVR_CRIMSON:
 		code = "1;97;48;5;196";
+		break;
+	case HW_ETUI_TONE_FRVR_PINK:
+		code = "1;97;48;5;198";
 		break;
 	case HW_ETUI_TONE_INFO:
 	case HW_ETUI_TONE_CYAN:
+	case HW_ETUI_TONE_FRVR_CYAN:
 		code = "1;30;48;5;45";
 		break;
 	case HW_ETUI_TONE_MAGENTA:
+	case HW_ETUI_TONE_FRVR_VIOLET:
 		code = "1;30;48;5;177";
 		break;
 	case HW_ETUI_TONE_BLUE:
@@ -216,6 +323,92 @@ void hw_etui_badge(const hw_etui_theme *t, const char *label, hw_etui_tone tone,
 		break;
 	}
 	snprintf(out, cap, "\x1b[%sm %s \x1b[0m", code, lbl);
+}
+
+void hw_etui_frvr_wordmark(const hw_etui_theme *t, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	if (!t || !t->color) {
+		etui_copy(out, cap, "frvr");
+		return;
+	}
+	if (t->truecolor) {
+		snprintf(out, cap,
+		         "\x1b[1;38;2;0;190;255mf\x1b[1;38;2;185;65;255mr"
+		         "\x1b[1;38;2;255;30;140mv\x1b[1;38;2;255;195;0mr\x1b[0m");
+		return;
+	}
+	snprintf(out, cap,
+	         "\x1b[1;38;5;45mf\x1b[1;38;5;141mr"
+	         "\x1b[1;38;5;198mv\x1b[1;38;5;214mr\x1b[0m");
+}
+
+void hw_etui_container_label(const hw_etui_theme *t, const char *name, const char *parent, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	const char *n = (name && name[0]) ? name : "ct";
+	const char *p = (parent && parent[0]) ? parent : NULL;
+	if (!t || !t->color) {
+		if (p)
+			snprintf(out, cap, "\xe2\xac\xa2 %s[%s]", n, p);
+		else
+			snprintf(out, cap, "\xe2\xac\xa2 %s", n);
+		return;
+	}
+	char g_p[64], n_p[192];
+	hw_etui_paint_bold(t, HW_ETUI_TONE_FRVR_VIOLET, "\xe2\xac\xa2", g_p, sizeof(g_p));
+	if (strcmp(n, "frvr") == 0)
+		hw_etui_frvr_wordmark(t, n_p, sizeof(n_p));
+	else
+		hw_etui_paint_bold(t, HW_ETUI_TONE_FRVR_CYAN, n, n_p, sizeof(n_p));
+	if (!p) {
+		snprintf(out, cap, "%s %s", g_p, n_p);
+		return;
+	}
+	char lb[48], rb[48], par_p[192];
+	hw_etui_paint(t, HW_ETUI_TONE_DARK_GRAY, "[", lb, sizeof(lb));
+	hw_etui_paint(t, HW_ETUI_TONE_DARK_GRAY, "]", rb, sizeof(rb));
+	if (strcmp(p, "frvr") == 0)
+		hw_etui_frvr_wordmark(t, par_p, sizeof(par_p));
+	else if (strcmp(p, "swerble") == 0)
+		hw_etui_paint_bold(t, HW_ETUI_TONE_FRVR_GOLD, p, par_p, sizeof(par_p));
+	else
+		hw_etui_paint_bold(t, HW_ETUI_TONE_FRVR_CYAN, p, par_p, sizeof(par_p));
+	snprintf(out, cap, "%s %s%s%s%s", g_p, n_p, lb, par_p, rb);
+}
+
+static void strip_shell_val(const char *src, char *dst, size_t cap) {
+	if (!dst || cap == 0) return;
+	dst[0] = '\0';
+	if (!src) return;
+	while (*src == ' ' || *src == '\t' || *src == '"' || *src == '\'') src++;
+	size_t n = strlen(src);
+	while (n > 0 && (src[n - 1] == '\n' || src[n - 1] == '\r' || src[n - 1] == ' ' || src[n - 1] == '\t' ||
+	                 src[n - 1] == '"' || src[n - 1] == '\'')) {
+		n--;
+	}
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+int hw_etui_read_shell_topology(char *role, size_t role_cap, char *node, size_t node_cap, char *parent,
+                                size_t parent_cap) {
+	if (role && role_cap > 0) role[0] = '\0';
+	if (node && node_cap > 0) node[0] = '\0';
+	if (parent && parent_cap > 0) parent[0] = '\0';
+	FILE *fp = fopen("/etc/frvr-shell.conf", "r");
+	if (!fp) return -1;
+	char line[256];
+	while (fgets(line, sizeof(line), fp) != NULL) {
+		if (strncmp(line, "FRVR_ROLE=", 10) == 0 && role) {
+			strip_shell_val(line + 10, role, role_cap);
+		} else if (strncmp(line, "FRVR_NODE=", 10) == 0 && node) {
+			strip_shell_val(line + 10, node, node_cap);
+		} else if (strncmp(line, "FRVR_PARENT=", 12) == 0 && parent) {
+			strip_shell_val(line + 12, parent, parent_cap);
+		}
+	}
+	fclose(fp);
+	return (node && node[0]) ? 0 : -1;
 }
 
 static size_t skip_escape_seq(const unsigned char *p) {
@@ -426,8 +619,8 @@ void hw_etui_render_sparkline(const hw_etui_theme *t, const double *values, size
 size_t hw_etui_render_hbar_chart(const hw_etui_theme *t, const hw_etui_hbar_item *items, size_t n_items, int width,
                                  char *const *out_lines, size_t line_cap) {
 	static const hw_etui_tone palette[7] = {
-	    HW_ETUI_TONE_CYAN, HW_ETUI_TONE_MAGENTA, HW_ETUI_TONE_GREEN, HW_ETUI_TONE_YELLOW,
-	    HW_ETUI_TONE_BLUE, HW_ETUI_TONE_ORANGE,  HW_ETUI_TONE_RED,
+	    HW_ETUI_TONE_FRVR_CYAN, HW_ETUI_TONE_FRVR_VIOLET, HW_ETUI_TONE_FRVR_PINK, HW_ETUI_TONE_FRVR_GOLD,
+	    HW_ETUI_TONE_FRVR_EMERALD, HW_ETUI_TONE_BLUE, HW_ETUI_TONE_ORANGE,
 	};
 	if (!out_lines || line_cap == 0) return 0;
 	if (!items || n_items == 0) {
@@ -482,13 +675,14 @@ size_t hw_etui_render_hbar_chart(const hw_etui_theme *t, const hw_etui_hbar_item
 		for (int k = 0; k < filled; k++) fpos = etui_append(full_buf, sizeof(full_buf), fpos, "\xe2\x96\x88", 3);
 		for (int k = 0; k < empty; k++) epos = etui_append(empty_buf, sizeof(empty_buf), epos, "\xe2\x96\x91", 3);
 
-		hw_etui_tone tone = (items[i].tone != HW_ETUI_TONE_NONE && items[i].tone != HW_ETUI_TONE_AUTO) ? items[i].tone
-		                                                                                               : palette[i % 7];
+		hw_etui_tone tone = (items[i].tone != HW_ETUI_TONE_NONE && items[i].tone != HW_ETUI_TONE_AUTO)
+		                        ? items[i].tone
+		                        : (v <= 0.0 ? HW_ETUI_TONE_DARK_GRAY : palette[i % 7]);
 		char full_p[320], empty_p[320];
 		hw_etui_paint(t, tone, full_buf, full_p, sizeof(full_p));
 		hw_etui_paint(t, HW_ETUI_TONE_DARK_GRAY, empty_buf, empty_p, sizeof(empty_p));
 
-		char lbl_pad[192], val_raw[64], val_pad[192];
+		char lbl_pad[192], val_raw[64], val_pad[192], val_p[256];
 		hw_etui_pad_visible(items[i].label ? items[i].label : "", label_w, HW_ETUI_ALIGN_LEFT, lbl_pad,
 		                    sizeof(lbl_pad));
 		if (items[i].value_label) {
@@ -497,11 +691,23 @@ size_t hw_etui_render_hbar_chart(const hw_etui_theme *t, const hw_etui_hbar_item
 			snprintf(val_raw, sizeof(val_raw), "%.1f", v);
 		}
 		hw_etui_pad_visible(val_raw, val_w, HW_ETUI_ALIGN_RIGHT, val_pad, sizeof(val_pad));
+		if (v <= 0.0 && t && t->color) {
+			char lbl_dim[256];
+			hw_etui_paint(t, HW_ETUI_TONE_GRAY, lbl_pad, lbl_dim, sizeof(lbl_dim));
+			hw_etui_paint(t, HW_ETUI_TONE_DARK_GRAY, val_pad, val_p, sizeof(val_p));
+			if (items[i].extra && items[i].extra[0]) {
+				snprintf(out_lines[i], line_cap, "%s %s%s %s  %s", lbl_dim, full_p, empty_p, val_p, items[i].extra);
+			} else {
+				snprintf(out_lines[i], line_cap, "%s %s%s %s", lbl_dim, full_p, empty_p, val_p);
+			}
+			continue;
+		}
+		etui_copy(val_p, sizeof(val_p), val_pad);
 
 		if (items[i].extra && items[i].extra[0]) {
-			snprintf(out_lines[i], line_cap, "%s %s%s %s  %s", lbl_pad, full_p, empty_p, val_pad, items[i].extra);
+			snprintf(out_lines[i], line_cap, "%s %s%s %s  %s", lbl_pad, full_p, empty_p, val_p, items[i].extra);
 		} else {
-			snprintf(out_lines[i], line_cap, "%s %s%s %s", lbl_pad, full_p, empty_p, val_pad);
+			snprintf(out_lines[i], line_cap, "%s %s%s %s", lbl_pad, full_p, empty_p, val_p);
 		}
 	}
 	return n_items;
@@ -683,7 +889,7 @@ size_t hw_etui_render_braille_chart(const hw_etui_theme *t, const double *values
 }
 
 static void fput_toned(FILE *out, const hw_etui_theme *t, hw_etui_tone tone, const char *s) {
-	const char *code = hw_etui_tone_code(tone);
+	const char *code = hw_etui_tone_code_for_theme(t, tone);
 	if (!t || !t->color || !code[0]) {
 		fputs(s, out);
 		return;
@@ -716,7 +922,7 @@ void hw_etui_render_box(FILE *out, const hw_etui_theme *t, const char *title, co
 	int show_sub = (sub_vis > 0 && (size_t)box_w >= 2 + head_vis + sub_vis + 2);
 
 	/* Top border: ╭─ title ─── subtitle ╮ */
-	const char *bcode = hw_etui_tone_code(bt);
+	const char *bcode = hw_etui_tone_code_for_theme(t, bt);
 	int use_c = (t && t->color && bcode[0]);
 	if (use_c) fprintf(fp, "\x1b[%sm", bcode);
 	fputs("\xe2\x95\xad\xe2\x94\x80", fp); /* ╭─ */
@@ -791,7 +997,7 @@ static void measure_active_cols(const hw_etui_table *tbl, const size_t *active, 
 
 static void table_hline(FILE *fp, const hw_etui_theme *t, hw_etui_tone bt, const size_t *widths, size_t n_active,
                         const char *left, const char *mid, const char *right) {
-	const char *bcode = hw_etui_tone_code(bt);
+	const char *bcode = hw_etui_tone_code_for_theme(t, bt);
 	int use_c = (t && t->color && bcode[0]);
 	if (use_c) fprintf(fp, "\x1b[%sm", bcode);
 	fputs(left, fp);

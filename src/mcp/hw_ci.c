@@ -11,6 +11,7 @@
 #include "hw_ci.h"
 
 #include "holywisp/sha256.h"
+#include "../npm/edge_tui.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -7323,8 +7324,165 @@ static int ci_hooks_sync(const char *webhook_url, const char *webhook_secret, in
 	return all_ok ? 0 : 1;
 }
 
+static int ci_wants_json(int argc, char **argv) {
+	for (int i = 2; i < argc; i++) {
+		if (argv[i] && strcmp(argv[i], "--json") == 0) return 1;
+	}
+	return 0;
+}
+
+static void ci_print_help(int argc, char **argv) {
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+	char brand[192], title[128];
+	hw_etui_frvr_wordmark(&t, brand, sizeof(brand));
+	hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, "holyWisp CI", title, sizeof(title));
+	printf("%s %s\n\n", brand, title);
+	static const char *const cmds[][2] = {
+	    {"status", "[--json]"},
+	    {"repos", "[--json]"},
+	    {"targets", "[--json]"},
+	    {"runs", "[--json]"},
+	    {"latest", "<repo>"},
+	    {"watch", "<runId> [--timeout S]"},
+	    {"logs", "<runId>"},
+	    {"trigger", "<repo> [--branch B] [--steps s1,s2]"},
+	    {"release", "<repo> [--tag latest|vX.Y.Z] [--assets-dir DIR] [--build] [--dry-run]"},
+	    {"cancel", "<runId>"},
+	    {"hooks", "sync [--url URL] [--dry-run]"},
+	    {"serve", "[--host IP] [--port N] [--concurrency N]"},
+	};
+	for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+		char cb[96];
+		hw_etui_paint(&t, HW_ETUI_TONE_FRVR_CYAN, cmds[i][0], cb, sizeof(cb));
+		printf("  holywisp ci %s", cb);
+		size_t pad = strlen(cmds[i][0]) < 10 ? (10 - strlen(cmds[i][0])) : 1;
+		for (size_t p = 0; p < pad; p++) putchar(' ');
+		printf("%s\n", cmds[i][1]);
+	}
+}
+
+static void ci_print_status_tui(int argc, char **argv, const char *public_url, int bwrap_ok, int wh_ok, int api_ok,
+                                int active, int queued) {
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+	char l1[256], l2[256], l3[256];
+	char b_bwrap[64], b_wh[64], b_api[64];
+	hw_etui_badge(&t, bwrap_ok ? "BWRAP OK" : "NO BWRAP", bwrap_ok ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_FRVR_GOLD,
+	              b_bwrap, sizeof(b_bwrap));
+	hw_etui_badge(&t, wh_ok ? "WEBHOOK OK" : "NO WEBHOOK", wh_ok ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_GRAY, b_wh,
+	              sizeof(b_wh));
+	hw_etui_badge(&t, api_ok ? "AUTH OK" : "NO AUTH", api_ok ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_GRAY, b_api,
+	              sizeof(b_api));
+	snprintf(l1, sizeof(l1), "Engine:  c11  |  Endpoint: %s  |  Repos: %zu", public_url ? public_url : "-",
+	         g_pinned_repo_count);
+	snprintf(l2, sizeof(l2), "Workers: %d active / %d queued", active, queued);
+	snprintf(l3, sizeof(l3), "Guards:  %s  %s  %s", b_bwrap, b_wh, b_api);
+	const char *lines[3] = {l1, l2, l3};
+	hw_etui_render_box(stdout, &t, "holyWisp CI Engine", "native C11", lines, 3, HW_ETUI_TONE_FRVR_CYAN);
+}
+
+static void ci_print_repos_tui(int argc, char **argv) {
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+	static const hw_etui_col cols[5] = {
+	    {"Repo", HW_ETUI_ALIGN_LEFT, 1, 14, 30},
+	    {"Slug", HW_ETUI_ALIGN_LEFT, 2, 8, 18},
+	    {"Branch", HW_ETUI_ALIGN_LEFT, 3, 6, 20},
+	    {"Path", HW_ETUI_ALIGN_LEFT, 4, 12, 34},
+	    {"Present", HW_ETUI_ALIGN_CENTER, 1, 7, 10},
+	};
+	char cells[32][5][192];
+	const char *row_ptrs[32][5];
+	const char *const *table_rows[32];
+	size_t n = g_pinned_repo_count < 32 ? g_pinned_repo_count : 32;
+	for (size_t i = 0; i < n; i++) {
+		const hw_ci_repo *r = &g_pinned_repos[i];
+		char rpath[4096];
+		hw_ci_resolve_repo_path(r, rpath, sizeof(rpath));
+		struct stat st;
+		int exists = (stat(rpath, &st) == 0 && S_ISDIR(st.st_mode));
+		hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, r->full_name, cells[i][0], sizeof(cells[i][0]));
+		snprintf(cells[i][1], sizeof(cells[i][1]), "%s", r->slug);
+		hw_etui_paint(&t, HW_ETUI_TONE_FRVR_VIOLET, r->default_branch, cells[i][2], sizeof(cells[i][2]));
+		hw_etui_paint(&t, HW_ETUI_TONE_GRAY, rpath, cells[i][3], sizeof(cells[i][3]));
+		hw_etui_badge(&t, exists ? "YES" : "NO", exists ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_GRAY, cells[i][4],
+		              sizeof(cells[i][4]));
+		for (size_t c = 0; c < 5; c++) row_ptrs[i][c] = cells[i][c];
+		table_rows[i] = row_ptrs[i];
+	}
+	hw_etui_table tbl = {
+	    .out = stdout,
+	    .theme = &t,
+	    .cols = cols,
+	    .n_cols = 5,
+	    .rows = table_rows,
+	    .n_rows = n,
+	    .total_row = NULL,
+	    .border_tone = HW_ETUI_TONE_FRVR_VIOLET,
+	};
+	hw_etui_render_table(&tbl);
+}
+
+static void ci_print_targets_tui(int argc, char **argv, const char *json) {
+	hw_etui_theme t;
+	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+	static const char *const tgts[] = {
+	    "linux-x64",   "linux-arm64", "windows-x64", "windows-arm64", "macos-x64",
+	    "macos-arm64", "ios-arm64",   "android-arm64", "android-x64",
+	};
+	static const hw_etui_col cols[2] = {
+	    {"Target", HW_ETUI_ALIGN_LEFT, 1, 14, 24},
+	    {"Status", HW_ETUI_ALIGN_LEFT, 1, 10, 14},
+	};
+	char cells[12][2][128];
+	const char *row_ptrs[12][2];
+	const char *const *table_rows[12];
+	size_t n = sizeof(tgts) / sizeof(tgts[0]);
+	for (size_t i = 0; i < n; i++) {
+		char key[64];
+		snprintf(key, sizeof(key), "\"%s\":{\"available\":true", tgts[i]);
+		int ok = (json && strstr(json, key) != NULL);
+		hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, tgts[i], cells[i][0], sizeof(cells[i][0]));
+		hw_etui_badge(&t, ok ? "READY" : "MISSING", ok ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_FRVR_CRIMSON,
+		              cells[i][1], sizeof(cells[i][1]));
+		row_ptrs[i][0] = cells[i][0];
+		row_ptrs[i][1] = cells[i][1];
+		table_rows[i] = row_ptrs[i];
+	}
+	hw_etui_table tbl = {
+	    .out = stdout,
+	    .theme = &t,
+	    .cols = cols,
+	    .n_cols = 2,
+	    .rows = table_rows,
+	    .n_rows = n,
+	    .total_row = NULL,
+	    .border_tone = HW_ETUI_TONE_FRVR_VIOLET,
+	};
+	hw_etui_render_table(&tbl);
+}
+
 int hw_ci_dispatch(int argc, char **argv) {
-	if (argc < 3 || strcmp(argv[1], "ci") != 0) return -1;
+	if (argc < 2 || strcmp(argv[1], "ci") != 0) return -1;
+	// Bare `holywisp ci` routes to `pm ci` only when a package-lock.json is present in cwd.
+	if (argc == 2) {
+		if (access("package-lock.json", F_OK) == 0) return -1;
+		ci_secrets sec0;
+		load_secrets(&sec0);
+		if (isatty(STDOUT_FILENO)) {
+			ci_print_status_tui(argc, argv, sec0.public_url, probe_bwrap(), strlen(sec0.webhook_secret) >= 16,
+			                    strlen(sec0.api_token) >= 16, 0, 0);
+			putchar('\n');
+			ci_print_help(argc, argv);
+			return 0;
+		}
+		char sbuf[4096];
+		hw_ci_status_json(sec0.public_url, probe_bwrap(), strlen(sec0.webhook_secret) >= 16,
+		                  strlen(sec0.api_token) >= 16, 0, 0, sbuf, sizeof(sbuf));
+		fputs(sbuf, stdout);
+		return 0;
+	}
 	const char *sub = argv[2];
 	static const char *const known[] = {"serve", "status",  "repos",   "targets", "runs",  "latest", "watch",
 	                                    "logs",  "trigger", "release", "cancel",  "hooks", "help",   "--help"};
@@ -7340,21 +7498,10 @@ int hw_ci_dispatch(int argc, char **argv) {
 	ci_secrets sec;
 	load_secrets(&sec);
 	char buf[65536];
+	int human_tty = (isatty(STDOUT_FILENO) && !ci_wants_json(argc, argv));
 
 	if (strcmp(sub, "help") == 0 || strcmp(sub, "--help") == 0) {
-		puts("holywisp ci (native C11):");
-		puts("  holywisp ci serve [--host IP] [--port N] [--concurrency N]");
-		puts("  holywisp ci status");
-		puts("  holywisp ci repos");
-		puts("  holywisp ci targets");
-		puts("  holywisp ci runs");
-		puts("  holywisp ci latest <repo>");
-		puts("  holywisp ci watch <runId> [--timeout S]");
-		puts("  holywisp ci logs <runId>");
-		puts("  holywisp ci trigger <repo> [--branch B] [--steps s1,s2]");
-		puts("  holywisp ci release <repo> [--tag latest|vX.Y.Z] [--assets-dir DIR] [--build] [--dry-run]");
-		puts("  holywisp ci cancel <runId>");
-		puts("  holywisp ci hooks sync [--url URL] [--dry-run]");
+		ci_print_help(argc, argv);
 		return 0;
 	}
 	if (strcmp(sub, "status") == 0) {
@@ -7364,8 +7511,25 @@ int hw_ci_dispatch(int argc, char **argv) {
 		const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", NULL};
 		if (run_exec_capture(NULL, sargv, envp, 0, buf, sizeof(buf), NULL) == 0 &&
 		    strstr(buf, "\"service\":\"holywisp-ci\"")) {
-			fputs(buf, stdout);
-			if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', stdout);
+			if (!human_tty) {
+				fputs(buf, stdout);
+				if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', stdout);
+				return 0;
+			}
+			int bwrap_ok = (strstr(buf, "\"bwrapAvailable\":true") != NULL);
+			int wh_ok = (strstr(buf, "\"webhookConfigured\":true") != NULL);
+			int api_ok = (strstr(buf, "\"apiAuthConfigured\":true") != NULL);
+			int act = 0, qd = 0;
+			const char *ap = strstr(buf, "\"active\":");
+			if (ap) act = atoi(ap + 9);
+			const char *qp = strstr(buf, "\"queued\":");
+			if (qp) qd = atoi(qp + 9);
+			ci_print_status_tui(argc, argv, sec.public_url, bwrap_ok, wh_ok, api_ok, act, qd);
+			return 0;
+		}
+		if (human_tty) {
+			ci_print_status_tui(argc, argv, sec.public_url, probe_bwrap(), strlen(sec.webhook_secret) >= 16,
+			                    strlen(sec.api_token) >= 16, 0, 0);
 			return 0;
 		}
 		hw_ci_status_json(sec.public_url, probe_bwrap(), strlen(sec.webhook_secret) >= 16, strlen(sec.api_token) >= 16,
@@ -7374,18 +7538,33 @@ int hw_ci_dispatch(int argc, char **argv) {
 		return 0;
 	}
 	if (strcmp(sub, "repos") == 0) {
+		if (human_tty) {
+			ci_print_repos_tui(argc, argv);
+			return 0;
+		}
 		hw_ci_repos_json(buf, sizeof(buf));
 		fputs(buf, stdout);
 		return 0;
 	}
 	if (strcmp(sub, "targets") == 0) {
 		hw_ci_targets_json(buf, sizeof(buf));
+		if (human_tty) {
+			ci_print_targets_tui(argc, argv, buf);
+			return 0;
+		}
 		fputs(buf, stdout);
 		return 0;
 	}
 	if (strcmp(sub, "runs") == 0) {
 		DIR *d = opendir(HW_CI_DEFAULT_RUNS_DIR);
 		if (!d) {
+			if (human_tty) {
+				hw_etui_theme t;
+				hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
+				const char *lines[1] = {"No CI runs recorded yet."};
+				hw_etui_render_box(stdout, &t, "holyWisp CI Runs", "0 runs", lines, 1, HW_ETUI_TONE_FRVR_VIOLET);
+				return 0;
+			}
 			puts("{\"ok\":true,\"runs\":[]}");
 			return 0;
 		}
