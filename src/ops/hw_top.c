@@ -861,13 +861,6 @@ static bool is_managed_proc(const hw_top_state_t *st, const char *comm, const ch
             return true;
         }
     }
-    for (int i = 0; i < st->n_containers; i++) {
-        if (st->containers[i].name[0] != '\0' &&
-            (contains_ci(comm, st->containers[i].name) ||
-             contains_ci(cmdline, st->containers[i].name))) {
-            return true;
-        }
-    }
     for (int i = 0; i < st->n_lobbies; i++) {
         if (st->lobbies[i].id[0] != '\0' &&
             strcmp(st->lobbies[i].id, "summary") != 0 &&
@@ -1611,11 +1604,21 @@ static void sample_remote_probes(hw_top_state_t *st) {
     }
 
     memset(&st->wisp, 0, sizeof(st->wisp));
-    if (http_probe_get("127.0.0.1", 6001, "/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
-        http_probe_get("127.0.0.1", 6001, "/_hw/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
-        http_probe_get("127.0.0.1", 6001, "/stats.json", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF)) {
+    uint16_t probe_ports[2] = {6001, 8088};
+    uint16_t hit_port = 0;
+    for (size_t pi = 0; pi < 2; pi++) {
+        uint16_t port = probe_ports[pi];
+        if (http_probe_get("127.0.0.1", port, "/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
+            http_probe_get("127.0.0.1", port, "/_hw/stats", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF) ||
+            (port == 6001 &&
+             http_probe_get("127.0.0.1", port, "/stats.json", HW_TOP_HTTP_TIMEOUT_MS, buf, HW_TOP_HTTP_BUF))) {
+            hit_port = port;
+            break;
+        }
+    }
+    if (hit_port != 0) {
         st->wisp.online = true;
-        copy_str(st->wisp.source, sizeof(st->wisp.source), "127.0.0.1:6001");
+        snprintf(st->wisp.source, sizeof(st->wisp.source), "127.0.0.1:%u", (unsigned)hit_port);
         (void)json_find_int(buf, "workers", &st->wisp.workers);
         const char *cp = strstr(buf, "\"connections\"");
         if (!cp || !json_find_int(cp, "active", &st->wisp.connections)) {
