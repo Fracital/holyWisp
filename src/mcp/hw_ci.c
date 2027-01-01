@@ -2543,13 +2543,17 @@ static int report_gh_status(const ci_run *r, const char *state, const char *desc
 	const char *dis = getenv("HW_CI_DISABLE_GH_STATUS");
 	if (dis && strcmp(dis, "1") == 0) return 0;
 	char tok[1024] = "";
-	FILE *tp = popen("gh auth token 2>/dev/null", "r");
-	if (!tp) return -1;
-	if (fgets(tok, sizeof(tok), tp)) {
-		size_t tl = strlen(tok);
-		while (tl > 0 && (tok[tl - 1] == '\n' || tok[tl - 1] == '\r')) tok[--tl] = '\0';
+	if (g_ci.secrets.gh_token[0]) {
+		snprintf(tok, sizeof(tok), "%s", g_ci.secrets.gh_token);
+	} else {
+		FILE *tp = popen("gh auth token 2>/dev/null", "r");
+		if (!tp) return -1;
+		if (fgets(tok, sizeof(tok), tp)) {
+			size_t tl = strlen(tok);
+			while (tl > 0 && (tok[tl - 1] == '\n' || tok[tl - 1] == '\r')) tok[--tl] = '\0';
+		}
+		pclose(tp);
 	}
-	pclose(tp);
 	if (!tok[0]) return 0;
 	char e_desc[256];
 	json_escape(desc ? desc : state, e_desc, sizeof(e_desc));
@@ -2577,6 +2581,7 @@ static int report_gh_status(const ci_run *r, const char *state, const char *desc
 		}
 		close(pfd[1]);
 		const char *argv[] = {"curl", "-sS",
+		                      "-L",
 		                      "-m",   "8",
 		                      "-o",   "/dev/null",
 		                      "-w",   "%{http_code}",
@@ -8107,8 +8112,17 @@ int hw_ci_dispatch(int argc, char **argv) {
 		snprintf(live_url, sizeof(live_url), "http://127.0.0.1:%d/api/status", HW_CI_DEFAULT_PORT);
 		const char *sargv[] = {"curl", "-sS", "-f", "-m", "3", "-H", "Host: ci.eli.gift", live_url, NULL};
 		const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", NULL};
-		if (run_exec_capture(NULL, sargv, envp, 0, buf, sizeof(buf), NULL) == 0 &&
-		    strstr(buf, "\"service\":\"holywisp-ci\"")) {
+		int got_live = (run_exec_capture(NULL, sargv, envp, 0, buf, sizeof(buf), NULL) == 0 &&
+		                strstr(buf, "\"service\":\"holywisp-ci\"") != NULL);
+		if (!got_live && sec.public_url[0]) {
+			char pub_url[320];
+			snprintf(pub_url, sizeof(pub_url), "%s/api/status", sec.public_url);
+			const char *pargv[] = {"curl", "-sS", "-f", "-m", "5", pub_url, NULL};
+			buf[0] = '\0';
+			got_live = (run_exec_capture(NULL, pargv, envp, 0, buf, sizeof(buf), NULL) == 0 &&
+			            strstr(buf, "\"service\":\"holywisp-ci\"") != NULL);
+		}
+		if (got_live) {
 			if (!human_tty) {
 				fputs(buf, stdout);
 				if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', stdout);
@@ -8155,6 +8169,19 @@ int hw_ci_dispatch(int argc, char **argv) {
 	}
 	if (strcmp(sub, "runs") == 0) {
 		DIR *d = opendir(HW_CI_DEFAULT_RUNS_DIR);
+		if (!d && sec.public_url[0]) {
+			char pub_url[320];
+			snprintf(pub_url, sizeof(pub_url), "%s/api/runs", sec.public_url);
+			const char *rargv[] = {"curl", "-sS", "-f", "-m", "5", pub_url, NULL};
+			const char *envp[] = {"PATH=/usr/local/bin:/usr/bin:/bin", NULL};
+			buf[0] = '\0';
+			if (run_exec_capture(NULL, rargv, envp, 0, buf, sizeof(buf), NULL) == 0 &&
+			    strstr(buf, "\"runs\":[") != NULL) {
+				fputs(buf, stdout);
+				if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', stdout);
+				return 0;
+			}
+		}
 		if (!d) {
 			if (human_tty) {
 				hw_etui_theme t;

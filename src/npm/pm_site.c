@@ -242,16 +242,21 @@ static const pm_pkg_meta PM_META[] = {
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
      NULL, "Fracital fork of Tor-in-JS / WASM transport", NULL, NULL, "tor", NULL},
+    {"ultrablue", "/home/dev/src/Ultraviolet-App", "https://github.com/Fracital/UltravioletDeluxe",
+     "https://www.npmjs.com/package/ultrablue", "https://ub.fracit.al/",
+     "High-speed blue web proxy and service-worker rewriter (formerly Ultraviolet Deluxe).",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg", NULL, NULL},
     {"@titaniumnetwork-dev/ultraviolet", NULL, "https://github.com/titaniumnetwork-dev/Ultraviolet",
      "https://www.npmjs.com/package/@titaniumnetwork-dev/ultraviolet", NULL,
      "Highly sophisticated web proxy for evading internet censorship using service workers",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png", "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg",
-     NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg", NULL, NULL},
     {"@sysce/ultraviolet", "/home/dev/src/Ultraviolet2", "https://github.com/Fracital/UltravioletV4",
      "https://www.npmjs.com/package/@sysce/ultraviolet", NULL,
      "Zero-dependency WebAssembly JS/CSS/HTML rewriter and web proxy.",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png", "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg",
-     NULL, NULL},
+     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg", NULL, NULL},
     {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
      "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", NULL,
      "Multiplexed Bare transport interface for web proxies",
@@ -621,11 +626,11 @@ static void pkg_accent_rgb(const char *name, uint8_t *r, uint8_t *g, uint8_t *b)
 		*r = 16;
 		*g = 185;
 		*b = 129;
-	} else if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0 ||
+	} else if (strcmp(name, "ultrablue") == 0 || strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0 ||
 	           strcmp(name, "@sysce/ultraviolet") == 0) {
-		*r = 108;
-		*g = 92;
-		*b = 231;
+		*r = 37;
+		*g = 99;
+		*b = 235;
 	} else if (strcmp(name, "tor-js") == 0) {
 		*r = 125;
 		*g = 70;
@@ -1768,8 +1773,8 @@ const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
 	else if (strcmp(pkg_name, "@sysce/estrogen") == 0) raw = PM_ESTROGEN_ICON_SRC;
 	/* js2wasm and ultraviolet have their own marks, scoped or not. */
 	else if (strcmp(pkg_name, "@sysce/js2wasm") == 0) raw = PM_JS2WASM_ICON_SRC;
-	else if (strcmp(pkg_name, "@sysce/ultraviolet") == 0)
-		raw = "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png";
+	else if (strcmp(pkg_name, "ultrablue") == 0 || strcmp(pkg_name, "@sysce/ultraviolet") == 0)
+		raw = "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg";
 	/* All @sysce/ packages share the original blue SystemYA mark so no entry regresses to a dimmed icon. */
 	else if (strncmp(pkg_name, "@sysce/", 7) == 0) raw = PM_SYSCE_ICON_SRC;
 	else if (strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) raw = PM_MW_ICON_SRC;
@@ -1885,9 +1890,9 @@ static const char *pkg_theme_color(const char *name) {
 	if (strcmp(name, "@sysce/estrogen") == 0) return "#9333ea";
 	if (strcmp(name, "krunknative") == 0) return "#b45309";
 	if (strcmp(name, "tor-js") == 0) return "#7c3aed";
-	if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0 ||
+	if (strcmp(name, "ultrablue") == 0 || strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0 ||
 	    strcmp(name, "@sysce/ultraviolet") == 0)
-		return "#4f46e5";
+		return "#1d4ed8";
 	if (strncmp(name, "@mercuryworkshop/", 17) == 0) return "#334155";
 	if (strcmp(name, "@holyunblocker/sdk") == 0) return "#0369a1";
 	return "#0b57d0";
@@ -4449,6 +4454,33 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	write_author_profile_pages(out_dir, pub, css_name, js_name, e9x_avatar_rel, e9x_banner_rel, e9x_dance_rel,
 	                           e9x_wasm_rel, e9x_poster_ver, e9x_cards.data ? e9x_cards.data : "", built_count,
 	                           reviq_on);
+
+	/* Ultrablue canonical redirect stubs and Cloudflare Pages _redirects HTTP 301 rules. */
+	static const char ub_redir_html[] =
+	    "<!doctype html><html lang=\"en\"><head>\n"
+	    "<meta charset=\"utf-8\">\n"
+	    "<meta http-equiv=\"refresh\" content=\"0; url=/pkg/ultrablue\">\n"
+	    "<link rel=\"canonical\" href=\"https://pm.eli.gift/pkg/ultrablue\">\n"
+	    "<title>Redirecting to ultrablue - pm.eli.gift</title>\n"
+	    "</head><body><p>Redirecting to <a href=\"/pkg/ultrablue\">https://pm.eli.gift/pkg/ultrablue</a>...</p></body></html>\n";
+	static const char *const ub_stubs[] = {
+	    "ultraviolet/index.html",
+	    "pkg/@titaniumnetwork-dev/ultraviolet/index.html",
+	    "pkg/@sysce/ultraviolet/index.html",
+	};
+	for (size_t i = 0; i < sizeof(ub_stubs) / sizeof(ub_stubs[0]); i++) {
+		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, ub_stubs[i]);
+		write_file_bytes(pbuf, ub_redir_html, sizeof(ub_redir_html) - 1);
+	}
+	static const char cf_redirects[] =
+	    "/ultraviolet /pkg/ultrablue 301\n"
+	    "/ultraviolet/ /pkg/ultrablue 301\n"
+	    "/pkg/@titaniumnetwork-dev/ultraviolet /pkg/ultrablue 301\n"
+	    "/pkg/@titaniumnetwork-dev/ultraviolet/ /pkg/ultrablue 301\n"
+	    "/pkg/@sysce/ultraviolet /pkg/ultrablue 301\n"
+	    "/pkg/@sysce/ultraviolet/ /pkg/ultrablue 301\n";
+	snprintf(pbuf, sizeof(pbuf), "%s/_redirects", out_dir);
+	write_file_bytes(pbuf, cf_redirects, sizeof(cf_redirects) - 1);
 
 	sb_puts(&sitemap_xml, "</urlset>\n");
 	snprintf(pbuf, sizeof(pbuf), "%s/sitemap.xml", out_dir);
