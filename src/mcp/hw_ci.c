@@ -10,6 +10,7 @@
 
 #include "hw_ci.h"
 
+#include "holywisp/base64.h"
 #include "holywisp/sha256.h"
 #include "../npm/edge_tui.h"
 
@@ -18,6 +19,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -46,6 +48,7 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/estrogen", "estrogen", "/home/dev/src/estrogen", "main", "format,lint,prose,build,test", 0},
     {"Fracital/holt", "holt", "/home/dev/src/holt", "main", "build,test", 0},
     {"aireplacedu/kewl", "kewl", "/home/dev/src/kewl", "main", "lint,typecheck,build,test", 0},
+    {"Fracital/abstract", "abstract", "/home/dev/src/abstract", "main", "typecheck,build,test", 0},
     {"Fracital/abstractv2", "abstractv2", "/home/dev/src/abstractv2", "main", "build,test", 0},
     {"Fracital/FlyingGorilla", "fg", "/home/dev/src/FlyingGorilla", "v3.10.0-anticheat", "build,test", 0},
     {"rebel10n/KrunkNative", "krunk", "/home/dev/src/KrunkNative", "main", "lint,build,test,cross:all", 0},
@@ -56,10 +59,60 @@ static const hw_ci_repo g_pinned_repos[] = {
     {"Fracital/PoppyTroppy", "poppytroppy", "/home/dev/src/poppytroppy", "main", "build,test", 0},
     {"Fracital/Darkmatter", "darkmatter", "/home/dev/src/cantseegravity", "main", "lint,build,test,cross:all", 0},
     {"Fracital/agentic-patches", "agentic-patches", "/home/dev/src/agentic-patches", "main", "test", 0},
+    {"Fracital/UltravioletV4", "ultraviolet", "/home/dev/src/Ultraviolet2", "main", "prose,build,test", 0},
+    {"Fracital/UltravioletV4-App", "ultraviolet-app", "/home/dev/src/Ultraviolet-App", "main", "build,test", 0},
+    {"Fracital/zerotrust", "zerotrust", "/home/dev/src/zerotrust", "development-reliability-2026-12-14", "build,test", 0},
 };
 static const size_t g_pinned_repo_count = sizeof(g_pinned_repos) / sizeof(g_pinned_repos[0]);
 
 static int g_bwrap_cached = -1;
+static pthread_once_t g_runner_name_once = PTHREAD_ONCE_INIT;
+static char g_runner_name_cached[64] = "local";
+
+static void ci_init_runner_name(void) {
+	char host[128] = "";
+	if (gethostname(host, sizeof(host) - 1) == 0 && host[0]) {
+		host[sizeof(host) - 1] = '\0';
+		char *dot = strchr(host, '.');
+		if (dot) *dot = '\0';
+		size_t o = 0;
+		for (size_t i = 0; host[i] && o + 1 < sizeof(g_runner_name_cached); i++) {
+			unsigned char c = (unsigned char)host[i];
+			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+			    c == '_') {
+				g_runner_name_cached[o++] = (char)c;
+			}
+		}
+		if (o > 0) {
+			g_runner_name_cached[o] = '\0';
+			return;
+		}
+	}
+	snprintf(g_runner_name_cached, sizeof(g_runner_name_cached), "local");
+}
+
+static const char *ci_runner_name(void) {
+	const char *env = getenv("HW_CI_RUNNER_NAME");
+	if (env && env[0]) return env;
+	pthread_once(&g_runner_name_once, ci_init_runner_name);
+	return g_runner_name_cached;
+}
+
+static void ci_sh_quote(const char *src, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	size_t o = 0;
+	if (o + 1 < cap) out[o++] = '\'';
+	for (const char *p = src ? src : ""; *p && o + 4 < cap; p++) {
+		if (*p == '\'') {
+			memcpy(out + o, "'\\''", 4);
+			o += 4;
+		} else {
+			out[o++] = *p;
+		}
+	}
+	if (o + 1 < cap) out[o++] = '\'';
+	out[o] = '\0';
+}
 
 // --- Security & string helpers ---
 
@@ -101,6 +154,19 @@ const hw_ci_repo *hw_ci_find_repo(const char *name_or_slug) {
 	if (strcasecmp(name_or_slug, "cantseegravity") == 0 ||
 	    strcasecmp(name_or_slug, "Fracital/CantSeeGravity") == 0) {
 		lookup = "Fracital/Darkmatter";
+	} else if (strcasecmp(name_or_slug, "@sysce/ultraviolet") == 0 ||
+	           strcasecmp(name_or_slug, "Ultraviolet2") == 0 ||
+	           strcasecmp(name_or_slug, "UltravioletV2") == 0 ||
+	           strcasecmp(name_or_slug, "UltravioletV4") == 0 ||
+	           strcasecmp(name_or_slug, "Fracital/Ultraviolet2") == 0 ||
+	           strcasecmp(name_or_slug, "Fracital/UltravioletV2") == 0 ||
+	           strcasecmp(name_or_slug, "uv") == 0) {
+		lookup = "Fracital/UltravioletV4";
+	} else if (strcasecmp(name_or_slug, "uv-app") == 0 ||
+	           strcasecmp(name_or_slug, "uv-fracital") == 0 ||
+	           strcasecmp(name_or_slug, "Ultraviolet-App") == 0 ||
+	           strcasecmp(name_or_slug, "UltravioletV4-App") == 0) {
+		lookup = "Fracital/UltravioletV4-App";
 	}
 	for (size_t i = 0; i < g_pinned_repo_count; i++) {
 		if (strcasecmp(g_pinned_repos[i].full_name, lookup) == 0 ||
@@ -369,7 +435,7 @@ void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out) {
 	if (!out) return;
 	memset(out, 0, sizeof(*out));
 	snprintf(out->prefer, sizeof(out->prefer), "bench");
-	snprintf(out->fallback, sizeof(out->fallback), "devbox");
+	snprintf(out->fallback, sizeof(out->fallback), "%s", ci_runner_name());
 	out->max_jobs = 8;
 	out->memory_high_mb = 4096;
 	out->memory_max_mb = 5120;
@@ -1303,10 +1369,193 @@ static int probe_bwrap(void) {
 	return g_bwrap_cached;
 }
 
+static pthread_mutex_t g_s22_probe_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_s22_probe_valid = 0;
+static int g_s22_probe_ok = 0;
+static char g_s22_probe_serial[128] = "";
+static char g_s22_probe_adb[256] = "";
+static char g_s22_probe_want[128] = "";
+static struct timespec g_s22_probe_ts;
+
+#define HW_CI_ADB_PROBE_TTL_SEC    15
+#define HW_CI_ADB_PROBE_TIMEOUT_MS 1500
+
+static int ci_parse_adb_device_output(const char *buf, const char *want_serial, char *out_serial, size_t out_cap) {
+	if (out_serial && out_cap > 0) out_serial[0] = '\0';
+	if (!buf || !buf[0]) return 0;
+	const char *p = buf;
+	while (*p) {
+		const char *eol = strchr(p, '\n');
+		size_t llen = eol ? (size_t)(eol - p) : strlen(p);
+		while (llen > 0 && (p[llen - 1] == '\r' || p[llen - 1] == ' ' || p[llen - 1] == '\t')) llen--;
+		const char *s = p;
+		while ((size_t)(s - p) < llen && (*s == ' ' || *s == '\t')) s++;
+		size_t rem = llen - (size_t)(s - p);
+		if (rem > 0 && strncmp(s, "List of devices", 15) != 0 && *s != '*') {
+			const char *ser_start = s;
+			while ((size_t)(s - p) < llen && *s != ' ' && *s != '\t') s++;
+			size_t ser_len = (size_t)(s - ser_start);
+			while ((size_t)(s - p) < llen && (*s == ' ' || *s == '\t')) s++;
+			const char *st_start = s;
+			while ((size_t)(s - p) < llen && *s != ' ' && *s != '\t') s++;
+			size_t st_len = (size_t)(s - st_start);
+			if (ser_len > 0 && st_len == 6 && strncmp(st_start, "device", 6) == 0) {
+				if (!want_serial || !want_serial[0] ||
+				    (strlen(want_serial) == ser_len && strncmp(ser_start, want_serial, ser_len) == 0)) {
+					if (out_serial && out_cap > 0) {
+						size_t c = ser_len < out_cap - 1 ? ser_len : out_cap - 1;
+						memcpy(out_serial, ser_start, c);
+						out_serial[c] = '\0';
+					}
+					return 1;
+				}
+			}
+		}
+		if (!eol) break;
+		p = eol + 1;
+	}
+	return 0;
+}
+
+static int ci_probe_adb_device(char *serial_out, size_t serial_cap) {
+	if (serial_out && serial_cap > 0) serial_out[0] = '\0';
+	const char *dis = getenv("HW_CI_S22_DISABLE");
+	if (dis && strcmp(dis, "1") == 0) return 0;
+
+	char adb_bin[256] = "";
+	if (!find_in_path("adb", adb_bin, sizeof(adb_bin))) return 0;
+
+	const char *want = getenv("HW_S22_SERIAL");
+	if (!want || !want[0]) want = getenv("HW_CI_S22_SERIAL");
+	if (!want) want = "";
+
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	pthread_mutex_lock(&g_s22_probe_mu);
+	if (g_s22_probe_valid && strcmp(g_s22_probe_adb, adb_bin) == 0 && strcmp(g_s22_probe_want, want) == 0 &&
+	    (now.tv_sec - g_s22_probe_ts.tv_sec) < HW_CI_ADB_PROBE_TTL_SEC) {
+		int ok = g_s22_probe_ok;
+		if (ok && serial_out && serial_cap > 0) snprintf(serial_out, serial_cap, "%s", g_s22_probe_serial);
+		pthread_mutex_unlock(&g_s22_probe_mu);
+		return ok;
+	}
+	pthread_mutex_unlock(&g_s22_probe_mu);
+
+	int ok = 0;
+	char found_serial[128] = "";
+	int pfd[2];
+	if (pipe(pfd) == 0) {
+		pid_t pid = fork();
+		if (pid == 0) {
+			(void)setpgid(0, 0);
+			int dn_r = open("/dev/null", O_RDONLY);
+			int dn_w = open("/dev/null", O_WRONLY);
+			if (dn_r >= 0) {
+				dup2(dn_r, STDIN_FILENO);
+				if (dn_r > 2) close(dn_r);
+			}
+			dup2(pfd[1], STDOUT_FILENO);
+			if (dn_w >= 0) {
+				dup2(dn_w, STDERR_FILENO);
+				if (dn_w > 2) close(dn_w);
+			}
+			close(pfd[0]);
+			close(pfd[1]);
+			const char *argv[] = {adb_bin, "devices", NULL};
+			extern char **environ;
+			execve(adb_bin, (char *const *)(uintptr_t)argv, environ);
+			_exit(127);
+		} else if (pid > 0) {
+			(void)setpgid(pid, pid);
+			close(pfd[1]);
+			int fl = fcntl(pfd[0], F_GETFL, 0);
+			if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+			char out[4096];
+			size_t used = 0;
+			out[0] = '\0';
+			struct timespec t0;
+			clock_gettime(CLOCK_MONOTONIC, &t0);
+			int child_done = 0;
+			int st = 0;
+			while (used + 1 < sizeof(out)) {
+				struct timespec cur;
+				clock_gettime(CLOCK_MONOTONIC, &cur);
+				long elapsed_ms = (cur.tv_sec - t0.tv_sec) * 1000L + (cur.tv_nsec - t0.tv_nsec) / 1000000L;
+				int remain_ms = HW_CI_ADB_PROBE_TIMEOUT_MS - (int)elapsed_ms;
+				if (remain_ms <= 0) break;
+				if (remain_ms > 100) remain_ms = 100;
+				struct pollfd pf = {.fd = pfd[0], .events = POLLIN};
+				int pr = poll(&pf, 1, remain_ms);
+				if (pr > 0) {
+					ssize_t n = read(pfd[0], out + used, sizeof(out) - 1 - used);
+					if (n > 0) {
+						used += (size_t)n;
+						out[used] = '\0';
+						if (ci_parse_adb_device_output(out, want, found_serial, sizeof(found_serial))) {
+							ok = 1;
+							break;
+						}
+					} else if (n == 0) {
+						break;
+					} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+						break;
+					}
+				}
+				if (!child_done && waitpid(pid, &st, WNOHANG) == pid) {
+					child_done = 1;
+					// Drain any final buffered bytes without blocking.
+					for (;;) {
+						if (used + 1 >= sizeof(out)) break;
+						ssize_t n = read(pfd[0], out + used, sizeof(out) - 1 - used);
+						if (n > 0) {
+							used += (size_t)n;
+							out[used] = '\0';
+						} else {
+							break;
+						}
+					}
+					break;
+				}
+			}
+			close(pfd[0]);
+			if (!child_done) {
+				(void)kill(-pid, SIGKILL);
+				for (int i = 0; i < 20; i++) {
+					if (waitpid(pid, &st, WNOHANG) == pid) {
+						child_done = 1;
+						break;
+					}
+					usleep(10000);
+				}
+			}
+			if (!ok && (!child_done || (WIFEXITED(st) && WEXITSTATUS(st) == 0))) {
+				ok = ci_parse_adb_device_output(out, want, found_serial, sizeof(found_serial));
+			}
+		} else {
+			close(pfd[0]);
+			close(pfd[1]);
+		}
+	}
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	pthread_mutex_lock(&g_s22_probe_mu);
+	g_s22_probe_valid = 1;
+	g_s22_probe_ok = ok;
+	g_s22_probe_ts = now;
+	snprintf(g_s22_probe_adb, sizeof(g_s22_probe_adb), "%s", adb_bin);
+	snprintf(g_s22_probe_want, sizeof(g_s22_probe_want), "%s", want);
+	snprintf(g_s22_probe_serial, sizeof(g_s22_probe_serial), "%s", ok ? found_serial : "");
+	pthread_mutex_unlock(&g_s22_probe_mu);
+
+	if (ok && serial_out && serial_cap > 0) snprintf(serial_out, serial_cap, "%s", found_serial);
+	return ok;
+}
+
 int hw_ci_targets_json(char *out, size_t cap) {
 	char ccache[256] = "", wine[256] = "", mingw[256] = "";
 	char aarch64_gcc[256] = "", qemu[256] = "", zig[256] = "", osxcross[256] = "";
-	char armctl[256] = "", adb[256] = "";
+	char armctl[256] = "", adb[256] = "", s22_serial[128] = "";
+	char zig_esc[512] = "", adb_esc[512] = "", s22_ser_esc[256] = "";
 	int has_ccache = find_in_path("ccache", ccache, sizeof(ccache));
 	int has_wine = find_in_path("wine", wine, sizeof(wine)) || find_in_path("wine64", wine, sizeof(wine));
 	int has_mingw = find_in_path("x86_64-w64-mingw32-gcc", mingw, sizeof(mingw));
@@ -1318,6 +1567,10 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	              find_in_path("x86_64-apple-darwin-clang", osxcross, sizeof(osxcross));
 	int has_armctl = find_in_path("holywisp-armctl", armctl, sizeof(armctl));
 	int has_adb = find_in_path("adb", adb, sizeof(adb));
+	int has_s22_dev = has_adb ? ci_probe_adb_device(s22_serial, sizeof(s22_serial)) : 0;
+	if (has_zig) json_escape(zig, zig_esc, sizeof(zig_esc));
+	if (has_adb) json_escape(adb, adb_esc, sizeof(adb_esc));
+	if (has_s22_dev) json_escape(s22_serial, s22_ser_esc, sizeof(s22_ser_esc));
 	const char *ndk_env = getenv("ANDROID_NDK_HOME");
 	int has_ndk = (ndk_env && ndk_env[0] && ci_is_dir(ndk_env));
 	const char *ios_sdk = getenv("IPHONEOS_SDK_ROOT");
@@ -1330,7 +1583,12 @@ int hw_ci_targets_json(char *out, size_t cap) {
 		snprintf(dmg_path, sizeof(dmg_path), "%s/macos-26.6.2-full.dmg", home);
 		dmg_ok = (stat(dmg_path, &dmg_st) == 0);
 	}
-	int xnu_ok = file_exists("/home/dev/src/xnu-metal-unkernel");
+	char xnu_path[512] = "";
+	int xnu_ok = 0;
+	if (home && home[0]) {
+		snprintf(xnu_path, sizeof(xnu_path), "%s/src/xnu-metal-unkernel", home);
+		xnu_ok = file_exists(xnu_path);
+	}
 	int bwrap_ok = probe_bwrap();
 
 	const char *armd_host = getenv("HW_CI_ARMD_HOST");
@@ -1351,28 +1609,32 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	    "\"macos-arm64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"xnuMetalAvailable\":%s},"
 	    "\"ios-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"sdk\":%s%s%s,\"target\":\"aarch64-ios\",\"idroidAvailable\":%s},"
 	    "\"android-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"armctl\":%s%s%s,\"armdHost\":\"%s\",\"armdPort\":%d,\"reverseCasPort\":9478,\"target\":\"aarch64-linux-musl\"},"
-	    "\"android-x64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"target\":\"x86_64-linux-musl\"}"
+	    "\"android-x64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"target\":\"x86_64-linux-musl\"},"
+	    "\"arm64-s22\":{\"available\":%s,\"zig\":%s%s%s,\"adb\":%s%s%s,\"adbDevice\":%s,\"serial\":%s%s%s,\"target\":\"aarch64-linux-musl\"}"
 	    "}}\n",
 	    bwrap_ok ? "true" : "false", has_ccache ? "\"" : "", has_ccache ? ccache : "null", has_ccache ? "\"" : "",
 	    (has_arm || has_zig) ? "true" : "false", has_arm ? "\"" : "", has_arm ? aarch64_gcc : "null",
-	    has_arm ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", has_qemu ? "\"" : "",
+	    has_arm ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig_esc : "null", has_zig ? "\"" : "", has_qemu ? "\"" : "",
 	    has_qemu ? qemu : "null", has_qemu ? "\"" : "", (has_mingw || has_wine || has_zig) ? "true" : "false",
 	    has_mingw ? "\"" : "", has_mingw ? mingw : "null", has_mingw ? "\"" : "", has_zig ? "\"" : "",
-	    has_zig ? zig : "null", has_zig ? "\"" : "", has_wine ? "\"" : "", has_wine ? wine : "null",
-	    has_wine ? "\"" : "", wine_tmpl, has_zig ? "true" : "false", has_zig ? "\"" : "", has_zig ? zig : "null",
+	    has_zig ? zig_esc : "null", has_zig ? "\"" : "", has_wine ? "\"" : "", has_wine ? wine : "null",
+	    has_wine ? "\"" : "", wine_tmpl, has_zig ? "true" : "false", has_zig ? "\"" : "", has_zig ? zig_esc : "null",
 	    has_zig ? "\"" : "", (has_osx || has_zig) ? "true" : "false", has_osx ? "\"" : "", has_osx ? osxcross : "null",
-	    has_osx ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "",
+	    has_osx ? "\"" : "", has_zig ? "\"" : "", has_zig ? zig_esc : "null", has_zig ? "\"" : "",
 	    dmg_ok ? "true" : "false", dmg_ok ? (long long)dmg_st.st_size : 0LL, xnu_ok ? "true" : "false",
 	    (has_osx || has_zig) ? "true" : "false", has_osx ? "\"" : "", has_osx ? osxcross : "null", has_osx ? "\"" : "",
-	    has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", dmg_ok ? "true" : "false",
+	    has_zig ? "\"" : "", has_zig ? zig_esc : "null", has_zig ? "\"" : "", dmg_ok ? "true" : "false",
 	    xnu_ok ? "true" : "false", (has_zig || has_ios_sdk) ? "true" : "false", has_zig ? "\"" : "",
-	    has_zig ? zig : "null", has_zig ? "\"" : "", has_ios_sdk ? "\"" : "", has_ios_sdk ? ios_sdk : "null",
+	    has_zig ? zig_esc : "null", has_zig ? "\"" : "", has_ios_sdk ? "\"" : "", has_ios_sdk ? ios_sdk : "null",
 	    has_ios_sdk ? "\"" : "", (has_armctl || has_adb) ? "true" : "false", (has_zig || has_ndk) ? "true" : "false",
-	    has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", has_ndk ? "\"" : "",
+	    has_zig ? "\"" : "", has_zig ? zig_esc : "null", has_zig ? "\"" : "", has_ndk ? "\"" : "",
 	    has_ndk ? ndk_env : "null", has_ndk ? "\"" : "", has_armctl ? "\"" : "", has_armctl ? armctl : "null",
 	    has_armctl ? "\"" : "", armd_host, armd_port, (has_zig || has_ndk) ? "true" : "false", has_zig ? "\"" : "",
-	    has_zig ? zig : "null", has_zig ? "\"" : "", has_ndk ? "\"" : "", has_ndk ? ndk_env : "null",
-	    has_ndk ? "\"" : "");
+	    has_zig ? zig_esc : "null", has_zig ? "\"" : "", has_ndk ? "\"" : "", has_ndk ? ndk_env : "null",
+	    has_ndk ? "\"" : "", (has_zig && has_s22_dev) ? "true" : "false", has_zig ? "\"" : "",
+	    has_zig ? zig_esc : "null", has_zig ? "\"" : "", has_adb ? "\"" : "", has_adb ? adb_esc : "null",
+	    has_adb ? "\"" : "", has_s22_dev ? "true" : "false", has_s22_dev ? "\"" : "",
+	    has_s22_dev ? s22_ser_esc : "null", has_s22_dev ? "\"" : "");
 }
 
 int hw_ci_repos_json(char *out, size_t cap) {
@@ -1687,10 +1949,12 @@ static int run_exec_capture(const char *cwd, const char *const argv[], const cha
 
 static void build_scrubbed_env(const char *env_store[], size_t max_entries, char backing[][512],
                                const char *cache_dir) {
-	static const char *const keep[] = {"HOME", "USER", "LANG", "LC_ALL", "TERM"};
+	static const char *const keep[] = {"HOME", "USER", "LANG", "LC_ALL", "TERM", "UV_DIST"};
 	size_t n = 0;
+	const char *home = getenv("HOME");
+	if (!home || !home[0]) home = "/home/dev";
 	const char *cur_path = getenv("PATH");
-	snprintf(backing[n], 512, "PATH=/home/dev/.cargo/bin:/home/dev/.local/opt/node/bin:/home/dev/.local/bin:%s",
+	snprintf(backing[n], 512, "PATH=%s/.cargo/bin:%s/.local/opt/node/bin:%s/.local/bin:%s", home, home, home,
 	         (cur_path && cur_path[0]) ? cur_path : "/usr/local/bin:/usr/bin:/bin");
 	env_store[n] = backing[n];
 	n++;
@@ -1703,14 +1967,27 @@ static void build_scrubbed_env(const char *env_store[], size_t max_entries, char
 		}
 	}
 	const char *ch = getenv("CARGO_HOME");
-	snprintf(backing[n], 512, "CARGO_HOME=%s", (ch && ch[0]) ? ch : "/home/dev/.cargo");
+	if (ch && ch[0]) {
+		snprintf(backing[n], 512, "CARGO_HOME=%s", ch);
+	} else {
+		snprintf(backing[n], 512, "CARGO_HOME=%s/.cargo", home);
+	}
 	env_store[n] = backing[n];
 	n++;
 	const char *rh = getenv("RUSTUP_HOME");
-	snprintf(backing[n], 512, "RUSTUP_HOME=%s", (rh && rh[0]) ? rh : "/home/dev/.rustup");
+	if (rh && rh[0]) {
+		snprintf(backing[n], 512, "RUSTUP_HOME=%s", rh);
+	} else {
+		snprintf(backing[n], 512, "RUSTUP_HOME=%s/.rustup", home);
+	}
 	env_store[n] = backing[n];
 	n++;
-	snprintf(backing[n], 512, "CCACHE_DIR=/home/dev/.cache/ccache");
+	const char *cc = getenv("CCACHE_DIR");
+	if (cc && cc[0]) {
+		snprintf(backing[n], 512, "CCACHE_DIR=%s", cc);
+	} else {
+		snprintf(backing[n], 512, "CCACHE_DIR=%s/.cache/ccache", home);
+	}
 	env_store[n] = backing[n];
 	n++;
 	{
@@ -1799,7 +2076,7 @@ typedef struct {
 	char sha[64];
 	char event[32];
 	char state[32];  // queued, running, success, failure, cancelled, superseded
-	char runner[32]; // "devbox" or "host-bench"
+	char runner[32]; // local runner name (ci_runner_name()) or "host-bench"
 	char steps[256];
 	long duration_ms;
 	long worktree_setup_ms;
@@ -2221,7 +2498,8 @@ static void persist_run_files(const ci_run *r, const char *log_text) {
 		        "\"depInstallMs\":%ld,\"createdAt\":%lld,\"startedAt\":%lld,\"finishedAt\":%lld,"
 		        "\"queueDepth\":%d,\"queueWaitMs\":%lld,\"queuePriority\":%d,\"requeued\":%s,"
 		        "\"error\":\"%s\",\"url\":\"%s/runs/%s\",\"targetUrl\":\"%s/runs/%s\",\"steps\":[",
-		        r->id, r->repo, r->slug, r->branch, r->sha, r->event, r->state, r->runner[0] ? r->runner : "devbox",
+		        r->id, r->repo, r->slug, r->branch, r->sha, r->event, r->state,
+		        r->runner[0] ? r->runner : ci_runner_name(),
 		        status_str, concl_json, (long)getpid(), wstart, now_s, (unsigned long long)r->gh_installation_id,
 		        (unsigned long long)r->gh_check_run_id, r->sandboxed ? "true" : "false",
 		        r->target_count > 0 ? "true" : "false", r->duration_ms, r->worktree_setup_ms, r->bwrap_setup_ms,
@@ -3100,6 +3378,120 @@ static void copy_log_excerpt(char *dst, size_t dst_cap, const char *src) {
 	}
 }
 
+static int run_s22_ci_step(const hw_ci_repo *repo, const char *run_id, const char *cwd, char *log_buf, size_t log_cap,
+                           long *dur_ms, ci_step_result *sr_out, ci_run *run_out) {
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	int rc = 1;
+	char script_path[1024];
+	int sn = snprintf(script_path, sizeof(script_path), "%s/scripts/hw-s22-ci.sh", cwd ? cwd : "");
+	if (sn < 0 || (size_t)sn >= sizeof(script_path) || !file_exists(script_path)) {
+		if (log_buf && log_cap) {
+			snprintf(log_buf, log_cap, "[cross:arm64-s22] scripts/hw-s22-ci.sh not found in %s (repo=%s)\n",
+			         cwd ? cwd : "", (repo && repo->slug) ? repo->slug : "unknown");
+		}
+		goto done;
+	}
+
+	char zig_bin[512] = "";
+	int have_zig = ci_zig_toolchain(zig_bin, sizeof(zig_bin));
+	if (!have_zig) have_zig = find_in_path("zig", zig_bin, sizeof(zig_bin));
+	if (!have_zig) {
+		if (log_buf && log_cap) {
+			snprintf(log_buf, log_cap, "[cross:arm64-s22] zig toolchain unavailable\n");
+		}
+		goto done;
+	}
+
+	char s22_serial[128] = "";
+	int have_local_dev = ci_probe_adb_device(s22_serial, sizeof(s22_serial));
+	const char *s22_host = getenv("HW_S22_HOST");
+	if (!have_local_dev && (!s22_host || !s22_host[0])) {
+		if (log_buf && log_cap) {
+			snprintf(log_buf, log_cap, "[cross:arm64-s22] no attached ADB device (set HW_S22_HOST or attach phone)\n");
+		}
+		goto done;
+	}
+
+	// Host-side execution so USB/TCP 127.0.0.1:5037 ADB is reachable, with isolated temp/zig dirs
+	// and scrubbed environment (no secrets/tokens) cleaned up strictly on return.
+	char out_root[448], run_out_parent[640], iso_tmp[704], zig_local[768], zig_global[768];
+	ci_out_root(out_root, sizeof(out_root));
+	snprintf(run_out_parent, sizeof(run_out_parent), "%s/%s", out_root, run_id);
+	snprintf(iso_tmp, sizeof(iso_tmp), "%s/arm64-s22-tmp", run_out_parent);
+	snprintf(zig_local, sizeof(zig_local), "%s/zig-local", iso_tmp);
+	snprintf(zig_global, sizeof(zig_global), "%s/zig-global", iso_tmp);
+	mkdir_p(zig_local);
+	mkdir_p(zig_global);
+	(void)hw_ci_touch_dir_lease(run_out_parent, run_id);
+
+	const char *s22_env[20];
+	char s22_back[20][1024];
+	size_t ne = 0;
+	const char *home = getenv("HOME");
+	const char *cur_path = getenv("PATH");
+	snprintf(s22_back[ne], sizeof(s22_back[ne]), "PATH=%s",
+	         (cur_path && cur_path[0]) ? cur_path : "/usr/local/bin:/usr/bin:/bin");
+	s22_env[ne] = s22_back[ne];
+	ne++;
+	static const char *const keep_vars[] = {"HOME", "USER", "LANG", "LC_ALL", "TERM", "HW_S22_HOST",
+	                                        "HW_S22_TRANSPORT", "ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_PORT"};
+	for (size_t i = 0; i < sizeof(keep_vars) / sizeof(keep_vars[0]) && ne + 6 < 20; i++) {
+		const char *v = getenv(keep_vars[i]);
+		if (v && v[0]) {
+			snprintf(s22_back[ne], sizeof(s22_back[ne]), "%s=%s", keep_vars[i], v);
+			s22_env[ne] = s22_back[ne];
+			ne++;
+		}
+	}
+	if ((!home || !home[0]) && ne + 5 < 20) {
+		snprintf(s22_back[ne], sizeof(s22_back[ne]), "HOME=%s", iso_tmp);
+		s22_env[ne] = s22_back[ne];
+		ne++;
+	}
+	snprintf(s22_back[ne], sizeof(s22_back[ne]), "TMPDIR=%s", iso_tmp);
+	s22_env[ne] = s22_back[ne];
+	ne++;
+	snprintf(s22_back[ne], sizeof(s22_back[ne]), "ZIG_LOCAL_CACHE_DIR=%s", zig_local);
+	s22_env[ne] = s22_back[ne];
+	ne++;
+	snprintf(s22_back[ne], sizeof(s22_back[ne]), "ZIG_GLOBAL_CACHE_DIR=%s", zig_global);
+	s22_env[ne] = s22_back[ne];
+	ne++;
+	snprintf(s22_back[ne], sizeof(s22_back[ne]), "HW_S22_CC=%s", zig_bin);
+	s22_env[ne] = s22_back[ne];
+	ne++;
+	if (have_local_dev && s22_serial[0] && ne + 1 < 20) {
+		snprintf(s22_back[ne], sizeof(s22_back[ne]), "HW_S22_SERIAL=%s", s22_serial);
+		s22_env[ne] = s22_back[ne];
+		ne++;
+	}
+	s22_env[ne] = NULL;
+
+	const char *tests_arg = getenv("HW_S22_TESTS");
+	if (!tests_arg || !tests_arg[0]) tests_arg = "all";
+	const char *argv[] = {"/bin/sh", script_path, "--repo-dir", cwd, "--tests", tests_arg, NULL};
+	rc = run_exec_capture(cwd, argv, s22_env, 0, log_buf, log_cap, NULL);
+
+	(void)ci_rm_rf(iso_tmp);
+	(void)rmdir(run_out_parent);
+
+done:
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	long d = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+	if (dur_ms) *dur_ms = d;
+	ci_target_result tr;
+	memset(&tr, 0, sizeof(tr));
+	snprintf(tr.name, sizeof(tr.name), "arm64-s22");
+	snprintf(tr.status, sizeof(tr.status), "%s", rc == 0 ? "success" : "failure");
+	tr.exit_code = rc;
+	tr.duration_ms = d;
+	if (log_buf) copy_log_excerpt(tr.log, sizeof(tr.log), log_buf);
+	if (sr_out && sr_out->target_count < MAX_CI_TARGETS) sr_out->targets[sr_out->target_count++] = tr;
+	if (run_out && run_out->target_count < MAX_CI_TARGETS) run_out->targets[run_out->target_count++] = tr;
+	return rc;
+}
+
 static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, const char *run_id, const char *cwd,
                        const char *step, int use_bwrap, const ci_ro_bind *ro_binds, size_t n_ro_binds,
                        const char *const envp[], char *log_buf, size_t log_cap, long *dur_ms, ci_step_result *sr_out,
@@ -3153,8 +3545,14 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 		const char *argv[] = {"holywisp", "pm", "publish", pm_dir, "--json", NULL};
 		return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 	}
+	if (strcmp(step, "arm64-s22") == 0) {
+		return run_s22_ci_step(repo, run_id, cwd, log_buf, log_cap, dur_ms, sr_out, run_out);
+	}
 	if (strncmp(step, "cross:", 6) == 0) {
 		const char *tgt = step + 6;
+		if (strcmp(tgt, "arm64-s22") == 0) {
+			return run_s22_ci_step(repo, run_id, cwd, log_buf, log_cap, dur_ms, sr_out, run_out);
+		}
 		if (strcmp(tgt, "all") == 0) {
 			static const char *const all_tgts[] = {"linux-x64",   "linux-arm64", "windows-x64",
 			                                       "windows-arm64", "macos-x64", "macos-arm64",
@@ -3334,11 +3732,20 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		if (strcmp(repo->slug, "fg") == 0) {
-			char cmd[1024];
+			const hw_ci_repo *hw_repo = hw_ci_find_repo("Fracital/holyWisp");
+			char hw_dir[1024] = "";
+			if (hw_repo) hw_ci_resolve_repo_path(hw_repo, hw_dir, sizeof(hw_dir));
+			char hw_dir_q[1280];
+			if (hw_dir[0]) {
+				ci_sh_quote(hw_dir, hw_dir_q, sizeof(hw_dir_q));
+			} else {
+				snprintf(hw_dir_q, sizeof(hw_dir_q), "\"$HOME/src/holyWisp\"");
+			}
+			char cmd[2048];
 			snprintf(cmd, sizeof(cmd),
 			         "cmake -S server -B server/build-ci -DCMAKE_BUILD_TYPE=Release -DFG_WERROR=ON "
-			         "-DHOLYWISP_DIR=/home/dev/src/holyWisp && cmake --build server/build-ci -j %s",
-			         jobs);
+			         "-DHOLYWISP_DIR=%s && cmake --build server/build-ci -j %s",
+			         hw_dir_q, jobs);
 			const char *argv[] = {"sh", "-c", cmd, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
@@ -3373,11 +3780,22 @@ static int run_ci_step(const hw_ci_repo *repo, const hw_ci_runner_cfg *rcfg, con
 				return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap,
 				                              dur_ms);
 			}
-			const char *argv[] = {
-			    "sh", "-c",
-			    "make -C server && make -C client-c HAVE_GTK3=0 && make -C client-c/headless && "
-			    "(cd loader && ([ -d node_modules ] || ln -s /home/dev/src/poppytroppy/loader/node_modules node_modules) && npm run build)",
-			    NULL};
+			char pt_dir[1024] = "";
+			hw_ci_resolve_repo_path(repo, pt_dir, sizeof(pt_dir));
+			char nm_q[1280];
+			if (pt_dir[0]) {
+				char nm_path[1088];
+				snprintf(nm_path, sizeof(nm_path), "%s/loader/node_modules", pt_dir);
+				ci_sh_quote(nm_path, nm_q, sizeof(nm_q));
+			} else {
+				snprintf(nm_q, sizeof(nm_q), "\"$HOME/src/poppytroppy/loader/node_modules\"");
+			}
+			char cmd[2048];
+			snprintf(cmd, sizeof(cmd),
+			         "make -C server && make -C client-c HAVE_GTK3=0 && make -C client-c/headless && "
+			         "(cd loader && ([ -d node_modules ] || ln -s %s node_modules) && npm run build)",
+			         nm_q);
+			const char *argv[] = {"sh", "-c", cmd, NULL};
 			return run_exec_capture_binds(cwd, argv, envp, use_bwrap, ro_binds, n_ro_binds, log_buf, log_cap, dur_ms);
 		}
 		char pkg_path[640], cargo_path[640];
@@ -3763,12 +4181,14 @@ static void bench_pgid_cb(void *ctx, int pgid) {
 }
 
 // Run CI steps on host-bench via hw_ci_bench_run().
-// Returns: 0 = completed (check r->state), 1 = transport/OOM/unreachable eligible for devbox fallback.
+// Returns: 0 = completed (check r->state), 1 = transport/OOM/unreachable eligible for local runner fallback.
 static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const hw_ci_runner_cfg *cfg,
                                        const char *const *envp) {
 	char bench_cache_dir[512];
 	if (hw_ci_bench_cache_dir(HW_CI_BENCH_HOST, repo->slug, bench_cache_dir, sizeof(bench_cache_dir)) != 0) {
-		persist_run_files(r, "[holywisp-ci] invalid bench cache dir; falling back to devbox\n");
+		char fb[160];
+		snprintf(fb, sizeof(fb), "[holywisp-ci] invalid bench cache dir; falling back to %s\n", ci_runner_name());
+		persist_run_files(r, fb);
 		return 1;
 	}
 	char step_list[256];
@@ -3907,8 +4327,8 @@ static int execute_ci_run_remote_bench(const hw_ci_repo *repo, ci_run *r, const 
 	    bres.disposition == HW_BENCH_DISP_UNREACHABLE ||
 	    (bres.disposition == HW_BENCH_DISP_OOM_KILLED && cfg->fallback_on_oom)) {
 		char fb[512];
-		snprintf(fb, sizeof(fb), "[holywisp-ci] host-bench disposition=%s (%s); falling back to devbox\n",
-		         hw_ci_bench_disposition_name(bres.disposition), bres.summary);
+		snprintf(fb, sizeof(fb), "[holywisp-ci] host-bench disposition=%s (%s); falling back to %s\n",
+		         hw_ci_bench_disposition_name(bres.disposition), bres.summary, ci_runner_name());
 		persist_run_files(r, fb);
 		return 1;
 	}
@@ -3945,7 +4365,8 @@ static int ghapp_report_check_run(ci_run *r, const hw_ci_runner_cfg *rcfg, const
 	if (dis && strcmp(dis, "1") == 0) return 0;
 	char details_url[384], title[128], summary[2048];
 	snprintf(details_url, sizeof(details_url), "%s/runs/%s", g_ci.secrets.public_url, r->id);
-	snprintf(title, sizeof(title), "%s on %s", conclusion ? conclusion : status, r->runner[0] ? r->runner : "devbox");
+	snprintf(title, sizeof(title), "%s on %s", conclusion ? conclusion : status,
+	         r->runner[0] ? r->runner : ci_runner_name());
 	size_t off = (size_t)snprintf(summary, sizeof(summary), "| Step | Status | Exit | Duration |\n|---|---|---|---|\n");
 	for (int i = 0; i < r->step_count && off + 128 < sizeof(summary); i++) {
 		const ci_step_result *sr = &r->step_results[i];
@@ -4003,11 +4424,177 @@ static void broadcast_run_finished_file(const char *run_id) {
 	if (rn > 2) sse_broadcast_event("run_finished", rbuf);
 }
 
+static pthread_mutex_t g_ci_clone_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long g_ci_clone_seq = 0;
+
+static int ci_is_safe_repo_component(const char *s) {
+	if (!s || !s[0]) return 0;
+	if (s[0] == '-') return 0;
+	if (strcmp(s, ".") == 0 || strcmp(s, "..") == 0) return 0;
+	size_t len = 0;
+	for (const char *p = s; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		      c == '.')) {
+			return 0;
+		}
+		if (++len >= 128) return 0;
+	}
+	return 1;
+}
+
+static int ci_ensure_repo_cloned(const hw_ci_repo *repo, ci_run *r, char *repo_dir, size_t repo_dir_cap) {
+	if (!repo || !repo->full_name || !repo->repo_path || !repo_dir || repo_dir_cap == 0) return -1;
+	const char *dis = getenv("HW_CI_DISABLE_AUTO_CLONE");
+	if (dis && strcmp(dis, "1") == 0) return -1;
+
+	const char *slash = strchr(repo->full_name, '/');
+	if (!slash || strchr(slash + 1, '/') != NULL) return -1;
+	size_t olen = (size_t)(slash - repo->full_name);
+	char owner[128], name[128];
+	if (olen == 0 || olen >= sizeof(owner)) return -1;
+	memcpy(owner, repo->full_name, olen);
+	owner[olen] = '\0';
+	if (strlen(slash + 1) >= sizeof(name)) return -1;
+	snprintf(name, sizeof(name), "%s", slash + 1);
+	if (!ci_is_safe_repo_component(owner) || !ci_is_safe_repo_component(name)) return -1;
+
+	static const char prefix[] = "/home/dev/src/";
+	const size_t plen = sizeof(prefix) - 1;
+	if (strncmp(repo->repo_path, prefix, plen) != 0) return -1;
+	const char *tail = repo->repo_path + plen;
+	if (!ci_is_safe_repo_component(tail)) return -1;
+
+	const char *home = getenv("HOME");
+	if (!home || home[0] != '/') return -1;
+
+	char src_root[1024], dst[1280];
+	int sn = snprintf(src_root, sizeof(src_root), "%s/src", home);
+	int dn = snprintf(dst, sizeof(dst), "%s/src/%s", home, tail);
+	if (sn <= 0 || (size_t)sn >= sizeof(src_root) || dn <= 0 || (size_t)dn >= sizeof(dst)) return -1;
+
+	pthread_mutex_lock(&g_ci_clone_mu);
+	if (ci_is_dir(repo_dir)) {
+		pthread_mutex_unlock(&g_ci_clone_mu);
+		return 0;
+	}
+	if (ci_is_dir(dst)) {
+		snprintf(repo_dir, repo_dir_cap, "%s", dst);
+		pthread_mutex_unlock(&g_ci_clone_mu);
+		return 0;
+	}
+
+	mkdir_p(src_root);
+	if (!ci_is_dir(src_root)) {
+		pthread_mutex_unlock(&g_ci_clone_mu);
+		if (r) persist_run_files(r, "[holywisp-ci] auto-clone failed: cannot create $HOME/src\n");
+		return -1;
+	}
+
+	unsigned long seq = ++g_ci_clone_seq;
+	char tmp_dst[1408];
+	int tn = snprintf(tmp_dst, sizeof(tmp_dst), "%s/.%s.clone.%ld.%lu", src_root, tail, (long)getpid(), seq);
+	if (tn <= 0 || (size_t)tn >= sizeof(tmp_dst)) {
+		pthread_mutex_unlock(&g_ci_clone_mu);
+		return -1;
+	}
+	if (file_exists(tmp_dst)) (void)ci_rm_rf(tmp_dst);
+
+	char url[320];
+	snprintf(url, sizeof(url), "https://github.com/%s/%s.git", owner, name);
+
+	// Copy safe environment entries from environ; never leak CI server secrets into git helpers.
+	extern char **environ;
+	const char *cenv[256];
+	size_t en = 0;
+	if (environ) {
+		for (size_t i = 0; environ[i] && en + 6 < 256; i++) {
+			const char *e = environ[i];
+			if (strncmp(e, "HW_CI_API_TOKEN=", 16) == 0 || strncmp(e, "HW_CI_WEBHOOK_SECRET=", 21) == 0 ||
+			    strncmp(e, "HW_CI_APPROVAL_TOKEN=", 21) == 0 || strncmp(e, "HW_CI_AWS_ACCESS_KEY_ID=", 24) == 0 ||
+			    strncmp(e, "HW_CI_AWS_SECRET_ACCESS_KEY=", 28) == 0 ||
+			    strncmp(e, "HW_CI_GH_OAUTH_CLIENT_SECRET=", 29) == 0 ||
+			    strncmp(e, "GIT_TERMINAL_PROMPT=", 20) == 0 || strncmp(e, "GIT_CONFIG_COUNT=", 17) == 0 ||
+			    strncmp(e, "GIT_CONFIG_KEY_0=", 17) == 0 || strncmp(e, "GIT_CONFIG_VALUE_0=", 19) == 0) {
+				continue;
+			}
+			cenv[en++] = e;
+		}
+	}
+	cenv[en++] = "GIT_TERMINAL_PROMPT=0";
+
+	char auth_val_env[1024] = "";
+	const char *gh_tok = g_ci.secrets.gh_token[0] ? g_ci.secrets.gh_token : getenv("HW_CI_GH_TOKEN");
+	if (gh_tok && gh_tok[0]) {
+		char raw_auth[512];
+		int ran = snprintf(raw_auth, sizeof(raw_auth), "x-access-token:%s", gh_tok);
+		if (ran > 0 && (size_t)ran < sizeof(raw_auth)) {
+			char b64[768] = "";
+			if (hw_base64_encode((const uint8_t *)raw_auth, (size_t)ran, b64, sizeof(b64)) > 0) {
+				snprintf(auth_val_env, sizeof(auth_val_env), "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic %s", b64);
+				cenv[en++] = "GIT_CONFIG_COUNT=1";
+				cenv[en++] = "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader";
+				cenv[en++] = auth_val_env;
+			}
+			memset(b64, 0, sizeof(b64));
+		}
+		memset(raw_auth, 0, sizeof(raw_auth));
+	}
+	cenv[en] = NULL;
+
+	const char *clone_argv[] = {"git", "clone", "--quiet", url, tmp_dst, NULL};
+	char clone_log[2048] = "";
+	int rc = run_exec_capture(NULL, clone_argv, cenv, 0, clone_log, sizeof(clone_log), NULL);
+	memset(auth_val_env, 0, sizeof(auth_val_env));
+
+	if (rc == 0) {
+		if (rename(tmp_dst, dst) == 0) {
+			snprintf(repo_dir, repo_dir_cap, "%s", dst);
+			pthread_mutex_unlock(&g_ci_clone_mu);
+			if (r) {
+				char msg[1536];
+				snprintf(msg, sizeof(msg), "[holywisp-ci] auto-cloned %s -> %s\n", repo->full_name, dst);
+				persist_run_files(r, msg);
+			}
+			return 0;
+		}
+		if (ci_is_dir(dst)) {
+			(void)ci_rm_rf(tmp_dst);
+			snprintf(repo_dir, repo_dir_cap, "%s", dst);
+			pthread_mutex_unlock(&g_ci_clone_mu);
+			return 0;
+		}
+		(void)ci_rm_rf(tmp_dst);
+		pthread_mutex_unlock(&g_ci_clone_mu);
+		if (r) {
+			char msg[1536];
+			snprintf(msg, sizeof(msg), "[holywisp-ci] auto-clone rename failed for %s: %s\n", repo->full_name,
+			         strerror(errno));
+			persist_run_files(r, msg);
+		}
+		return -1;
+	}
+
+	(void)ci_rm_rf(tmp_dst);
+	pthread_mutex_unlock(&g_ci_clone_mu);
+	if (r) {
+		hw_ci_redact_secrets(clone_log, gh_tok, g_ci.secrets.api_token);
+		char msg[2304];
+		snprintf(msg, sizeof(msg), "[holywisp-ci] auto-clone failed for %s (exit %d): %s\n", repo->full_name, rc,
+		         clone_log[0] ? clone_log : "git clone failed");
+		persist_run_files(r, msg);
+	}
+	return -1;
+}
+
 static void execute_ci_run(ci_run *r) {
 	snprintf(t_ci_run_id, sizeof(t_ci_run_id), "%s", r->id);
 	const hw_ci_repo *repo = hw_ci_find_repo(r->repo);
 	char repo_dir[4096] = "";
 	if (repo) hw_ci_resolve_repo_path(repo, repo_dir, sizeof(repo_dir));
+	if (repo && !ci_is_dir(repo_dir)) {
+		(void)ci_ensure_repo_cloned(repo, r, repo_dir, sizeof(repo_dir));
+	}
 	if (!repo || !ci_is_dir(repo_dir)) {
 		snprintf(r->state, sizeof(r->state), "failure");
 		snprintf(r->error, sizeof(r->error), "repo path unavailable");
@@ -4053,16 +4640,17 @@ static void execute_ci_run(ci_run *r) {
 
 	(void)report_gh_status(r, "pending", "holywisp-ci running (C11)");
 
-	// 3-way scheduler: prefer host-bench when up & uncongested (slot=1), else fall back to devbox.
+	// 3-way scheduler: prefer host-bench when up & uncongested (slot=1), else fall back to local runner.
 	hw_ci_runner_cfg rcfg;
 	char repo_cfg_steps[256] = "";
 	char *repo_cfg_raw = calloc(1, 8192);
 	int has_repo_cfg = load_repo_runner_cfg_ex(repo_dir, &rcfg, repo_cfg_raw, repo_cfg_raw ? 8192 : 0, repo_cfg_steps,
 	                                           sizeof(repo_cfg_steps));
 	(void)ghapp_report_check_run(r, &rcfg, "in_progress", NULL);
-	snprintf(r->runner, sizeof(r->runner), "devbox");
+	snprintf(r->runner, sizeof(r->runner), "%s", ci_runner_name());
 	ci_sync_run_to_store(r);
-	int has_cross = (strstr(r->steps[0] ? r->steps : repo->default_steps, "cross:") != NULL);
+	const char *eff_steps = r->steps[0] ? r->steps : repo->default_steps;
+	int has_cross = (strstr(eff_steps, "cross:") != NULL || strstr(eff_steps, "arm64-s22") != NULL);
 	if (!has_cross && strcmp(rcfg.prefer, "bench") == 0 && r->sha[0] && strlen(r->sha) == 40) {
 		hw_ci_bench_probe_result bi = hw_ci_bench_probe(0);
 		int claimed = 0;
@@ -4131,16 +4719,16 @@ static void execute_ci_run(ci_run *r) {
 				free(repo_cfg_raw);
 				return;
 			}
-			// Reset state for clean local devbox retry.
-			snprintf(r->runner, sizeof(r->runner), "devbox");
+			// Reset state for clean local runner retry.
+			snprintf(r->runner, sizeof(r->runner), "%s", ci_runner_name());
 			r->error[0] = '\0';
 			r->step_count = 0;
 			r->target_count = 0;
 		} else {
 			char why[320];
 			snprintf(why, sizeof(why),
-			         "[holywisp-ci] runner=devbox bench_state=%s load1=%.2f memAvailGiB=%.2f reason=%s\n",
-			         hw_ci_bench_state_name(bi.state), bi.load1, bi.mem_available_gib, bi.reason);
+			         "[holywisp-ci] runner=%s bench_state=%s load1=%.2f memAvailGiB=%.2f reason=%s\n",
+			         ci_runner_name(), hw_ci_bench_state_name(bi.state), bi.load1, bi.mem_available_gib, bi.reason);
 			persist_run_files(r, why);
 		}
 	}
@@ -4723,7 +5311,8 @@ static void execute_ci_run(ci_run *r) {
 	}
 
 	char desc[128];
-	snprintf(desc, sizeof(desc), "%s in %.1fs on devbox (C11)", r->state, (double)r->duration_ms / 1000.0);
+	snprintf(desc, sizeof(desc), "%s in %.1fs on %s (C11)", r->state, (double)r->duration_ms / 1000.0,
+	         r->runner[0] ? r->runner : ci_runner_name());
 	int gh_cr_rc = ghapp_report_check_run(r, &rcfg, "completed",
 	                                      was_cancelled ? "cancelled" : (failed ? "failure" : "success"));
 	if (gh_cr_rc != 0 && !was_cancelled && !failed) {
@@ -5243,8 +5832,8 @@ static int build_repos_enriched_json(char **out_buf, size_t *out_len) {
 static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 	static const char *const tnames[] = {"linux-x64",   "linux-arm64", "windows-x64",
 	                                     "windows-arm64", "macos-x64", "macos-arm64",
-	                                     "ios-arm64",   "android-arm64", "android-x64"};
-	int tcounts[9] = {0};
+	                                     "ios-arm64",   "android-arm64", "android-x64", "arm64-s22"};
+	int tcounts[10] = {0};
 	run_file_entry entries[256];
 	size_t nent = collect_sorted_run_files(entries, 256);
 	for (size_t i = 0; i < nent; i++) {
@@ -5253,7 +5842,7 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 		if (!tmp) continue;
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
-			for (size_t k = 0; k < 9; k++) {
+			for (size_t k = 0; k < 10; k++) {
 				char needle[64];
 				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
 				if (strstr(tsec, needle)) tcounts[k]++;
@@ -5274,9 +5863,9 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 	int len = snprintf(out, cap,
 	                   "%s,\"counts\":{\"linux-x64\":%d,\"linux-arm64\":%d,\"windows-x64\":%d,\"windows-arm64\":%d,"
 	                   "\"macos-x64\":%d,\"macos-arm64\":%d,\"ios-arm64\":%d,\"android-arm64\":%d,"
-	                   "\"android-x64\":%d}}\n",
+	                   "\"android-x64\":%d,\"arm64-s22\":%d}}\n",
 	                   base, tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5], tcounts[6],
-	                   tcounts[7], tcounts[8]);
+	                   tcounts[7], tcounts[8], tcounts[9]);
 	*out_buf = out;
 	*out_len = len > 0 ? (size_t)len : 0;
 	return 0;
@@ -5285,8 +5874,8 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 static size_t format_stats_json(char *out, size_t cap) {
 	static const char *const tnames[] = {"linux-x64",   "linux-arm64", "windows-x64",
 	                                     "windows-arm64", "macos-x64", "macos-arm64",
-	                                     "ios-arm64",   "android-arm64", "android-x64"};
-	int tcounts[9] = {0};
+	                                     "ios-arm64",   "android-arm64", "android-x64", "arm64-s22"};
+	int tcounts[10] = {0};
 	int rcounts[32] = {0};
 	long durs[256];
 	size_t ndurs = 0;
@@ -5315,7 +5904,7 @@ static size_t format_stats_json(char *out, size_t cap) {
 		}
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
-			for (size_t k = 0; k < 9; k++) {
+			for (size_t k = 0; k < 10; k++) {
 				char needle[64];
 				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
 				if (strstr(tsec, needle)) tcounts[k]++;
@@ -5342,9 +5931,9 @@ static size_t format_stats_json(char *out, size_t cap) {
 	o += (size_t)snprintf(out + o, cap - o,
 	                      "},\"byTarget\":{\"linux-x64\":%d,\"linux-arm64\":%d,\"windows-x64\":%d,"
 	                      "\"windows-arm64\":%d,\"macos-x64\":%d,\"macos-arm64\":%d,"
-	                      "\"ios-arm64\":%d,\"android-arm64\":%d,\"android-x64\":%d}}",
+	                      "\"ios-arm64\":%d,\"android-arm64\":%d,\"android-x64\":%d,\"arm64-s22\":%d}}",
 	                      tcounts[0], tcounts[1], tcounts[2], tcounts[3], tcounts[4], tcounts[5], tcounts[6],
-	                      tcounts[7], tcounts[8]);
+	                      tcounts[7], tcounts[8], tcounts[9]);
 	return o;
 }
 
@@ -6349,7 +6938,8 @@ static int reconcile_orphaned_runs(int force_legacy) {
 		}
 
 		char id[64] = "", repo[128] = "", slug[64] = "", branch[128] = "", sha[64] = "", event[32] = "",
-		     runner[32] = "devbox";
+		     runner[32] = "";
+		snprintf(runner, sizeof(runner), "%s", ci_runner_name());
 		(void)json_get_str_in(buf, "id", id, sizeof(id));
 		if (ci_run_is_cancelled(id)) continue;
 		(void)json_get_str_in(buf, "repo", repo, sizeof(repo));
@@ -6408,13 +6998,14 @@ static void *ci_bg_thread(void *arg) {
 	(void)arg;
 	time_t last_probe = 0;
 	time_t last_prune = 0;
+	time_t probe_interval = HW_CI_BENCH_PROBE_TTL_S;
 	for (;;) {
 		int do_reconcile = 0;
 		int do_probe = 0;
 		int do_prune = 0;
 		time_t now = time(NULL);
 		pthread_mutex_lock(&g_ci.bg_mu);
-		if (!g_ci.bg_stop && !g_ci.reconcile_pending && (now - last_probe) < HW_CI_BENCH_PROBE_TTL_S) {
+		if (!g_ci.bg_stop && !g_ci.reconcile_pending && (now - last_probe) < probe_interval) {
 			struct timespec ts;
 			clock_gettime(CLOCK_REALTIME, &ts);
 			ts.tv_sec += 10;
@@ -6429,7 +7020,7 @@ static void *ci_bg_thread(void *arg) {
 			g_ci.reconcile_pending = 0;
 		}
 		now = time(NULL);
-		if (now - last_probe >= HW_CI_BENCH_PROBE_TTL_S) {
+		if (now - last_probe >= probe_interval) {
 			do_probe = 1;
 			last_probe = now;
 		}
@@ -6451,6 +7042,13 @@ static void *ci_bg_thread(void *arg) {
 			g_ci.bench_cache = bi;
 			g_ci.bench_cache_valid = 1;
 			pthread_mutex_unlock(&g_ci.mu);
+			if (bi.state == HW_BENCH_DOWN &&
+			    (strstr(bi.reason, "disabled") != NULL || strstr(bi.reason, ".ssh") != NULL ||
+			     strstr(bi.reason, "HOME unset") != NULL)) {
+				probe_interval = 300;
+			} else {
+				probe_interval = HW_CI_BENCH_PROBE_TTL_S;
+			}
 		}
 	}
 	return NULL;
@@ -7429,7 +8027,7 @@ static void ci_print_targets_tui(int argc, char **argv, const char *json) {
 	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
 	static const char *const tgts[] = {
 	    "linux-x64",   "linux-arm64", "windows-x64", "windows-arm64", "macos-x64",
-	    "macos-arm64", "ios-arm64",   "android-arm64", "android-x64",
+	    "macos-arm64", "ios-arm64",   "android-arm64", "android-x64", "arm64-s22",
 	};
 	static const hw_etui_col cols[2] = {
 	    {"Target", HW_ETUI_ALIGN_LEFT, 1, 14, 24},
@@ -7846,7 +8444,12 @@ int hw_ci_dispatch(int argc, char **argv) {
 			}
 			char log_buf[32768] = "";
 			const char *bargv[] = {"sh", "-c", rel_cmd, NULL};
-			const char *benv[] = {"PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev", NULL};
+			const char *rhome = getenv("HOME");
+			if (!rhome || !rhome[0]) rhome = "/home/dev";
+			char rpath_env[512], rhome_env[512];
+			snprintf(rpath_env, sizeof(rpath_env), "PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin", rhome);
+			snprintf(rhome_env, sizeof(rhome_env), "HOME=%s", rhome);
+			const char *benv[] = {rpath_env, rhome_env, NULL};
 			int brc = run_exec_capture(repo_dir, bargv, benv, 0, log_buf, sizeof(log_buf), NULL);
 			if (brc != 0) {
 				char esc_log[65536] = "";

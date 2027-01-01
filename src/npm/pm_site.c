@@ -245,6 +245,11 @@ static const pm_pkg_meta PM_META[] = {
      "Highly sophisticated web proxy for evading internet censorship using service workers",
      "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png", "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg",
      NULL, NULL},
+    {"@sysce/ultraviolet", "/home/dev/src/Ultraviolet2", "https://github.com/Fracital/UltravioletV4",
+     "https://www.npmjs.com/package/@sysce/ultraviolet", NULL,
+     "Zero-dependency WebAssembly JS/CSS/HTML rewriter and web proxy.",
+     "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png", "/home/dev/src/holyWisp/tools/pm-site/brand/ultraviolet.svg",
+     NULL, NULL},
     {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
      "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", NULL,
      "Multiplexed Bare transport interface for web proxies",
@@ -614,7 +619,8 @@ static void pkg_accent_rgb(const char *name, uint8_t *r, uint8_t *g, uint8_t *b)
 		*r = 16;
 		*g = 185;
 		*b = 129;
-	} else if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0) {
+	} else if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0 ||
+	           strcmp(name, "@sysce/ultraviolet") == 0) {
 		*r = 108;
 		*g = 92;
 		*b = 231;
@@ -1758,8 +1764,10 @@ const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
 	if (strcmp(pkg_name, "holywisp") == 0) raw = PM_HOLYWISP_ICON_SRC;
 	/* estrogen has its own mark (a syringe); it must not take the shared SystemYA icon. */
 	else if (strcmp(pkg_name, "@sysce/estrogen") == 0) raw = PM_ESTROGEN_ICON_SRC;
-	/* js2wasm has its own mark, scoped or not. */
+	/* js2wasm and ultraviolet have their own marks, scoped or not. */
 	else if (strcmp(pkg_name, "@sysce/js2wasm") == 0) raw = PM_JS2WASM_ICON_SRC;
+	else if (strcmp(pkg_name, "@sysce/ultraviolet") == 0)
+		raw = "/home/dev/src/holyWisp/tools/pm-site/brand/uv.png";
 	/* All @sysce/ packages share the original blue SystemYA mark so no entry regresses to a dimmed icon. */
 	else if (strncmp(pkg_name, "@sysce/", 7) == 0) raw = PM_SYSCE_ICON_SRC;
 	else if (strncmp(pkg_name, "@mercuryworkshop/", 17) == 0) raw = PM_MW_ICON_SRC;
@@ -1875,7 +1883,9 @@ static const char *pkg_theme_color(const char *name) {
 	if (strcmp(name, "@sysce/estrogen") == 0) return "#9333ea";
 	if (strcmp(name, "krunknative") == 0) return "#b45309";
 	if (strcmp(name, "tor-js") == 0) return "#7c3aed";
-	if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0) return "#4f46e5";
+	if (strcmp(name, "@titaniumnetwork-dev/ultraviolet") == 0 ||
+	    strcmp(name, "@sysce/ultraviolet") == 0)
+		return "#4f46e5";
 	if (strncmp(name, "@mercuryworkshop/", 17) == 0) return "#334155";
 	if (strcmp(name, "@holyunblocker/sdk") == 0) return "#0369a1";
 	return "#0b57d0";
@@ -2806,7 +2816,12 @@ static void load_repo_benchmarks_md(const md_ctx *ctx, const char *fallback_dir,
 			size_t blen = 0;
 			uint8_t *bb = read_file_bytes(bp, 128u * 1024u, &blen);
 			if (bb && blen > 0) {
-				md_render_html(out_html, &dctx, (const char *)bb, blen);
+				char md_dir[PATH_MAX];
+				snprintf(md_dir, sizeof(md_dir), "%s", bp);
+				char *slash = strrchr(md_dir, '/');
+				if (slash) *slash = '\0';
+				md_ctx bctx = {slash ? md_dir : dir, ctx ? ctx->out_dir : NULL, ctx ? ctx->slug : NULL};
+				md_render_html(out_html, &bctx, (const char *)bb, blen);
 				free(bb);
 				return;
 			}
@@ -3199,6 +3214,33 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	sb_esc(&sitemap_xml, e9x_poster_ver);
 	sb_puts(&sitemap_xml, "</image:loc><image:title>vida (@e9x)</image:title></image:image></url>\n");
 
+	/* Append a brand-new overlaid public package to the in-memory catalog so pm-build emits its packument and page. */
+	if (g_overlay.active && g_overlay.is_public && g_overlay.name && g_overlay.name[0]) {
+		char needle[200];
+		snprintf(needle, sizeof(needle), "\"name\":\"%s\"", g_overlay.name);
+		if (!strstr((const char *)cat_raw, needle)) {
+			sb cat_ext;
+			sb_init(&cat_ext);
+			const char *arr_end = strrchr((const char *)cat_raw, ']');
+			if (arr_end && arr_end > (const char *)cat_raw) {
+				size_t prefix_len = (size_t)(arr_end - (const char *)cat_raw);
+				sb_append_n(&cat_ext, (const char *)cat_raw, prefix_len);
+				if (strstr((const char *)cat_raw, "\"name\":\"")) sb_putc(&cat_ext, ',');
+				sb_puts(&cat_ext, "{\"name\":\"");
+				sb_json_esc(&cat_ext, g_overlay.name);
+				sb_puts(&cat_ext, "\",\"latest\":\"");
+				sb_json_esc(&cat_ext, g_overlay.ver);
+				sb_puts(&cat_ext, "\",\"visibility\":\"public\"}");
+				sb_puts(&cat_ext, arr_end);
+				free(cat_raw);
+				cat_raw = (uint8_t *)cat_ext.data;
+				cat_len = cat_ext.len;
+			} else {
+				sb_free(&cat_ext);
+			}
+		}
+	}
+
 	/* Walk public packages from catalog JSON. */
 	size_t built_count = 0;
 	const char *cur = (const char *)cat_raw;
@@ -3237,7 +3279,17 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		long mst = 0;
 		if (hw_hnpm_http_get_accept(murl, "application/json", NULL, &mraw, &mlen, &mst) != 0 || mst != 200) {
 			free(mraw);
-			continue;
+			if (g_overlay.active && g_overlay.is_public && strcmp(name, g_overlay.name) == 0) {
+				sb seed;
+				sb_init(&seed);
+				sb_puts(&seed, "{\"name\":\"");
+				sb_json_esc(&seed, name);
+				sb_puts(&seed, "\",\"dist-tags\":{},\"time\":{},\"versions\":{}}");
+				mraw = (uint8_t *)seed.data;
+				mlen = seed.len;
+			} else {
+				continue;
+			}
 		}
 		sb rewritten;
 		sb_init(&rewritten);

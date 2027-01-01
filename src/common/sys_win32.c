@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <malloc.h>
 #include <mstcpip.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -240,7 +241,19 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 }
 
 int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n) {
-	return hw_sys_recv_batch(fd, d, n);
+	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
+	size_t got = 0;
+	while (got < n) {
+		ssize_t r = recv(fd, d[got].buf, (int)d[got].cap, MSG_DONTWAIT);
+		if (r < 0 && errno == EINTR) continue;
+		if (r < 0 && errno == EMSGSIZE) r = 0;
+		if (r < 0) return got > 0 ? (int)got : -1;
+		d[got].len = (size_t)r;
+		d[got].segment = (size_t)r;
+		d[got].addr_len = 0;
+		got++;
+	}
+	return (int)got;
 }
 
 struct hw_sys_udp_rx {
@@ -290,6 +303,10 @@ int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 		sent++;
 	}
 	return sent > 0 ? (int)sent : -1;
+}
+
+int hw_sys_send_batch_connected_nogso(int fd, const struct iovec *iov, size_t n) {
+	return hw_sys_send_batch_connected(fd, iov, n);
 }
 
 int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n) {
@@ -613,4 +630,16 @@ size_t hw_sys_page_size(void) {
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);
 	return (si.dwPageSize >= 4096) ? (size_t)si.dwPageSize : 4096U;
+}
+
+void *hw_sys_aligned_alloc(size_t alignment, size_t size) {
+	if (size == 0 || alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	return _aligned_malloc(size, alignment);
+}
+
+void hw_sys_aligned_free(void *ptr) {
+	_aligned_free(ptr);
 }

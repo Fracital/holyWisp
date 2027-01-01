@@ -2028,8 +2028,8 @@ static int stream_flush(hw_stream *s) {
 }
 
 // The ingress batch of a UDP stream: each entry is one datagram, and they go out in as few calls
-// as the platform allows (hw_sys_send_batch: sendmmsg on Linux). Keep each datagram on its own
-// write within the batch: a UDP_SEGMENT failure here must not disable QUIC's GSO process-wide.
+// as the platform allows (hw_sys_send_batch_connected_nogso: sendmmsg on Linux). Keep each datagram
+// on its own write within the batch: a UDP_SEGMENT failure here must not disable QUIC's GSO process-wide.
 // What a send would have done to one datagram it does to each:
 // EMSGSIZE loses that one and the stream goes on, ECONNREFUSED is a port unreachable that an
 // earlier datagram drew (0x42), and what the socket did not take waits in s->out, length-prefixed.
@@ -2055,7 +2055,7 @@ static void stream_batch_flush_udp(hw_stream *s, const struct iovec *iov, int cn
 	} else {
 		while (i < cnt) {
 			int n = cnt - i < HW_SYS_BATCH_MAX ? cnt - i : HW_SYS_BATCH_MAX;
-			int r = hw_sys_send_batch_connected(s->fd, iov + i, (size_t)n);
+			int r = hw_sys_send_batch_connected_nogso(s->fd, iov + i, (size_t)n);
 			if (r > 0) {
 				i += r < n ? r : n;
 				continue;
@@ -2599,7 +2599,6 @@ static int stream_read(hw_stream *s, unsigned events) {
 	}
 	for (int i = 0; i < STREAM_MAX_READS_PER_EVENT && s->read_armed; i++) {
 		size_t dcap = conn_frame_payload_max(c);
-		if (dcap > 65530) dcap = 65530;
 		size_t asked = stream_credit_cap(s, direct ? dcap : HW_READ_CHUNK);
 		ssize_t n = direct ? conn_recv_data(c, s, asked) : stream_recv(s, scratch, asked);
 		if (direct && n == -2) {

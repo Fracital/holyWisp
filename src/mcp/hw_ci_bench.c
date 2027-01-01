@@ -16,9 +16,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #define BENCH_LINE_BUF_CAP 8192
@@ -565,10 +567,41 @@ static int exec_probe_split_timeout(const char *const argv[], const char *const 
 	return 255;
 }
 
+static void bench_fill_ssh_env(const char *env_out[4], char home_buf[512]) {
+	const char *home = getenv("HOME");
+	snprintf(home_buf, 512, "HOME=%s", (home && home[0]) ? home : "/home/dev");
+	env_out[0] = "PATH=/usr/local/bin:/usr/bin:/bin";
+	env_out[1] = home_buf;
+	env_out[2] = "SSH_AUTH_SOCK=";
+	env_out[3] = NULL;
+}
+
+static const char *bench_disabled_reason(void) {
+	const char *dis = getenv("HW_CI_BENCH_DISABLED");
+	if (dis && (strcmp(dis, "1") == 0 || strcasecmp(dis, "true") == 0 || strcasecmp(dis, "yes") == 0)) {
+		return "disabled via HW_CI_BENCH_DISABLED";
+	}
+	const char *home = getenv("HOME");
+	if (!home || !home[0]) return "HOME unset; skipping ssh probe";
+	char ssh_dir[512];
+	int n = snprintf(ssh_dir, sizeof(ssh_dir), "%s/.ssh", home);
+	struct stat st;
+	if (n <= 0 || (size_t)n >= sizeof(ssh_dir) || stat(ssh_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+		return "no ~/.ssh directory; skipping ssh probe";
+	}
+	return NULL;
+}
+
 static void probe_exec_ssh(const char *host, int64_t now_s, hw_ci_bench_probe_result *out) {
 	memset(out, 0, sizeof(*out));
 	out->checked_at = now_s;
 	out->state = HW_BENCH_DOWN;
+
+	const char *dis = bench_disabled_reason();
+	if (dis) {
+		snprintf(out->reason, sizeof(out->reason), "%s", dis);
+		return;
+	}
 
 	static const char probe_cmd[] =
 	    "read l1 _ < /proc/loadavg; "
@@ -591,8 +624,9 @@ static void probe_exec_ssh(const char *host, int64_t now_s, hw_ci_bench_probe_re
 		snprintf(out->reason, sizeof(out->reason), "bad probe host");
 		return;
 	}
-	static const char *const ssh_env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev",
-	                                      "SSH_AUTH_SOCK=", NULL};
+	const char *ssh_env[4];
+	char home_buf[512];
+	bench_fill_ssh_env(ssh_env, home_buf);
 	char buf[512] = "";
 	char err_buf[2048] = "";
 	int timed_out = 0;
@@ -979,9 +1013,11 @@ static void cleanup_remote_worktree(const hw_ci_bench_run_spec *spec, const char
 
 int hw_ci_bench_cancel(const char *host, const char *run_id) {
 	if (!is_safe_ident(run_id)) return -1;
+	if (bench_disabled_reason() != NULL) return -1;
 	const char *target = (host && host[0]) ? host : HW_CI_BENCH_HOST;
-	static const char *const ssh_env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev",
-	                                      "SSH_AUTH_SOCK=", NULL};
+	const char *ssh_env[4];
+	char home_buf[512];
+	bench_fill_ssh_env(ssh_env, home_buf);
 	char cmd[512];
 	int n = snprintf(cmd, sizeof(cmd), "systemctl --user stop 'hw-ci-%s-*.scope' 'hw-ci-%s.scope' 2>/dev/null || true",
 	                 run_id, run_id);
@@ -996,8 +1032,9 @@ int hw_ci_bench_run(const hw_ci_bench_run_spec *spec, hw_ci_bench_run_result *ou
 	if (!spec || !out || !spec->run_id || !spec->repo_slug || !spec->commit_sha || !spec->repo_path) return -1;
 	long t_start = monotonic_ms();
 	const char *host = (spec->host && spec->host[0]) ? spec->host : HW_CI_BENCH_HOST;
-	static const char *const ssh_env[] = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/dev",
-	                                      "SSH_AUTH_SOCK=", NULL};
+	const char *ssh_env[4];
+	char home_buf[512];
+	bench_fill_ssh_env(ssh_env, home_buf);
 
 	out->disposition = HW_BENCH_DISP_UNREACHABLE;
 	out->failed_step_index = -1;
@@ -1008,6 +1045,12 @@ int hw_ci_bench_run(const hw_ci_bench_run_spec *spec, hw_ci_bench_run_result *ou
 		memset(&out->steps[i], 0, sizeof(out->steps[i]));
 		if (spec->steps[i].name) snprintf(out->steps[i].name, sizeof(out->steps[i].name), "%s", spec->steps[i].name);
 		out->steps[i].status = HW_BENCH_STEP_SKIPPED;
+	}
+
+	const char *dis = bench_disabled_reason();
+	if (dis) {
+		snprintf(out->summary, sizeof(out->summary), "bench unavailable: %s", dis);
+		return -1;
 	}
 
 	int stage_rc = stage_remote_repo(spec, host, ssh_env);

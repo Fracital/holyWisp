@@ -111,6 +111,9 @@ extern int hw_hnpm_resolve_auth(const char *registry, const char *pkg_name, hw_h
 extern int hw_hnpm_load_token_for_registry(const char *registry, char *out, size_t out_cap);
 extern int hw_hnpm_write_npmrc_auth(const char *registry, const char *token);
 extern int hw_hnpm_remove_npmrc_auth(const char *registry);
+extern int hw_hnpm_format_nightly_version(const char *base_ver, time_t now, const char *short_sha, char *out,
+                                          size_t out_cap);
+extern int hw_hnpm_pack_filter_matches(const char *pkg_json, const char *rel_path);
 extern int hw_hnpm_format_publish_json(const char *registry, const char *name, const char *ver, const char *tag,
                                        int is_public, const char *sri, const char *sha1_hex, const char *tree_hex,
                                        const char *extra_json, size_t extra_len, const char *b64, size_t b64_len,
@@ -963,6 +966,64 @@ static void test_workspace_security_and_json(void) {
 	fflush(stdout);
 }
 
+static void test_publish_nightly_and_files_filter(void) {
+	/* 1. Nightly version calculation: <version>-nightly.<YYYYMMDDHHMM>.g<sha> */
+	char nver[128] = "";
+	/* 2027-01-01 19:20:00 UTC = 1798831200 */
+	CHECK_EQ(hw_hnpm_format_nightly_version("4.0.0", (time_t)1798831200, "abc1234", nver, sizeof(nver)), 0);
+	CHECK_EQ(strcmp(nver, "4.0.0-nightly.202701011920.gabc1234"), 0);
+	/* Re-computing on an existing nightly strips the prior -nightly.* suffix. */
+	CHECK_EQ(hw_hnpm_format_nightly_version(nver, (time_t)1798831260, "def5678", nver, sizeof(nver)), 0);
+	CHECK_EQ(strcmp(nver, "4.0.0-nightly.202701011921.gdef5678"), 0);
+	/* Null sha falls back to 0000000. */
+	CHECK_EQ(hw_hnpm_format_nightly_version("1.2.3", (time_t)1798831200, NULL, nver, sizeof(nver)), 0);
+	CHECK_EQ(strcmp(nver, "1.2.3-nightly.202701011920.g0000000"), 0);
+
+	/* 2. package.json "files" filter */
+	const char *uv_pkg = "{\"name\":\"@titaniumnetwork-dev/ultraviolet\",\"version\":\"4.0.0\","
+	                     "\"files\":[\"dist\",\"src/\",\"./lib\",\"uv.d.ts\",\"client.d.ts\",\"!dist/*.test.js\"]}";
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "dist/uv.bundle.js"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "dist/client/index.js"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "dist/foo.test.js"), 0);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "src/rewrite/index.js"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "lib/index.cjs"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "uv.d.ts"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "client.d.ts"), 1);
+	/* Always-included root files. */
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "package.json"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "README.md"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "LICENSE"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "license.txt"), 1);
+	/* Excluded non-declared paths. */
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "assets/logo.png"), 0);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "wasm/index.wat"), 0);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "test/unit.test.mjs"), 0);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "docs/guide.md"), 0);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "build.js"), 0);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(uv_pkg, "uv.d.ts.bak"), 0);
+
+	/* Absent "files" keeps fallback (include everything). */
+	const char *no_files_pkg = "{\"name\":\"demo\",\"version\":\"1.0.0\"}";
+	CHECK_EQ(hw_hnpm_pack_filter_matches(no_files_pkg, "assets/logo.png"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(no_files_pkg, "anything/here.txt"), 1);
+
+	/* Explicit empty "files": [] still includes package.json, README*, LICENSE*. */
+	const char *empty_files_pkg = "{\"name\":\"demo\",\"version\":\"1.0.0\",\"files\":[]}";
+	CHECK_EQ(hw_hnpm_pack_filter_matches(empty_files_pkg, "package.json"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(empty_files_pkg, "README.md"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(empty_files_pkg, "LICENSE"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(empty_files_pkg, "src/index.js"), 0);
+
+	/* Glob ** matching. */
+	const char *glob_pkg = "{\"name\":\"g\",\"version\":\"1.0.0\",\"files\":[\"dist/**\",\"!**/*.spec.js\"]}";
+	CHECK_EQ(hw_hnpm_pack_filter_matches(glob_pkg, "dist/a/b/c.js"), 1);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(glob_pkg, "dist/a/b.spec.js"), 0);
+	CHECK_EQ(hw_hnpm_pack_filter_matches(glob_pkg, "other/a.js"), 0);
+
+	printf("ok publish_nightly_and_files_filter\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -976,6 +1037,7 @@ int main(void) {
 	test_pkg_json_writer_fails_closed();
 	test_workspace_discover_and_link();
 	test_workspace_security_and_json();
+	test_publish_nightly_and_files_filter();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

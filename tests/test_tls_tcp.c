@@ -492,11 +492,18 @@ static void test_tls_tcp_add_sni_cert_file(void) {
 		CHECK_EQ(s_done, 1);
 		CHECK_EQ(c_done, 1);
 
-		X509 *peer = SSL_get_peer_certificate(cli);
+		X509 *peer = SSL_get1_peer_certificate(cli);
 		CHECK(peer != NULL, "peer cert missing");
 		char cn[256] = {0};
-		CHECK(X509_NAME_get_text_by_NID(X509_get_subject_name(peer), NID_commonName, cn, sizeof(cn)) > 0,
-		      "CN missing");
+		const X509_NAME *subj = X509_get_subject_name(peer);
+		int idx = subj ? X509_NAME_get_index_by_NID(subj, NID_commonName, -1) : -1;
+		const X509_NAME_ENTRY *ent = idx >= 0 ? X509_NAME_get_entry(subj, idx) : NULL;
+		const ASN1_STRING *val = ent ? X509_NAME_ENTRY_get_data(ent) : NULL;
+		int vlen = val ? ASN1_STRING_length(val) : -1;
+		CHECK(vlen > 0, "CN missing");
+		if ((size_t)vlen >= sizeof(cn)) vlen = (int)sizeof(cn) - 1;
+		memcpy(cn, ASN1_STRING_get0_data(val), (size_t)vlen);
+		cn[vlen] = '\0';
 		CHECK_STR(cn, cases[ci][1]);
 		X509_free(peer);
 

@@ -85,6 +85,8 @@ struct hw_loop {
 	uint64_t iterations;
 	uint64_t now_us; // cached monotonic timestamp refreshed after each poller wait
 	hw_poll_event defer_events[LOOP_MAX_EVENTS];
+	hw_poll_event events[LOOP_MAX_EVENTS];
+	hw_poll_event deferred[LOOP_MAX_EVENTS];
 	int ndefer;
 
 	_Atomic int stop;
@@ -538,7 +540,7 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	}
 	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_relaxed);
 
-	hw_poll_event events[LOOP_MAX_EVENTS];
+	hw_poll_event *events = loop->events;
 	int n = 0;
 	if (loop->busy_poll_us > 0 && loop->was_busy && timeout_us != 0) {
 		// The peer that was just served usually answers before a sleep and a wakeup would be over.
@@ -563,7 +565,7 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	loop->was_busy = n > 0 || loop->ndefer > 0;
 	loop->now_us = hw_now_us();
 	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_relaxed);
-	hw_poll_event deferred[LOOP_MAX_EVENTS];
+	hw_poll_event *deferred = loop->deferred;
 	int nd = loop->ndefer;
 	if (nd > 0) {
 		memcpy(deferred, loop->defer_events, (size_t)nd * sizeof(*deferred));

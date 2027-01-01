@@ -1052,7 +1052,22 @@ int hw_qc_ring_reserve(hw_qc_ring *r, size_t nframes) {
 		size_t cap = r->pcap ? r->pcap * 2 : 64;
 		hw_qc_sent *pk = malloc(cap * sizeof(*pk));
 		if (!pk) return -1;
-		for (uint64_t pn = r->base; pn < r->next; pn++) pk[pn & (cap - 1)] = r->pk[pn & (r->pcap - 1)];
+		size_t count = (size_t)(r->next - r->base);
+		if (count > 0) {
+			size_t old_mask = r->pcap - 1;
+			size_t new_mask = cap - 1;
+			size_t src = (size_t)(r->base & old_mask);
+			size_t dst = (size_t)(r->base & new_mask);
+			size_t rem = count;
+			while (rem > 0) {
+				size_t s_chunk = HW_MIN(rem, r->pcap - src);
+				size_t d_chunk = HW_MIN(s_chunk, cap - dst);
+				memcpy(pk + dst, r->pk + src, d_chunk * sizeof(*pk));
+				rem -= d_chunk;
+				src = (src + d_chunk) & old_mask;
+				dst = (dst + d_chunk) & new_mask;
+			}
+		}
 		free(r->pk);
 		r->pk = pk;
 		r->pcap = cap;
@@ -1062,7 +1077,22 @@ int hw_qc_ring_reserve(hw_qc_ring *r, size_t nframes) {
 		while (cap < r->fhead - r->ftail + nframes) cap *= 2;
 		hw_qc_frec *fr = malloc(cap * sizeof(*fr));
 		if (!fr) return -1;
-		for (uint64_t i = r->ftail; i < r->fhead; i++) fr[i & (cap - 1)] = r->fr[i & (r->fcap - 1)];
+		size_t count = (size_t)(r->fhead - r->ftail);
+		if (count > 0) {
+			size_t old_mask = r->fcap - 1;
+			size_t new_mask = cap - 1;
+			size_t src = (size_t)(r->ftail & old_mask);
+			size_t dst = (size_t)(r->ftail & new_mask);
+			size_t rem = count;
+			while (rem > 0) {
+				size_t s_chunk = HW_MIN(rem, r->fcap - src);
+				size_t d_chunk = HW_MIN(s_chunk, cap - dst);
+				memcpy(fr + dst, r->fr + src, d_chunk * sizeof(*fr));
+				rem -= d_chunk;
+				src = (src + d_chunk) & old_mask;
+				dst = (dst + d_chunk) & new_mask;
+			}
+		}
 		free(r->fr);
 		r->fr = fr;
 		r->fcap = cap;

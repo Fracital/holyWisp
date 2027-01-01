@@ -1581,7 +1581,7 @@
               },
               "host": {
                 "type": "string",
-                "description": "Optional SSH target (e.g. edge or deploy-rhw@172.16.5.10)."
+                "description": "Optional SSH target (e.g. frvr or deploy-rhw@frvr)."
               },
               "identityFile": {
                 "type": "string",

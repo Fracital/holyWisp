@@ -195,12 +195,15 @@ struct wt_worker {
 	uint8_t *tx; // HW_SYS_BATCH_MAX slots of HW_QUIC_MAX_DGRAM
 	hw_sys_dgram rxd[HW_SYS_BATCH_MAX];
 	hw_sys_dgram txd[HW_SYS_BATCH_MAX];
-	size_t ntx;   // datagrams in txd not sent yet
+	size_t tx_head; // index of oldest unsent datagram in txd (ring modulo HW_SYS_BATCH_MAX)
+	size_t tx_tail; // index of next free slot in txd (ring modulo HW_SYS_BATCH_MAX)
 	int blocked;  // the socket was full: txd waits for HW_EV_WRITE
 	uint8_t *pkt; // HW_WT_SCRATCH_LEN bytes for conn.c to lay a packet out in
 };
 
-static void session_settle(wt_session *s);
+_Static_assert((HW_SYS_BATCH_MAX & (HW_SYS_BATCH_MAX - 1)) == 0, "HW_SYS_BATCH_MAX must be a power of 2");
+
+static void session_settle(wt_session *s, uint64_t now_us);
 
 // ---------------------------------------------------------------------------------- helpers
 
@@ -295,8 +298,12 @@ static void cid64_free(wt_cid64_map *m) {
 // Send what is batched. On a full socket the rest waits for HW_EV_WRITE; a datagram the kernel
 // refuses for any other reason (no route to that peer, say) is dropped, as the network would.
 static void tx_flush(wt_worker *ww) {
-	while (ww->ntx > 0 && !ww->blocked) {
-		int r = hw_sys_send_batch(ww->fd, ww->txd, ww->ntx);
+	while (ww->tx_head != ww->tx_tail && !ww->blocked) {
+		size_t head = ww->tx_head & (HW_SYS_BATCH_MAX - 1);
+		size_t count = ww->tx_tail - ww->tx_head;
+		size_t contig = HW_SYS_BATCH_MAX - head;
+		if (count > contig) count = contig;
+		int r = hw_sys_send_batch(ww->fd, &ww->txd[head], count);
 		size_t k;
 		if (r > 0) {
 			k = (size_t)r;
@@ -308,28 +315,23 @@ static void tx_flush(wt_worker *ww) {
 			HW_DEBUG("wt", "worker %d: send: %s", ww->w->index, strerror(errno));
 			k = 1;
 		}
-		if (k == ww->ntx) {
-			ww->ntx = 0;
+		ww->tx_head += k;
+		if (ww->tx_head == ww->tx_tail) {
+			ww->tx_head = ww->tx_tail = 0;
 			break;
 		}
-		// The slots sent go to the back, with their buffers.
-		hw_sys_dgram done[HW_SYS_BATCH_MAX];
-		memcpy(done, ww->txd, k * sizeof(done[0]));
-		memmove(ww->txd, ww->txd + k, (ww->ntx - k) * sizeof(done[0]));
-		memcpy(ww->txd + (ww->ntx - k), done, k * sizeof(done[0]));
-		ww->ntx -= k;
 	}
 }
 
 // The next free send slot, flushing a full batch first. NULL while the socket is full.
 static hw_sys_dgram *tx_slot(wt_worker *ww) {
-	if (ww->ntx == HW_SYS_BATCH_MAX) tx_flush(ww);
-	if (ww->blocked || ww->ntx == HW_SYS_BATCH_MAX) return NULL;
-	return &ww->txd[ww->ntx];
+	if (ww->tx_tail - ww->tx_head == HW_SYS_BATCH_MAX) tx_flush(ww);
+	if (ww->blocked || ww->tx_tail - ww->tx_head == HW_SYS_BATCH_MAX) return NULL;
+	return &ww->txd[ww->tx_tail & (HW_SYS_BATCH_MAX - 1)];
 }
 
 static void tx_commit(wt_worker *ww, size_t len, const struct sockaddr *to, socklen_t to_len) {
-	hw_sys_dgram *d = &ww->txd[ww->ntx];
+	hw_sys_dgram *d = &ww->txd[ww->tx_tail & (HW_SYS_BATCH_MAX - 1)];
 	d->len = len;
 	d->alone = 0;
 	d->run_start = 0;
@@ -337,21 +339,20 @@ static void tx_commit(wt_worker *ww, size_t len, const struct sockaddr *to, sock
 		memcpy(&d->addr, to, to_len);
 		d->addr_len = to_len;
 	}
-	ww->ntx++;
+	ww->tx_tail++;
 }
 
 // Everything QUIC will send now for this connection, into the batch. What one pass takes is one
 // release of the pacer, a few datagrams, and it starts a run of its own (run_start): a run is one
 // write the NIC sends back to back, and two releases in one would be the burst the pacer spaced.
-static void session_output(wt_session *s) {
+static void session_output(wt_session *s, uint64_t now_us) {
 	wt_worker *ww = s->ww;
 	// Microseconds: BBR's rate samples are only as good as the clock they are timed with (quic.h).
-	uint64_t now = hw_now_us();
 	int first = 1;
 	for (;;) {
 		hw_sys_dgram *d = tx_slot(ww);
 		if (!d) return; // the socket is full; wt_writable comes back for it
-		size_t n = hw_quic_output_us(s->q, d->buf, HW_QUIC_MAX_DGRAM, &d->addr, &d->addr_len, now);
+		size_t n = hw_quic_output_us(s->q, d->buf, HW_QUIC_MAX_DGRAM, &d->addr, &d->addr_len, now_us);
 		if (n == 0) return;
 		tx_commit(ww, n, NULL, 0);
 		d->alone = hw_quic_output_alone(s->q);
@@ -421,7 +422,7 @@ static void settle_timer_cb(hw_loop *loop, void *ud);
 // is settled again at once, but only WT_SETTLE_RUNS times in one call: one that dirtied itself on
 // every settle held its worker here for good, deaf to its loop and to the stop. What is left waits
 // for the settle timer, the next millisecond.
-static void settle_dirty(wt_worker *ww) {
+static void settle_dirty(wt_worker *ww, uint64_t now_us) {
 	uint32_t epoch = ++ww->settle_epoch;
 	while (ww->dirty) {
 		wt_session *s = ww->dirty;
@@ -434,7 +435,7 @@ static void settle_dirty(wt_worker *ww) {
 			return;
 		}
 		dirty_unlink(s);
-		session_settle(s);
+		session_settle(s, now_us);
 	}
 }
 
@@ -442,7 +443,7 @@ static void settle_timer_cb(hw_loop *loop, void *ud) {
 	wt_worker *ww = ud;
 	ww->settle_timer = NULL;
 	ww->in_io = 1;
-	settle_dirty(ww);
+	settle_dirty(ww, ww->dirty ? hw_now_us() : 0);
 	ww->in_io = 0;
 	tx_flush(ww);
 }
@@ -559,8 +560,8 @@ static void session_timer_cb(hw_loop *loop, void *ud) {
 		hw_quic_on_timeout_us(s->q, now);
 		s->busy--;
 	}
-	session_settle(s);
-	settle_dirty(ww);
+	session_settle(s, now);
+	settle_dirty(ww, now);
 	ww->in_io = 0;
 	tx_flush(ww);
 }
@@ -597,13 +598,13 @@ static void session_quic_close(wt_session *s, uint64_t code, const char *reason)
 
 // Everything a callback asked for, now that no call into the stack is under way; then the output,
 // the timer, and the session's end once QUIC has drained it.
-static void session_settle(wt_session *s) {
+static void session_settle(wt_session *s, uint64_t now_us) {
 	if (s->busy) {
 		session_touch(s);
 		return;
 	}
 	s->busy++;
-	uint64_t now = hw_now_ms();
+	uint64_t now = now_us / 1000;
 	if (s->paused && !s->pause_want) {
 		s->paused = 0;
 		hw_wt_pause(s->wt, 0); // may hand over packets it held, and the connection may close on them
@@ -652,7 +653,7 @@ static void session_settle(wt_session *s) {
 		session_free(s);
 		return;
 	}
-	session_output(s);
+	session_output(s, now_us);
 	if (hw_quic_is_drained(s->q)) {
 		session_free(s);
 		return;
@@ -833,10 +834,11 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	}
 	if (!site) return 0;
 
-	const char *hnames[48];
-	const char *hvals[48];
+	const char *hnames[80];
+	const char *hvals[80];
 	size_t nh = 0;
 	char custom_lower[HW_SITE_MAX_HEADERS][64];
+	char route_custom_lower[HW_SITE_MAX_HEADERS][64];
 	char clen_buf[32], crange_buf[96];
 
 	int is_options = strcmp(req->method, "OPTIONS") == 0;
@@ -846,41 +848,78 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 #define H3_PUSH(k, v)               \
 	do {                            \
 		const char *_v = (v);       \
-		if (_v && *_v && nh < 48) { \
+		if (_v && *_v && nh < 80) { \
 			hnames[nh] = (k);       \
 			hvals[nh] = _v;         \
 			nh++;                   \
 		}                           \
 	} while (0)
 
-	H3_PUSH("cross-origin-opener-policy", site->coop);
-	H3_PUSH("cross-origin-embedder-policy", site->coep);
-	H3_PUSH("cross-origin-resource-policy", site->corp);
-	H3_PUSH("strict-transport-security", site->hsts);
-	H3_PUSH("content-security-policy", site->csp);
-	H3_PUSH("referrer-policy", site->referrer_policy);
-	H3_PUSH("x-frame-options", site->x_frame_options);
-	H3_PUSH("x-content-type-options", site->x_content_type_options);
+	const int rcount = (route && route->headers) ? route->header_count : 0;
+	if (!hw_site_route_has_header(route, "Cross-Origin-Opener-Policy")) {
+		H3_PUSH("cross-origin-opener-policy", site->coop);
+	}
+	if (!hw_site_route_has_header(route, "Cross-Origin-Embedder-Policy")) {
+		H3_PUSH("cross-origin-embedder-policy", site->coep);
+	}
+	if (!hw_site_route_has_header(route, "Cross-Origin-Resource-Policy")) {
+		H3_PUSH("cross-origin-resource-policy", site->corp);
+	}
+	if (!hw_site_route_has_header(route, "Strict-Transport-Security")) {
+		H3_PUSH("strict-transport-security", site->hsts);
+	}
+	if (!hw_site_route_has_header(route, "Content-Security-Policy")) {
+		H3_PUSH("content-security-policy", site->csp);
+	}
+	if (!hw_site_route_has_header(route, "Referrer-Policy")) {
+		H3_PUSH("referrer-policy", site->referrer_policy);
+	}
+	if (!hw_site_route_has_header(route, "X-Frame-Options")) {
+		H3_PUSH("x-frame-options", site->x_frame_options);
+	}
+	if (!hw_site_route_has_header(route, "X-Content-Type-Options")) {
+		H3_PUSH("x-content-type-options", site->x_content_type_options);
+	}
+	int route_has_acao = hw_site_route_has_header(route, "Access-Control-Allow-Origin");
 	if (site->cors_origin[0]) {
-		int need_vary = 0;
-		const char *acao = hw_site_resolve_cors_origin(site, req->origin, &need_vary);
-		if (acao) H3_PUSH("access-control-allow-origin", acao);
-		if (need_vary) H3_PUSH("vary", "Origin");
+		if (!route_has_acao) {
+			int need_vary = 0;
+			const char *acao = hw_site_resolve_cors_origin(site, req->origin, &need_vary);
+			if (acao) H3_PUSH("access-control-allow-origin", acao);
+			if (need_vary) H3_PUSH("vary", "Origin");
+		}
 		if (is_options) {
-			H3_PUSH("access-control-allow-methods", site->cors_methods);
-			H3_PUSH("access-control-allow-headers", site->cors_headers);
-			H3_PUSH("access-control-max-age", "86400");
+			if (!hw_site_route_has_header(route, "Access-Control-Allow-Methods")) {
+				H3_PUSH("access-control-allow-methods", site->cors_methods);
+			}
+			if (!hw_site_route_has_header(route, "Access-Control-Allow-Headers")) {
+				H3_PUSH("access-control-allow-headers", site->cors_headers);
+			}
+			if (!hw_site_route_has_header(route, "Access-Control-Max-Age")) {
+				H3_PUSH("access-control-max-age", "86400");
+			}
 		}
 	}
-	for (int i = 0; i < site->header_count && nh < 44; i++) {
+	for (int i = 0; i < site->header_count && nh < 70; i++) {
+		if (rcount > 0 && hw_site_route_has_header(route, site->headers[i].name)) continue;
 		size_t nl = strlen(site->headers[i].name);
 		if (nl >= sizeof(custom_lower[i])) nl = sizeof(custom_lower[i]) - 1;
 		for (size_t j = 0; j < nl; j++) custom_lower[i][j] = (char)tolower((unsigned char)site->headers[i].name[j]);
 		custom_lower[i][nl] = '\0';
 		H3_PUSH(custom_lower[i], site->headers[i].value);
 	}
+	for (int i = 0; i < rcount && nh < 70; i++) {
+		size_t nl = strlen(route->headers[i].name);
+		if (nl >= sizeof(route_custom_lower[i])) nl = sizeof(route_custom_lower[i]) - 1;
+		for (size_t j = 0; j < nl; j++) {
+			route_custom_lower[i][j] = (char)tolower((unsigned char)route->headers[i].name[j]);
+		}
+		route_custom_lower[i][nl] = '\0';
+		H3_PUSH(route_custom_lower[i], route->headers[i].value);
+	}
 
-	if (is_options && site->cors_origin[0]) {
+	int route_static_cors = route && route->action == HW_ACTION_STATIC && route_has_acao;
+	if (is_options && (site->cors_origin[0] || route_static_cors)) {
 		hw_wt_h3_respond(s->wt, stream_id, 204, hnames, hvals, nh, NULL, 0);
 		session_touch(s);
 		return 1;
@@ -1538,7 +1577,7 @@ void wt_conn_flush(wt_session *s) {
 		session_touch(s); // the callback that is running settles it, output included
 		return;
 	}
-	session_output(s);
+	session_output(s, hw_now_us());
 	session_arm(s);
 	tx_flush(s->ww);
 }
@@ -1794,6 +1833,7 @@ static void wt_writable(wt_worker *ww) {
 
 static void wt_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	wt_worker *ww = ud;
+	uint64_t now_us = 0;
 	ww->in_io = 1;
 	if (events & HW_EV_WRITE) wt_writable(ww);
 	if (events & (HW_EV_READ | HW_EV_ERROR | HW_EV_HUP)) {
@@ -1809,7 +1849,7 @@ static void wt_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 				HW_DEBUG("wt", "worker %d: receive: %s", ww->w->index, strerror(errno));
 				continue;
 			}
-			uint64_t now_us = hw_now_us();
+			now_us = hw_now_us();
 			for (int i = 0; i < n; i++) {
 				// A coalesced read is datagrams of one sender back to back, each taken on its own.
 				hw_sys_dgram *d = &ww->rxd[i];
@@ -1821,11 +1861,14 @@ static void wt_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 					datagram_in(ww, d, now_us);
 				}
 			}
-			settle_dirty(ww);
+			settle_dirty(ww, now_us);
 			if ((size_t)n < ww->rx_slots) break;
 		}
 	}
-	settle_dirty(ww);
+	if (ww->dirty) {
+		if (!now_us) now_us = hw_now_us();
+		settle_dirty(ww, now_us);
+	}
 	ww->in_io = 0;
 	tx_flush(ww);
 }
@@ -2973,13 +3016,14 @@ void wt_worker_stop(hw_worker *w) {
 	uint64_t until = hw_now_ms() + WT_STOP_FLUSH_MS;
 	int sent = 0, capsules = 0;
 	ww->in_io = 1; // no settle timer: the loop will not run again
+	uint64_t stop_us = hw_now_us();
 	for (wt_session *s = ww->sessions; s; s = s->next) {
 		if (s->quic_closing || hw_quic_is_drained(s->q) || s->busy) continue;
 		if (!stop_wait_room(ww, until)) break;
 		s->busy++;
 		hw_wt_close(s->wt, 0, "server stopping"); // or, not open yet, QUIC's close at once
 		s->busy--;
-		session_output(s);
+		session_output(s, stop_us);
 		capsules++;
 	}
 	tx_flush(ww);
@@ -2990,11 +3034,12 @@ void wt_worker_stop(hw_worker *w) {
 			hw_sys_poll_us(&none, 1, (int64_t)(gap_end - now));
 		}
 	}
+	stop_us = hw_now_us();
 	for (wt_session *s = ww->sessions; s; s = s->next) {
 		if (hw_quic_is_drained(s->q) || s->busy) continue;
 		if (!stop_wait_room(ww, until)) break;
 		session_quic_close(s, HW_H3_NO_ERROR, "server stopping");
-		session_output(s);
+		session_output(s, stop_us);
 		sent++;
 	}
 	tx_flush(ww);

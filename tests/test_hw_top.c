@@ -138,7 +138,7 @@ static void test_once_renders_btop_panels(void) {
         !strstr(out, "4 holywisp") ||
         !strstr(out, "Total:") ||
         !strstr(out, "Used:") ||
-        !strstr(out, "Available:") ||
+        !strstr(out, "Avail:") ||
         !strstr(out, "Cached:") ||
         !strstr(out, "Free:") ||
         !strstr(out, "Swap:") ||
@@ -155,6 +155,7 @@ static void test_once_renders_btop_panels(void) {
 }
 
 static void test_once_all_procs_and_utf8(void) {
+    setenv("TERM", "xterm-256color", 1);
     setenv("COLUMNS", "132", 1);
     setenv("LINES", "40", 1);
 
@@ -163,13 +164,13 @@ static void test_once_all_procs_and_utf8(void) {
     int rc = -1;
     char *out = capture_stdout(5, argv, &rc);
     if (rc != 0 ||
-        !strstr(out, "4 proc") ||
+        !strstr(out, " proc (") ||
         !strstr(out, "[all]") ||
         !strstr(out, "\xe2\x95\xad") ||
         !strstr(out, "\xe2\x95\xae") ||
         !strstr(out, "\xe2\x95\xb0") ||
         !strstr(out, "\xe2\x95\xaf") ||
-        !strstr(out, "PID") ||
+        !strstr(out, "Pid:") ||
         !strstr(out, "Program") ||
         !strstr(out, "Command")) {
         fprintf(stderr, "missing expected utf8/--all panel content\n");

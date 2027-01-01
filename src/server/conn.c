@@ -463,6 +463,17 @@ static void handshake_timeout_cb(hw_loop *loop, void *ud) {
 	conn_close(c);
 }
 
+static void conn_enter_http_reply(hw_conn *c) {
+	// Cancel handshake_timer once the HTTP response begins so slow sendfile transfers
+	// and SSE streams are not cut off at handshake_timeout_ms (10 s).
+	if (c->handshake_timer) {
+		hw_loop_cancel_timer(c->w->loop, c->handshake_timer);
+		c->handshake_timer = NULL;
+	}
+	c->state = CONN_HTTP_REPLY;
+	HW_WSTAT_ADD(c->w->st.http_replies, 1);
+}
+
 // Connections that have not sent their whole HTTP head are counted by nothing at upgrade time, and
 // a client that opens them and sends nothing holds a descriptor each until the handshake timeout:
 // enough of them push accept into EMFILE for everyone. max-handshakes-per-ip bounds how many one
@@ -1251,13 +1262,13 @@ void conn_sweep(hw_worker *w) {
 		int idle_sweep = !c->heard && !c->wrote;
 		if (c->heard || c->active_ms == 0) c->active_ms = now;
 		c->heard = 0;
-		if (c->wrote || conn_queued(c) == 0) {
+		if (c->wrote || (conn_queued(c) == 0 && c->file_rem == 0)) {
 			c->stall_ms = 0;
 		} else if (c->stall_ms == 0) {
 			c->stall_ms = now;
 		} else if (write_ms > 0 && now - c->stall_ms >= write_ms) {
-			HW_INFO("conn", "%s: closing, %zu bytes queued and the client has read nothing for %d s", c->peer,
-			        conn_queued(c), cfg->client_write_timeout_s);
+			HW_INFO("conn", "%s: closing, %llu bytes queued and the client has read nothing for %d s", c->peer,
+			        (unsigned long long)(conn_queued(c) + c->file_rem), cfg->client_write_timeout_s);
 			conn_close(c);
 			continue;
 		}
@@ -1359,6 +1370,8 @@ void conn_worker_stop(hw_worker *w) {
 		if (c->tls) (void)hw_tls_tcp_shutdown(c->tls);
 		shutdown(c->fd, SHUT_WR);
 	}
+	free(w->http_req_scratch);
+	w->http_req_scratch = NULL;
 }
 
 // The heartbeat's sums over the worker's connections: their open streams and the bytes they hold
@@ -1772,41 +1785,42 @@ ssize_t conn_recv_data(hw_conn *c, hw_stream *s, size_t max) {
 	if (c->closing || c->wt) return -2;
 	size_t fmax = frame_payload_max(c);
 	if (max > fmax) max = fmax;
-	// Reserve 4-byte WS header + 5-byte Wisp header = 9 bytes; works for any payload up to 65530 B.
-	if (max > 65530) max = 65530;
 	if (max == 0) return -2;
-	if (hw_buf_reserve(&c->wbuf, 4 + HW_WISP_HEADER_LEN + max) != 0) {
+	// Reserve the exact WS header size needed for the maximum possible payload:
+	//   max <= 120   -> 2B WS + 5B Wisp =  7B (plen <= 125; zero memmove)
+	//   max <= 65530 -> 4B WS + 5B Wisp =  9B (plen <= 65535)
+	//   max > 65530  -> 10B WS + 5B Wisp = 15B (plen > 65535)
+	size_t hdr_res = (max <= 120) ? 2u : (max <= 65530 ? 4u : 10u);
+	size_t total_res = hdr_res + HW_WISP_HEADER_LEN;
+	if (hw_buf_reserve(&c->wbuf, total_res + max) != 0) {
 		conn_close(c);
 		return -1;
 	}
 	uint8_t *dst = hw_buf_tail(&c->wbuf);
-	ssize_t n = hw_sys_recv(s->fd, dst + 4 + HW_WISP_HEADER_LEN, max, MSG_DONTWAIT);
+	ssize_t n = hw_sys_recv(s->fd, dst + total_res, max, MSG_DONTWAIT);
 	if (n < 0 || (n == 0 && s->type != HW_STREAM_UDP)) return n;
 	size_t plen = HW_WISP_HEADER_LEN + (size_t)n;
-	if (plen <= 125) {
-		if (c->wbuf.len == 0) {
-			dst[2] = (uint8_t)(0x80u | HW_WS_BINARY);
-			dst[3] = (uint8_t)plen;
-			dst[4] = HW_WISP_DATA;
-			hw_put_le32(dst + 5, s->id);
-			c->wbuf.off = 2;
-			c->wbuf.len = 2 + 2 + plen;
-		} else {
-			dst[0] = (uint8_t)(0x80u | HW_WS_BINARY);
-			dst[1] = (uint8_t)plen;
-			dst[2] = HW_WISP_DATA;
-			hw_put_le32(dst + 3, s->id);
-			memmove(dst + 2 + HW_WISP_HEADER_LEN, dst + 4 + HW_WISP_HEADER_LEN, (size_t)n);
-			hw_buf_commit(&c->wbuf, 2 + plen);
-		}
+	size_t ws_hlen = (plen <= 125) ? 2u : (plen <= 65535 ? 4u : 10u);
+	if (ws_hlen == hdr_res) {
+		hw_ws_write_header(dst, 1, HW_WS_BINARY, plen, NULL);
+		dst[ws_hlen] = HW_WISP_DATA;
+		hw_put_le32(dst + ws_hlen + 1, s->id);
+		hw_buf_commit(&c->wbuf, total_res + (size_t)n);
 	} else {
-		dst[0] = (uint8_t)(0x80u | HW_WS_BINARY);
-		dst[1] = 126;
-		dst[2] = (uint8_t)(plen >> 8);
-		dst[3] = (uint8_t)plen;
-		dst[4] = HW_WISP_DATA;
-		hw_put_le32(dst + 5, s->id);
-		hw_buf_commit(&c->wbuf, 4 + plen);
+		size_t lead = hdr_res - ws_hlen;
+		if (hw_buf_avail(&c->wbuf) == 0) {
+			hw_ws_write_header(dst + lead, 1, HW_WS_BINARY, plen, NULL);
+			dst[lead + ws_hlen] = HW_WISP_DATA;
+			hw_put_le32(dst + lead + ws_hlen + 1, s->id);
+			c->wbuf.off = c->wbuf.len + lead;
+			c->wbuf.len += total_res + (size_t)n;
+		} else {
+			hw_ws_write_header(dst, 1, HW_WS_BINARY, plen, NULL);
+			dst[ws_hlen] = HW_WISP_DATA;
+			hw_put_le32(dst + ws_hlen + 1, s->id);
+			memmove(dst + ws_hlen + HW_WISP_HEADER_LEN, dst + total_res, (size_t)n);
+			hw_buf_commit(&c->wbuf, ws_hlen + plen);
+		}
 	}
 	s->q_end = conn_wbuf_end(c);
 	conn_wb_add_out(c, (uint64_t)n);
@@ -2338,8 +2352,7 @@ static void http_reply_x(hw_conn *c, int status, const char *reason, const char 
 		conn_close(c);
 		return;
 	}
-	c->state = CONN_HTTP_REPLY;
-	HW_WSTAT_ADD(c->w->st.http_replies, 1);
+	conn_enter_http_reply(c);
 	conn_flush(c);
 	if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 }
@@ -2854,8 +2867,7 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 	opts.external_client_fd = 1;
 	opts.initial_client_events = hw_loop_has_edge() ? (HW_EV_READ | HW_EV_WRITE | HW_EV_EDGE)
 	                                                : (HW_EV_READ | (c->write_armed ? HW_EV_WRITE : 0));
-	hw_http_request req_rewritten;
-	const hw_http_request *eff_req = req;
+	char rewritten_path[sizeof(req->path)];
 	if (route && route->proxy_path[0] && route->pattern[0]) {
 		size_t pat_len = route->pattern_len > 0 ? route->pattern_len : strlen(route->pattern);
 		if (strncmp(req->path, route->pattern, pat_len) == 0) {
@@ -2863,15 +2875,15 @@ static void conn_start_rproxy(hw_conn *c, const hw_http_request *req, const hw_s
 			size_t pp_len = strlen(route->proxy_path);
 			// Avoid duplicating a slash when proxy_path ends with '/' and tail starts with '/'.
 			if (pp_len > 0 && route->proxy_path[pp_len - 1] == '/' && tail[0] == '/') tail++;
-			if (pp_len + strlen(tail) < sizeof(req_rewritten.path)) {
-				req_rewritten = *req;
-				memcpy(req_rewritten.path, route->proxy_path, pp_len);
-				strcpy(req_rewritten.path + pp_len, tail);
-				eff_req = &req_rewritten;
+			size_t tail_len = strlen(tail);
+			if (pp_len + tail_len < sizeof(rewritten_path)) {
+				memcpy(rewritten_path, route->proxy_path, pp_len);
+				memcpy(rewritten_path + pp_len, tail, tail_len + 1);
+				opts.path_override = rewritten_path;
 			}
 		}
 	}
-	opts.req = eff_req;
+	opts.req = req;
 	opts.initial_body = hw_buf_head(&c->rbuf);
 	opts.initial_body_len = hw_buf_avail(&c->rbuf);
 	opts.client_ip = c->ip;
@@ -2964,19 +2976,25 @@ static inline size_t conn_asset_key(const char *site_name, const char *clean_pat
 	return total;
 }
 
-static inline int site_has_static_sec_headers(const hw_site *site) {
+static inline int site_has_static_sec_headers(const hw_site *site, const hw_site_route *route) {
 	if (!site) return 0;
+	if (route && route->header_count > 0) return 1;
 	return site->coop[0] || site->coep[0] || site->corp[0] || site->hsts[0] || site->csp[0] ||
 	       site->referrer_policy[0] || site->x_frame_options[0] || site->x_content_type_options[0] ||
 	       site->cors_origin[0] || site->header_count > 0;
 }
 
-// Returns 1 if the site explicitly declares an Alt-Svc header (e.g. `add_header Alt-Svc "clear" always;`),
+// Returns 1 if the site or matched route explicitly declares an Alt-Svc header (e.g. `add_header Alt-Svc "clear" always;`),
 // so conn.c does not emit a duplicate automatic `Alt-Svc: h3=...` header alongside it.
-static inline int site_has_alt_svc_header(const hw_site *site) {
+static inline int site_has_alt_svc_header(const hw_site *site, const hw_site_route *route) {
 	if (!site) return 0;
 	for (int i = 0; i < site->header_count; i++) {
 		if (strcasecmp(site->headers[i].name, "Alt-Svc") == 0) return 1;
+	}
+	if (route && route->headers) {
+		for (int i = 0; i < route->header_count; i++) {
+			if (strcasecmp(route->headers[i].name, "Alt-Svc") == 0) return 1;
+		}
 	}
 	return 0;
 }
@@ -3008,12 +3026,13 @@ static int conn_alt_svc_h3_global_enabled(void) {
 //   in edge multi-vhost mode (`srv->wt_sni_cache != NULL`), checks the in-memory SNI cache with
 //   no Redis/ACME I/O; otherwise requires an explicit operator `webtransport-cert` (never an
 //   ephemeral self-signed WebTransport cert).
-static int conn_should_advertise_alt_svc_h3(const hw_conn *c, const hw_http_request *req, const hw_site *site) {
+static int conn_should_advertise_alt_svc_h3(const hw_conn *c, const hw_http_request *req, const hw_site *site,
+                                            const hw_site_route *route) {
 	if (!c || !c->w || !c->w->server || !req) return 0;
 	const hw_server *srv = c->w->server;
 	if (srv->wt_port == 0 || !c->w->wt || !c->tls) return 0;
 	if (!conn_alt_svc_h3_global_enabled()) return 0;
-	if (site_has_alt_svc_header(site)) return 0;
+	if (site_has_alt_svc_header(site, route)) return 0;
 	if (srv->wt_sni_cache) {
 		if (!req->host[0] || req->host[0] == '[') return 0;
 		const char *colon = strchr(req->host, ':');
@@ -3167,8 +3186,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			if (ac) cached = worker_l0_get(c->w, ac, cache_key, cache_key_len, cache_now_ms);
 			if (cached && cached->wire_ka && is_get && c->http_keepalive && hw_buf_avail(&c->wbuf) == 0 &&
 			    hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
-				c->state = CONN_HTTP_REPLY;
-				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				conn_enter_http_reply(c);
 				size_t woff = 0, wlen = cached->wire_ka_len;
 				while (woff < wlen) {
 					ssize_t sn = c->tls ? hw_tls_tcp_write(c->tls, cached->wire_ka + woff, wlen - woff)
@@ -3229,8 +3247,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 							c->file_cache_slot = open_cache_slot;
 							c->w->open_files[open_cache_slot].in_use++;
 						}
-						c->state = CONN_HTTP_REPLY;
-						HW_WSTAT_ADD(c->w->st.http_replies, 1);
+						conn_enter_http_reply(c);
 						conn_flush(c);
 						if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 						return;
@@ -3243,11 +3260,13 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	char sec_hdrs[2048];
 	size_t sec_hdrs_len = 0;
 	sec_hdrs[0] = '\0';
-	if (site_has_static_sec_headers(site)) {
-		sec_hdrs_len = hw_site_format_headers(site, origin, is_options, sec_hdrs, sizeof(sec_hdrs));
+	if (site_has_static_sec_headers(site, route)) {
+		sec_hdrs_len = hw_site_format_headers_for_route(site, route, origin, is_options, sec_hdrs, sizeof(sec_hdrs));
 	}
 
-	if (is_options && site->cors_origin[0]) {
+	int route_static_cors = route && route->action == HW_ACTION_STATIC &&
+	                        hw_site_route_has_header(route, "Access-Control-Allow-Origin");
+	if (is_options && (site->cors_origin[0] || route_static_cors)) {
 		http_reply_x(c, 204, "No Content", "text/plain; charset=utf-8", sec_hdrs, "", 0);
 		return;
 	}
@@ -3436,8 +3455,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 					aresp.file_fd = -1; // ownership transferred to conn
 				}
 				hw_app_http_resp_free(&aresp);
-				c->state = CONN_HTTP_REPLY;
-				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				conn_enter_http_reply(c);
 				conn_flush(c);
 				if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 				return;
@@ -3473,8 +3491,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 					return;
 				}
 				hw_app_http_resp_free(&aresp);
-				c->state = CONN_HTTP_REPLY;
-				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				conn_enter_http_reply(c);
 				conn_flush(c);
 				if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 				return;
@@ -3535,8 +3552,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				atomic_fetch_add_explicit(&g_sse_active_count, 1, memory_order_relaxed);
 				pthread_mutex_unlock(&g_sse_mu);
 
-				c->state = CONN_HTTP_REPLY;
-				HW_WSTAT_ADD(c->w->st.http_replies, 1);
+				conn_enter_http_reply(c);
 				conn_flush(c);
 				if (c->closing) return;
 				if (open_fn(open_ud, &sse->stream) != 0) {
@@ -3719,8 +3735,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	// safe because all mounted app modules have already inspected and passed this request.
 	if (cached && cached->wire_ka && is_get && !range_hdr && !inm && !ims && c->http_keepalive &&
 	    hw_buf_avail(&c->wbuf) == 0 && hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
-		c->state = CONN_HTTP_REPLY;
-		HW_WSTAT_ADD(c->w->st.http_replies, 1);
+		conn_enter_http_reply(c);
 		size_t woff = 0, wlen = cached->wire_ka_len;
 		while (woff < wlen) {
 			ssize_t sn = c->tls ? hw_tls_tcp_write(c->tls, cached->wire_ka + woff, wlen - woff)
@@ -3813,7 +3828,8 @@ serve_static_target:
 		http_reply_x(c, 404, "Not Found", "text/plain; charset=utf-8", sec_hdrs, "not found\n", 10);
 		return;
 	}
-	int need_norm = site->header_count > 0 || (sec_hdrs_len > 0 && strstr(sec_hdrs, "Vary:") != NULL);
+	int need_norm = site->header_count > 0 || (route && route->header_count > 0) ||
+	                (sec_hdrs_len > 0 && strstr(sec_hdrs, "Vary:") != NULL);
 	char lm_date_buf[40] = "";
 	const char *lm_val = cached_lm_date;
 	if (!lm_val && target.mtime > 0) {
@@ -3865,8 +3881,7 @@ serve_static_target:
 			conn_close(c);
 			return;
 		}
-		c->state = CONN_HTTP_REPLY;
-		HW_WSTAT_ADD(c->w->st.http_replies, 1);
+		conn_enter_http_reply(c);
 		conn_flush(c);
 		if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 		return;
@@ -3918,8 +3933,7 @@ serve_static_target:
 	// Zero-copy pre-built wire response fast path for hot L0/L1 static hits.
 	if (cached && cached->wire_ka && !is_head && status == 200 && send_off == 0 && send_len == cached->len &&
 	    c->http_keepalive && hw_buf_avail(&c->wbuf) == 0 && hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
-		c->state = CONN_HTTP_REPLY;
-		HW_WSTAT_ADD(c->w->st.http_replies, 1);
+		conn_enter_http_reply(c);
 		size_t woff = 0, wlen = cached->wire_ka_len;
 		while (woff < wlen) {
 			ssize_t sn = c->tls
@@ -4022,7 +4036,7 @@ serve_static_target:
 			HW_W_LIT(&hw, "\r\n");
 		}
 		HW_W_LIT(&hw, "Vary: Accept-Encoding\r\n");
-		if (conn_should_advertise_alt_svc_h3(c, req, site)) {
+		if (conn_should_advertise_alt_svc_h3(c, req, site, route)) {
 			HW_W_LIT(&hw, "Alt-Svc: h3=\":");
 			hw_w_u64(&hw, c->w->server->wt_port);
 			HW_W_LIT(&hw, "\"; ma=86400\r\n");
@@ -4123,8 +4137,7 @@ serve_static_target:
 	} else if (open_cache_slot < 0 && target.fd >= 0) {
 		close(target.fd);
 	}
-	c->state = CONN_HTTP_REPLY;
-	HW_WSTAT_ADD(c->w->st.http_replies, 1);
+	conn_enter_http_reply(c);
 	conn_flush(c);
 	if (!c->closing && c->state == CONN_HTTP_REPLY) conn_apply_events(c);
 }
@@ -4132,7 +4145,6 @@ serve_static_target:
 static int http_process(hw_conn *c) {
 	const hw_server_config *cfg = &c->w->server->cfg;
 	hw_server *srv = c->w->server;
-	hw_http_request req;
 	// Each read looks only at what is new: a head that arrives a byte at a time is scanned once.
 	size_t avail = hw_buf_avail(&c->rbuf);
 	size_t end = hw_http_head_end(hw_buf_head(&c->rbuf), avail, c->head_scanned);
@@ -4140,8 +4152,17 @@ static int http_process(hw_conn *c) {
 		c->head_scanned = avail;
 		return 0;
 	}
-	int r = end > 0 ? hw_http_parse_request_head(hw_buf_head(&c->rbuf), end, &req)
-	                : hw_http_parse_request(hw_buf_head(&c->rbuf), avail, &req);
+	if (!c->w->http_req_scratch) {
+		c->w->http_req_scratch = malloc(sizeof(*c->w->http_req_scratch));
+		if (!c->w->http_req_scratch) {
+			conn_head_done(c);
+			http_reply(c, 503, "Service Unavailable", "text/plain; charset=utf-8", "out of memory\n");
+			return 0;
+		}
+	}
+	hw_http_request *req = c->w->http_req_scratch;
+	int r = end > 0 ? hw_http_parse_request_head(hw_buf_head(&c->rbuf), end, req)
+	                : hw_http_parse_request(hw_buf_head(&c->rbuf), avail, req);
 	if (r < 0) { // HW_ERR_AGAIN cannot be: the head is whole, or too long to ever be
 		conn_head_done(c);
 		http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "bad request\n");
@@ -4156,12 +4177,12 @@ static int http_process(hw_conn *c) {
 	int cl_count = 0;
 	const char *cl_hdr = NULL;
 	int has_cf_ip = 0;
-	for (int hi = 0; hi < req.header_count;) {
-		const hw_http_header *h = &req.headers[hi];
+	for (int hi = 0; hi < req->header_count;) {
+		const hw_http_header *h = &req->headers[hi];
 		unsigned char c0 = (unsigned char)h->name[0] | 0x20u;
 		if (c0 == 'x' && strcasecmp(h->name, "X-FRX-App") == 0) {
-			for (int hj = hi; hj + 1 < req.header_count; hj++) req.headers[hj] = req.headers[hj + 1];
-			req.header_count--;
+			for (int hj = hi; hj + 1 < req->header_count; hj++) req->headers[hj] = req->headers[hj + 1];
+			req->header_count--;
 			continue;
 		}
 		if (c0 == 't' && strcasecmp(h->name, "Transfer-Encoding") == 0) {
@@ -4179,13 +4200,13 @@ static int http_process(hw_conn *c) {
 		hi++;
 	}
 
-	const hw_site *site = c->w->sites ? hw_site_match_host(c->w->sites, req.host) : NULL;
+	const hw_site *site = c->w->sites ? hw_site_match_host(c->w->sites, req->host) : NULL;
 	// BYOD domain routing (`linkroute:v1`): when Host matches no explicit server_name (falls back
 	// to catch-all default_server), consult Redis BYOD router and dispatch to the target app's vhost
 	// while preserving the original Host header verbatim.
-	if (c->w->sites && c->w->server->edge_byod && req.host[0] && (!site || site->catch_all)) {
+	if (c->w->sites && c->w->server->edge_byod && req->host[0] && (!site || site->catch_all)) {
 		char target[HW_BYOD_SITE_MAX];
-		if (hw_byod_resolve(c->w->server->edge_byod, req.host, target, sizeof(target)) == 0) {
+		if (hw_byod_resolve(c->w->server->edge_byod, req->host, target, sizeof(target)) == 0) {
 			const char *mapped_host = NULL;
 			if (strcmp(target, "fracital") == 0) {
 				mapped_host = "fracit.al";
@@ -4222,10 +4243,10 @@ static int http_process(hw_conn *c) {
 			}
 		}
 	}
-	const hw_site_route *route = site ? hw_site_match_route(site, req.path) : NULL;
+	const hw_site_route *route = site ? hw_site_match_route(site, req->path) : NULL;
 	// Enforce server-level IP CIDR ACL (`allow`/`deny all`) before serving private sites.
 	// Keep ACME HTTP-01 challenges reachable so automatic Let's Encrypt issuance still works.
-	if (site && strncmp(req.path, "/.well-known/acme-challenge/", 28) != 0 &&
+	if (site && strncmp(req->path, "/.well-known/acme-challenge/", 28) != 0 &&
 	    !hw_site_ip_allowed(site, (const struct sockaddr *)&c->peer_addr)) {
 		conn_head_done(c);
 		http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8",
@@ -4233,13 +4254,13 @@ static int http_process(hw_conn *c) {
 		return 0;
 	}
 	// Native Holt client guard (_cv cookie v0x03, cover/gate/scraper/referer checks) for HTML navigations.
-	if (!req.is_websocket && site && site->holt_guard &&
-	    (strcmp(req.method, "GET") == 0 || strcmp(req.method, "HEAD") == 0) && !hw_holt_is_bypass_path(req.path)) {
+	if (!req->is_websocket && site && site->holt_guard &&
+	    (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0) && !hw_holt_is_bypass_path(req->path)) {
 		const char *hg_secret = hw_holt_resolve_secret(site->holt_guard_secret);
 		if (hg_secret) {
-			const char *hg_ua = hw_http_header_get(&req, "User-Agent");
-			const char *hg_cookie = hw_http_header_get(&req, "Cookie");
-			const char *hg_referer = hw_http_header_get(&req, "Referer");
+			const char *hg_ua = hw_http_header_get(req, "User-Agent");
+			const char *hg_cookie = hw_http_header_get(req, "Cookie");
+			const char *hg_referer = hw_http_header_get(req, "Referer");
 			char cv_val[128];
 			hw_holt_cv_result cv_res;
 			int cv_ok = (hg_cookie && hw_holt_read_cv_cookie(hg_cookie, cv_val, sizeof(cv_val)) == 0 &&
@@ -4269,14 +4290,14 @@ static int http_process(hw_conn *c) {
 	// Server-side in-process Holt content filter enforcement (`holt_filter on;`):
 	// runs before static/SPA/reverse-proxy dispatch so blocked hosts never trigger an upstream fetch.
 	// Bypasses /_holt/*, /.well-known/*, /health, and static asset extensions; fails open on error.
-	if (!req.is_websocket && site && site->holt_filter && site->apps && !hw_holt_is_bypass_path(req.path) &&
-	    req.host[0]) {
+	if (!req->is_websocket && site && site->holt_filter && site->apps && !hw_holt_is_bypass_path(req->path) &&
+	    req->host[0]) {
 		char check_host[256];
-		size_t hlen_raw = strlen(req.host);
-		const char *colon = (req.host[0] != '[') ? strchr(req.host, ':') : NULL;
-		size_t copy_len = colon ? (size_t)(colon - req.host) : hlen_raw;
+		size_t hlen_raw = strlen(req->host);
+		const char *colon = (req->host[0] != '[') ? strchr(req->host, ':') : NULL;
+		size_t copy_len = colon ? (size_t)(colon - req->host) : hlen_raw;
 		if (copy_len > 0 && copy_len < sizeof(check_host)) {
-			memcpy(check_host, req.host, copy_len);
+			memcpy(check_host, req->host, copy_len);
 			check_host[copy_len] = '\0';
 			char filter_cat[160] = "";
 			int frc = hw_app_registry_filter_check(site->apps, check_host, site->holt_filter_vendor, filter_cat,
@@ -4298,7 +4319,7 @@ static int http_process(hw_conn *c) {
 	// wait until the full body has arrived in c->rbuf (guarded by handshake_timer for Slow-POST
 	// timeout protection), growing rbuf incrementally instead of pre-allocating on untrusted CL.
 	size_t body_len = 0;
-	if (!req.is_websocket && !(route && route->action == HW_ACTION_PROXY)) {
+	if (!req->is_websocket && !(route && route->action == HW_ACTION_PROXY)) {
 		if (has_te) {
 			conn_head_done(c);
 			http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "transfer-encoding not supported\n");
@@ -4344,8 +4365,8 @@ static int http_process(hw_conn *c) {
 				return 0;
 			}
 			// Guard against pre-auth 128MB PUT buffering DoS before app dispatch runs.
-			if (strcmp(req.method, "PUT") == 0 && cl > (4u * 1024u * 1024u)) {
-				const char *auth_hdr = hw_http_header_get(&req, "Authorization");
+			if (strcmp(req->method, "PUT") == 0 && cl > (4u * 1024u * 1024u)) {
+				const char *auth_hdr = hw_http_header_get(req, "Authorization");
 				if (!auth_hdr || strncasecmp(auth_hdr, "Bearer ", 7) != 0) {
 					conn_head_done(c);
 					http_reply(c, 401, "Unauthorized", "text/plain; charset=utf-8", "authentication required\n");
@@ -4368,34 +4389,34 @@ static int http_process(hw_conn *c) {
 	conn_head_done(c); // whole head (and Content-Length body if any) is in c->rbuf now
 	hw_buf_consume(&c->rbuf, (size_t)r);
 
-	if (resolve_real_ip(c, &req) != 0) {
+	if (resolve_real_ip(c, req) != 0) {
 		c->http_keepalive = 0;
 		http_reply(c, 400, "Bad Request", "text/plain; charset=utf-8", "forwarding header too long\n");
 		return 0;
 	}
 
 	int cf_on_loopback = (has_cf_ip && hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK);
-	c->http_keepalive = (!req.is_websocket && !req.conn_close && (req.http_minor >= 1 || req.conn_keepalive) &&
+	c->http_keepalive = (!req->is_websocket && !req->conn_close && (req->http_minor >= 1 || req->conn_keepalive) &&
 	                     (c->http_reqs + 1 < CONN_HTTP_MAX_REQS) && !cf_on_loopback && !atomic_load(&srv->draining))
 	                        ? 1
 	                        : 0;
 
-	if (!req.is_websocket) {
+	if (!req->is_websocket) {
 		c->in_http_process = 1;
 		int exact_override = route && route->match == HW_ROUTE_EXACT;
 		int has_site_apps = (site && site->apps && hw_app_registry_count(site->apps) > 0);
-		if (!exact_override && !has_site_apps && path_is(req.path, "/health")) {
+		if (!exact_override && !has_site_apps && path_is(req->path, "/health")) {
 			http_reply(c, 200, "OK", "application/json", "{\"status\":\"ok\"}\n");
-		} else if (!exact_override && path_is(req.path, "/stats")) {
+		} else if (!exact_override && path_is(req->path, "/stats")) {
 			stats_reply(c);
-		} else if (!exact_override && c->w->wt && path_is(req.path, "/webtransport.json")) {
+		} else if (!exact_override && c->w->wt && path_is(req->path, "/webtransport.json")) {
 			wt_json_reply(c);
-		} else if (srv->runtime_ctrl && strncmp(req.path, "/_hw/", 5) == 0) {
+		} else if (srv->runtime_ctrl && strncmp(req->path, "/_hw/", 5) == 0) {
 			int peer_loop = hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK;
 			int ip_loop = strcmp(c->ip, "127.0.0.1") == 0 || strcmp(c->ip, "::1") == 0;
-			int has_fwd = hw_http_header_get(&req, "X-Real-IP") != NULL ||
-			              hw_http_header_get(&req, "X-Forwarded-For") != NULL ||
-			              hw_http_header_get(&req, "CF-Connecting-IP") != NULL;
+			int has_fwd = hw_http_header_get(req, "X-Real-IP") != NULL ||
+			              hw_http_header_get(req, "X-Forwarded-For") != NULL ||
+			              hw_http_header_get(req, "CF-Connecting-IP") != NULL;
 			if (!peer_loop || !ip_loop || has_fwd) {
 				http_reply(c, 403, "Forbidden", "application/json", "{\"error\":\"loopback only\"}\n");
 			} else {
@@ -4403,14 +4424,14 @@ static int http_process(hw_conn *c) {
 				char *out = NULL;
 				size_t olen = 0;
 				const uint8_t *bp = body_len > 0 ? hw_buf_head(&c->rbuf) : NULL;
-				(void)hw_runtime_ctrl_handle_http(srv->runtime_ctrl, &req, bp, body_len, &st, &out, &olen);
+				(void)hw_runtime_ctrl_handle_http(srv->runtime_ctrl, req, bp, body_len, &st, &out, &olen);
 				http_reply_n(c, st, http_status_reason(st), "application/json; charset=utf-8",
 				             out ? out : "{\"error\":\"internal\"}\n", out ? olen : 21);
 				free(out);
 			}
 		} else if (site) {
-			http_serve_site(c, &req, site, route, body_len);
-		} else if (cfg->serve_webclient && path_is(req.path, "/")) {
+			http_serve_site(c, req, site, route, body_len);
+		} else if (cfg->serve_webclient && path_is(req->path, "/")) {
 			// Visiting the server in a browser shows the built-in web client (serve-webclient).
 			if (srv->webclient_page) {
 				http_reply_n(c, 200, "OK", "text/html; charset=utf-8", srv->webclient_page, srv->webclient_page_len);
@@ -4436,7 +4457,7 @@ static int http_process(hw_conn *c) {
 		return 0;
 	}
 
-	if (!origin_allowed(c->w->policy, hw_http_header_get(&req, "Origin"))) {
+	if (!origin_allowed(c->w->policy, hw_http_header_get(req, "Origin"))) {
 		http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "origin not allowed\n");
 		return 0;
 	}
@@ -4463,13 +4484,13 @@ static int http_process(hw_conn *c) {
 	}
 
 	if (route && route->action == HW_ACTION_PROXY) {
-		conn_start_rproxy(c, &req, route, NULL);
+		conn_start_rproxy(c, req, route, NULL);
 		return 0;
 	}
 
 	if (route && route->action == HW_ACTION_KRUNK_RAW_UDP) {
 		uint16_t target_port = 0;
-		if (hw_knet_parse_port_query(req.path, &target_port) != 0 || target_port < route->raw_port_lo ||
+		if (hw_knet_parse_port_query(req->path, &target_port) != 0 || target_port < route->raw_port_lo ||
 		    target_port > route->raw_port_hi) {
 			http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "port not allowed\n");
 			return 0;
@@ -4500,7 +4521,7 @@ static int http_process(hw_conn *c) {
 			return 0;
 		}
 		char accept[HW_WS_ACCEPT_LEN + 1];
-		hw_ws_accept_key(req.ws_key, accept);
+		hw_ws_accept_key(req->ws_key, accept);
 		char head[512];
 		int n = snprintf(head, sizeof(head),
 		                 "HTTP/1.1 101 Switching Protocols\r\n"
@@ -4543,27 +4564,27 @@ static int http_process(hw_conn *c) {
 	// Explicit `wisp <path>` routes always stay on the Wisp handler and are never intercepted.
 	if (site && site->apps && !(route && route->action == HW_ACTION_WISP)) {
 		char ws_path[512];
-		const char *qmark = strchr(req.path, '?');
-		const char *app_path = req.path;
+		const char *qmark = strchr(req->path, '?');
+		const char *app_path = req->path;
 		const char *app_query = NULL;
 		if (qmark) {
-			size_t plen = (size_t)(qmark - req.path);
+			size_t plen = (size_t)(qmark - req->path);
 			if (plen >= sizeof(ws_path)) plen = sizeof(ws_path) - 1;
-			memcpy(ws_path, req.path, plen);
+			memcpy(ws_path, req->path, plen);
 			ws_path[plen] = '\0';
 			app_path = ws_path;
 			app_query = qmark + 1;
 		}
 		if (hw_app_registry_has_ws_mount(site->apps, app_path)) {
 			if ((strncmp(app_path, "/rcc/rooms/", 11) == 0 || strcmp(app_path, "/wt-relay") == 0) &&
-			    !hw_rcc_same_origin(hw_http_header_get(&req, "Origin"), req.host)) {
+			    !hw_rcc_same_origin(hw_http_header_get(req, "Origin"), req->host)) {
 				http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "origin not allowed\n");
 				return 0;
 			}
-			const char *auth = hw_http_header_get(&req, "Authorization");
+			const char *auth = hw_http_header_get(req, "Authorization");
 			const char *bearer_src = (auth && strncasecmp(auth, "Bearer ", 7) == 0) ? (auth + 7) : NULL;
-			const char *lic = hw_http_header_get(&req, "X-Holt-License");
-			if (!lic) lic = hw_http_header_get(&req, "X-License");
+			const char *lic = hw_http_header_get(req, "X-Holt-License");
+			if (!lic) lic = hw_http_header_get(req, "X-License");
 			size_t plen = strlen(app_path);
 			if (plen > APP_WS_PATH_MAX) plen = APP_WS_PATH_MAX;
 			size_t qlen = (app_query && app_query[0]) ? strlen(app_query) : 0;
@@ -4579,7 +4600,7 @@ static int http_process(hw_conn *c) {
 				return 0;
 			}
 			char accept[HW_WS_ACCEPT_LEN + 1];
-			hw_ws_accept_key(req.ws_key, accept);
+			hw_ws_accept_key(req->ws_key, accept);
 			char head[512];
 			int n = snprintf(head, sizeof(head),
 			                 "HTTP/1.1 101 Switching Protocols\r\n"
@@ -4588,8 +4609,8 @@ static int http_process(hw_conn *c) {
 			                 "Sec-WebSocket-Accept: %s\r\n"
 			                 "%s%s%s"
 			                 "\r\n",
-			                 accept, req.ws_protocol[0] ? "Sec-WebSocket-Protocol: " : "",
-			                 req.ws_protocol[0] ? req.ws_protocol : "", req.ws_protocol[0] ? "\r\n" : "");
+			                 accept, req->ws_protocol[0] ? "Sec-WebSocket-Protocol: " : "",
+			                 req->ws_protocol[0] ? req->ws_protocol : "", req->ws_protocol[0] ? "\r\n" : "");
 			size_t wbuf_before = c->wbuf.len;
 			if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
 				free(aws);
@@ -4699,11 +4720,11 @@ static int http_process(hw_conn *c) {
 		if (hg_secret) {
 			char ticket[300];
 			hw_holt_ticket_result tres;
-			if (!hw_holt_extract_wisp_ticket(req.path, ticket, sizeof(ticket))) {
+			if (!hw_holt_extract_wisp_ticket(req->path, ticket, sizeof(ticket))) {
 				http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "wisp ticket rejected: missing\n");
 				return 0;
 			}
-			hw_holt_verify_wisp_ticket(ticket, hg_secret, hw_http_header_get(&req, "User-Agent"), c->ip,
+			hw_holt_verify_wisp_ticket(ticket, hg_secret, hw_http_header_get(req, "User-Agent"), c->ip,
 			                           site->holt_wisp_check_ip, 0, &tres);
 			if (!tres.ok) {
 				char msg[96];
@@ -4718,13 +4739,13 @@ static int http_process(hw_conn *c) {
 	// spec does not name one, wispurr treats a non-empty header as v2, and epoxy sends a random
 	// UUID as the subprotocol. Whatever was offered is echoed verbatim; a browser fails the
 	// handshake if the token it asked for does not come back.
-	int v2 = cfg->enable_v2 && req.ws_protocol[0] != '\0';
+	int v2 = cfg->enable_v2 && req->ws_protocol[0] != '\0';
 	if (cfg->password_required && !v2) {
 		http_reply(c, 426, "Upgrade Required", "text/plain; charset=utf-8", "wisp-v2 with authentication required\n");
 		return 0;
 	}
 	char accept[HW_WS_ACCEPT_LEN + 1];
-	hw_ws_accept_key(req.ws_key, accept);
+	hw_ws_accept_key(req->ws_key, accept);
 	char head[512];
 	int n = snprintf(head, sizeof(head),
 	                 "HTTP/1.1 101 Switching Protocols\r\n"
@@ -4733,7 +4754,7 @@ static int http_process(hw_conn *c) {
 	                 "Sec-WebSocket-Accept: %s\r\n"
 	                 "%s%s%s"
 	                 "\r\n",
-	                 accept, v2 ? "Sec-WebSocket-Protocol: " : "", v2 ? req.ws_protocol : "", v2 ? "\r\n" : "");
+	                 accept, v2 ? "Sec-WebSocket-Protocol: " : "", v2 ? req->ws_protocol : "", v2 ? "\r\n" : "");
 	if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
 		conn_close(c);
 		return 0;
@@ -4751,7 +4772,7 @@ static int http_process(hw_conn *c) {
 	c->ws_counted = 1;
 	atomic_fetch_add(&srv->ws_connections_total, 1);
 	atomic_fetch_add(&srv->ws_connections_active, 1);
-	c->wb_dom = (uint8_t)hw_wb_classify_host(c->w, req.host);
+	c->wb_dom = (uint8_t)hw_wb_classify_host(c->w, req->host);
 	c->wb_counted = 1;
 	HW_WSTAT_ADD(c->w->st.wb_dom_sessions_opened[c->wb_dom], 1);
 	hw_wispbaby_record_client(c->ip, 0, 1);

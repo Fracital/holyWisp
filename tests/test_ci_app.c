@@ -2,6 +2,7 @@
  * tests/test_ci_app.c - Unit tests for the in-process C11 CI app module (`use ci;`).
  */
 #include "holywisp/app.h"
+#include "holywisp/ci_bench.h"
 #include "holywisp/sha256.h"
 
 #include "../src/mcp/hw_ci.h"
@@ -49,6 +50,7 @@ static void write_fixture(const char *path, const char *content) {
 
 static void test_ci_app_routes_and_ws(void) {
 	setenv("HW_CI_DISABLE_GH_STATUS", "1", 1);
+	setenv("HW_CI_BENCH_DISABLED", "1", 1);
 	setenv("HW_CI_WEBHOOK_SECRET", "test-webhook-secret-0123456789abcdef", 1);
 	setenv("HW_CI_API_TOKEN", "test-api-bearer-token-0123456789abcdef", 1);
 	char tmp_tpl[] = "/tmp/hw-ci-app-test-XXXXXX";
@@ -620,7 +622,100 @@ static void test_ci_app_routes_and_ws(void) {
 	rmdir(base);
 }
 
+static void test_ci_runner_and_bench_env(void) {
+	const char *orig_runner = getenv("HW_CI_RUNNER_NAME");
+	char saved_runner[128] = "";
+	if (orig_runner) snprintf(saved_runner, sizeof(saved_runner), "%s", orig_runner);
+
+	const char *orig_dis = getenv("HW_CI_BENCH_DISABLED");
+	char saved_dis[64] = "";
+	if (orig_dis) snprintf(saved_dis, sizeof(saved_dis), "%s", orig_dis);
+
+	const char *orig_home = getenv("HOME");
+	char saved_home[512] = "";
+	if (orig_home) snprintf(saved_home, sizeof(saved_home), "%s", orig_home);
+
+	// HW_CI_RUNNER_NAME sets runner fallback in hw_ci_parse_runner_config().
+	setenv("HW_CI_RUNNER_NAME", "swerble", 1);
+	hw_ci_runner_cfg cfg;
+	hw_ci_parse_runner_config("{}", &cfg);
+	CHECK_STR(cfg.fallback, "swerble");
+
+	// Unsetting HW_CI_RUNNER_NAME falls back to short gethostname() (or "local").
+	unsetenv("HW_CI_RUNNER_NAME");
+	hw_ci_parse_runner_config("{}", &cfg);
+	CHECK(cfg.fallback[0] != '\0', "runner fallback must be non-empty");
+	CHECK(strchr(cfg.fallback, '.') == NULL, "runner fallback must be short hostname: %s", cfg.fallback);
+
+	// HW_CI_BENCH_DISABLED=1 skips SSH probes immediately.
+	setenv("HW_CI_BENCH_DISABLED", "1", 1);
+	hw_ci_bench_probe_result bp = hw_ci_bench_probe(1);
+	CHECK_EQ(bp.state, HW_BENCH_DOWN);
+	CHECK(strstr(bp.reason, "disabled") != NULL, "expected disabled reason, got: %s", bp.reason);
+
+	// Missing $HOME/.ssh also skips SSH probes immediately.
+	unsetenv("HW_CI_BENCH_DISABLED");
+	char tmp_tpl[] = "/tmp/hw-ci-nossh-XXXXXX";
+	char *nossh = mkdtemp(tmp_tpl);
+	CHECK(nossh != NULL, "mkdtemp nossh succeeded");
+	setenv("HOME", nossh, 1);
+	bp = hw_ci_bench_probe(1);
+	CHECK_EQ(bp.state, HW_BENCH_DOWN);
+	CHECK(strstr(bp.reason, ".ssh") != NULL, "expected missing .ssh reason, got: %s", bp.reason);
+	rmdir(nossh);
+
+	// Restore environment.
+	if (orig_runner)
+		setenv("HW_CI_RUNNER_NAME", saved_runner, 1);
+	else
+		unsetenv("HW_CI_RUNNER_NAME");
+	if (orig_dis)
+		setenv("HW_CI_BENCH_DISABLED", saved_dis, 1);
+	else
+		unsetenv("HW_CI_BENCH_DISABLED");
+	if (orig_home)
+		setenv("HOME", saved_home, 1);
+	else
+		unsetenv("HOME");
+}
+
+static void test_ci_targets_arm64_s22(void) {
+	const char *orig_dis = getenv("HW_CI_S22_DISABLE");
+	char saved_dis[64] = "";
+	if (orig_dis) snprintf(saved_dis, sizeof(saved_dis), "%s", orig_dis);
+
+	const char *orig_ser = getenv("HW_S22_SERIAL");
+	char saved_ser[128] = "";
+	if (orig_ser) snprintf(saved_ser, sizeof(saved_ser), "%s", orig_ser);
+
+	// Disable live adb probing so this unit test never requires a physical phone or hangs.
+	setenv("HW_CI_S22_DISABLE", "1", 1);
+	unsetenv("HW_S22_SERIAL");
+	char buf[8192];
+	int n = hw_ci_targets_json(buf, sizeof(buf));
+	CHECK(n > 0 && (size_t)n < sizeof(buf), "hw_ci_targets_json fits in buffer");
+	const char *s22 = strstr(buf, "\"arm64-s22\":{");
+	CHECK(s22 != NULL, "arm64-s22 target present in hw_ci_targets_json");
+	if (s22) {
+		CHECK(strncmp(s22, "\"arm64-s22\":{\"available\":false,", 31) == 0,
+		      "arm64-s22 unavailable when HW_CI_S22_DISABLE=1: %.64s", s22);
+		CHECK(strstr(s22, "\"adbDevice\":false") != NULL, "arm64-s22 reports adbDevice:false when disabled");
+		CHECK(strstr(s22, "\"target\":\"aarch64-linux-musl\"") != NULL, "arm64-s22 reports aarch64-linux-musl target");
+	}
+
+	if (orig_dis)
+		setenv("HW_CI_S22_DISABLE", saved_dis, 1);
+	else
+		unsetenv("HW_CI_S22_DISABLE");
+	if (orig_ser)
+		setenv("HW_S22_SERIAL", saved_ser, 1);
+	else
+		unsetenv("HW_S22_SERIAL");
+}
+
 int main(void) {
 	RUN(test_ci_app_routes_and_ws);
+	RUN(test_ci_runner_and_bench_env);
+	RUN(test_ci_targets_arm64_s22);
 	return 0;
 }

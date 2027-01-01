@@ -483,7 +483,7 @@ int hw_cli_cmd_auth(int argc, char **argv, FILE *out) {
 		}
 	}
 
-	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "frvr");
+	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "holywisp@45.82.161.113");
 	int is_non_root = (strchr(target_host, '@') != NULL && strncmp(target_host, "root@", 5) != 0);
 
 	char cand_keys[6][PATH_MAX];
@@ -508,7 +508,8 @@ int hw_cli_cmd_auth(int argc, char **argv, FILE *out) {
 
 	for (size_t i = 0; i < n_probes; i++) {
 		const char *k = (probe_keys[i] && probe_keys[i][0]) ? probe_keys[i] : NULL;
-		int rc = run_ssh_capture(target_host, k, "whoami", probe_out, sizeof(probe_out), probe_err, sizeof(probe_err));
+		int rc = run_ssh_capture(target_host, k, is_non_root ? "rbac-rpc" : "whoami", probe_out, sizeof(probe_out),
+		                         probe_err, sizeof(probe_err));
 		trim_trailing(probe_out);
 		trim_trailing(probe_err);
 		if (rc == 0) {
@@ -677,7 +678,7 @@ int hw_cli_cmd_deploy_static(int argc, char **argv, FILE *out) {
 	}
 
 	const char *env_host = getenv("HOLYWISP_EDGE_HOST");
-	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "frvr");
+	const char *target_host = host_opt ? host_opt : (env_host && env_host[0] ? env_host : "holywisp@45.82.161.113");
 	const char *env_key = getenv("HOLYWISP_SSH_KEY");
 	char key_buf[PATH_MAX] = "";
 	const char *raw_key = key_opt ? key_opt : (env_key && env_key[0] ? env_key : NULL);

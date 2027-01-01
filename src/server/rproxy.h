@@ -49,6 +49,7 @@ typedef struct hw_rproxy_opts {
 	const uint8_t *initial_body;   // optional body/ws bytes already read past request head
 	size_t initial_body_len;
 	const char *upstream_path; // optional rewritten request target (NULL = use req->path)
+	const char *path_override; // optional rewritten request target taking precedence over upstream_path
 	const char *client_ip;     // verified client IP for X-Real-IP / X-Forwarded-For / IP-hash LB
 	const char *scheme;        // "http" or "https" (NULL = "http")
 	const hw_proxy_header *set_headers;

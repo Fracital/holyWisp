@@ -293,11 +293,17 @@ static inline long uring_enter(int fd, unsigned to_submit, unsigned min_complete
 hw_sys_uring *hw_sys_uring_new(void) {
 	struct io_uring_params p;
 	memset(&p, 0, sizeof(p));
-	// No retry without the flags: a kernel that refuses them (before 6.0) has no socket commands
-	// either (6.7), and a ring made there failed the first batch's SIOCOUTQ at preparation, which
-	// stops submission short. SUBMIT_ALL makes the kernel go on past an entry it refuses.
-	p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN | IORING_SETUP_SUBMIT_ALL;
+	// No retry without the base flags: a kernel that refuses them (before 6.0) has no socket
+	// commands either (6.7), and a ring made there failed the first batch's SIOCOUTQ at preparation.
+	// Try IORING_SETUP_DEFER_TASKRUN (6.1+) first, falling back cleanly if the kernel rejects it.
+	p.flags =
+	    IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN | IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_SUBMIT_ALL;
 	int fd = (int)syscall(SYS_io_uring_setup, HW_URING_ENTRIES, &p);
+	if (fd < 0 && errno == EINVAL) {
+		memset(&p, 0, sizeof(p));
+		p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_COOP_TASKRUN | IORING_SETUP_SUBMIT_ALL;
+		fd = (int)syscall(SYS_io_uring_setup, HW_URING_ENTRIES, &p);
+	}
 	if (fd < 0) return NULL;
 	hw_sys_uring *ur = calloc(1, sizeof(*ur));
 	if (!ur) {
@@ -610,7 +616,7 @@ int hw_sys_attach_tcp_reuseport_cpu(int fd, int n) {
 static _Atomic int g_gso_off;
 
 int hw_sys_has_udp_gso(void) {
-	return !g_gso_off;
+	return !atomic_load_explicit(&g_gso_off, memory_order_relaxed);
 }
 
 int hw_sys_udp_gro(int fd) {
@@ -835,7 +841,11 @@ static int send_batch(int fd, const hw_sys_dgram *d, size_t n, int gso) {
 	}
 	int r;
 	do {
+#ifdef HW_RAW_SYSCALL
+		r = (int)sys_ret(sys_raw4(SYS_sendmmsg, fd, (long)mm, (long)nmsg, MSG_DONTWAIT | MSG_NOSIGNAL));
+#else
 		r = sendmmsg(fd, mm, (unsigned)nmsg, MSG_DONTWAIT | MSG_NOSIGNAL);
+#endif
 	} while (r < 0 && errno == EINTR);
 	if (r <= 0) return r < 0 ? -1 : 0;
 	size_t sent = 0;
@@ -843,12 +853,39 @@ static int send_batch(int fd, const hw_sys_dgram *d, size_t n, int gso) {
 	return (int)sent;
 }
 
+int hw_sys_send_batch_connected_nogso(int fd, const struct iovec *iov, size_t n) {
+	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
+	if (n == 0) return 0;
+	struct mmsghdr mm[HW_SYS_BATCH_MAX];
+	for (size_t i = 0; i < n; i++) {
+		struct msghdr *mh = &mm[i].msg_hdr;
+		mh->msg_name = NULL;
+		mh->msg_namelen = 0;
+		mh->msg_iov = (struct iovec *)(uintptr_t)&iov[i];
+		mh->msg_iovlen = 1;
+		mh->msg_control = NULL;
+		mh->msg_controllen = 0;
+		mh->msg_flags = 0;
+		mm[i].msg_len = 0;
+	}
+	int r;
+	do {
+#ifdef HW_RAW_SYSCALL
+		r = (int)sys_ret(sys_raw4(SYS_sendmmsg, fd, (long)mm, (long)n, MSG_DONTWAIT | MSG_NOSIGNAL));
+#else
+		r = sendmmsg(fd, mm, (unsigned)n, MSG_DONTWAIT | MSG_NOSIGNAL);
+#endif
+	} while (r < 0 && errno == EINTR);
+	return r <= 0 ? (r < 0 ? -1 : 0) : r;
+}
+
 int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n) {
 	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
 	if (n == 0) return 0;
 	// Coalesce same-sized runs with UDP_SEGMENT (GSO): one sk_buff through ip_output/loopback
 	// instead of k separate datagrams. Falls back cleanly to sendmmsg if the path refuses GSO.
-	if (!g_gso_off && n > 1 && iov[0].iov_len > 0 && iov[0].iov_len <= UINT16_MAX) {
+	if (!atomic_load_explicit(&g_gso_off, memory_order_relaxed) && n > 1 && iov[0].iov_len > 0 &&
+	    iov[0].iov_len <= UINT16_MAX) {
 		size_t seg = iov[0].iov_len, total = seg, k = 1;
 		while (k < n && k < GSO_SEGMENTS_MAX && iov[k].iov_len > 0 && iov[k].iov_len <= seg &&
 		       total + iov[k].iov_len <= GSO_BYTES_MAX) {
@@ -880,36 +917,19 @@ int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n) {
 			} while (r < 0 && errno == EINTR);
 			if (r >= 0) return (int)k;
 			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNREFUSED || errno == EMSGSIZE) return -1;
-			if (errno == EIO || errno == ENOPROTOOPT || errno == EOPNOTSUPP) g_gso_off = 1;
+			if (errno == EIO || errno == ENOPROTOOPT || errno == EOPNOTSUPP) {
+				atomic_store_explicit(&g_gso_off, 1, memory_order_relaxed);
+			}
+			// EINVAL (path MTU < segment size or GSO rejected for this run) falls through to sendmmsg.
 		}
 	}
-	struct mmsghdr mm[HW_SYS_BATCH_MAX];
-	for (size_t i = 0; i < n; i++) {
-		struct msghdr *mh = &mm[i].msg_hdr;
-		mh->msg_name = NULL;
-		mh->msg_namelen = 0;
-		mh->msg_iov = (struct iovec *)(uintptr_t)&iov[i];
-		mh->msg_iovlen = 1;
-		mh->msg_control = NULL;
-		mh->msg_controllen = 0;
-		mh->msg_flags = 0;
-		mm[i].msg_len = 0;
-	}
-	int r;
-	do {
-#ifdef HW_RAW_SYSCALL
-		r = (int)sys_ret(sys_raw4(SYS_sendmmsg, fd, (long)mm, (long)n, MSG_DONTWAIT | MSG_NOSIGNAL));
-#else
-		r = sendmmsg(fd, mm, (unsigned)n, MSG_DONTWAIT | MSG_NOSIGNAL);
-#endif
-	} while (r < 0 && errno == EINTR);
-	return r <= 0 ? (r < 0 ? -1 : 0) : r;
+	return hw_sys_send_batch_connected_nogso(fd, iov, n);
 }
 
 int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 	if (n > HW_SYS_BATCH_MAX) n = HW_SYS_BATCH_MAX;
 	if (n == 0) return 0;
-	int gso = !g_gso_off;
+	int gso = !atomic_load_explicit(&g_gso_off, memory_order_relaxed);
 	int r = send_batch(fd, d, n, gso);
 	if (r >= 0 || !gso || errno == EAGAIN || errno == EWOULDBLOCK) return r;
 	// The first write failed. If it was a run, the run may be what failed (a path whose MTU is
@@ -917,7 +937,9 @@ int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 	// again one datagram at a time, and only when the kernel cannot cut runs at all is that for good.
 	if (gso_run(d, n) == 1) return r;
 	int saved = errno;
-	if (saved == EIO || saved == ENOPROTOOPT || saved == EOPNOTSUPP) g_gso_off = 1;
+	if (saved == EIO || saved == ENOPROTOOPT || saved == EOPNOTSUPP) {
+		atomic_store_explicit(&g_gso_off, 1, memory_order_relaxed);
+	}
 	return send_batch(fd, d, n, 0);
 }
 
@@ -1971,6 +1993,24 @@ int hw_sys_shm_seal_fd(int fd, uint32_t seal_flags) {
 size_t hw_sys_page_size(void) {
 	long ps = sysconf(_SC_PAGESIZE);
 	return (ps >= 4096) ? (size_t)ps : 4096U;
+}
+
+void *hw_sys_aligned_alloc(size_t alignment, size_t size) {
+	if (size == 0 || alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	void *p = NULL;
+	int rc = posix_memalign(&p, alignment, size);
+	if (rc != 0) {
+		errno = rc;
+		return NULL;
+	}
+	return p;
+}
+
+void hw_sys_aligned_free(void *ptr) {
+	free(ptr);
 }
 
 #ifdef __GLIBC__

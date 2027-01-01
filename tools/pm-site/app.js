@@ -535,7 +535,7 @@
             worker: "/assets/rt/tw.js",
             transport: {
               module: "/assets/rt/hw.mjs",
-              options: [{ wisp: "wss://holywisp.fracit.al/" }],
+              options: [{ wisp: "wss://wisp.baby/" }],
               webTransport: true,
               transparentDomains: TRANSPARENT_DOMAINS
             }

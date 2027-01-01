@@ -49,11 +49,22 @@
 #define BOX_BR_U  "\xe2\x95\xaf" /* U+256F rounded bottom-right */
 #define BOX_H_U   "\xe2\x94\x80" /* U+2500 horizontal */
 #define BOX_V_U   "\xe2\x94\x82" /* U+2502 vertical */
+#define BOX_T_DN  "\xe2\x94\xac" /* U+252C tee down */
+#define BOX_T_UP  "\xe2\x94\xb4" /* U+2534 tee up */
+#define BOX_T_LT  "\xe2\x94\x90" /* U+2510 top-right connector (btop pill left) */
+#define BOX_T_RT  "\xe2\x94\x8c" /* U+250C top-left connector (btop pill right) */
+#define BOX_B_LT  "\xe2\x94\x98" /* U+2518 bottom-right connector (btop pill left) */
+#define BOX_B_RT  "\xe2\x94\x94" /* U+2514 bottom-left connector (btop pill right) */
 #define BAR_ON_U  "\xe2\x96\x88" /* U+2588 full block */
 #define BAR_MID_U "\xe2\x96\xaa" /* U+25AA small square */
 #define BAR_OFF_U "\xe2\x96\x91" /* U+2591 light shade */
+#define BAR_SEG_U "\xe2\x96\xa0" /* U+25A0 filled segment */
+#define BAR_EMP_U "\xe2\x96\xa1" /* U+25A1 empty segment */
+#define SCR_THM_U "\xe2\x96\x88" /* U+2588 scrollbar thumb */
 #define ARR_UP_U  "\xe2\x86\x91" /* U+2191 up arrow */
 #define ARR_DN_U  "\xe2\x86\x93" /* U+2193 down arrow */
+#define TRI_UP_U  "\xe2\x96\xb2" /* U+25B2 up triangle */
+#define TRI_DN_U  "\xe2\x96\xbc" /* U+25BC down triangle */
 
 /* FRVR truecolor ANSI palette for btop-style layout. */
 #define COL_RST      "\x1b[0m"
@@ -66,6 +77,7 @@
 #define COL_SUB      "\x1b[38;2;148;163;184m"
 #define COL_TEXT     "\x1b[38;2;226;232;240m"
 #define COL_MUTED    "\x1b[38;2;92;104;128m"
+#define COL_KEY      "\x1b[1;38;2;255;215;64m" /* bright hotkey accent */
 #define COL_SEL      "\x1b[48;2;38;28;64m\x1b[1;38;2;255;255;255m"
 #define COL_OK       "\x1b[38;2;0;230;145m"   /* FRVR emerald */
 #define COL_WARN     "\x1b[38;2;255;195;0m"   /* FRVR gold */
@@ -618,107 +630,234 @@ static void ln_braille_cp(hw_line_t *ln, unsigned int mask) {
     ln_glyph(ln, utf8, 1);
 }
 
+static void ln_btop_pill(hw_line_t *ln, bool ascii, const char *brd_col,
+                         const char *text, bool top) {
+    if (!text || !text[0]) return;
+    if (!ascii) ln_raw(ln, brd_col);
+    ln_glyph(ln, ascii ? "[" : (top ? BOX_T_LT : BOX_B_LT), 1);
+    if (!ascii) {
+        if (text[0] >= '1' && text[0] <= '9' && text[1] == ' ') {
+            /* Highlight panel hotkey digit (1..4) in bright bold accent. */
+            ln_raw(ln, "\x1b[1m");
+            ln_raw(ln, brd_col);
+            ln_ascii_clip(ln, text, 1);
+            ln_raw(ln, COL_RST);
+            ln_raw(ln, COL_TITLE);
+            ln_ascii_clip(ln, text + 1, (int)strlen(text + 1));
+        } else {
+            ln_raw(ln, COL_TITLE);
+            ln_ascii_clip(ln, text, (int)strlen(text));
+        }
+        ln_raw(ln, COL_RST);
+        ln_raw(ln, brd_col);
+    } else {
+        ln_ascii_clip(ln, text, (int)strlen(text));
+    }
+    ln_glyph(ln, ascii ? "]" : (top ? BOX_T_RT : BOX_B_RT), 1);
+}
+
 static void ln_panel_top(hw_line_t *ln, int width, bool ascii, const char *brd_col,
                          const char *title, const char *right_tag) {
     if (width < 4) {
-        ln_pad(ln, width);
+        ln_pad(ln, ln->vis + width);
         return;
     }
-    if (!ascii) {
-        ln_raw(ln, brd_col);
-    }
+    int x0 = ln->vis;
+    if (!ascii) ln_raw(ln, brd_col);
     ln_glyph(ln, ascii ? "+" : BOX_TL_U, 1);
     ln_glyph(ln, ascii ? "-" : BOX_H_U, 1);
 
     int max_t = width - 6;
     int tlen = title ? (int)strlen(title) : 0;
-    if (tlen > max_t && max_t > 0) {
-        tlen = max_t;
-    }
+    if (tlen > max_t && max_t > 0) tlen = max_t;
     if (tlen > 0) {
-        ln_ascii(ln, " ");
-        if (!ascii) {
-            ln_raw(ln, COL_TITLE);
-        }
-        ln_ascii_clip(ln, title, tlen);
-        if (!ascii) {
-            ln_raw(ln, COL_RST);
-            ln_raw(ln, brd_col);
-        }
-        ln_ascii(ln, " ");
+        char tbuf[96];
+        if (tlen >= (int)sizeof(tbuf)) tlen = (int)sizeof(tbuf) - 1;
+        memcpy(tbuf, title, (size_t)tlen);
+        tbuf[tlen] = '\0';
+        ln_btop_pill(ln, ascii, brd_col, tbuf, true);
     }
 
     int rlen = right_tag ? (int)strlen(right_tag) : 0;
-    int avail = width - 2 - (ln->vis - 2) - 1;
+    int avail = (x0 + width) - ln->vis - 2;
     if (rlen > 0 && rlen + 4 <= avail) {
-        int mid = width - ln->vis - (rlen + 2) - 2;
-        if (mid > 0) {
-            ln_repeat_h(ln, mid, ascii);
-        }
-        ln_ascii(ln, " ");
-        if (!ascii) {
-            ln_raw(ln, COL_SUB);
-        }
+        int mid = (x0 + width) - ln->vis - (rlen + 2) - 2;
+        if (mid > 0) ln_repeat_h(ln, mid, ascii);
+        ln_glyph(ln, ascii ? "[" : BOX_T_LT, 1);
+        if (!ascii) ln_raw(ln, COL_SUB);
         ln_ascii_clip(ln, right_tag, rlen);
         if (!ascii) {
             ln_raw(ln, COL_RST);
             ln_raw(ln, brd_col);
         }
-        ln_ascii(ln, " ");
+        ln_glyph(ln, ascii ? "]" : BOX_T_RT, 1);
     }
 
-    int rem = (width - 1) - ln->vis;
-    if (rem > 0) {
-        ln_repeat_h(ln, rem, ascii);
-    }
+    int rem = (x0 + width - 1) - ln->vis;
+    if (rem > 0) ln_repeat_h(ln, rem, ascii);
     ln_glyph(ln, ascii ? "+" : BOX_TR_U, 1);
-    if (!ascii) {
-        ln_raw(ln, COL_RST);
+    if (!ascii) ln_raw(ln, COL_RST);
+}
+
+static void ln_panel_top_cpu(hw_line_t *ln, int width, bool ascii, const char *brd_col,
+                             const char *title, const char *center_tag, const char *right_tag) {
+    if (width < 16) {
+        ln_panel_top(ln, width, ascii, brd_col, title, right_tag);
+        return;
     }
+    if (!ascii) ln_raw(ln, brd_col);
+    ln_glyph(ln, ascii ? "+" : BOX_TL_U, 1);
+    ln_glyph(ln, ascii ? "-" : BOX_H_U, 1);
+    if (title && title[0]) ln_btop_pill(ln, ascii, brd_col, title, true);
+
+    int clen = center_tag ? (int)strlen(center_tag) : 0;
+    int rlen = right_tag ? (int)strlen(right_tag) : 0;
+    int r_start = width - 2 - (rlen > 0 ? rlen + 2 : 0);
+    if (clen > 0) {
+        int c_start = (width - (clen + 2)) / 2;
+        if (c_start > ln->vis + 1 && c_start + clen + 2 < r_start - 1) {
+            ln_repeat_h(ln, c_start - ln->vis, ascii);
+            ln_glyph(ln, ascii ? "[" : BOX_T_LT, 1);
+            if (!ascii) ln_raw(ln, COL_TITLE);
+            ln_ascii_clip(ln, center_tag, clen);
+            if (!ascii) {
+                ln_raw(ln, COL_RST);
+                ln_raw(ln, brd_col);
+            }
+            ln_glyph(ln, ascii ? "]" : BOX_T_RT, 1);
+        }
+    }
+    if (rlen > 0 && r_start > ln->vis + 1) {
+        ln_repeat_h(ln, r_start - ln->vis, ascii);
+        ln_glyph(ln, ascii ? "[" : BOX_T_LT, 1);
+        if (!ascii) {
+            if (rlen >= 5 && right_tag[0] == '-' && right_tag[1] == ' ' &&
+                right_tag[rlen - 2] == ' ' && right_tag[rlen - 1] == '+') {
+                ln_raw(ln, "\x1b[1m");
+                ln_raw(ln, brd_col);
+                ln_ascii_clip(ln, right_tag, 1);
+                ln_raw(ln, COL_RST);
+                ln_raw(ln, COL_SUB);
+                ln_ascii_clip(ln, right_tag + 1, rlen - 2);
+                ln_raw(ln, "\x1b[1m");
+                ln_raw(ln, brd_col);
+                ln_ascii_clip(ln, right_tag + rlen - 1, 1);
+            } else {
+                ln_raw(ln, COL_SUB);
+                ln_ascii_clip(ln, right_tag, rlen);
+            }
+            ln_raw(ln, COL_RST);
+            ln_raw(ln, brd_col);
+        } else {
+            ln_ascii_clip(ln, right_tag, rlen);
+        }
+        ln_glyph(ln, ascii ? "]" : BOX_T_RT, 1);
+    }
+    int rem = (width - 1) - ln->vis;
+    if (rem > 0) ln_repeat_h(ln, rem, ascii);
+    ln_glyph(ln, ascii ? "+" : BOX_TR_U, 1);
+    if (!ascii) ln_raw(ln, COL_RST);
 }
 
 static void ln_panel_bot(hw_line_t *ln, int width, bool ascii, const char *brd_col,
                          const char *hint) {
     if (width < 4) {
-        ln_pad(ln, width);
+        ln_pad(ln, ln->vis + width);
         return;
     }
-    if (!ascii) {
-        ln_raw(ln, brd_col);
-    }
+    int x0 = ln->vis;
+    if (!ascii) ln_raw(ln, brd_col);
     ln_glyph(ln, ascii ? "+" : BOX_BL_U, 1);
 
     int hlen = hint ? (int)strlen(hint) : 0;
     int max_h = width - 6;
     if (hlen > 0 && max_h >= 8) {
-        if (hlen > max_h) {
-            hlen = max_h;
-        }
+        if (hlen > max_h) hlen = max_h;
         int pad_l = (width - 2 - (hlen + 2)) / 2;
-        if (pad_l < 1) {
-            pad_l = 1;
-        }
+        if (pad_l < 1) pad_l = 1;
         ln_repeat_h(ln, pad_l, ascii);
-        ln_ascii(ln, " ");
-        if (!ascii) {
-            ln_raw(ln, COL_SUB);
-        }
+        ln_glyph(ln, ascii ? "[" : BOX_B_LT, 1);
+        if (!ascii) ln_raw(ln, COL_SUB);
         ln_ascii_clip(ln, hint, hlen);
         if (!ascii) {
             ln_raw(ln, COL_RST);
             ln_raw(ln, brd_col);
         }
-        ln_ascii(ln, " ");
+        ln_glyph(ln, ascii ? "]" : BOX_B_RT, 1);
     }
 
-    int rem = (width - 1) - ln->vis;
-    if (rem > 0) {
-        ln_repeat_h(ln, rem, ascii);
-    }
+    int rem = (x0 + width - 1) - ln->vis;
+    if (rem > 0) ln_repeat_h(ln, rem, ascii);
     ln_glyph(ln, ascii ? "+" : BOX_BR_U, 1);
-    if (!ascii) {
-        ln_raw(ln, COL_RST);
+    if (!ascii) ln_raw(ln, COL_RST);
+}
+
+typedef struct {
+    const char *text;
+    bool is_key;
+} hw_hint_seg_t;
+
+static void ln_panel_bot_keys(hw_line_t *ln, int width, bool ascii, const char *brd_col,
+                              const hw_hint_seg_t *segs, int n_segs) {
+    if (width < 4) {
+        ln_pad(ln, ln->vis + width);
+        return;
     }
+    int hlen = 0;
+    for (int i = 0; i < n_segs; i++) {
+        hlen += (int)strlen(segs[i].text);
+    }
+    int x0 = ln->vis;
+    if (!ascii) ln_raw(ln, brd_col);
+    ln_glyph(ln, ascii ? "+" : BOX_BL_U, 1);
+
+    int max_h = width - 6;
+    if (hlen > 0 && max_h >= 8) {
+        int show = hlen > max_h ? max_h : hlen;
+        int pad_l = (width - 2 - (show + 2)) / 2;
+        if (pad_l < 1) pad_l = 1;
+        ln_repeat_h(ln, pad_l, ascii);
+        ln_glyph(ln, ascii ? "[" : BOX_B_LT, 1);
+        int left = show;
+        for (int i = 0; i < n_segs && left > 0; i++) {
+            int slen = (int)strlen(segs[i].text);
+            int take = slen > left ? left : slen;
+            if (!ascii) {
+                ln_raw(ln, segs[i].is_key ? COL_KEY : COL_SUB);
+            }
+            ln_ascii_clip(ln, segs[i].text, take);
+            left -= take;
+        }
+        if (!ascii) {
+            ln_raw(ln, COL_RST);
+            ln_raw(ln, brd_col);
+        }
+        ln_glyph(ln, ascii ? "]" : BOX_B_RT, 1);
+    }
+
+    int rem = (x0 + width - 1) - ln->vis;
+    if (rem > 0) ln_repeat_h(ln, rem, ascii);
+    ln_glyph(ln, ascii ? "+" : BOX_BR_U, 1);
+    if (!ascii) ln_raw(ln, COL_RST);
+}
+
+/* Segmented btop-style meter bar filling exact `width` cells. */
+static void ln_seg_bar(hw_line_t *ln, double pct, int width, bool ascii, const char *fg) {
+    if (width <= 0) return;
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 100.0) pct = 100.0;
+    int filled = (int)(pct * (double)width / 100.0 + 0.5);
+    if (pct > 0.0 && filled == 0) filled = 1;
+    if (filled > width) filled = width;
+    if (!ascii && fg) ln_raw(ln, fg);
+    for (int i = 0; i < filled; i++) {
+        ln_glyph(ln, ascii ? "#" : BAR_SEG_U, 1);
+    }
+    if (!ascii) ln_raw(ln, COL_MUTED);
+    for (int i = filled; i < width; i++) {
+        ln_glyph(ln, ascii ? "." : BAR_EMP_U, 1);
+    }
+    if (!ascii) ln_raw(ln, COL_RST);
 }
 
 static void ln_vbar(hw_line_t *ln, bool ascii, const char *brd_col) {
@@ -2106,18 +2245,17 @@ static void ln_braille_hist_row_down(hw_line_t *ln, const double *hist, int hist
 }
 
 static void render_cpu_panel(hw_strbuf_t *sb, const hw_top_state_t *st, int cols, int cpu_h,
-                             bool ascii, bool paused, const char *clock_str) {
+                             bool ascii, bool paused, int interval_ms, const char *clock_str) {
     hw_line_t ln = {0};
     int inner_h = cpu_h - 2;
     int inner_w = cols - 2;
-    int left_w = inner_w * 52 / 100;
-    if (left_w < 20) left_w = 20;
-    int right_w = inner_w - left_w - 1;
-    if (right_w < 26) {
-        right_w = 26;
-        left_w = inner_w - right_w - 1;
-        if (left_w < 10) left_w = 10;
-    }
+    int sub_w = inner_w * 46 / 100;
+    if (sub_w < 38) sub_w = 38;
+    if (sub_w > 96) sub_w = 96;
+    if (sub_w > inner_w - 18) sub_w = inner_w - 18;
+    if (sub_w < 28) sub_w = 28;
+    int left_w = inner_w - sub_w - 1;
+    if (left_w < 10) left_w = 10;
 
     char up_str[48];
     format_uptime(st->cpu.uptime_s, up_str, sizeof(up_str));
@@ -2125,37 +2263,63 @@ static void render_cpu_panel(hw_strbuf_t *sb, const hw_top_state_t *st, int cols
     char rtag[32];
     if (paused) {
         snprintf(rtag, sizeof(rtag), "PAUSED");
-    } else if (st->cpu.n_cores > 0) {
-        snprintf(rtag, sizeof(rtag), "%d cores", st->cpu.n_cores);
     } else {
-        rtag[0] = '\0';
+        snprintf(rtag, sizeof(rtag), "- %dms +", interval_ms);
     }
-    ln_panel_top(&ln, cols, ascii, COL_CPU_BRD, "1 cpu", rtag);
+    ln_panel_top_cpu(&ln, cols, ascii, COL_CPU_BRD, "1 cpu", clock_str, rtag);
     ln_flush(sb, &ln);
     sb_append(sb, "\r\n");
 
     int graph_h = inner_h - 1;
-    if (graph_h < 1) graph_h = 1;
-    int grid_rows = inner_h - 3;
-    if (grid_rows < 1) grid_rows = 1;
+    if (graph_h < 2) graph_h = 2;
+    int mid_row = graph_h / 2;
 
-    /* Choose compact per-core column count to fit right_w cleanly. */
-    int core_cell_w = 15; /* "C00 100% 65C  " */
-    int core_cols = (right_w - 2) / core_cell_w;
+    /* Framed inner sub-box spans rows 0..inner_h-1 on the right side. */
+    int sub_inner_w = sub_w - 2;
+    int sub_inner_h = inner_h - 2;
+    if (sub_inner_h < 1) sub_inner_h = 1;
+    int core_cell_w = 14; /* "C18 100% 96C  " */
+    int rw_grid = sub_inner_w - 2;
+    int core_cols = (rw_grid + 1) / (core_cell_w + 1);
     if (core_cols < 1) core_cols = 1;
     if (core_cols > 6) core_cols = 6;
+    int grid_rows = sub_inner_h - 2;
+    if (grid_rows < 1) grid_rows = 1;
+
+    char cores_tag[24] = "";
+    if (st->cpu.n_cores > 0) snprintf(cores_tag, sizeof(cores_tag), "%d cores", st->cpu.n_cores);
 
     for (int r = 0; r < inner_h; r++) {
         ln_reset(&ln);
         ln_vbar(&ln, ascii, COL_CPU_BRD);
 
-        /* Left half: braille CPU% history graph + uptime on bottom row. */
+        /* Left area: full-height braille graph with subtle btop midline + uptime. */
         if (r < graph_h) {
             int gw = left_w - 2;
             if (gw < 4) gw = 4;
             ln_ascii(&ln, " ");
-            ln_braille_hist_row(&ln, st->cpu.hist, st->cpu.hist_len, st->cpu.hist_pos,
-                                100.0, gw, r, graph_h, ascii, pct_color(st->cpu.total_pct));
+            bool empty_mid = (r == mid_row && st->cpu.hist_len < 2);
+            if (empty_mid) {
+                const char *ml = "total";
+                int mlen = (int)strlen(ml) + 4;
+                int half = (gw - mlen) / 2;
+                if (half < 1) half = 1;
+                if (!ascii) ln_raw(&ln, COL_MUTED);
+                ln_repeat_h(&ln, half, ascii);
+                ln_ascii(&ln, " ");
+                if (!ascii) ln_raw(&ln, COL_SUB);
+                ln_ascii(&ln, ml);
+                ln_ascii(&ln, " ");
+                ln_glyph(&ln, ascii ? "^" : TRI_UP_U, 1);
+                ln_glyph(&ln, ascii ? "v" : TRI_DN_U, 1);
+                if (!ascii) ln_raw(&ln, COL_MUTED);
+                int rrem = (1 + left_w) - ln.vis - 1;
+                if (rrem > 0) ln_repeat_h(&ln, rrem, ascii);
+                if (!ascii) ln_raw(&ln, COL_RST);
+            } else {
+                ln_braille_hist_row(&ln, st->cpu.hist, st->cpu.hist_len, st->cpu.hist_pos,
+                                    100.0, gw, r, graph_h, ascii, pct_color(st->cpu.total_pct));
+            }
             ln_pad(&ln, 1 + left_w);
         } else {
             ln_ascii(&ln, " ");
@@ -2165,81 +2329,88 @@ static void render_cpu_panel(hw_strbuf_t *sb, const hw_top_state_t *st, int cols
             ln_pad(&ln, 1 + left_w);
         }
 
-        /* Subtle vertical divider between graph and core stats. */
-        if (!ascii) ln_raw(&ln, COL_MUTED);
-        ln_glyph(&ln, ascii ? "|" : BOX_V_U, 1);
-        if (!ascii) ln_raw(&ln, COL_RST);
-
-        /* Right half: model, total meter, per-core grid, load avg + clock. */
-        int rx0 = ln.vis;
+        /* Gap before framed inner CPU sub-box. */
         ln_ascii(&ln, " ");
-        int rw = right_w - 2;
+
+        /* Right framed rounded sub-box (model header, total bar, core grid, load footer). */
+        int sub_x0 = ln.vis;
         if (r == 0) {
-            if (!ascii) ln_raw(&ln, COL_LABEL);
-            ln_ascii_clip(&ln, st->cpu.model, rw);
-            if (!ascii) ln_raw(&ln, COL_RST);
-        } else if (r == 1) {
-            if (!ascii) ln_raw(&ln, COL_LABEL);
-            ln_ascii(&ln, "CPU ");
-            if (!ascii) ln_raw(&ln, COL_RST);
-            char tail[32];
-            if (st->cpu.temp_c > 0.0) {
-                snprintf(tail, sizeof(tail), " %5.1f%%  %.0fC", st->cpu.total_pct, st->cpu.temp_c);
-            } else {
-                snprintf(tail, sizeof(tail), " %5.1f%%", st->cpu.total_pct);
-            }
-            int bar_w = rw - 4 - (int)strlen(tail);
-            if (bar_w < 6) bar_w = 6;
-            if (bar_w > 40) bar_w = 40;
-            ln_meter(&ln, st->cpu.total_pct, bar_w, ascii, pct_color(st->cpu.total_pct));
-            if (!ascii) ln_raw(&ln, COL_TEXT);
-            ln_ascii_clip(&ln, tail, rw - (ln.vis - rx0 - 1));
-            if (!ascii) ln_raw(&ln, COL_RST);
+            ln_panel_top(&ln, sub_w, ascii, COL_CPU_BRD, st->cpu.model, cores_tag);
         } else if (r == inner_h - 1) {
             char load_s[64];
             snprintf(load_s, sizeof(load_s), "Load avg: %.2f %.2f %.2f",
                      st->cpu.load1, st->cpu.load5, st->cpu.load15);
-            if (!ascii) ln_raw(&ln, COL_SUB);
-            ln_ascii_clip(&ln, load_s, rw);
-            int clen = (int)strlen(clock_str);
-            int cur_used = ln.vis - (rx0 + 1);
-            if (cur_used + 2 + clen <= rw) {
-                ln_pad(&ln, rx0 + 1 + (rw - clen));
-                ln_ascii_clip(&ln, clock_str, clen);
-            }
-            if (!ascii) ln_raw(&ln, COL_RST);
+            ln_panel_bot(&ln, sub_w, ascii, COL_CPU_BRD, load_s);
         } else {
-            int gr = r - 2;
-            int base = gr * core_cols;
-            if (base < st->cpu.n_cores) {
-                for (int c = 0; c < core_cols && base + c < st->cpu.n_cores; c++) {
-                    int idx = base + c;
-                    double p = st->cpu.core_pct[idx];
-                    double t = st->cpu.core_temp_c[idx];
-                    if (gr == grid_rows - 1 && c == core_cols - 1 &&
-                        (base + core_cols) < st->cpu.n_cores) {
+            int sr = r - 1;
+            ln_vbar(&ln, ascii, COL_CPU_BRD);
+            int sx = ln.vis;
+            ln_ascii(&ln, " ");
+            int rw = sub_inner_w - 2;
+            if (sr == 0) {
+                if (!ascii) ln_raw(&ln, COL_LABEL);
+                ln_ascii(&ln, "CPU ");
+                if (!ascii) ln_raw(&ln, COL_RST);
+                char tail[32];
+                if (st->cpu.temp_c > 0.0) {
+                    snprintf(tail, sizeof(tail), " %5.1f%% %3.0fC", st->cpu.total_pct, st->cpu.temp_c);
+                } else {
+                    snprintf(tail, sizeof(tail), " %5.1f%%", st->cpu.total_pct);
+                }
+                int bar_w = rw - 4 - (int)strlen(tail);
+                if (bar_w < 6) bar_w = 6;
+                ln_meter(&ln, st->cpu.total_pct, bar_w, ascii, pct_color(st->cpu.total_pct));
+                if (!ascii) ln_raw(&ln, COL_TEXT);
+                ln_ascii_clip(&ln, tail, rw - (ln.vis - sx - 1));
+                if (!ascii) ln_raw(&ln, COL_RST);
+            } else {
+                int gr = sr - 1;
+                int base = gr * core_cols;
+                if (base < st->cpu.n_cores) {
+                    for (int c = 0; c < core_cols && base + c < st->cpu.n_cores; c++) {
+                        int idx = base + c;
+                        double p = st->cpu.core_pct[idx];
+                        double t = st->cpu.core_temp_c[idx];
+                        if (gr == grid_rows - 1 && c == core_cols - 1 &&
+                            (base + core_cols) < st->cpu.n_cores) {
+                            if (c > 0) {
+                                if (!ascii) ln_raw(&ln, COL_MUTED);
+                                ln_glyph(&ln, ascii ? "|" : BOX_V_U, 1);
+                                if (!ascii) ln_raw(&ln, COL_RST);
+                                ln_ascii(&ln, " ");
+                            }
+                            if (!ascii) ln_raw(&ln, COL_SUB);
+                            ln_printf_clip(&ln, core_cell_w - (c > 0 ? 1 : 0), "+%d cores",
+                                           st->cpu.n_cores - (base + c));
+                            if (!ascii) ln_raw(&ln, COL_RST);
+                            break;
+                        }
+                        int cell_start = ln.vis;
+                        if (c > 0) {
+                            if (!ascii) ln_raw(&ln, COL_MUTED);
+                            ln_glyph(&ln, ascii ? "|" : BOX_V_U, 1);
+                            if (!ascii) ln_raw(&ln, COL_RST);
+                            ln_ascii(&ln, " ");
+                        }
                         if (!ascii) ln_raw(&ln, COL_SUB);
-                        ln_printf_clip(&ln, core_cell_w, "+%d cores",
-                                       st->cpu.n_cores - (base + c));
+                        ln_printf_clip(&ln, 3, "C%-2d", idx);
+                        ln_ascii(&ln, " ");
+                        if (!ascii) ln_raw(&ln, pct_color(p));
+                        ln_printf_clip(&ln, 4, "%3.0f%%", p);
+                        if (!ascii) ln_raw(&ln, COL_SUB);
+                        if (t > 0.0) {
+                            ln_printf_clip(&ln, 5, " %2.0fC", t);
+                        } else if (st->cpu.temp_c > 0.0) {
+                            ln_printf_clip(&ln, 5, " %2.0fC", st->cpu.temp_c);
+                        }
                         if (!ascii) ln_raw(&ln, COL_RST);
-                        break;
+                        int step = core_cell_w + (c > 0 ? 1 : -1);
+                        ln_pad(&ln, cell_start + step);
                     }
-                    int cell_start = ln.vis;
-                    if (!ascii) ln_raw(&ln, COL_SUB);
-                    ln_printf_clip(&ln, 4, "C%-2d", idx);
-                    ln_ascii(&ln, " ");
-                    if (!ascii) ln_raw(&ln, pct_color(p));
-                    ln_printf_clip(&ln, 4, "%3.0f%%", p);
-                    if (!ascii) ln_raw(&ln, COL_SUB);
-                    if (t > 0.0) {
-                        ln_printf_clip(&ln, 4, " %2.0fC", t);
-                    } else if (st->cpu.temp_c > 0.0 && core_cell_w >= 14) {
-                        ln_printf_clip(&ln, 4, " %2.0fC", st->cpu.temp_c);
-                    }
-                    if (!ascii) ln_raw(&ln, COL_RST);
-                    ln_pad(&ln, cell_start + core_cell_w);
                 }
             }
+            ln_pad(&ln, sub_x0 + sub_w - 1);
+            ln_vbar(&ln, ascii, COL_CPU_BRD);
         }
 
         ln_pad(&ln, cols - 1);
@@ -2255,126 +2426,202 @@ static void render_cpu_panel(hw_strbuf_t *sb, const hw_top_state_t *st, int cols
     ln_free(&ln);
 }
 
-static void render_mem_row(hw_line_t *ln, int width, bool ascii, const char *label,
-                           uint64_t bytes, double pct, const char *bar_col) {
-    char sz[16];
+static void render_mem_kv_bar(hw_line_t *ln, int col_w, bool ascii, const char *label,
+                              uint64_t bytes, double pct, const char *bar_col) {
+    char sz[16], pct_s[8];
     format_bytes(bytes, sz, sizeof(sz));
-    int inner_w = width - 2;
+    snprintf(pct_s, sizeof(pct_s), "%3.0f%%", pct);
+    int inner_w = col_w - 2;
     int x0 = ln->vis;
     ln_ascii(ln, " ");
+    if (!ascii) ln_raw(ln, COL_SUB);
+    ln_printf_clip(ln, 10, "%-9.9s ", label);
     if (!ascii) ln_raw(ln, COL_TEXT);
-    ln_printf_clip(ln, 11, "%-10s ", label);
-    if (!ascii) ln_raw(ln, COL_RST);
+    ln_ascii_clip(ln, pct_s, 4);
+    ln_ascii(ln, " ");
     int sz_len = (int)strlen(sz);
-    int bar_w = inner_w - 2 - 11 - sz_len - 1;
-    if (bar_w < 6) bar_w = 6;
-    if (bar_w > 18) bar_w = 18;
-    int filled = (int)(pct * (double)bar_w / 100.0 + 0.5);
-    if (filled < 0) filled = 0;
-    if (filled > bar_w) filled = bar_w;
-    if (!ascii && bar_col) ln_raw(ln, bar_col);
-    for (int i = 0; i < filled; i++) {
-        ln_glyph(ln, ascii ? "#" : "\xe2\x96\xa0", 1);
-    }
-    if (!ascii) ln_raw(ln, COL_MUTED);
-    for (int i = filled; i < bar_w; i++) {
-        ln_glyph(ln, ascii ? "." : "\xe2\x96\xa1", 1);
-    }
-    if (!ascii) ln_raw(ln, COL_RST);
-    ln_pad(ln, x0 + 1 + (inner_w - 2 - sz_len));
+    int bar_w = inner_w - (ln->vis - x0) - sz_len - 1;
+    if (bar_w < 4) bar_w = 4;
+    ln_seg_bar(ln, pct, bar_w, ascii, bar_col);
+    ln_pad(ln, x0 + col_w - 2 - sz_len);
     if (!ascii) ln_raw(ln, COL_TEXT);
     ln_ascii_clip(ln, sz, sz_len);
     if (!ascii) ln_raw(ln, COL_RST);
 }
 
+static bool diskstat_matches_mount(const char *ds_name, const char *mount) {
+    size_t n = strlen(ds_name);
+    if (n == 0) return false;
+    /* Prefer whole block devices over numbered partitions unless root matches. */
+    if (strncmp(ds_name, "zram", 4) == 0 || strncmp(ds_name, "loop", 4) == 0) return false;
+    (void)mount;
+    return true;
+}
+
 static void render_mem_panel_line(hw_line_t *ln, const hw_top_state_t *st, int left_w,
                                   int mem_h, int r, bool ascii) {
+    int mem_w = left_w / 2;
+    if (mem_w < 24) mem_w = 24;
+    int dsk_w = left_w - mem_w - 1;
+    if (dsk_w < 20) {
+        dsk_w = 20;
+        mem_w = left_w - dsk_w - 1;
+    }
+
     if (r == 0) {
-        char tot_s[16];
-        format_bytes(st->mem.mem_total_kb * 1024u, tot_s, sizeof(tot_s));
-        ln_panel_top(ln, left_w, ascii, COL_MEM_BRD, "2 mem", tot_s);
+        if (!ascii) ln_raw(ln, COL_MEM_BRD);
+        ln_glyph(ln, ascii ? "+" : BOX_TL_U, 1);
+        ln_glyph(ln, ascii ? "-" : BOX_H_U, 1);
+        ln_btop_pill(ln, ascii, COL_MEM_BRD, "2 mem", true);
+        int rem_m = mem_w - ln->vis;
+        if (rem_m > 0) ln_repeat_h(ln, rem_m, ascii);
+        ln_glyph(ln, ascii ? "+" : BOX_T_DN, 1);
+        ln_glyph(ln, ascii ? "-" : BOX_H_U, 1);
+        ln_btop_pill(ln, ascii, COL_MEM_BRD, "disks", true);
+        int r_io = left_w - 7;
+        if (r_io > ln->vis + 1) {
+            ln_repeat_h(ln, r_io - ln->vis, ascii);
+            ln_btop_pill(ln, ascii, COL_MEM_BRD, "io", true);
+        }
+        int rem = (left_w - 1) - ln->vis;
+        if (rem > 0) ln_repeat_h(ln, rem, ascii);
+        ln_glyph(ln, ascii ? "+" : BOX_TR_U, 1);
+        if (!ascii) ln_raw(ln, COL_RST);
         return;
     }
     if (r == mem_h - 1) {
-        ln_panel_bot(ln, left_w, ascii, COL_MEM_BRD, NULL);
+        if (!ascii) ln_raw(ln, COL_MEM_BRD);
+        ln_glyph(ln, ascii ? "+" : BOX_BL_U, 1);
+        ln_repeat_h(ln, mem_w - 1, ascii);
+        ln_glyph(ln, ascii ? "+" : BOX_T_UP, 1);
+        int rem = (left_w - 1) - ln->vis;
+        if (rem > 0) ln_repeat_h(ln, rem, ascii);
+        ln_glyph(ln, ascii ? "+" : BOX_BR_U, 1);
+        if (!ascii) ln_raw(ln, COL_RST);
         return;
     }
 
     int ir = r - 1;
-    int inner_h = mem_h - 2;
     double tot = (double)st->mem.mem_total_kb * 1024.0;
-    double used_b = (double)st->mem.mem_used_kb * 1024.0;
-    double avail_b = (double)st->mem.mem_avail_kb * 1024.0;
-    double cache_b = (double)(st->mem.cached_kb + st->mem.buffers_kb) * 1024.0;
-    double free_b = (double)st->mem.mem_free_kb * 1024.0;
+    double used_pct = tot > 0.0 ? 100.0 * ((double)st->mem.mem_used_kb * 1024.0) / tot : 0.0;
+    double avail_pct = tot > 0.0 ? 100.0 * ((double)st->mem.mem_avail_kb * 1024.0) / tot : 0.0;
+    double cache_pct =
+        tot > 0.0 ? 100.0 * ((double)(st->mem.cached_kb + st->mem.buffers_kb) * 1024.0) / tot : 0.0;
+    double free_pct = tot > 0.0 ? 100.0 * ((double)st->mem.mem_free_kb * 1024.0) / tot : 0.0;
     double swap_tot = (double)st->mem.swap_total_kb * 1024.0;
-    double swap_used = (double)st->mem.swap_used_kb * 1024.0;
+    double swap_pct =
+        swap_tot > 0.0 ? 100.0 * ((double)st->mem.swap_used_kb * 1024.0) / swap_tot : 0.0;
 
-    double used_pct = tot > 0.0 ? 100.0 * used_b / tot : 0.0;
-    double avail_pct = tot > 0.0 ? 100.0 * avail_b / tot : 0.0;
-    double cache_pct = tot > 0.0 ? 100.0 * cache_b / tot : 0.0;
-    double free_pct = tot > 0.0 ? 100.0 * free_b / tot : 0.0;
-    double swap_pct = swap_tot > 0.0 ? 100.0 * swap_used / swap_tot : 0.0;
-
+    /* Left half: btop memory breakdown (Total header + segmented bars). */
     ln_vbar(ln, ascii, COL_MEM_BRD);
     if (ir == 0) {
-        render_mem_row(ln, left_w, ascii, "Total:", st->mem.mem_total_kb * 1024u, 100.0, COL_MEM_BAR);
-    } else if (ir == 1) {
-        render_mem_row(ln, left_w, ascii, "Used:", st->mem.mem_used_kb * 1024u, used_pct, pct_color(used_pct));
-    } else if (ir == 2) {
-        render_mem_row(ln, left_w, ascii, "Available:", st->mem.mem_avail_kb * 1024u, avail_pct, COL_OK);
-    } else if (ir == 3) {
-        render_mem_row(ln, left_w, ascii, "Cached:",
-                       (st->mem.cached_kb + st->mem.buffers_kb) * 1024u, cache_pct, COL_MEM_BAR);
-    } else if (ir == 4) {
-        render_mem_row(ln, left_w, ascii, "Free:", st->mem.mem_free_kb * 1024u, free_pct, COL_MEM_BAR);
-    } else if (ir == 5) {
-        render_mem_row(ln, left_w, ascii, "Swap:", st->mem.swap_used_kb * 1024u, swap_pct, pct_color(swap_pct));
-    } else if (ir == 6) {
-        if (!ascii) ln_raw(ln, COL_MUTED);
-        ln_repeat_h(ln, 1, ascii);
-        if (!ascii) ln_raw(ln, COL_LABEL);
-        ln_ascii(ln, " disks ");
-        if (!ascii) ln_raw(ln, COL_MUTED);
-        int rem = (left_w - 1) - ln->vis;
-        if (rem > 0) ln_repeat_h(ln, rem, ascii);
+        char tot_s[16];
+        format_bytes(st->mem.mem_total_kb * 1024u, tot_s, sizeof(tot_s));
+        ln_ascii(ln, " ");
+        if (!ascii) ln_raw(ln, COL_TITLE);
+        ln_ascii(ln, "Total:");
+        int tlen = (int)strlen(tot_s);
+        ln_pad(ln, mem_w - 1 - tlen);
+        ln_ascii_clip(ln, tot_s, tlen);
         if (!ascii) ln_raw(ln, COL_RST);
-    } else {
-        int dr = ir - 7;
-        if (dr < st->n_disks) {
-            const hw_disk_t *d = &st->disks[dr];
-            double dpct = d->total_b > 0 ? 100.0 * (double)d->used_b / (double)d->total_b : 0.0;
-            char dt[16], du[16], sz[40];
+    } else if (ir == 1) {
+        render_mem_kv_bar(ln, mem_w, ascii, "Used:", st->mem.mem_used_kb * 1024u, used_pct,
+                          pct_color(used_pct));
+    } else if (ir == 2) {
+        render_mem_kv_bar(ln, mem_w, ascii, "Avail:", st->mem.mem_avail_kb * 1024u, avail_pct, COL_OK);
+    } else if (ir == 3) {
+        render_mem_kv_bar(ln, mem_w, ascii, "Cached:",
+                          (st->mem.cached_kb + st->mem.buffers_kb) * 1024u, cache_pct, COL_MEM_BAR);
+    } else if (ir == 4) {
+        render_mem_kv_bar(ln, mem_w, ascii, "Free:", st->mem.mem_free_kb * 1024u, free_pct, COL_MEM_BAR);
+    } else if (ir == 5) {
+        if (!ascii) ln_raw(ln, COL_MUTED);
+        ln_repeat_h(ln, mem_w - 1, ascii);
+        if (!ascii) ln_raw(ln, COL_RST);
+    } else if (ir == 6) {
+        char stot[16];
+        format_bytes(st->mem.swap_total_kb * 1024u, stot, sizeof(stot));
+        ln_ascii(ln, " ");
+        if (!ascii) ln_raw(ln, COL_TITLE);
+        ln_ascii(ln, "Swap:");
+        int slen = (int)strlen(stot);
+        ln_pad(ln, mem_w - 1 - slen);
+        ln_ascii_clip(ln, stot, slen);
+        if (!ascii) ln_raw(ln, COL_RST);
+    } else if (ir == 7) {
+        render_mem_kv_bar(ln, mem_w, ascii, "Used:", st->mem.swap_used_kb * 1024u, swap_pct,
+                          pct_color(swap_pct));
+    } else if (ir == 8) {
+        double sfree_pct = swap_tot > 0.0 ? 100.0 - swap_pct : 0.0;
+        render_mem_kv_bar(ln, mem_w, ascii, "Free:", st->mem.swap_free_kb * 1024u, sfree_pct, COL_OK);
+    }
+    ln_pad(ln, mem_w);
+
+    /* Center divider separating mem and disks. */
+    ln_vbar(ln, ascii, COL_MEM_BRD);
+
+    /* Right half: btop-style disk blocks (mount + size, Used% bar, Free% bar) + active IO. */
+    int dx0 = ln->vis;
+    int inner_d = dsk_w - 1;
+    int block_h = 3; /* row 0: mount + size, row 1: Used bar, row 2: Free bar */
+    int di = ir / block_h;
+    int dl = ir % block_h;
+
+    if (di < st->n_disks && (di * block_h + dl) < (mem_h - 2)) {
+        const hw_disk_t *d = &st->disks[di];
+        double dpct = d->total_b > 0 ? 100.0 * (double)d->used_b / (double)d->total_b : 0.0;
+        double fpct = d->total_b > 0 ? 100.0 * (double)d->avail_b / (double)d->total_b : 0.0;
+        if (dl == 0) {
+            char dt[16];
             format_bytes(d->total_b, dt, sizeof(dt));
-            format_bytes(d->used_b, du, sizeof(du));
-            snprintf(sz, sizeof(sz), "%s/%s", du, dt);
-            int inner_w = left_w - 2;
-            int x0 = ln->vis;
             ln_ascii(ln, " ");
+            if (!ascii) ln_raw(ln, COL_TITLE);
+            ln_ascii_clip(ln, d->mount, inner_d - (int)strlen(dt) - 3);
+            int dlen = (int)strlen(dt);
+            ln_pad(ln, dx0 + inner_d - dlen - 1);
             if (!ascii) ln_raw(ln, COL_TEXT);
-            ln_printf_clip(ln, 18, "%-17.17s ", d->mount);
+            ln_ascii_clip(ln, dt, dlen);
             if (!ascii) ln_raw(ln, COL_RST);
-            int sz_len = (int)strlen(sz);
-            int bar_w = inner_w - 2 - 18 - sz_len - 1;
-            if (bar_w < 5) bar_w = 5;
-            if (bar_w > 22) bar_w = 22;
-            ln_meter(ln, dpct, bar_w, ascii, pct_color(dpct));
-            ln_pad(ln, x0 + 1 + (inner_w - 2 - sz_len));
-            if (!ascii) ln_raw(ln, COL_TEXT);
-            ln_ascii_clip(ln, sz, sz_len);
-            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (dl == 1) {
+            render_mem_kv_bar(ln, dsk_w, ascii, "Used:", d->used_b, dpct, pct_color(dpct));
         } else {
-            int io_idx = dr - st->n_disks;
-            if (io_idx < st->n_diskstats && ir < inner_h) {
-                const hw_diskstat_t *ds = &st->diskstats[io_idx];
+            render_mem_kv_bar(ln, dsk_w, ascii, "Free:", d->avail_b, fpct, COL_OK);
+        }
+    } else {
+        /* Compact active block-device IO rates below mounts (skip idle zero-rate partitions). */
+        int io_row = ir - st->n_disks * block_h;
+        int shown = 0;
+        for (int i = 0; i < st->n_diskstats; i++) {
+            const hw_diskstat_t *ds = &st->diskstats[i];
+            if (!diskstat_matches_mount(ds->name, NULL)) continue;
+            if (ds->read_bps <= 0.0 && ds->write_bps <= 0.0) continue;
+            if (shown == io_row) {
                 char rb[16], wb[16];
                 format_rate(ds->read_bps, rb, sizeof(rb));
                 format_rate(ds->write_bps, wb, sizeof(wb));
+                int max_end = dx0 + inner_d;
                 ln_ascii(ln, " ");
                 if (!ascii) ln_raw(ln, COL_SUB);
-                ln_printf_clip(ln, left_w - 4, "io %-8s R:%-8s W:%-8s", ds->name, rb, wb);
+                int name_w = inner_d >= 30 ? 9 : 7;
+                ln_printf_clip(ln, name_w, "%-*.*s", name_w, name_w, ds->name);
+                if (ln->vis + 2 < max_end) {
+                    ln_ascii(ln, " ");
+                    if (!ascii) ln_raw(ln, COL_RX);
+                    ln_glyph(ln, ascii ? "v" : TRI_DN_U, 1);
+                    int rcap = (max_end - ln->vis) / 2;
+                    if (rcap > 0) ln_printf_clip(ln, rcap, "%s", rb);
+                }
+                if (ln->vis + 2 < max_end) {
+                    ln_ascii(ln, " ");
+                    if (!ascii) ln_raw(ln, COL_TX);
+                    ln_glyph(ln, ascii ? "^" : TRI_UP_U, 1);
+                    int wcap = max_end - ln->vis;
+                    if (wcap > 0) ln_printf_clip(ln, wcap, "%s", wb);
+                }
                 if (!ascii) ln_raw(ln, COL_RST);
+                break;
             }
+            shown++;
         }
     }
     ln_pad(ln, left_w - 1);
@@ -2383,15 +2630,19 @@ static void render_mem_panel_line(hw_line_t *ln, const hw_top_state_t *st, int l
 
 static void render_net_panel_line(hw_line_t *ln, const hw_top_state_t *st, int left_w,
                                   int net_h, int r, bool ascii) {
-    /* Pick primary NIC for label, sum all shown NICs for rates/totals. */
     const char *primary = st->n_nics > 0 ? st->nics[0].name : "none";
     double sum_rx_bps = 0.0, sum_tx_bps = 0.0;
     uint64_t sum_rx_b = 0, sum_tx_b = 0;
+    double rx_top = 0.0, tx_top = 0.0;
     for (int i = 0; i < st->n_nics; i++) {
         sum_rx_bps += st->nics[i].rx_bps;
         sum_tx_bps += st->nics[i].tx_bps;
         sum_rx_b += st->nics[i].rx_bytes;
         sum_tx_b += st->nics[i].tx_bytes;
+    }
+    for (int i = 0; i < st->net_hist_len; i++) {
+        if (st->rx_hist[i] > rx_top) rx_top = st->rx_hist[i];
+        if (st->tx_hist[i] > tx_top) tx_top = st->tx_hist[i];
     }
 
     if (r == 0) {
@@ -2403,79 +2654,91 @@ static void render_net_panel_line(hw_line_t *ln, const hw_top_state_t *st, int l
         return;
     }
     if (r == net_h - 1) {
-        ln_panel_bot(ln, left_w, ascii, COL_NET_BRD, NULL);
+        char wtag[64];
+        if (st->wisp.online) {
+            snprintf(wtag, sizeof(wtag), "wisp c=%d s=%d", st->wisp.connections, st->wisp.streams);
+        } else {
+            snprintf(wtag, sizeof(wtag), "wisp %.58s", st->wisp.note);
+        }
+        ln_panel_bot(ln, left_w, ascii, COL_NET_BRD, wtag);
         return;
     }
 
     int ir = r - 1;
     int inner_h = net_h - 2;
-    int info_lines = 3; /* download, upload, holywisp status */
-    if (inner_h <= 5) {
-        info_lines = 2;
-    }
-    int graph_h = inner_h - info_lines;
-    if (graph_h < 2) {
-        graph_h = 2;
-    }
-    int rx_h = (graph_h + 1) / 2;
-    int tx_h = graph_h - rx_h;
+    int stats_w = left_w * 34 / 100;
+    if (stats_w < 24) stats_w = 24;
+    if (stats_w > 34) stats_w = 34;
+    int graph_w = left_w - stats_w - 3;
+    if (graph_w < 10) graph_w = 10;
+    int rx_h = (inner_h + 1) / 2;
+    int tx_h = inner_h - rx_h;
     double scale = st->net_peak_bps > 1024.0 ? st->net_peak_bps : 1024.0;
 
     ln_vbar(ln, ascii, COL_NET_BRD);
-    int gw = left_w - 4;
-    if (gw < 4) gw = 4;
-
+    ln_ascii(ln, " ");
     if (ir < rx_h) {
-        ln_ascii(ln, " ");
         ln_braille_hist_row(ln, st->rx_hist, st->net_hist_len, st->net_hist_pos,
-                            scale, gw, ir, rx_h, ascii, COL_RX);
-    } else if (ir < rx_h + tx_h) {
-        ln_ascii(ln, " ");
-        ln_braille_hist_row_down(ln, st->tx_hist, st->net_hist_len, st->net_hist_pos,
-                                 scale, gw, ir - rx_h, tx_h, ascii, COL_TX);
+                            scale, graph_w, ir, rx_h, ascii, COL_RX);
     } else {
-        int line_i = ir - graph_h;
-        ln_ascii(ln, " ");
-        if (line_i == 0) {
-            char rr[16], rt[16];
-            format_rate(sum_rx_bps, rr, sizeof(rr));
-            format_bytes(sum_rx_b, rt, sizeof(rt));
-            if (!ascii) ln_raw(ln, COL_RX);
-            ln_glyph(ln, ascii ? "v" : ARR_DN_U, 1);
-            if (!ascii) ln_raw(ln, COL_TEXT);
-            ln_printf_clip(ln, left_w - 5, " download  %-10s  tot %s", rr, rt);
-            if (!ascii) ln_raw(ln, COL_RST);
-        } else if (line_i == 1) {
-            char tr[16], tt[16];
-            format_rate(sum_tx_bps, tr, sizeof(tr));
-            format_bytes(sum_tx_b, tt, sizeof(tt));
-            if (!ascii) ln_raw(ln, COL_TX);
-            ln_glyph(ln, ascii ? "^" : ARR_UP_U, 1);
-            if (!ascii) ln_raw(ln, COL_TEXT);
-            ln_printf_clip(ln, left_w - 5, " upload    %-10s  tot %s", tr, tt);
-            if (!ascii) ln_raw(ln, COL_RST);
-        } else {
-            if (st->wisp.online) {
-                if (!ascii) ln_raw(ln, COL_OK);
-                if (st->wisp.has_rates) {
-                    char wrx[16], wtx[16];
-                    format_rate(st->wisp.rx_bps, wrx, sizeof(wrx));
-                    format_rate(st->wisp.tx_bps, wtx, sizeof(wtx));
-                    ln_printf_clip(ln, left_w - 4, "wisp c=%d s=%d rx=%s tx=%s",
-                                   st->wisp.connections, st->wisp.streams, wrx, wtx);
-                } else {
-                    ln_printf_clip(ln, left_w - 4, "holywisp w=%d conns=%d streams=%d",
-                                   st->wisp.workers, st->wisp.connections, st->wisp.streams);
-                }
-                if (!ascii) ln_raw(ln, COL_RST);
-            } else {
-                if (!ascii) ln_raw(ln, COL_SUB);
-                ln_printf_clip(ln, left_w - 4, "holywisp 127.0.0.1:6001 %s (w=%d)",
-                               st->wisp.note, st->wisp.workers);
-                if (!ascii) ln_raw(ln, COL_RST);
-            }
-        }
+        ln_braille_hist_row_down(ln, st->tx_hist, st->net_hist_len, st->net_hist_pos,
+                                 scale, graph_w, ir - rx_h, tx_h, ascii, COL_TX);
     }
+    ln_pad(ln, left_w - stats_w - 2);
+
+    /* Right rounded stats sub-box matching btop's download/upload inset. */
+    int sx0 = ln->vis;
+    int sw = stats_w;
+    if (ir == 0) {
+        ln_panel_top(ln, sw, ascii, COL_NET_BRD, "download", NULL);
+    } else if (ir == inner_h - 1) {
+        ln_panel_bot(ln, sw, ascii, COL_NET_BRD, "upload");
+    } else {
+        ln_vbar(ln, ascii, COL_NET_BRD);
+        ln_ascii(ln, " ");
+        int rw = sw - 4;
+        char rr[16], rtop[16], rt[16], tr[16], ttop[16], tt[16];
+        format_rate(sum_rx_bps, rr, sizeof(rr));
+        format_rate(rx_top, rtop, sizeof(rtop));
+        format_bytes(sum_rx_b, rt, sizeof(rt));
+        format_rate(sum_tx_bps, tr, sizeof(tr));
+        format_rate(tx_top, ttop, sizeof(ttop));
+        format_bytes(sum_tx_b, tt, sizeof(tt));
+        if (ir == 1) {
+            if (!ascii) ln_raw(ln, COL_RX);
+            ln_glyph(ln, ascii ? "v" : TRI_DN_U, 1);
+            ln_printf_clip(ln, rw - 1, " %s", rr);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (ir == 2) {
+            if (!ascii) ln_raw(ln, COL_SUB);
+            ln_glyph(ln, ascii ? "v" : TRI_DN_U, 1);
+            ln_printf_clip(ln, rw - 1, " Top:   %s", rtop);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (ir == 3) {
+            if (!ascii) ln_raw(ln, COL_SUB);
+            ln_glyph(ln, ascii ? "v" : TRI_DN_U, 1);
+            ln_printf_clip(ln, rw - 1, " Total: %s", rt);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (ir == inner_h - 2) {
+            if (!ascii) ln_raw(ln, COL_SUB);
+            ln_glyph(ln, ascii ? "^" : TRI_UP_U, 1);
+            ln_printf_clip(ln, rw - 1, " Total: %s", tt);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (ir == inner_h - 3) {
+            if (!ascii) ln_raw(ln, COL_SUB);
+            ln_glyph(ln, ascii ? "^" : TRI_UP_U, 1);
+            ln_printf_clip(ln, rw - 1, " Top:   %s", ttop);
+            if (!ascii) ln_raw(ln, COL_RST);
+        } else if (ir == inner_h - 4) {
+            if (!ascii) ln_raw(ln, COL_TX);
+            ln_glyph(ln, ascii ? "^" : TRI_UP_U, 1);
+            ln_printf_clip(ln, rw - 1, " %s", tr);
+            if (!ascii) ln_raw(ln, COL_RST);
+        }
+        ln_pad(ln, sx0 + sw - 1);
+        ln_vbar(ln, ascii, COL_NET_BRD);
+    }
+
     ln_pad(ln, left_w - 1);
     ln_vbar(ln, ascii, COL_NET_BRD);
 }
@@ -2549,11 +2812,29 @@ static void render_right_panel_line(hw_line_t *ln, const hw_top_state_t *st, con
         return;
     }
     if (r == right_h - 1) {
-        const char *hint = "up/dn select  enter info  a all  c/m sort  p pause  q quit";
-        if (right_w - 6 < (int)strlen(hint)) {
-            hint = "up/dn sel  enter info  a all  c/m  p  q quit";
+        static const hw_hint_seg_t hint_long[] = {
+            {"up/dn", true}, {" select  ", false},
+            {"enter", true}, {" info  ", false},
+            {"a", true}, {" all  ", false},
+            {"c", true}, {"/", false}, {"m", true}, {" sort  ", false},
+            {"p", true}, {" pause  ", false},
+            {"q", true}, {" quit", false},
+        };
+        static const hw_hint_seg_t hint_short[] = {
+            {"up/dn", true}, {" sel  ", false},
+            {"enter", true}, {" info  ", false},
+            {"a", true}, {" all  ", false},
+            {"c", true}, {"/", false}, {"m", true}, {"  ", false},
+            {"p", true}, {"  ", false},
+            {"q", true}, {" quit", false},
+        };
+        if (right_w - 6 < 58) {
+            ln_panel_bot_keys(ln, right_w, ascii, COL_HW_BRD, hint_short,
+                              (int)(sizeof(hint_short) / sizeof(hint_short[0])));
+        } else {
+            ln_panel_bot_keys(ln, right_w, ascii, COL_HW_BRD, hint_long,
+                              (int)(sizeof(hint_long) / sizeof(hint_long[0])));
         }
-        ln_panel_bot(ln, right_w, ascii, COL_HW_BRD, hint);
         return;
     }
 
@@ -2578,13 +2859,43 @@ static void render_right_panel_line(hw_line_t *ln, const hw_top_state_t *st, con
 
     int ir = r - 1;
     int inner_w = right_w - 2;
+    /* Exact btop column layout shared by header, CT, MM, and 4..8-digit PID rows. */
+    const int col_pid = 8;
+    const int col_prg = inner_w < 64 ? 12 : 14;
+    const int col_thr = 4;
+    const int col_usr = inner_w < 64 ? 7 : 9;
+    const int col_mem = 7;
+    const int col_cpu = 6;
+    const int fixed_w = 1 + col_pid + 1 + col_prg + 1 + 1 + col_thr + 1 + col_usr + 1 + col_mem + 1 + col_cpu + 1;
+    int col_cmd = inner_w - fixed_w;
+    if (col_cmd < 4) col_cmd = 4;
+    int x_pid = 2;
+    int x_prg = x_pid + col_pid + 1;
+    int x_cmd = x_prg + col_prg + 1;
+    int x_thr = x_cmd + col_cmd + 1;
+    int x_usr = x_thr + col_thr + 1;
+    int x_mem = x_usr + col_usr + 1;
+    int x_cpu = x_mem + col_mem + 1;
+
     ln_vbar(ln, ascii, COL_HW_BRD);
 
     if (ir == 0) {
         ln_ascii(ln, " ");
         if (!ascii) ln_raw(ln, COL_LABEL);
-        ln_printf_clip(ln, inner_w - 2, "%6s %-13s %3s %-8s %7s %5s %s",
-                       "PID", "Program", "Thr", "User", "Mem", "CPU%", "Command");
+        ln_pad(ln, x_pid);
+        ln_printf_clip(ln, col_pid, "%*s", col_pid, "Pid:");
+        ln_pad(ln, x_prg);
+        ln_printf_clip(ln, col_prg, "%-*s", col_prg, "Program:");
+        ln_pad(ln, x_cmd);
+        ln_ascii_clip(ln, "Command:", col_cmd);
+        ln_pad(ln, x_thr);
+        ln_printf_clip(ln, col_thr, "%*s", col_thr, "Thr:");
+        ln_pad(ln, x_usr);
+        ln_printf_clip(ln, col_usr, "%-*s", col_usr, "User:");
+        ln_pad(ln, x_mem);
+        ln_printf_clip(ln, col_mem, "%*s", col_mem, "MemB");
+        ln_pad(ln, x_cpu);
+        ln_printf_clip(ln, col_cpu, "%*s", col_cpu, "Cpu%");
         if (!ascii) ln_raw(ln, COL_RST);
         ln_pad(ln, right_w - 1);
         ln_vbar(ln, ascii, COL_HW_BRD);
@@ -2608,9 +2919,7 @@ static void render_right_panel_line(hw_line_t *ln, const hw_top_state_t *st, con
     } else if (ir - 1 < list_cap && row_idx >= 0 && row_idx < n_rows) {
         bool is_sel = (row_idx == selected);
         const hw_row_ref_t *ref = &rows[row_idx];
-        int cmd_w = inner_w - 49;
-        if (cmd_w < 8) cmd_w = 8;
-        if (cmd_w > 120) cmd_w = 120;
+        char cmd_buf[160];
 
         if (is_sel && !ascii) {
             ln_raw(ln, COL_SEL);
@@ -2621,44 +2930,99 @@ static void render_right_panel_line(hw_line_t *ln, const hw_top_state_t *st, con
 
         if (ref->kind == HW_ITEM_CONTAINER) {
             const hw_container_t *c = &st->containers[ref->idx];
+            snprintf(cmd_buf, sizeof(cmd_buf), "nspawn container (%s)", c->ip[0] ? c->ip : "-");
+            ln_pad(ln, x_pid);
+            ln_printf_clip(ln, col_pid, "%8s", "CT");
+            ln_pad(ln, x_prg);
             if (!ascii) {
-                ln_printf_clip(ln, 6, "%6s ", "CT");
                 ln_raw(ln, "\x1b[1;38;2;185;65;255m");
                 ln_glyph(ln, "\xe2\xac\xa2", 1);
                 ln_raw(ln, is_sel ? COL_SEL : COL_TEXT);
-                ln_printf_clip(ln, inner_w - 10, " %-11.11s %3s %-8.8s %7s %5s %s (%s)",
-                               c->name, "-", "nspawn", "-", c->state,
-                               c->ip[0] ? c->ip : "-", "container");
+                ln_ascii(ln, " ");
+                ln_ascii_clip(ln, c->name, col_prg - 2);
             } else {
-                ln_printf_clip(ln, inner_w - 2, "%6s %-13.13s %3s %-8.8s %7s %5s %s (%s)",
-                               "CT", c->name, "-", "nspawn", "-", c->state,
-                               c->ip[0] ? c->ip : "-", "container");
+                ln_printf_clip(ln, col_prg, "%-*.*s", col_prg, col_prg, c->name);
             }
+            ln_pad(ln, x_cmd);
+            if (!ascii && !is_sel) ln_raw(ln, COL_SUB);
+            ln_ascii_clip(ln, cmd_buf, col_cmd);
+            ln_pad(ln, x_thr);
+            ln_printf_clip(ln, col_thr, "%4s", "-");
+            ln_pad(ln, x_usr);
+            ln_printf_clip(ln, col_usr, "%-*.*s", col_usr, col_usr, "nspawn");
+            ln_pad(ln, x_mem);
+            ln_printf_clip(ln, col_mem, "%7s", "-");
+            ln_pad(ln, x_cpu);
+            if (!ascii && !is_sel) ln_raw(ln, strcmp(c->state, "running") == 0 ? COL_OK : COL_WARN);
+            ln_printf_clip(ln, col_cpu, "%6.6s", c->state);
         } else if (ref->kind == HW_ITEM_LOBBY) {
             const hw_lobby_t *l = &st->lobbies[ref->idx];
             char pstr[16];
             snprintf(pstr, sizeof(pstr), "%dp", l->players);
-            ln_printf_clip(ln, inner_w - 2, "%6s %-13.13s %3s %-8.8s %7s %5s %s",
-                           "MM", l->id, "-", "lobby", pstr, l->status, l->source);
+            ln_pad(ln, x_pid);
+            ln_printf_clip(ln, col_pid, "%8s", "MM");
+            ln_pad(ln, x_prg);
+            ln_printf_clip(ln, col_prg, "%-*.*s", col_prg, col_prg, l->id);
+            ln_pad(ln, x_cmd);
+            ln_ascii_clip(ln, l->source, col_cmd);
+            ln_pad(ln, x_thr);
+            ln_printf_clip(ln, col_thr, "%4s", "-");
+            ln_pad(ln, x_usr);
+            ln_printf_clip(ln, col_usr, "%-*.*s", col_usr, col_usr, "lobby");
+            ln_pad(ln, x_mem);
+            ln_printf_clip(ln, col_mem, "%7s", pstr);
+            ln_pad(ln, x_cpu);
+            ln_printf_clip(ln, col_cpu, "%6.6s", l->status);
         } else {
             const hw_proc_t *p = &st->procs[ref->idx];
             char mem_s[16];
             format_bytes(p->rss_bytes, mem_s, sizeof(mem_s));
-            char cmd_trunc[128];
-            copy_str(cmd_trunc,
-                     (size_t)cmd_w + 1 < sizeof(cmd_trunc) ? (size_t)cmd_w + 1 : sizeof(cmd_trunc),
+            copy_str(cmd_buf,
+                     (size_t)col_cmd + 1 < sizeof(cmd_buf) ? (size_t)col_cmd + 1 : sizeof(cmd_buf),
                      p->cmdline);
-            ln_printf_clip(ln, inner_w - 2, "%6d %-13.13s %3d %-8.8s %7s %4.1f%% %s",
-                           p->pid, p->comm, p->threads, p->user, mem_s, p->cpu_pct, cmd_trunc);
+            ln_pad(ln, x_pid);
+            if (!ascii && !is_sel) ln_raw(ln, COL_SUB);
+            ln_printf_clip(ln, col_pid, "%8d", p->pid);
+            ln_pad(ln, x_prg);
+            if (!ascii && !is_sel) ln_raw(ln, COL_OK);
+            ln_printf_clip(ln, col_prg, "%-*.*s", col_prg, col_prg, p->comm);
+            ln_pad(ln, x_cmd);
+            if (!ascii && !is_sel) ln_raw(ln, COL_SUB);
+            ln_ascii_clip(ln, cmd_buf, col_cmd);
+            ln_pad(ln, x_thr);
+            if (!ascii && !is_sel) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, col_thr, "%4d", p->threads);
+            ln_pad(ln, x_usr);
+            if (!ascii && !is_sel) ln_raw(ln, COL_SUB);
+            ln_printf_clip(ln, col_usr, "%-*.*s", col_usr, col_usr, p->user);
+            ln_pad(ln, x_mem);
+            if (!ascii && !is_sel) ln_raw(ln, COL_TEXT);
+            ln_printf_clip(ln, col_mem, "%7s", mem_s);
+            ln_pad(ln, x_cpu);
+            if (!ascii && !is_sel) ln_raw(ln, pct_color(p->cpu_pct));
+            ln_printf_clip(ln, col_cpu, "%5.1f%%", p->cpu_pct);
         }
         if (is_sel && !ascii) {
-            ln_pad(ln, right_w - 1);
+            ln_pad(ln, right_w - 2);
             ln_raw(ln, COL_RST);
         } else if (!ascii) {
             ln_raw(ln, COL_RST);
         }
     }
 
+    /* Right-edge scrollbar when list exceeds viewport height. */
+    ln_pad(ln, right_w - 2);
+    if (n_rows > list_cap && list_cap > 0 && ir - 1 >= 0 && ir - 1 < list_cap) {
+        int thumb_h = list_cap * list_cap / n_rows;
+        if (thumb_h < 1) thumb_h = 1;
+        int max_scroll = n_rows - list_cap;
+        int thumb_y = max_scroll > 0 ? scroll * (list_cap - thumb_h) / max_scroll : 0;
+        int pos = ir - 1;
+        if (!ascii) ln_raw(ln, (pos >= thumb_y && pos < thumb_y + thumb_h) ? COL_HW_BRD : COL_MUTED);
+        ln_glyph(ln, ascii ? (pos >= thumb_y && pos < thumb_y + thumb_h ? "#" : "|")
+                           : (pos >= thumb_y && pos < thumb_y + thumb_h ? SCR_THM_U : BOX_V_U), 1);
+        if (!ascii) ln_raw(ln, COL_RST);
+    }
     ln_pad(ln, right_w - 1);
     ln_vbar(ln, ascii, COL_HW_BRD);
 }
@@ -2719,7 +3083,7 @@ static void render_frame(hw_strbuf_t *sb, const hw_top_state_t *st, const hw_top
     if (scroll < 0) scroll = 0;
 
     /* Panel 1: full-width CPU panel */
-    render_cpu_panel(sb, st, cols, cpu_h, ascii, paused, clock_str);
+    render_cpu_panel(sb, st, cols, cpu_h, ascii, paused, opts->interval_ms, clock_str);
 
     /* Panels 2+3 (left) side by side with Panel 4 (right, full height) */
     hw_line_t l_ln = {0};

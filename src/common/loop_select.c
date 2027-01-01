@@ -24,6 +24,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -40,8 +42,9 @@ typedef struct entry {
 	SOCKET sock;
 	int fd;
 	uint32_t gen;
-	int rd_at; // position in the read set, -1 when not in it
-	int wr_at;
+	int rd_at;   // position in the read set, -1 when not in it (select path)
+	int wr_at;   // position in the write set, -1 when not in it (select path)
+	int poll_at; // position in poll_fds/poll_entries, -1 when not in it (WSAPoll path)
 } entry;
 
 typedef struct poller {
@@ -52,14 +55,44 @@ typedef struct poller {
 	entry **by_fd;                      // indexed by fd - HW_W32_FD_BASE
 	int by_fd_cap;
 	hw_map by_sock;
+	WSAPOLLFD *poll_fds;
+	entry **poll_entries;
+	u_int poll_count;
+	u_int poll_cap;
+	int use_wsapoll;
 	unsigned turn; // where the next wait starts reading its results
 } poller;
+
+static int detect_wsapoll_ok(void) {
+	// Windows 10 2004 (build 19041) fixed WSAPoll failed-connect reporting (POLLERR).
+	static _Atomic int cached = -1;
+	int v = atomic_load_explicit(&cached, memory_order_relaxed);
+	if (v >= 0) return v;
+	v = 0;
+	HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	if (ntdll) {
+		typedef LONG(WINAPI * rtl_get_ver_fn)(OSVERSIONINFOW *);
+		rtl_get_ver_fn fn = (rtl_get_ver_fn)(void *)GetProcAddress(ntdll, "RtlGetVersion");
+		if (fn) {
+			OSVERSIONINFOW vi;
+			memset(&vi, 0, sizeof(vi));
+			vi.dwOSVersionInfoSize = sizeof(vi);
+			if (fn(&vi) == 0 && (vi.dwMajorVersion > 10 || (vi.dwMajorVersion == 10 && vi.dwBuildNumber >= 19041))) {
+				v = 1;
+			}
+		}
+	}
+	atomic_store_explicit(&cached, v, memory_order_relaxed);
+	return v;
+}
 
 static void poller_drop(hw_w32_obj *obj) {
 	poller *p = (poller *)obj;
 	for (int i = 0; i < p->by_fd_cap; i++) free(p->by_fd[i]);
 	free(p->by_fd);
 	hw_map_free(&p->by_sock);
+	free(p->poll_fds);
+	free(p->poll_entries);
 	free(p->rd);
 	free(p->wr);
 	free(p->rd_out);
@@ -70,6 +103,26 @@ static void poller_drop(hw_w32_obj *obj) {
 
 static poller *poller_of(int fd) {
 	return (poller *)hw_w32_object_of(fd);
+}
+
+static int poll_reserve(poller *p, u_int need) {
+	if (need <= p->poll_cap) return 0;
+	u_int cap = p->poll_cap ? p->poll_cap : 64;
+	while (cap < need) cap *= 2;
+	WSAPOLLFD *nf = realloc(p->poll_fds, (size_t)cap * sizeof(*nf));
+	if (!nf) {
+		errno = ENOMEM;
+		return -1;
+	}
+	p->poll_fds = nf;
+	entry **ne = realloc(p->poll_entries, (size_t)cap * sizeof(*ne));
+	if (!ne) {
+		errno = ENOMEM;
+		return -1;
+	}
+	p->poll_entries = ne;
+	p->poll_cap = cap;
+	return 0;
 }
 
 static int sets_reserve(poller *p, u_int need) {
@@ -95,7 +148,9 @@ int hw_poller_open(void) {
 	if (!p) return -1;
 	p->obj.drop = poller_drop;
 	hw_map_init(&p->by_sock);
-	if (sets_reserve(p, 64) != 0) {
+	p->use_wsapoll = detect_wsapoll_ok();
+	int rc = p->use_wsapoll ? poll_reserve(p, 64) : sets_reserve(p, 64);
+	if (rc != 0) {
 		poller_drop(&p->obj);
 		errno = ENOMEM;
 		return -1;
@@ -140,9 +195,35 @@ static void set_remove(poller *p, sock_set *set, int is_read, int *at) {
 	*at = -1;
 }
 
+static void poll_add(poller *p, entry *e, short events) {
+	e->poll_at = (int)p->poll_count;
+	p->poll_fds[p->poll_count].fd = e->sock;
+	p->poll_fds[p->poll_count].events = events;
+	p->poll_fds[p->poll_count].revents = 0;
+	p->poll_entries[p->poll_count] = e;
+	p->poll_count++;
+}
+
+static void poll_remove(poller *p, entry *e) {
+	if (e->poll_at < 0) return;
+	u_int idx = (u_int)e->poll_at;
+	u_int last = p->poll_count - 1;
+	if (idx != last) {
+		p->poll_fds[idx] = p->poll_fds[last];
+		p->poll_entries[idx] = p->poll_entries[last];
+		p->poll_entries[idx]->poll_at = (int)idx;
+	}
+	p->poll_count = last;
+	e->poll_at = -1;
+}
+
 static void entry_forget(poller *p, entry *e) {
-	if (e->rd_at >= 0) set_remove(p, p->rd, 1, &e->rd_at);
-	if (e->wr_at >= 0) set_remove(p, p->wr, 0, &e->wr_at);
+	if (p->use_wsapoll) {
+		poll_remove(p, e);
+	} else {
+		if (e->rd_at >= 0) set_remove(p, p->rd, 1, &e->rd_at);
+		if (e->wr_at >= 0) set_remove(p, p->wr, 0, &e->wr_at);
+	}
 	if (hw_map_get(&p->by_sock, (uint32_t)e->sock) == e) hw_map_remove(&p->by_sock, (uint32_t)e->sock);
 	p->by_fd[e->fd - HW_W32_FD_BASE] = NULL;
 	free(e);
@@ -183,6 +264,7 @@ static entry *entry_new(poller *p, int fd) {
 	e->fd = fd;
 	e->rd_at = -1;
 	e->wr_at = -1;
+	e->poll_at = -1;
 	p->by_fd[index] = e;
 	return e;
 }
@@ -199,8 +281,22 @@ int hw_poller_set(int poller_fd, int fd, int fresh, unsigned old, unsigned event
 		e = entry_new(p, fd);
 		if (!e) return -1;
 	}
-	if (sets_reserve(p, (p->rd->count > p->wr->count ? p->rd->count : p->wr->count) + 1) != 0) return -1;
 	e->gen = gen;
+	if (p->use_wsapoll) {
+		short wev = 0;
+		if (events & HW_EV_READ) wev |= POLLRDNORM;
+		if (events & HW_EV_WRITE) wev |= POLLWRNORM;
+		if (wev == 0) {
+			poll_remove(p, e);
+		} else if (e->poll_at >= 0) {
+			p->poll_fds[e->poll_at].events = wev;
+		} else {
+			if (poll_reserve(p, p->poll_count + 1) != 0) return -1;
+			poll_add(p, e, wev);
+		}
+		return 0;
+	}
+	if (sets_reserve(p, (p->rd->count > p->wr->count ? p->rd->count : p->wr->count) + 1) != 0) return -1;
 	if ((events & HW_EV_READ) && e->rd_at < 0) set_add(p->rd, &e->rd_at, e->sock);
 	if (!(events & HW_EV_READ) && e->rd_at >= 0) set_remove(p, p->rd, 1, &e->rd_at);
 	if ((events & HW_EV_WRITE) && e->wr_at < 0) set_add(p->wr, &e->wr_at, e->sock);
@@ -268,6 +364,54 @@ int hw_poller_connect_error_event(void) {
 int hw_poller_wait(int poller_fd, hw_poll_event *out, int max, int64_t timeout_us) {
 	poller *p = poller_of(poller_fd);
 	if (!p) return -1;
+	if (p->use_wsapoll) {
+		if (p->poll_count == 0) {
+			if (timeout_us != 0) Sleep(timeout_us < 0 ? INFINITE : (DWORD)((timeout_us + 999) / 1000));
+			return 0;
+		}
+		int ms = -1;
+		if (timeout_us == 0) {
+			ms = 0;
+		} else if (timeout_us > 0) {
+			int64_t rounded = (timeout_us + 999) / 1000;
+			ms = rounded > INT_MAX ? INT_MAX : (int)rounded;
+		}
+		int r = WSAPoll(p->poll_fds, (ULONG)p->poll_count, ms);
+		if (r == SOCKET_ERROR) return hw_w32_fail();
+		if (r == 0) return 0;
+		p->turn++;
+		int n = 0;
+		int seen = 0;
+		int has_nval = 0;
+		u_int start = p->turn % p->poll_count;
+		for (u_int i = 0; i < p->poll_count && n < max && seen < r; i++) {
+			u_int idx = (start + i) % p->poll_count;
+			short rev = p->poll_fds[idx].revents;
+			if (!rev) continue;
+			seen++;
+			entry *e = p->poll_entries[idx];
+			unsigned ev = 0;
+			if (rev & (POLLRDNORM | POLLRDBAND)) ev |= HW_EV_READ;
+			if ((rev & POLLHUP) && (p->poll_fds[idx].events & POLLRDNORM)) ev |= HW_EV_READ;
+			if (rev & POLLWRNORM) ev |= HW_EV_WRITE;
+			if (rev & POLLHUP) ev |= HW_EV_HUP;
+			if (rev & (POLLERR | POLLNVAL)) ev |= HW_EV_ERROR;
+			if (rev & POLLNVAL) has_nval = 1;
+			if (ev) {
+				out[n].fd = e->fd;
+				out[n].gen = e->gen;
+				out[n].events = ev;
+				n++;
+			}
+		}
+		if (has_nval) {
+			for (u_int i = p->poll_count; i > 0; i--) {
+				u_int idx = i - 1;
+				if (p->poll_fds[idx].revents & POLLNVAL) poll_remove(p, p->poll_entries[idx]);
+			}
+		}
+		return n;
+	}
 	if (p->rd->count == 0 && p->wr->count == 0) {
 		// select with nothing to watch is an error here, not a sleep; Sleep takes milliseconds.
 		if (timeout_us != 0) Sleep(timeout_us < 0 ? INFINITE : (DWORD)((timeout_us + 999) / 1000));

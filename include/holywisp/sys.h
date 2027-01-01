@@ -188,9 +188,12 @@ int hw_sys_udp_rx_recv(hw_sys_udp_rx *rx, int fd, uint8_t **bufs, size_t *lens);
 // before a datagram marked run_start, and never takes one marked alone.
 struct iovec;
 int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n);
-// Fast path for a connected UDP socket: sends iov[0..n) directly without per-datagram addresses
-// or GSO metadata.
+// Fast path for a connected UDP socket: sends iov[0..n) directly without per-datagram addresses.
+// Coalesces equal-sized runs with UDP_SEGMENT (GSO) where available.
 int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n);
+// Same as hw_sys_send_batch_connected, but never enables UDP_SEGMENT (GSO) and never disables GSO
+// process-wide on failure. For relayed client UDP streams.
+int hw_sys_send_batch_connected_nogso(int fd, const struct iovec *iov, size_t n);
 // Whether hw_sys_send_batch coalesces runs at all here.
 int hw_sys_has_udp_gso(void);
 // Ask the kernel to hand a UDP socket the datagrams one sender sends back to back as one read
@@ -400,5 +403,10 @@ int hw_sys_shm_seal_fd(int fd, uint32_t seal_flags);
 
 // System memory page size in bytes (at least 4096).
 size_t hw_sys_page_size(void);
+
+// Allocate `size` bytes aligned to `alignment` (power of two >= sizeof(void *)).
+// Must be released with hw_sys_aligned_free() (on Windows _aligned_malloc cannot be passed to free()).
+void *hw_sys_aligned_alloc(size_t alignment, size_t size);
+void hw_sys_aligned_free(void *ptr);
 
 #endif

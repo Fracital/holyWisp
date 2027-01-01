@@ -23,7 +23,7 @@ static const uint8_t BUF_SLAB_LIMITS[BUF_SLAB_CLASSES] = {
     16, // 2 KiB
     16, // 4 KiB
     8,  // 8 KiB
-    8,  // 16 KiB
+    16, // 16 KiB
     4,  // 32 KiB
     4,  // 64 KiB
     4,  // 128 KiB
@@ -70,6 +70,12 @@ static void buf_tls_atexit(void) {
 static void buf_tls_key_init(void) {
 	(void)pthread_key_create(&g_buf_tls_key, buf_tls_destroy);
 	(void)atexit(buf_tls_atexit);
+}
+
+static inline size_t buf_pow2_ceil(size_t n) {
+	if (n <= BUF_MIN_CAP) return BUF_MIN_CAP;
+	if (n > ((size_t)1 << (sizeof(size_t) * 8 - 1))) return n;
+	return (size_t)1 << (sizeof(size_t) * 8 - (unsigned)__builtin_clzll((unsigned long long)(n - 1)));
 }
 
 static inline int buf_slab_class(size_t cap) {
@@ -138,12 +144,8 @@ int hw_buf_reserve(hw_buf *b, size_t extra) {
 	}
 	size_t need = b->len + extra;
 	size_t cap = b->cap ? b->cap : BUF_MIN_CAP;
-	while (cap < need) {
-		if (cap > SIZE_MAX / 2) {
-			cap = need;
-			break;
-		}
-		cap *= 2;
+	if (cap < need) {
+		cap = buf_pow2_ceil(need);
 	}
 	// An empty buffer has nothing worth carrying over: a slab/fresh block spares realloc's copy.
 	uint8_t *p;
@@ -151,7 +153,18 @@ int hw_buf_reserve(hw_buf *b, size_t extra) {
 		p = buf_block_alloc(cap);
 		if (p) buf_block_free(b->data, b->cap);
 	} else {
-		p = realloc(b->data, cap);
+		int cls = buf_slab_class(cap);
+		if (cls >= 0 && g_buf_tls.head[cls]) {
+			// Reuse a cached slab instead of realloc so both slabs stay in the freelist and
+			// live bytes compact to offset 0 in the same pass.
+			p = buf_block_alloc(cap);
+			memcpy(p, b->data + b->off, used);
+			buf_block_free(b->data, b->cap);
+			b->off = 0;
+			b->len = used;
+		} else {
+			p = realloc(b->data, cap);
+		}
 	}
 	if (!p) {
 		errno = ENOMEM;
@@ -205,9 +218,15 @@ void hw_buf_trim(hw_buf *b, size_t min_cap) {
 		hw_buf_shrink(b, min_cap);
 		return;
 	}
+	if (avail > SIZE_MAX / 2) return;
 	size_t want = avail * 2;
 	if (want < min_cap) want = min_cap;
-	if (b->cap <= want * 4) return;
+	if (want < BUF_MIN_CAP) want = BUF_MIN_CAP;
+	if (want <= ((size_t)1 << BUF_SLAB_MAX_SHIFT)) {
+		size_t p2 = buf_pow2_ceil(want);
+		if (p2 < b->cap) want = p2;
+	}
+	if (want > SIZE_MAX / 4 || b->cap <= want * 4) return;
 	uint8_t *p = buf_block_alloc(want);
 	if (!p) return;
 	memcpy(p, b->data + b->off, avail);

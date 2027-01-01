@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,20 +46,48 @@ static int socket_prepare(int fd, int nonblock) {
 	return fd;
 }
 
+// Track sockets known to be non-blocking from hw_sys_socket(..., 1) or hw_sys_accept so
+// hw_sys_send_now skips the redundant fcntl(F_GETFL) syscall on them.
+#define HW_NB_TRACK_MAX 65536
+static _Atomic uint64_t g_nb_bits[HW_NB_TRACK_MAX / 64];
+
+static void nb_track_set(int fd, int nonblock) {
+	if (fd < 0 || fd >= HW_NB_TRACK_MAX) return;
+	uint64_t mask = (uint64_t)1 << (fd & 63);
+	if (nonblock) {
+		atomic_fetch_or_explicit(&g_nb_bits[fd >> 6], mask, memory_order_relaxed);
+	} else {
+		atomic_fetch_and_explicit(&g_nb_bits[fd >> 6], ~mask, memory_order_relaxed);
+	}
+}
+
+static int nb_track_is_set(int fd) {
+	if (fd < 0 || fd >= HW_NB_TRACK_MAX) return 0;
+	uint64_t mask = (uint64_t)1 << (fd & 63);
+	return (atomic_load_explicit(&g_nb_bits[fd >> 6], memory_order_relaxed) & mask) != 0;
+}
+
 int hw_sys_socket(int domain, int type, int protocol, int nonblock) {
 	int fd = socket(domain, type, protocol);
-	return fd < 0 ? -1 : socket_prepare(fd, nonblock);
+	if (fd < 0) return -1;
+	if (socket_prepare(fd, nonblock) < 0) return -1;
+	nb_track_set(fd, nonblock);
+	return fd;
 }
 
 int hw_sys_accept(int listen_fd, struct sockaddr *addr, socklen_t *addr_len) {
 	int fd = accept(listen_fd, addr, addr_len);
-	return fd < 0 ? -1 : socket_prepare(fd, 1);
+	if (fd < 0) return -1;
+	if (socket_prepare(fd, 1) < 0) return -1;
+	nb_track_set(fd, 1);
+	return fd;
 }
 
 ssize_t hw_sys_send_now(int fd, const void *buf, size_t len) {
 	// XNU's send honours only the socket's own non-blocking flag: with MSG_DONTWAIT a blocking
 	// socket still waits for room, as long as the peer does not read. The socket carries
 	// SO_NOSIGPIPE.
+	if (nb_track_is_set(fd)) return send(fd, buf, len, 0);
 	int fl = fcntl(fd, F_GETFL, 0);
 	if (fl < 0) return -1;
 	if (fl & O_NONBLOCK) return send(fd, buf, len, 0);
@@ -132,6 +161,7 @@ int hw_sys_has_close_reset(void) {
 }
 
 int hw_sys_close_reset(int fd) {
+	nb_track_set(fd, 0);
 	close(fd);
 	return 0;
 }
@@ -232,20 +262,26 @@ int hw_sys_recv_batch(int fd, hw_sys_dgram *d, size_t n) {
 }
 
 struct hw_sys_udp_rx {
+	size_t slots;
+	size_t stride;
 	size_t cap;
 	uint8_t *mem;
 	size_t headroom;
 };
 
 hw_sys_udp_rx *hw_sys_udp_rx_new(size_t slots, size_t headroom, size_t cap) {
-	(void)slots;
+	if (slots == 0 || slots > HW_SYS_BATCH_MAX) return NULL;
 	hw_sys_udp_rx *rx = calloc(1, sizeof(*rx));
 	if (!rx) return NULL;
-	rx->mem = malloc(headroom + cap);
+	// Non-power-of-2 stride avoids 64 KiB L1d set aliasing across consecutive slots.
+	size_t stride = headroom + cap + 128;
+	rx->mem = malloc(slots * stride);
 	if (!rx->mem) {
 		free(rx);
 		return NULL;
 	}
+	rx->slots = slots;
+	rx->stride = stride;
 	rx->cap = cap;
 	rx->headroom = headroom;
 	return rx;
@@ -258,15 +294,19 @@ void hw_sys_udp_rx_free(hw_sys_udp_rx *rx) {
 }
 
 int hw_sys_udp_rx_recv(hw_sys_udp_rx *rx, int fd, uint8_t **bufs, size_t *lens) {
-	uint8_t *buf = rx->mem + rx->headroom;
-	ssize_t r;
-	do {
-		r = recv(fd, buf, rx->cap, MSG_DONTWAIT);
-	} while (r < 0 && errno == EINTR);
-	if (r < 0) return -1;
-	bufs[0] = buf;
-	lens[0] = (size_t)r;
-	return 1;
+	size_t got = 0;
+	while (got < rx->slots) {
+		uint8_t *buf = rx->mem + got * rx->stride + rx->headroom;
+		ssize_t r;
+		do {
+			r = recv(fd, buf, rx->cap, MSG_DONTWAIT);
+		} while (r < 0 && errno == EINTR);
+		if (r < 0) return got > 0 ? (int)got : -1;
+		bufs[got] = buf;
+		lens[got] = (size_t)r;
+		got++;
+	}
+	return (int)got;
 }
 
 int hw_sys_recv_batch_connected(int fd, hw_sys_dgram *d, size_t n) {
@@ -298,6 +338,10 @@ int hw_sys_send_batch(int fd, const hw_sys_dgram *d, size_t n) {
 		sent++;
 	}
 	return sent > 0 ? (int)sent : -1;
+}
+
+int hw_sys_send_batch_connected_nogso(int fd, const struct iovec *iov, size_t n) {
+	return hw_sys_send_batch_connected(fd, iov, n);
 }
 
 int hw_sys_send_batch_connected(int fd, const struct iovec *iov, size_t n) {
@@ -548,13 +592,14 @@ int hw_sys_memory(uint64_t *current, uint64_t *max) {
 
 ssize_t hw_sys_sendfile(int sock_fd, int file_fd, uint64_t *offset, size_t count) {
 	if (count == 0) return 0;
-	uint8_t buf[16384];
-	size_t chunk = count < sizeof(buf) ? count : sizeof(buf);
-	ssize_t nr = pread(file_fd, buf, chunk, (off_t)*offset);
-	if (nr <= 0) return nr;
-	ssize_t nw = send(sock_fd, buf, (size_t)nr, MSG_DONTWAIT);
-	if (nw > 0) *offset += (uint64_t)nw;
-	return nw;
+	off_t len = (off_t)(count > (size_t)INT64_MAX ? (size_t)INT64_MAX : count);
+	int r = sendfile(file_fd, sock_fd, (off_t)*offset, &len, NULL, 0);
+	if (len > 0) {
+		*offset += (uint64_t)len;
+		return (ssize_t)len;
+	}
+	if (r == 0) return 0;
+	return -1;
 }
 
 char *hw_sys_realpath(const char *path, char *resolved, size_t cap) {
@@ -850,4 +895,22 @@ int hw_sys_shm_seal_fd(int fd, uint32_t seal_flags) {
 size_t hw_sys_page_size(void) {
 	long ps = sysconf(_SC_PAGESIZE);
 	return (ps >= 4096) ? (size_t)ps : 4096U;
+}
+
+void *hw_sys_aligned_alloc(size_t alignment, size_t size) {
+	if (size == 0 || alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	void *p = NULL;
+	int rc = posix_memalign(&p, alignment, size);
+	if (rc != 0) {
+		errno = rc;
+		return NULL;
+	}
+	return p;
+}
+
+void hw_sys_aligned_free(void *ptr) {
+	free(ptr);
 }

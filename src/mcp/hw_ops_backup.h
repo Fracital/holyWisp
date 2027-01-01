@@ -3,7 +3,7 @@
  *
  * Mirrors the former mcp/lib/backup.mjs module and `holywisp backup` / `holywisp backups`
  * CLI commands without Node.js. Decrypts and browses restic snapshots stored on Google
- * Drive via SSH to `divide` (with optional fallback jump through `wisp.baby`) or locally
+ * Drive via SSH to `divide` (with optional fallback jump through `frvr`) or locally
  * when --local is passed with RESTIC_* / RCLONE_CONFIG configured.
  */
 #ifndef HW_OPS_BACKUP_H
@@ -14,7 +14,7 @@
 #include <stdio.h>
 
 #define HW_BACKUP_DEFAULT_HOST           "root@91.199.82.174"
-#define HW_BACKUP_DEFAULT_WISP_JUMP_HOST "wisp.baby"
+#define HW_BACKUP_DEFAULT_WISP_JUMP_HOST "frvr"
 #define HW_BACKUP_DEFAULT_PORT           8765
 #define HW_BACKUP_DEFAULT_BIND           "127.0.0.1"
 
@@ -105,7 +105,7 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir, const 
                               size_t snapshot_path_count, hw_backup_entry **out_entries, size_t *out_count);
 int hw_backup_parse_find_output(const char *json, hw_backup_find_match **out_matches, size_t *out_count);
 
-/* SSH / local connection resolution with fallback to wisp.baby jump host. */
+/* SSH / local connection resolution with fallback to frvr jump host. */
 int hw_backup_resolve_connection(const hw_backup_conn_opts *opts, hw_backup_conn *out, char *err, size_t err_cap);
 
 /* Text renderers matching backup.mjs output format. */

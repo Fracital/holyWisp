@@ -3,7 +3,7 @@
  *
  * Replaces mcp/lib/backup.mjs and `holywisp backup` / `holywisp backups` in pure C11.
  * Decrypts and browses restic snapshots stored on Google Drive via SSH to `divide`
- * (falling back through `wisp.baby`) or locally when --local is passed.
+ * (falling back through `frvr`) or locally when --local is passed.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -51,7 +51,7 @@ static const hw_backup_quick_path k_quick_paths[] = {
     {"amph (CT 213)", "/var/backups/divide-stage/amph", "ct"},
     {"db (CT 219)", "/var/backups/divide-stage/db", "ct"},
     {"devbox (CT 218)", "/var/backups/divide-stage/devbox", "ct"},
-    {"ci (CT 208)", "/var/backups/divide-stage/ci", "ct"},
+    /* CT 208 (ci) was destroyed on 2026-12-22; older snapshots remain browsable by path. */
     {"snootbox (CT 222)", "/var/backups/divide-stage/snootbox", "ct"},
     {"splash (CT 223)", "/var/backups/divide-stage/splash", "ct"},
     {"achroma (CT 224)", "/var/backups/divide-stage/achroma", "ct"},
@@ -2569,9 +2569,9 @@ int hw_backup_main(int argc, char **argv) {
 		}
 		const char *disp = (strcmp(bind_addr, "0.0.0.0") == 0) ? "127.0.0.1" : bind_addr;
 		printf("holyWisp Backup Explorer running at http://%s:%d\n", disp, actual_port);
-		printf("  Backend : %s\n", local ? "local restic" : (host ? host : "auto SSH (divide / wisp.baby)"));
+		printf("  Backend : %s\n", local ? "local restic" : (host ? host : "auto SSH (divide / frvr)"));
 		if (strcmp(bind_addr, "127.0.0.1") == 0 || strcmp(bind_addr, "localhost") == 0) {
-			printf("  Tunnel  : ssh -L %d:127.0.0.1:%d wisp.baby\n", actual_port, actual_port);
+			printf("  Tunnel  : ssh -L %d:127.0.0.1:%d frvr\n", actual_port, actual_port);
 		}
 		fflush(stdout);
 		g_backup_stop = 0;

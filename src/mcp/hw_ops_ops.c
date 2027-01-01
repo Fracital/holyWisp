@@ -26,11 +26,17 @@
 
 #include <sys/wait.h>
 
-#define HW_OPS_EDGE_HOST   "edge"
+#define HW_OPS_EDGE_HOST   "frvr"
+#define HW_OPS_RBAC_HOST   "holywisp@45.82.161.113"
 #define HW_OPS_AUDIT_FILE  "/var/log/holywisp/audit.jsonl"
 #define HW_OPS_RETENTION_D 7
 #define HW_OPS_MAX_BODY    (4U * 1024U * 1024U)
 #define HW_OPS_USER_AGENT  "holywisp-mcp-c11/2.0"
+
+static const char *ops_edge_host(void) {
+	const char *env = getenv("HOLYWISP_EDGE_HOST");
+	return (env && env[0]) ? env : HW_OPS_EDGE_HOST;
+}
 
 // ---- Minimal runtime dlopen(libcurl) ABI -----------------------------------------------------
 
@@ -514,7 +520,9 @@ static int format_audit_entries(const char *jsonl, long max_lines, long since_da
 	size_t take = stored < (size_t)max_lines ? stored : (size_t)max_lines;
 	size_t start = stored - take;
 
-	buf_puts(out, "{\"ok\":true,\"host\":\"" HW_OPS_EDGE_HOST "\",\"auditFile\":");
+	buf_puts(out, "{\"ok\":true,\"host\":");
+	buf_json_str(out, ops_edge_host());
+	buf_puts(out, ",\"auditFile\":");
 	buf_json_str(out, audit_path);
 	buf_printf(out, ",\"retentionDays\":%d,\"totalMatched\":%zu,\"entries\":[", HW_OPS_RETENTION_D, total);
 	for (size_t i = start; i < stored; i++) {
@@ -582,7 +590,9 @@ int hw_ops_audit(const char *args_json, hw_buf *out, int *is_error) {
 	hw_buf_init(&raw);
 	int rc = run_proc_capture(ssh_argv, NULL, &raw);
 	if (rc != 0) {
-		buf_puts(out, "{\"ok\":false,\"host\":\"" HW_OPS_EDGE_HOST "\",\"error\":");
+		buf_puts(out, "{\"ok\":false,\"host\":");
+		buf_json_str(out, ops_edge_host());
+		buf_puts(out, ",\"error\":");
 		buf_json_str(out, (const char *)hw_buf_head(&raw));
 		buf_puts(out, "}\n");
 		(void)hw_buf_append_u8(out, '\0');
@@ -850,7 +860,8 @@ int hw_ops_linkbot(const char *args_json, hw_buf *out, int *is_error) {
 		char a_bm[] = "BatchMode=yes";
 		char a_o2[] = "-o";
 		char a_ct[] = "ConnectTimeout=5";
-		char a_host[] = HW_OPS_EDGE_HOST;
+		char a_host[256];
+		snprintf(a_host, sizeof(a_host), "%s", ops_edge_host());
 		char *ssh_argv[] = {a_ssh, a_o1, a_bm, a_o2, a_ct, a_host, cmd, NULL};
 		rc = run_proc_capture(ssh_argv, NULL, &raw);
 	}
@@ -948,16 +959,41 @@ int hw_ops_rbac(const char *args_json, hw_buf *out, int *is_error) {
 		char *argv[] = {bpath, NULL};
 		rc = run_proc_capture(argv, args, &raw);
 	} else {
-		char host[256] = HW_OPS_EDGE_HOST;
+		char host[256];
+		const char *env_edge = getenv("HOLYWISP_EDGE_HOST");
+		snprintf(host, sizeof(host), "%s", (env_edge && env_edge[0]) ? env_edge : HW_OPS_RBAC_HOST);
 		(void)j_get_str(args, "host", host, sizeof(host));
-		if (!host[0]) snprintf(host, sizeof(host), HW_OPS_EDGE_HOST);
+		if (!host[0]) snprintf(host, sizeof(host), "%s", (env_edge && env_edge[0]) ? env_edge : HW_OPS_RBAC_HOST);
+		char id_file[512] = "";
+		(void)j_get_str(args, "identityFile", id_file, sizeof(id_file));
+		if (!id_file[0]) {
+			const char *env_key = getenv("HOLYWISP_SSH_KEY");
+			if (env_key && env_key[0]) snprintf(id_file, sizeof(id_file), "%s", env_key);
+		}
+		int is_non_root = (strchr(host, '@') != NULL && strncmp(host, "root@", 5) != 0);
 		char a_ssh[] = "ssh";
 		char a_o1[] = "-o";
 		char a_bm[] = "BatchMode=yes";
 		char a_o2[] = "-o";
 		char a_ct[] = "ConnectTimeout=3";
-		char a_cmd[] = "/usr/local/sbin/holywisp-rbac-exec";
-		char *ssh_argv[] = {a_ssh, a_o1, a_bm, a_o2, a_ct, host, a_cmd, NULL};
+		char a_id_flag[] = "-i";
+		char a_cmd_root[] = "/usr/local/sbin/holywisp-rbac-exec";
+		char a_cmd_rpc[] = "rbac-rpc";
+		char *a_cmd = is_non_root ? a_cmd_rpc : a_cmd_root;
+		char *ssh_argv[12];
+		int ai = 0;
+		ssh_argv[ai++] = a_ssh;
+		ssh_argv[ai++] = a_o1;
+		ssh_argv[ai++] = a_bm;
+		ssh_argv[ai++] = a_o2;
+		ssh_argv[ai++] = a_ct;
+		if (id_file[0]) {
+			ssh_argv[ai++] = a_id_flag;
+			ssh_argv[ai++] = id_file;
+		}
+		ssh_argv[ai++] = host;
+		ssh_argv[ai++] = a_cmd;
+		ssh_argv[ai] = NULL;
 		rc = run_proc_capture(ssh_argv, args, &raw);
 	}
 
@@ -988,7 +1024,7 @@ static const char *const HW_OPS_OPS_SCHEMAS[] =
         "{\"name\":\"hw_audit\",\"description\":\"Read the SSH-secured edge action audit log (/var/log/holywisp/audit.jsonl, 7-day retention), showing server-captured request IP, operator user@hostname, desktop/OS, action, target, and status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"lines\":{\"type\":\"integer\",\"description\":\"Max trailing audit entries to return (1-1000, default 50).\"},\"action\":{\"type\":\"string\",\"description\":\"Case-insensitive substring filter on action name.\"},\"user\":{\"type\":\"string\",\"description\":\"Case-insensitive substring filter on operator username.\"},\"sinceDays\":{\"type\":\"integer\",\"description\":\"Include entries from last N days (default 7).\"}}}}",
         "{\"name\":\"hw_anomalies\",\"description\":\"Scan edge attack/error logs, analyze live wisp.baby telemetry for sudden traffic/session influxes or data inconsistencies, and check host PSI I/O, CPU, memory bogs, disk usage, and SSH/HTTP latency.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"string\",\"description\":\"Journal lookback window (default '15 min ago').\"},\"persistAudit\":{\"type\":\"boolean\",\"description\":\"Record anomaly report into /var/log/holywisp/audit.jsonl if findings exist (default false).\"}}}}",
         "{\"name\":\"hw_linkbot\",\"description\":\"Inspect or reset the Fracital link bot (libhw_fracital_bot.so + libfracital_bot_features.so inside abulxt-edge-wisp.service): status checks mapped .so modules and journal logs; reset triggers SIGHUP module reload or hard service restart.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"reset\",\"reload\"],\"description\":\"Link bot action (default status).\"},\"hard\":{\"type\":\"boolean\",\"description\":\"Use full systemctl restart instead of SIGHUP reload (default false).\"},\"lines\":{\"type\":\"integer\",\"description\":\"Recent fracital_bot journal lines to return (default 30).\"}}}}",
-        "{\"name\":\"hw_rbac\",\"description\":\"Tiered edge RBAC control plane client (/usr/local/sbin/holywisp-rbac-exec): inspect caller permissions (whoami), manage scoped tenant sites, view filtered logs/stats, reload edge, or grant/revoke delegated tenant users and SSH keys.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"whoami\",\"user_list\",\"user_grant\",\"user_revoke\",\"key_add\",\"key_remove\",\"site_list\",\"site_read\",\"site_upsert\",\"site_delete\",\"site_toggle\",\"domain_list\",\"domain_add\",\"domain_remove\",\"domain_switch\",\"domain_verify\",\"domain_transfer\",\"logs\",\"stats\",\"reload\"],\"description\":\"RBAC operation (default whoami).\"},\"host\":{\"type\":\"string\",\"description\":\"Optional SSH target (e.g. edge or deploy-rhw@172.16.5.10).\"},\"identityFile\":{\"type\":\"string\",\"description\":\"Optional SSH private key path.\"},\"domain\":{\"type\":\"string\",\"description\":\"Domain name for domain_* actions.\"},\"byod\":{\"type\":\"boolean\",\"description\":\"Register as BYOD domain in linkroute:v1 for domain_add.\"},\"toPrincipal\":{\"type\":\"string\",\"description\":\"Target principal for domain_transfer.\"},\"principal\":{\"type\":\"string\",\"description\":\"Target principal name for user_grant/user_revoke/key_add/key_remove.\"},\"role\":{\"type\":\"string\",\"enum\":[\"admin\",\"tenant_admin\",\"tenant\",\"ci_deploy\"],\"description\":\"Principal role.\"},\"sites\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Explicit site names owned by principal.\"},\"sitePrefixes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed new site name prefixes.\"},\"maxSites\":{\"type\":\"integer\",\"description\":\"Maximum number of sites principal may create.\"},\"allowedUpstreams\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed upstream IPs/hosts for proxy_pass.\"},\"allowedStaticRoots\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed filesystem root prefixes for static sites.\"},\"allowedDomains\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed server_name patterns.\"},\"allowCustomDomains\":{\"type\":\"boolean\",\"description\":\"Allow unclaimed custom domains (tenant_admin).\"},\"permissions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Explicit permission list.\"},\"pubkey\":{\"type\":\"string\",\"description\":\"SSH public key line for user_grant or key_add.\"},\"keyId\":{\"type\":\"string\",\"description\":\"Key ID for key_add or key_remove.\"},\"site\":{\"type\":\"string\",\"description\":\"Site name (without .conf).\"},\"content\":{\"type\":\"string\",\"description\":\"Full server{} site config for site_upsert.\"},\"serverNames\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Domain names for structured site_upsert.\"},\"proxyPass\":{\"type\":\"string\",\"description\":\"Upstream URL for structured site_upsert.\"},\"root\":{\"type\":\"string\",\"description\":\"Static root for structured site_upsert.\"},\"preset\":{\"type\":\"string\",\"description\":\"Static preset (auto, vite-spa, astro).\"},\"enabled\":{\"type\":\"boolean\",\"description\":\"Enable/disable flag for site_toggle.\"},\"enable\":{\"type\":\"boolean\",\"description\":\"Enable after site_upsert (default true).\"},\"reload\":{\"type\":\"boolean\",\"description\":\"SIGHUP reload holyWisp after change (default true).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Validate without saving.\"},\"purge\":{\"type\":\"boolean\",\"description\":\"Remove .prev backup on delete.\"},\"lines\":{\"type\":\"integer\",\"description\":\"Journal lines to return for logs (default 80).\"}}}}",
+        "{\"name\":\"hw_rbac\",\"description\":\"Tiered edge RBAC control plane client (/usr/local/sbin/holywisp-rbac-exec): inspect caller permissions (whoami), manage scoped tenant sites, view filtered logs/stats, reload edge, or grant/revoke delegated tenant users and SSH keys.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"whoami\",\"user_list\",\"user_grant\",\"user_revoke\",\"key_add\",\"key_remove\",\"site_list\",\"site_read\",\"site_upsert\",\"site_delete\",\"site_toggle\",\"domain_list\",\"domain_add\",\"domain_remove\",\"domain_switch\",\"domain_verify\",\"domain_transfer\",\"logs\",\"stats\",\"reload\"],\"description\":\"RBAC operation (default whoami).\"},\"host\":{\"type\":\"string\",\"description\":\"Optional SSH target (e.g. frvr or deploy-rhw@frvr).\"},\"identityFile\":{\"type\":\"string\",\"description\":\"Optional SSH private key path.\"},\"domain\":{\"type\":\"string\",\"description\":\"Domain name for domain_* actions.\"},\"byod\":{\"type\":\"boolean\",\"description\":\"Register as BYOD domain in linkroute:v1 for domain_add.\"},\"toPrincipal\":{\"type\":\"string\",\"description\":\"Target principal for domain_transfer.\"},\"principal\":{\"type\":\"string\",\"description\":\"Target principal name for user_grant/user_revoke/key_add/key_remove.\"},\"role\":{\"type\":\"string\",\"enum\":[\"admin\",\"tenant_admin\",\"tenant\",\"ci_deploy\"],\"description\":\"Principal role.\"},\"sites\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Explicit site names owned by principal.\"},\"sitePrefixes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed new site name prefixes.\"},\"maxSites\":{\"type\":\"integer\",\"description\":\"Maximum number of sites principal may create.\"},\"allowedUpstreams\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed upstream IPs/hosts for proxy_pass.\"},\"allowedStaticRoots\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed filesystem root prefixes for static sites.\"},\"allowedDomains\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Allowed server_name patterns.\"},\"allowCustomDomains\":{\"type\":\"boolean\",\"description\":\"Allow unclaimed custom domains (tenant_admin).\"},\"permissions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Explicit permission list.\"},\"pubkey\":{\"type\":\"string\",\"description\":\"SSH public key line for user_grant or key_add.\"},\"keyId\":{\"type\":\"string\",\"description\":\"Key ID for key_add or key_remove.\"},\"site\":{\"type\":\"string\",\"description\":\"Site name (without .conf).\"},\"content\":{\"type\":\"string\",\"description\":\"Full server{} site config for site_upsert.\"},\"serverNames\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Domain names for structured site_upsert.\"},\"proxyPass\":{\"type\":\"string\",\"description\":\"Upstream URL for structured site_upsert.\"},\"root\":{\"type\":\"string\",\"description\":\"Static root for structured site_upsert.\"},\"preset\":{\"type\":\"string\",\"description\":\"Static preset (auto, vite-spa, astro).\"},\"enabled\":{\"type\":\"boolean\",\"description\":\"Enable/disable flag for site_toggle.\"},\"enable\":{\"type\":\"boolean\",\"description\":\"Enable after site_upsert (default true).\"},\"reload\":{\"type\":\"boolean\",\"description\":\"SIGHUP reload holyWisp after change (default true).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Validate without saving.\"},\"purge\":{\"type\":\"boolean\",\"description\":\"Remove .prev backup on delete.\"},\"lines\":{\"type\":\"integer\",\"description\":\"Journal lines to return for logs (default 80).\"}}}}",
 };
 
 const char *const *hw_ops_ops_schemas(size_t *count_out) {

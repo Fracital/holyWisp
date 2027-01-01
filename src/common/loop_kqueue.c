@@ -35,6 +35,26 @@
 
 #define KQUEUE_BATCH 256
 
+// Per-thread batched kevent changelist, flushed when full, on poller switch, or in hw_poller_wait
+// (before WAIT_TIMER_IDENT so the wait timer is always applied last).
+static _Thread_local struct kevent g_kq_changes[KQUEUE_BATCH];
+static _Thread_local int g_kq_nchanges;
+static _Thread_local int g_kq_poller = -1;
+
+static void kq_flush(int poller) {
+	if (g_kq_nchanges == 0) return;
+	if (g_kq_poller == poller) {
+		struct kevent receipts[KQUEUE_BATCH];
+		int n = g_kq_nchanges;
+		for (int i = 0; i < n; i++) g_kq_changes[i].flags |= EV_RECEIPT;
+		// EV_RECEIPT returns one receipt per entry without draining real events, and continues
+		// applying remaining entries even if one refers to a closed fd.
+		(void)kevent(poller, g_kq_changes, n, receipts, n, NULL);
+	}
+	g_kq_nchanges = 0;
+	g_kq_poller = -1;
+}
+
 // The wait's timer. Timer idents are their own namespace, apart from the descriptors'.
 #define WAIT_TIMER_IDENT  1
 #define WAIT_TIMER_FFLAGS (NOTE_USECONDS | NOTE_CRITICAL)
@@ -76,6 +96,10 @@ int hw_poller_open(void) {
 		wait_timer(&ch, -1);
 		if (kevent(kq, &ch, 1, NULL, 0, NULL) < 0) atomic_store_explicit(&g_timer_off, 1, memory_order_relaxed);
 	}
+	if (g_kq_poller == kq) {
+		g_kq_nchanges = 0;
+		g_kq_poller = -1;
+	}
 	return kq;
 }
 
@@ -110,27 +134,33 @@ int hw_poller_wake_open(int fds[2]) {
 }
 
 int hw_poller_set(int poller, int fd, int fresh, unsigned old, unsigned events, uint32_t gen) {
-	struct kevent changes[2];
-	int n = 0;
 	if (fresh) old = 0;
 	static const struct {
 		unsigned bit;
 		short filter;
 	} filters[] = {{HW_EV_READ, EVFILT_READ}, {HW_EV_WRITE, EVFILT_WRITE}};
+	if (g_kq_nchanges > 0 && g_kq_poller != poller) kq_flush(g_kq_poller);
 	for (int i = 0; i < 2; i++) {
 		unsigned was = old & filters[i].bit;
 		unsigned now = events & filters[i].bit;
 		if (was == now) continue;
-		EV_SET(&changes[n], (uintptr_t)fd, filters[i].filter, now ? EV_ADD : EV_DELETE, 0, 0, (void *)(uintptr_t)gen);
-		n++;
+		if (g_kq_nchanges >= KQUEUE_BATCH) kq_flush(poller);
+		g_kq_poller = poller;
+		EV_SET(&g_kq_changes[g_kq_nchanges], (uintptr_t)fd, filters[i].filter, now ? EV_ADD : EV_DELETE, 0, 0,
+		       (void *)(uintptr_t)gen);
+		g_kq_nchanges++;
 	}
-	if (n == 0) return 0;
-	return kevent(poller, changes, n, NULL, 0, NULL) < 0 ? -1 : 0;
+	return 0;
 }
 
 void hw_poller_del(int poller, int fd, unsigned events) {
-	// Closing an fd drops its filters, so a failure here only means it was closed first.
-	hw_poller_set(poller, fd, 0, events, 0, 0);
+	// Closing an fd drops its filters, so flush pending updates first and skip closed descriptors.
+	if (g_kq_nchanges > 0 && g_kq_poller == poller) kq_flush(poller);
+	struct kevent changes[2];
+	int n = 0;
+	if (events & HW_EV_READ) EV_SET(&changes[n++], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+	if (events & HW_EV_WRITE) EV_SET(&changes[n++], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+	if (n > 0) (void)kevent(poller, changes, n, NULL, 0, NULL);
 }
 
 int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) {
@@ -138,8 +168,18 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 	int cap = max < KQUEUE_BATCH ? max : KQUEUE_BATCH;
 	uint64_t end = timeout_us > 0 ? hw_now_us() + (uint64_t)timeout_us : 0;
 	for (;;) {
-		struct kevent change;
+		struct kevent chbuf[KQUEUE_BATCH + 1];
 		int nchanges = 0;
+		if (g_kq_nchanges > 0 && g_kq_poller == poller) {
+			if (g_kq_nchanges + 1 > cap) {
+				kq_flush(poller);
+			} else {
+				for (int i = 0; i < g_kq_nchanges; i++) chbuf[i] = g_kq_changes[i];
+				nchanges = g_kq_nchanges;
+				g_kq_nchanges = 0;
+				g_kq_poller = -1;
+			}
+		}
 		struct timespec ts;
 		struct timespec *wait = NULL;
 		if (timeout_us == 0 || (timeout_us > 0 && timer_off())) {
@@ -148,10 +188,9 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 			ts.tv_nsec = (long)(timeout_us % 1000000) * 1000L;
 			wait = &ts;
 		} else if (!timer_off()) {
-			wait_timer(&change, timeout_us);
-			nchanges = 1;
+			wait_timer(&chbuf[nchanges++], timeout_us);
 		}
-		int n = kevent(poller, nchanges ? &change : NULL, nchanges, events, cap, wait);
+		int n = kevent(poller, nchanges ? chbuf : NULL, nchanges, events, cap, wait);
 		if (n < 0) return -1;
 		int got = 0;
 		for (int i = 0; i < n; i++) {
@@ -161,6 +200,9 @@ int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) 
 				// as an error at once: from then on a timed wait is kevent's timeout.
 				if (e->flags & EV_ERROR) atomic_store_explicit(&g_timer_off, 1, memory_order_relaxed);
 				continue;
+			}
+			if (e->flags & EV_ERROR) {
+				if (e->data == 0 || (e->udata == NULL && (e->data == ENOENT || e->data == EBADF))) continue;
 			}
 			unsigned ev = e->filter == EVFILT_WRITE ? HW_EV_WRITE : HW_EV_READ;
 			if (e->flags & EV_EOF) {

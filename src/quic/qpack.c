@@ -2,127 +2,138 @@
  * src/quic/qpack.c - QPACK field sections without a dynamic table (RFC 9204), and the HPACK
  * Huffman code they use (RFC 7541 appendix B). See src/quic/h3.h.
  *
- * The Huffman code is canonical: codes of one length are consecutive in symbol order, and each
- * length's first code follows from the counts of the shorter ones. So the only table is the code
- * length of each symbol, as appendix B lists them, and the codes are derived from it per call
- * (a few hundred steps; a header block is decoded once per connection).
+ * The Huffman code tables (canonical encode table and 4-bit nibble DFA decode table) and the
+ * precomputed lengths of the QPACK static table are initialized once via pthread_once. Because
+ * the shortest RFC 7541 code is 5 bits, every 4-bit nibble transition emits at most one symbol.
  */
 #include "holywisp/hw.h"
 
 #include "h3.h"
 
+#include <pthread.h>
 #include <string.h>
 
 // ---- Static table (RFC 9204 appendix A) -------------------------------------------------------
 
-static const char *const QPACK_STATIC[HW_QPACK_STATIC_COUNT][2] = {
-    {":authority", ""},
-    {":path", "/"},
-    {"age", "0"},
-    {"content-disposition", ""},
-    {"content-length", "0"},
-    {"cookie", ""},
-    {"date", ""},
-    {"etag", ""},
-    {"if-modified-since", ""},
-    {"if-none-match", ""},
-    {"last-modified", ""},
-    {"link", ""},
-    {"location", ""},
-    {"referer", ""},
-    {"set-cookie", ""},
-    {":method", "CONNECT"},
-    {":method", "DELETE"},
-    {":method", "GET"},
-    {":method", "HEAD"},
-    {":method", "OPTIONS"},
-    {":method", "POST"},
-    {":method", "PUT"},
-    {":scheme", "http"},
-    {":scheme", "https"},
-    {":status", "103"},
-    {":status", "200"},
-    {":status", "304"},
-    {":status", "404"},
-    {":status", "503"},
-    {"accept", "*/*"},
-    {"accept", "application/dns-message"},
-    {"accept-encoding", "gzip, deflate, br"},
-    {"accept-ranges", "bytes"},
-    {"access-control-allow-headers", "cache-control"},
-    {"access-control-allow-headers", "content-type"},
-    {"access-control-allow-origin", "*"},
-    {"cache-control", "max-age=0"},
-    {"cache-control", "max-age=2592000"},
-    {"cache-control", "max-age=604800"},
-    {"cache-control", "no-cache"},
-    {"cache-control", "no-store"},
-    {"cache-control", "public, max-age=31536000"},
-    {"content-encoding", "br"},
-    {"content-encoding", "gzip"},
-    {"content-type", "application/dns-message"},
-    {"content-type", "application/javascript"},
-    {"content-type", "application/json"},
-    {"content-type", "application/x-www-form-urlencoded"},
-    {"content-type", "image/gif"},
-    {"content-type", "image/jpeg"},
-    {"content-type", "image/png"},
-    {"content-type", "text/css"},
-    {"content-type", "text/html; charset=utf-8"},
-    {"content-type", "text/plain"},
-    {"content-type", "text/plain;charset=utf-8"},
-    {"range", "bytes=0-"},
-    {"strict-transport-security", "max-age=31536000"},
-    {"strict-transport-security", "max-age=31536000; includesubdomains"},
-    {"strict-transport-security", "max-age=31536000; includesubdomains; preload"},
-    {"vary", "accept-encoding"},
-    {"vary", "origin"},
-    {"x-content-type-options", "nosniff"},
-    {"x-xss-protection", "1; mode=block"},
-    {":status", "100"},
-    {":status", "204"},
-    {":status", "206"},
-    {":status", "302"},
-    {":status", "400"},
-    {":status", "403"},
-    {":status", "421"},
-    {":status", "425"},
-    {":status", "500"},
-    {"accept-language", ""},
-    {"access-control-allow-credentials", "FALSE"},
-    {"access-control-allow-credentials", "TRUE"},
-    {"access-control-allow-headers", "*"},
-    {"access-control-allow-methods", "get"},
-    {"access-control-allow-methods", "get, post, options"},
-    {"access-control-allow-methods", "options"},
-    {"access-control-expose-headers", "content-length"},
-    {"access-control-request-headers", "content-type"},
-    {"access-control-request-method", "get"},
-    {"access-control-request-method", "post"},
-    {"alt-svc", "clear"},
-    {"authorization", ""},
-    {"content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"},
-    {"early-data", "1"},
-    {"expect-ct", ""},
-    {"forwarded", ""},
-    {"if-range", ""},
-    {"origin", ""},
-    {"purpose", "prefetch"},
-    {"server", ""},
-    {"timing-allow-origin", "*"},
-    {"upgrade-insecure-requests", "1"},
-    {"user-agent", ""},
-    {"x-forwarded-for", ""},
-    {"x-frame-options", "deny"},
-    {"x-frame-options", "sameorigin"},
+typedef struct {
+	const char *name;
+	const char *value;
+	uint8_t name_len;
+	uint8_t value_len;
+} qpack_static_entry;
+
+#define QS(n, v) {(n), (v), (uint8_t)(sizeof(n) - 1), (uint8_t)(sizeof(v) - 1)}
+
+static const qpack_static_entry QPACK_STATIC[HW_QPACK_STATIC_COUNT] = {
+    QS(":authority", ""),
+    QS(":path", "/"),
+    QS("age", "0"),
+    QS("content-disposition", ""),
+    QS("content-length", "0"),
+    QS("cookie", ""),
+    QS("date", ""),
+    QS("etag", ""),
+    QS("if-modified-since", ""),
+    QS("if-none-match", ""),
+    QS("last-modified", ""),
+    QS("link", ""),
+    QS("location", ""),
+    QS("referer", ""),
+    QS("set-cookie", ""),
+    QS(":method", "CONNECT"),
+    QS(":method", "DELETE"),
+    QS(":method", "GET"),
+    QS(":method", "HEAD"),
+    QS(":method", "OPTIONS"),
+    QS(":method", "POST"),
+    QS(":method", "PUT"),
+    QS(":scheme", "http"),
+    QS(":scheme", "https"),
+    QS(":status", "103"),
+    QS(":status", "200"),
+    QS(":status", "304"),
+    QS(":status", "404"),
+    QS(":status", "503"),
+    QS("accept", "*/*"),
+    QS("accept", "application/dns-message"),
+    QS("accept-encoding", "gzip, deflate, br"),
+    QS("accept-ranges", "bytes"),
+    QS("access-control-allow-headers", "cache-control"),
+    QS("access-control-allow-headers", "content-type"),
+    QS("access-control-allow-origin", "*"),
+    QS("cache-control", "max-age=0"),
+    QS("cache-control", "max-age=2592000"),
+    QS("cache-control", "max-age=604800"),
+    QS("cache-control", "no-cache"),
+    QS("cache-control", "no-store"),
+    QS("cache-control", "public, max-age=31536000"),
+    QS("content-encoding", "br"),
+    QS("content-encoding", "gzip"),
+    QS("content-type", "application/dns-message"),
+    QS("content-type", "application/javascript"),
+    QS("content-type", "application/json"),
+    QS("content-type", "application/x-www-form-urlencoded"),
+    QS("content-type", "image/gif"),
+    QS("content-type", "image/jpeg"),
+    QS("content-type", "image/png"),
+    QS("content-type", "text/css"),
+    QS("content-type", "text/html; charset=utf-8"),
+    QS("content-type", "text/plain"),
+    QS("content-type", "text/plain;charset=utf-8"),
+    QS("range", "bytes=0-"),
+    QS("strict-transport-security", "max-age=31536000"),
+    QS("strict-transport-security", "max-age=31536000; includesubdomains"),
+    QS("strict-transport-security", "max-age=31536000; includesubdomains; preload"),
+    QS("vary", "accept-encoding"),
+    QS("vary", "origin"),
+    QS("x-content-type-options", "nosniff"),
+    QS("x-xss-protection", "1; mode=block"),
+    QS(":status", "100"),
+    QS(":status", "204"),
+    QS(":status", "206"),
+    QS(":status", "302"),
+    QS(":status", "400"),
+    QS(":status", "403"),
+    QS(":status", "421"),
+    QS(":status", "425"),
+    QS(":status", "500"),
+    QS("accept-language", ""),
+    QS("access-control-allow-credentials", "FALSE"),
+    QS("access-control-allow-credentials", "TRUE"),
+    QS("access-control-allow-headers", "*"),
+    QS("access-control-allow-methods", "get"),
+    QS("access-control-allow-methods", "get, post, options"),
+    QS("access-control-allow-methods", "options"),
+    QS("access-control-expose-headers", "content-length"),
+    QS("access-control-request-headers", "content-type"),
+    QS("access-control-request-method", "get"),
+    QS("access-control-request-method", "post"),
+    QS("alt-svc", "clear"),
+    QS("authorization", ""),
+    QS("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"),
+    QS("early-data", "1"),
+    QS("expect-ct", ""),
+    QS("forwarded", ""),
+    QS("if-range", ""),
+    QS("origin", ""),
+    QS("purpose", "prefetch"),
+    QS("server", ""),
+    QS("timing-allow-origin", "*"),
+    QS("upgrade-insecure-requests", "1"),
+    QS("user-agent", ""),
+    QS("x-forwarded-for", ""),
+    QS("x-frame-options", "deny"),
+    QS("x-frame-options", "sameorigin"),
 };
 
+#undef QS
+
 const char *hw_qpack_static_name(size_t i) {
-	return i < HW_QPACK_STATIC_COUNT ? QPACK_STATIC[i][0] : NULL;
+	return i < HW_QPACK_STATIC_COUNT ? QPACK_STATIC[i].name : NULL;
 }
 
 const char *hw_qpack_static_value(size_t i) {
-	return i < HW_QPACK_STATIC_COUNT ? QPACK_STATIC[i][1] : NULL;
+	return i < HW_QPACK_STATIC_COUNT ? QPACK_STATIC[i].value : NULL;
 }
 
 // ---- Huffman (RFC 7541 appendix B) ------------------------------------------------------------
@@ -130,6 +141,11 @@ const char *hw_qpack_static_value(size_t i) {
 #define HUFF_SYMS    257 // 256 octets and EOS
 #define HUFF_EOS     256
 #define HUFF_MAX_LEN 30
+#define HUFF_STATES  (HUFF_SYMS - 1) // 256 internal nodes in a full 257-leaf binary trie
+
+#define HUFF_EMIT   (1u << 0)
+#define HUFF_FAIL   (1u << 1)
+#define HUFF_ACCEPT (1u << 2)
 
 // The code length of each symbol, appendix B's "len in bits" column.
 static const uint8_t HUFF_LEN[HUFF_SYMS] = {
@@ -153,31 +169,103 @@ static const uint8_t HUFF_LEN[HUFF_SYMS] = {
 };
 
 typedef struct {
-	uint32_t first[HUFF_MAX_LEN + 2]; // the first code of each length
-	uint16_t count[HUFF_MAX_LEN + 2]; // codes of each length
-	uint16_t base[HUFF_MAX_LEN + 2];  // where each length's symbols start in syms
-	uint16_t syms[HUFF_SYMS];         // symbols by (length, value)
+	uint8_t next;
+	uint8_t sym;
+	uint8_t flags;
+} huff_nib;
+
+typedef struct {
 	uint32_t code[HUFF_SYMS];
+	huff_nib dec[HUFF_STATES][16];
 } huff_tables;
 
-static void huff_build(huff_tables *t) {
-	memset(t, 0, sizeof(*t));
-	for (size_t s = 0; s < HUFF_SYMS; s++) t->count[HUFF_LEN[s]]++;
-	uint32_t code = 0;
-	uint16_t base = 0;
-	for (size_t l = 1; l <= HUFF_MAX_LEN; l++) {
-		t->first[l] = code;
-		t->base[l] = base;
-		code = (code + t->count[l]) << 1;
-		base = (uint16_t)(base + t->count[l]);
-	}
+static pthread_once_t g_huff_once = PTHREAD_ONCE_INIT;
+static huff_tables g_huff;
+
+static void huff_init_once(void) {
+	uint32_t first[HUFF_MAX_LEN + 2] = {0};
+	uint16_t count[HUFF_MAX_LEN + 2] = {0};
 	uint16_t fill[HUFF_MAX_LEN + 2] = {0};
+	for (size_t s = 0; s < HUFF_SYMS; s++) count[HUFF_LEN[s]]++;
+	uint32_t code = 0;
+	for (size_t l = 1; l <= HUFF_MAX_LEN; l++) {
+		first[l] = code;
+		code = (code + count[l]) << 1;
+	}
 	for (size_t s = 0; s < HUFF_SYMS; s++) {
 		size_t l = HUFF_LEN[s];
-		t->syms[t->base[l] + fill[l]] = (uint16_t)s;
-		t->code[s] = t->first[l] + fill[l];
-		fill[l]++;
+		g_huff.code[s] = first[l] + fill[l]++;
 	}
+
+	// Build internal trie nodes (0..255). child[node][bit] >= 0 is an internal node index;
+	// -(sym + 1) encodes a leaf symbol (so EOS 256 is -257), and -999 marks an unused edge.
+	int16_t child[HUFF_STATES][2];
+	uint8_t depth[HUFF_STATES];
+	uint8_t all_ones[HUFF_STATES];
+	for (size_t i = 0; i < HUFF_STATES; i++) {
+		child[i][0] = -999;
+		child[i][1] = -999;
+	}
+	depth[0] = 0;
+	all_ones[0] = 1;
+	int16_t next_node = 1;
+
+	for (size_t s = 0; s < HUFF_SYMS; s++) {
+		unsigned l = HUFF_LEN[s];
+		uint32_t c = g_huff.code[s];
+		int cur = 0;
+		for (unsigned b = l; b > 1; b--) {
+			int bit = (int)((c >> (b - 1)) & 1u);
+			if (child[cur][bit] == -999) {
+				int16_t nn = next_node++;
+				child[cur][bit] = nn;
+				depth[nn] = (uint8_t)(depth[cur] + 1);
+				all_ones[nn] = (uint8_t)(all_ones[cur] && bit == 1);
+			}
+			cur = child[cur][bit];
+		}
+		int last_bit = (int)(c & 1u);
+		child[cur][last_bit] = (int16_t)(-((int)s + 1));
+	}
+
+	// Expand trie into 4-bit nibble transitions. Shortest code is 5 bits, so at most 1 symbol
+	// completes per nibble.
+	for (size_t st = 0; st < HUFF_STATES; st++) {
+		for (unsigned nib = 0; nib < 16; nib++) {
+			int cur = (int)st;
+			int emit = -1;
+			int fail = 0;
+			for (int b = 3; b >= 0; b--) {
+				int bit = (int)((nib >> b) & 1u);
+				int16_t e = child[cur][bit];
+				if (e == -999 || e == -((int)HUFF_EOS + 1)) {
+					fail = 1;
+					break;
+				}
+				if (e < 0) {
+					emit = -(e + 1);
+					cur = 0;
+				} else {
+					cur = e;
+				}
+			}
+			uint8_t flags = 0;
+			if (emit >= 0) flags |= HUFF_EMIT;
+			if (fail) {
+				flags |= HUFF_FAIL;
+			} else if (depth[cur] <= 7 && all_ones[cur]) {
+				flags |= HUFF_ACCEPT;
+			}
+			g_huff.dec[st][nib].next = fail ? 0 : (uint8_t)cur;
+			g_huff.dec[st][nib].sym = emit >= 0 ? (uint8_t)emit : 0;
+			g_huff.dec[st][nib].flags = flags;
+		}
+	}
+}
+
+static const huff_tables *huff_get(void) {
+	pthread_once(&g_huff_once, huff_init_once);
+	return &g_huff;
 }
 
 size_t hw_huffman_len(const uint8_t *s, size_t n) {
@@ -206,40 +294,40 @@ static size_t huff_encode(const huff_tables *t, const uint8_t *s, size_t n, uint
 }
 
 size_t hw_huffman_encode(const uint8_t *s, size_t n, uint8_t *out, size_t cap) {
-	huff_tables t;
-	huff_build(&t);
-	return huff_encode(&t, s, n, out, cap);
+	return huff_encode(huff_get(), s, n, out, cap);
 }
 
 static long long huff_decode(const huff_tables *t, const uint8_t *p, size_t n, uint8_t *out, size_t cap) {
 	size_t o = 0;
-	uint32_t code = 0;
-	unsigned len = 0;
+	uint8_t state = 0;
+	uint8_t flags = HUFF_ACCEPT; // empty input ends at root, which is valid
 	for (size_t i = 0; i < n; i++) {
-		for (int b = 7; b >= 0; b--) {
-			code = (code << 1) | ((p[i] >> b) & 1u);
-			len++;
-			if (code >= t->first[len] && code - t->first[len] < t->count[len]) {
-				uint16_t sym = t->syms[t->base[len] + (code - t->first[len])];
-				if (sym == HUFF_EOS) return -1;
-				if (o >= cap) return -2;
-				out[o++] = (uint8_t)sym;
-				code = 0;
-				len = 0;
-			} else if (len >= HUFF_MAX_LEN) {
-				return -1;
-			}
+		uint8_t byte = p[i];
+		const huff_nib *e = &t->dec[state][byte >> 4];
+		flags = e->flags;
+		if (flags & HUFF_FAIL) return -1;
+		if (flags & HUFF_EMIT) {
+			if (o >= cap) return -2;
+			out[o++] = e->sym;
 		}
+		state = e->next;
+
+		e = &t->dec[state][byte & 0x0fu];
+		flags = e->flags;
+		if (flags & HUFF_FAIL) return -1;
+		if (flags & HUFF_EMIT) {
+			if (o >= cap) return -2;
+			out[o++] = e->sym;
+		}
+		state = e->next;
 	}
 	// What is left must be padding: under 8 bits, all ones (RFC 7541 section 5.2).
-	if (len > 7 || code != (1u << len) - 1) return -1;
+	if (!(flags & HUFF_ACCEPT)) return -1;
 	return (long long)o;
 }
 
 long long hw_huffman_decode(const uint8_t *p, size_t n, uint8_t *out, size_t cap) {
-	huff_tables t;
-	huff_build(&t);
-	return huff_decode(&t, p, n, out, cap);
+	return huff_decode(huff_get(), p, n, out, cap);
 }
 
 // ---- Field section decoding ---------------------------------------------------------------------
@@ -310,8 +398,7 @@ static const char *qstr_get(qpack_out *o, const uint8_t *p, size_t len, size_t *
 	return dst;
 }
 
-static const char *qstatic_copy(qpack_out *o, const char *s, size_t *out_len) {
-	size_t n = strlen(s);
+static const char *qstatic_copy(qpack_out *o, const char *s, size_t n, size_t *out_len) {
 	if (n + 1 > o->cap - o->used) {
 		o->too_big = 1;
 		return NULL;
@@ -325,9 +412,7 @@ static const char *qstatic_copy(qpack_out *o, const char *s, size_t *out_len) {
 
 int hw_qpack_decode(const uint8_t *p, size_t len, char *arena, size_t arena_cap, hw_qpack_field *fields,
                     size_t max_fields) {
-	huff_tables t;
-	huff_build(&t);
-	qpack_out o = {&t, arena, arena_cap, 0, 0};
+	qpack_out o = {huff_get(), arena, arena_cap, 0, 0};
 	size_t off = 0;
 	uint32_t ric, base;
 	// Required Insert Count: anything but 0 needs the dynamic table we said we do not have.
@@ -343,13 +428,14 @@ int hw_qpack_decode(const uint8_t *p, size_t len, char *arena, size_t arena_cap,
 			// Indexed field line: 1 T index(6). T = 0 is the dynamic table.
 			if (!(b & 0x40)) return HW_ERR_INVALID;
 			if (qint_get(p, len, &off, 6, &idx) < 0 || idx >= HW_QPACK_STATIC_COUNT) return HW_ERR_INVALID;
-			f->name = qstatic_copy(&o, QPACK_STATIC[idx][0], &f->name_len);
-			f->value = f->name ? qstatic_copy(&o, QPACK_STATIC[idx][1], &f->value_len) : NULL;
+			f->name = qstatic_copy(&o, QPACK_STATIC[idx].name, QPACK_STATIC[idx].name_len, &f->name_len);
+			f->value = f->name ? qstatic_copy(&o, QPACK_STATIC[idx].value, QPACK_STATIC[idx].value_len, &f->value_len)
+			                   : NULL;
 		} else if (b & 0x40) {
 			// Literal with name reference: 0 1 N T index(4), then the value.
 			if (!(b & 0x10)) return HW_ERR_INVALID;
 			if (qint_get(p, len, &off, 4, &idx) < 0 || idx >= HW_QPACK_STATIC_COUNT) return HW_ERR_INVALID;
-			f->name = qstatic_copy(&o, QPACK_STATIC[idx][0], &f->name_len);
+			f->name = qstatic_copy(&o, QPACK_STATIC[idx].name, QPACK_STATIC[idx].name_len, &f->name_len);
 			f->value = f->name ? qstr_get(&o, p, len, &off, 0x80, 7, &f->value_len) : NULL;
 		} else if (b & 0x20) {
 			// Literal with literal name: 0 0 1 N H namelen(3), the name, then the value.
@@ -412,12 +498,11 @@ size_t hw_qpack_prefix_put(uint8_t *out, size_t cap) {
 
 size_t hw_qpack_field_put(uint8_t *out, size_t cap, const char *name, size_t name_len, const char *value,
                           size_t value_len) {
-	huff_tables t;
-	huff_build(&t);
+	const huff_tables *t = huff_get();
 	long name_idx = -1;
 	for (size_t i = 0; i < HW_QPACK_STATIC_COUNT; i++) {
-		if (strlen(QPACK_STATIC[i][0]) != name_len || memcmp(QPACK_STATIC[i][0], name, name_len) != 0) continue;
-		if (strlen(QPACK_STATIC[i][1]) == value_len && memcmp(QPACK_STATIC[i][1], value, value_len) == 0) {
+		if (QPACK_STATIC[i].name_len != name_len || memcmp(QPACK_STATIC[i].name, name, name_len) != 0) continue;
+		if (QPACK_STATIC[i].value_len == value_len && memcmp(QPACK_STATIC[i].value, value, value_len) == 0) {
 			return qint_put(out, cap, 0xc0, 6, i); // indexed, static
 		}
 		if (name_idx < 0) name_idx = (long)i;
@@ -425,11 +510,11 @@ size_t hw_qpack_field_put(uint8_t *out, size_t cap, const char *name, size_t nam
 	if (name_idx >= 0) {
 		size_t h = qint_put(out, cap, 0x50, 4, (size_t)name_idx); // literal, static name reference
 		if (!h) return 0;
-		size_t v = qstr_put(&t, out + h, cap - h, 0x00, 0x80, 7, value, value_len);
+		size_t v = qstr_put(t, out + h, cap - h, 0x00, 0x80, 7, value, value_len);
 		return v ? h + v : 0;
 	}
-	size_t h = qstr_put(&t, out, cap, 0x20, 0x08, 3, name, name_len); // literal name
+	size_t h = qstr_put(t, out, cap, 0x20, 0x08, 3, name, name_len); // literal name
 	if (!h) return 0;
-	size_t v = qstr_put(&t, out + h, cap - h, 0x00, 0x80, 7, value, value_len);
+	size_t v = qstr_put(t, out + h, cap - h, 0x00, 0x80, 7, value, value_len);
 	return v ? h + v : 0;
 }

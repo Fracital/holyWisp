@@ -119,6 +119,10 @@ static inline void mask_tail15(uint8_t *dst, const uint8_t *src, size_t rem, uin
 #include <cpuid.h>
 #include <immintrin.h>
 
+#if defined(__linux__) && !defined(HW_NO_ASM)
+extern void hw_ws_mask_avx512_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
+extern void hw_ws_mask_avx2_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
+#else
 __attribute__((target("avx2"))) static size_t mask_v32_avx2_run(uint8_t *dst, const uint8_t *src, size_t len,
                                                                 uint32_t m32) {
 	__m256i key = _mm256_set1_epi32((int)m32);
@@ -166,6 +170,7 @@ __attribute__((target(HW_EVEX512 "avx512f"))) static size_t mask_v64_avx512_run(
 	}
 	return i;
 }
+#endif
 
 // 0 = baseline (SSE2), 1 = AVX2, 2 = AVX-512F. Checked once via CPUID + XGETBV (XCR0).
 static int cpu_mask_level(void) {
@@ -195,14 +200,25 @@ static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32
 	size_t i = 0;
 	if (len >= 64) {
 		int lvl = mask_level();
+#if defined(__linux__) && !defined(HW_NO_ASM)
+		if (lvl >= 2) {
+			hw_ws_mask_avx512_asm(dst, src, len, m32);
+			return;
+		}
+		if (lvl >= 1) {
+			hw_ws_mask_avx2_asm(dst, src, len, m32);
+			return;
+		}
+#else
 		if (lvl >= 2) {
 			i = mask_v64_avx512_run(dst, src, len, m32);
 		} else if (lvl >= 1 && len >= 128) {
 			i = mask_v32_avx2_run(dst, src, len, m32);
 		}
+#endif
 	}
 	// Baseline SSE2 handles <64 B directly (zero CPUID/vzeroupper overhead on RTT/churn/wisp-js)
-	// and cleans up 16-byte chunks after AVX2/AVX-512.
+	// and cleans up 16-byte chunks after AVX2/AVX-512 fallback.
 	if (len - i >= 16) {
 		__m128i key = _mm_set1_epi32((int)m32);
 		for (; len - i >= 16; i += 16) {
@@ -212,10 +228,67 @@ static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32
 	}
 	if (i < len) mask_tail15(dst + i, src + i, len - i, m32);
 }
-#elif defined(__aarch64__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+#include <arm_neon.h>
+#if defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_ASIMD
+#define HWCAP_ASIMD (1UL << 1)
+#endif
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
+extern void hw_ws_mask_neon_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
+
+static int cpu_has_arm_asimd(void) {
+#if defined(__linux__)
+	return (getauxval(AT_HWCAP) & HWCAP_ASIMD) != 0;
+#elif defined(__APPLE__)
+	int v = 0;
+	size_t n = sizeof(v);
+	if (sysctlbyname("hw.optional.arm.FEAT_AdvSIMD", &v, &n, NULL, 0) == 0 && v == 1) return 1;
+	v = 0;
+	n = sizeof(v);
+	return sysctlbyname("hw.optional.neon", &v, &n, NULL, 0) == 0 && v == 1;
+#else
+	return 1;
+#endif
+}
+
+static _Atomic int g_arm_asimd = -1;
+
+static int use_arm_asimd(void) {
+	int v = atomic_load_explicit(&g_arm_asimd, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_arm_asimd();
+		atomic_store_explicit(&g_arm_asimd, v, memory_order_relaxed);
+	}
+	return v;
+}
+
+static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32) {
+	if (use_arm_asimd()) {
+		hw_ws_mask_neon_asm(dst, src, len, m32);
+		return;
+	}
+	size_t i = 0;
+	uint64_t m64 = (uint64_t)m32 | ((uint64_t)m32 << 32);
+	for (; len - i >= 16; i += 16) {
+		uint64_t v0, v1;
+		memcpy(&v0, src + i, 8);
+		memcpy(&v1, src + i + 8, 8);
+		v0 ^= m64;
+		v1 ^= m64;
+		memcpy(dst + i, &v0, 8);
+		memcpy(dst + i + 8, &v1, 8);
+	}
+	if (i < len) mask_tail15(dst + i, src + i, len - i, m32);
+}
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 
-// ARM64 (AArch64) and ARM32 (ARMv7/v8) NEON: 64 bytes/iter unrolled across 4 128-bit Q registers.
+// ARM32 (ARMv7/v8) NEON: 64 bytes/iter unrolled across 4 128-bit Q registers.
 static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32) {
 	size_t i = 0;
 	if (len >= 16) {
@@ -311,10 +384,21 @@ void hw_ws_accept_key(const char *key, char out[HW_WS_ACCEPT_LEN + 1]) {
 
 // ---------------------------------------------------------------------------------- HTTP
 
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+extern size_t hw_http_head_end_avx2_asm(const uint8_t *data, size_t len, size_t start);
+#endif
+#if defined(__aarch64__) && !defined(HW_NO_ASM)
+extern size_t hw_http_head_end_neon_asm(const uint8_t *data, size_t len, size_t start);
+#endif
+
 size_t hw_http_head_end(const uint8_t *data, size_t len, size_t from) {
 	// The terminator may straddle what was looked at before: its last byte is the first new one.
 	size_t i = from > 3 ? from : 3;
+	if (i >= len) return 0;
 #if defined(__x86_64__)
+#if defined(__ELF__) && !defined(HW_NO_ASM)
+	if (len - i >= 32 && mask_level() >= 1) return hw_http_head_end_avx2_asm(data, len, i);
+#endif
 	if (len >= 19 && i + 16 <= len) {
 		const __m128i nl = _mm_set1_epi8('\n');
 		for (; i + 16 <= len; i += 16) {
@@ -329,8 +413,9 @@ size_t hw_http_head_end(const uint8_t *data, size_t len, size_t from) {
 			}
 		}
 	}
-#elif defined(__aarch64__)
-	if (len >= 19 && i + 16 <= len) {
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+	if (len - i >= 32 && use_arm_asimd()) return hw_http_head_end_neon_asm(data, len, i);
+	if (len >= 19 && i + 16 <= len && use_arm_asimd()) {
 		const uint8x16_t nl = vdupq_n_u8('\n');
 		for (; i + 16 <= len; i += 16) {
 			uint8x16_t hits = vandq_u8(vceqq_u8(vld1q_u8(data + i), nl), vceqq_u8(vld1q_u8(data + i - 2), nl));

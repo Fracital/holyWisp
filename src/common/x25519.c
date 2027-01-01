@@ -16,6 +16,31 @@
 #include <stddef.h>
 #include <string.h>
 
+#if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM)
+#include <cpuid.h>
+#include <stdatomic.h>
+
+extern int hw_x25519_bmi2(uint8_t out[HW_X25519_LEN], const uint8_t scalar[HW_X25519_LEN],
+                          const uint8_t point[HW_X25519_LEN]);
+
+static _Atomic int g_x25519_bmi2_adx = -1;
+
+static int x25519_has_bmi2_adx(void) {
+	int v = atomic_load_explicit(&g_x25519_bmi2_adx, memory_order_relaxed);
+	if (v >= 0) return v;
+	unsigned a = 0, b = 0, c = 0, d = 0;
+	int ok = 0;
+	if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+		ok = ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0);
+	}
+	atomic_store_explicit(&g_x25519_bmi2_adx, ok, memory_order_relaxed);
+	return ok;
+}
+#elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
+extern int hw_x25519_arm64(uint8_t out[HW_X25519_LEN], const uint8_t scalar[HW_X25519_LEN],
+                           const uint8_t point[HW_X25519_LEN]);
+#endif
+
 #if defined(__SIZEOF_INT128__)
 __extension__ typedef unsigned __int128 hw_u128;
 
@@ -380,6 +405,11 @@ static void wipe(void *p, size_t n) {
 }
 
 int hw_x25519(uint8_t out[HW_X25519_LEN], const uint8_t scalar[HW_X25519_LEN], const uint8_t point[HW_X25519_LEN]) {
+#if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM)
+	if (x25519_has_bmi2_adx()) return hw_x25519_bmi2(out, scalar, point);
+#elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
+	return hw_x25519_arm64(out, scalar, point);
+#endif
 	uint8_t k[32];
 	memcpy(k, scalar, 32);
 	k[0] &= 248;

@@ -1439,7 +1439,280 @@ static int pack_skip_file(const char *n) {
 	return 0;
 }
 
-static int pack_walk(const char *root, const char *rel, pack_list *pl) {
+static int json_extract_raw_field(const char *json, const char *key, char **out_val, size_t *out_len);
+int hw_hnpm_format_nightly_version(const char *base_ver, time_t now, const char *short_sha, char *out, size_t out_cap);
+int hw_hnpm_pack_filter_matches(const char *pkg_json, const char *rel_path);
+
+typedef struct {
+	char *pattern; /* normalized: no leading "./" or "/", no trailing "/" */
+	int negated;   /* leading '!' */
+	int dir_only;  /* trailing '/' */
+} pack_file_rule;
+
+typedef struct {
+	int has_files; /* 1 when package.json contains a "files" array */
+	pack_file_rule *rules;
+	size_t count;
+	size_t cap;
+} pack_files_filter;
+
+static void pack_files_filter_free(pack_files_filter *pf) {
+	if (!pf) return;
+	for (size_t i = 0; i < pf->count; i++) free(pf->rules[i].pattern);
+	free(pf->rules);
+	memset(pf, 0, sizeof(*pf));
+}
+
+static int pack_glob_match_rec(const char *pat, const char *str, int steps) {
+	if (steps > 4096) return 0;
+	while (*pat && *str) {
+		if (pat[0] == '*' && pat[1] == '*') {
+			while (*pat == '*') pat++;
+			if (*pat == '/') pat++;
+			if (!*pat) return 1;
+			const char *p = str;
+			for (;;) {
+				if (pack_glob_match_rec(pat, p, steps + 1)) return 1;
+				if (!*p) break;
+				p++;
+			}
+			return 0;
+		}
+		if (*pat == '*') {
+			pat++;
+			const char *p = str;
+			for (;;) {
+				if (pack_glob_match_rec(pat, p, steps + 1)) return 1;
+				if (!*p || *p == '/') break;
+				p++;
+			}
+			return 0;
+		}
+		if (*pat == '?') {
+			if (*str == '/') return 0;
+			pat++;
+			str++;
+			continue;
+		}
+		if (*pat != *str) return 0;
+		pat++;
+		str++;
+	}
+	while (*pat == '*') pat++;
+	if (*pat == '/') pat++;
+	return (*pat == '\0' && *str == '\0');
+}
+
+static int pack_has_parent_ref(const char *p) {
+	const char *s = p;
+	while (*s) {
+		const char *sl = strchr(s, '/');
+		size_t n = sl ? (size_t)(sl - s) : strlen(s);
+		if (n == 2 && s[0] == '.' && s[1] == '.') return 1;
+		if (!sl) break;
+		s = sl + 1;
+	}
+	return 0;
+}
+
+static int pack_files_filter_push(pack_files_filter *pf, const char *raw) {
+	if (!raw || !raw[0]) return 0;
+	const char *p = raw;
+	while (*p == ' ' || *p == '\t') p++;
+	int negated = 0;
+	if (*p == '!') {
+		negated = 1;
+		p++;
+	}
+	while (p[0] == '.' && p[1] == '/') p += 2;
+	while (*p == '/') p++;
+	size_t len = strlen(p);
+	while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
+	int dir_only = 0;
+	while (len > 0 && p[len - 1] == '/') {
+		dir_only = 1;
+		len--;
+	}
+	if (len == 0) return 0;
+
+	char *norm = malloc(len + 1);
+	if (!norm) return -1;
+	memcpy(norm, p, len);
+	norm[len] = '\0';
+	if (pack_has_parent_ref(norm)) {
+		free(norm);
+		return 0;
+	}
+	if (pf->count == pf->cap) {
+		size_t ncap = pf->cap ? pf->cap * 2 : 16;
+		pack_file_rule *nr = realloc(pf->rules, ncap * sizeof(*nr));
+		if (!nr) {
+			free(norm);
+			return -1;
+		}
+		pf->rules = nr;
+		pf->cap = ncap;
+	}
+	pf->rules[pf->count].pattern = norm;
+	pf->rules[pf->count].negated = negated;
+	pf->rules[pf->count].dir_only = dir_only;
+	pf->count++;
+	return 0;
+}
+
+static int pack_parse_files_filter(const char *pkg_raw, pack_files_filter *out) {
+	memset(out, 0, sizeof(*out));
+	if (!pkg_raw) return 0;
+	char *val = NULL;
+	size_t vlen = 0;
+	if (json_extract_raw_field(pkg_raw, "files", &val, &vlen) != 0 || !val || vlen == 0) {
+		free(val);
+		return 0;
+	}
+	if (val[0] != '[') {
+		free(val);
+		return 0;
+	}
+	out->has_files = 1;
+	const char *p = val + 1;
+	while (*p && *p != ']') {
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',') p++;
+		if (*p == ']' || *p == '\0') break;
+		if (*p != '"') {
+			/* Skip non-string element cleanly. */
+			while (*p && *p != ',' && *p != ']') p++;
+			continue;
+		}
+		p++;
+		char item[512];
+		size_t oi = 0;
+		while (*p && *p != '"') {
+			char c = *p++;
+			if (c == '\\' && *p) {
+				char e = *p++;
+				if (e == '"' || e == '\\' || e == '/')
+					c = e;
+				else if (e == 't')
+					c = '\t';
+				else
+					c = e;
+			}
+			if (oi + 1 < sizeof(item)) item[oi++] = c;
+		}
+		if (*p == '"') p++;
+		item[oi] = '\0';
+		if (pack_files_filter_push(out, item) != 0) {
+			free(val);
+			pack_files_filter_free(out);
+			return -1;
+		}
+	}
+	free(val);
+	return 0;
+}
+
+static int pack_is_always_included(const char *rel) {
+	if (!rel || !rel[0]) return 0;
+	if (strchr(rel, '/') != NULL) return 0;
+	if (strcmp(rel, "package.json") == 0) return 1;
+	if (npmrc_starts_ci(rel, "readme") && (rel[6] == '\0' || rel[6] == '.' || rel[6] == '-' || rel[6] == '_')) {
+		return 1;
+	}
+	if ((npmrc_starts_ci(rel, "license") || npmrc_starts_ci(rel, "licence")) &&
+	    (rel[7] == '\0' || rel[7] == '.' || rel[7] == '-' || rel[7] == '_')) {
+		return 1;
+	}
+	return 0;
+}
+
+static int pack_rule_matches(const pack_file_rule *r, const char *rel, int is_dir) {
+	const char *pat = r->pattern;
+	if ((!r->dir_only || is_dir) && pack_glob_match_rec(pat, rel, 0)) return 1;
+	/* Also match everything nested under a directory matched by pat (e.g. "dist" matches "dist/a/b.js"). */
+	const char *sl = rel;
+	while ((sl = strchr(sl, '/')) != NULL) {
+		size_t plen = (size_t)(sl - rel);
+		if (plen > 0 && plen < 1024) {
+			char prefix[1024];
+			memcpy(prefix, rel, plen);
+			prefix[plen] = '\0';
+			if (pack_glob_match_rec(pat, prefix, 0)) return 1;
+		}
+		sl++;
+	}
+	return 0;
+}
+
+static int pack_dir_can_match_pat(const char *pat, const char *dir_rel) {
+	if (pack_glob_match_rec(pat, dir_rel, 0)) return 1;
+	/* If dir_rel is inside a directory matched by pat, descend. */
+	const char *sl = dir_rel;
+	while ((sl = strchr(sl, '/')) != NULL) {
+		size_t plen = (size_t)(sl - dir_rel);
+		if (plen > 0 && plen < 1024) {
+			char prefix[1024];
+			memcpy(prefix, dir_rel, plen);
+			prefix[plen] = '\0';
+			if (pack_glob_match_rec(pat, prefix, 0)) return 1;
+		}
+		sl++;
+	}
+	/* If pat could match a descendant under dir_rel (e.g. pat="dist/sub", dir_rel="dist", or pat="** /foo"), descend. */
+	const char *p = pat;
+	const char *d = dir_rel;
+	while (*p && *d) {
+		if (p[0] == '*' && p[1] == '*') return 1;
+		const char *ps = strchr(p, '/');
+		const char *ds = strchr(d, '/');
+		size_t pl = ps ? (size_t)(ps - p) : strlen(p);
+		size_t dl = ds ? (size_t)(ds - d) : strlen(d);
+		if (pl >= 1024 || dl >= 1024) return 1;
+		char pseg[1024], dseg[1024];
+		memcpy(pseg, p, pl);
+		pseg[pl] = '\0';
+		memcpy(dseg, d, dl);
+		dseg[dl] = '\0';
+		if (!pack_glob_match_rec(pseg, dseg, 0)) return 0;
+		if (!ds) return ps != NULL;
+		if (!ps) return 0;
+		p = ps + 1;
+		d = ds + 1;
+	}
+	return 1;
+}
+
+static int pack_should_descend(const pack_files_filter *pf, const char *dir_rel) {
+	if (!pf || !pf->has_files) return 1;
+	for (size_t i = 0; i < pf->count; i++) {
+		if (!pf->rules[i].negated && pack_dir_can_match_pat(pf->rules[i].pattern, dir_rel)) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int pack_filter_allows_file(const pack_files_filter *pf, const char *rel) {
+	if (!pf || !pf->has_files) return 1;
+	if (pack_is_always_included(rel)) return 1;
+	int matched = 0;
+	for (size_t i = 0; i < pf->count; i++) {
+		if (pack_rule_matches(&pf->rules[i], rel, 0)) {
+			matched = pf->rules[i].negated ? 0 : 1;
+		}
+	}
+	return matched;
+}
+
+int hw_hnpm_pack_filter_matches(const char *pkg_json, const char *rel_path) {
+	if (!rel_path || !rel_path[0]) return 0;
+	pack_files_filter pf;
+	if (pack_parse_files_filter(pkg_json, &pf) != 0) return -1;
+	int ok = pack_filter_allows_file(&pf, rel_path);
+	pack_files_filter_free(&pf);
+	return ok;
+}
+
+static int pack_walk_filtered(const char *root, const char *rel, const pack_files_filter *pf, pack_list *pl) {
 	char full[1024];
 	if (rel[0]) {
 		snprintf(full, sizeof(full), "%s/%s", root, rel);
@@ -1463,12 +1736,14 @@ static int pack_walk(const char *root, const char *rel, pack_list *pl) {
 		struct stat st;
 		if (lstat(fpath, &st) != 0) continue;
 		if (S_ISDIR(st.st_mode)) {
-			if (pack_walk(root, nrel, pl) != 0) {
+			if (!pack_should_descend(pf, nrel)) continue;
+			if (pack_walk_filtered(root, nrel, pf, pl) != 0) {
 				closedir(d);
 				return -1;
 			}
 		} else if (S_ISREG(st.st_mode)) {
 			if (pack_skip_file(n)) continue;
+			if (!pack_filter_allows_file(pf, nrel)) continue;
 			size_t sz = 0;
 			uint8_t *buf = slurp_file(fpath, &sz);
 			if (!buf) {
@@ -1500,9 +1775,22 @@ static int cmd_pack(int argc, char **argv) {
 		if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
 	}
 
+	char pkg_json_path[1024];
+	snprintf(pkg_json_path, sizeof(pkg_json_path), "%s/package.json", dir);
+	size_t pkg_len = 0;
+	uint8_t *pkg_raw = slurp_file(pkg_json_path, &pkg_len);
+	pack_files_filter pfilter;
+	memset(&pfilter, 0, sizeof(pfilter));
+	if (pkg_raw) {
+		(void)pack_parse_files_filter((const char *)pkg_raw, &pfilter);
+		free(pkg_raw);
+	}
+
 	pack_list pl;
 	memset(&pl, 0, sizeof(pl));
-	if (pack_walk(dir, "", &pl) != 0 || pl.count == 0) {
+	int wrc = pack_walk_filtered(dir, "", pfilter.has_files ? &pfilter : NULL, &pl);
+	pack_files_filter_free(&pfilter);
+	if (wrc != 0 || pl.count == 0) {
 		pack_list_free(&pl);
 		fprintf(stderr, "holywisp pack: no files found in %s\n", dir);
 		return 1;
@@ -1909,6 +2197,102 @@ static int build_tgz_payload(const pack_list *pl, uint8_t **out_tgz, size_t *out
 	return 0;
 }
 
+static void print_publish_usage(FILE *out) {
+	fprintf(out,
+	        "usage: holywisp pm publish [dir] [options]\n"
+	        "\n"
+	        "options:\n"
+	        "  -h, --help                    show this help message and exit\n"
+	        "  --registry <url|alias>        target registry (pm, npmjs, both, or URL; comma-separated)\n"
+	        "  --both                        publish to both pm.eli.gift and registry.npmjs.org\n"
+	        "  --also-npmjs                  also publish to registry.npmjs.org\n"
+	        "  --tag <name>                  dist-tag to assign (default: latest; nightly with --nightly)\n"
+	        "  --nightly                     compute <version>-nightly.<YYYYMMDDHHMM>.g<sha>\n"
+	        "  --no-nightly                  publish exact package.json version\n"
+	        "  --access <public|restricted>  set package visibility (--public / --private aliases)\n"
+	        "  --otp <code>                  2FA OTP sent in npm-otp header\n"
+	        "  --dry-run                     pack and resolve target/auth without publishing\n"
+	        "  --json                        print machine-readable JSON output\n");
+}
+
+static int publish_git_short_sha(const char *dir, char *out, size_t out_cap) {
+	if (!out || out_cap < 8) return -1;
+	snprintf(out, out_cap, "0000000");
+	if (!dir || !dir[0]) return -1;
+
+	int pfd[2];
+	if (pipe(pfd) != 0) return -1;
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		close(pfd[0]);
+		dup2(pfd[1], STDOUT_FILENO);
+		close(pfd[1]);
+		int devnull = open("/dev/null", O_WRONLY);
+		if (devnull >= 0) {
+			dup2(devnull, STDERR_FILENO);
+			close(devnull);
+		}
+		char git_cmd[] = "git";
+		char c_opt[] = "-C";
+		char rp[] = "rev-parse";
+		char sh[] = "--short";
+		char head[] = "HEAD";
+		char *argv_g[] = {git_cmd, c_opt, (char *)dir, rp, sh, head, NULL};
+		execvp("git", argv_g);
+		_exit(127);
+	}
+	close(pfd[1]);
+	char buf[64];
+	ssize_t total = 0;
+	while (total < (ssize_t)sizeof(buf) - 1) {
+		ssize_t n = read(pfd[0], buf + total, sizeof(buf) - 1 - (size_t)total);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (n == 0) break;
+		total += n;
+	}
+	close(pfd[0]);
+	int st = 0;
+	while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+	}
+	if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || total <= 0) return -1;
+	buf[total] = '\0';
+	npmrc_trim(buf);
+	size_t blen = strlen(buf);
+	if (blen < 4 || blen >= out_cap) return -1;
+	for (size_t i = 0; i < blen; i++) {
+		if (!isxdigit((unsigned char)buf[i])) return -1;
+	}
+	memcpy(out, buf, blen + 1);
+	return 0;
+}
+
+int hw_hnpm_format_nightly_version(const char *base_ver, time_t now, const char *short_sha, char *out, size_t out_cap) {
+	if (!base_ver || !base_ver[0] || !out || out_cap == 0) return -1;
+	const char *sha = (short_sha && short_sha[0]) ? short_sha : "0000000";
+	const char *existing = strstr(base_ver, "-nightly.");
+	size_t base_len = existing ? (size_t)(existing - base_ver) : strlen(base_ver);
+	if (base_len == 0 || base_len >= 96) return -1;
+	char base_clean[96];
+	memcpy(base_clean, base_ver, base_len);
+	base_clean[base_len] = '\0';
+
+	struct tm gmt;
+	if (!gmtime_r(&now, &gmt)) return -1;
+	char ts[32];
+	if (strftime(ts, sizeof(ts), "%Y%m%d%H%M", &gmt) == 0) return -1;
+
+	int n = snprintf(out, out_cap, "%s-nightly.%s.g%s", base_clean, ts, sha);
+	return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+}
+
 static int cmd_publish(int argc, char **argv) {
 	const char *dir = ".";
 	int force_private = 0;
@@ -1916,6 +2300,8 @@ static int cmd_publish(int argc, char **argv) {
 	int also_npmjs = 0;
 	int force_both = 0;
 	int as_json = 0;
+	int nightly = 0;
+	int tag_explicit = 0;
 	const char *tag = "latest";
 	const char *otp = getenv("NPM_CONFIG_OTP");
 	if (!otp || !otp[0]) otp = getenv("npm_config_otp");
@@ -1924,7 +2310,10 @@ static int cmd_publish(int argc, char **argv) {
 	size_t ntargets = 0;
 
 	for (int i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "--private") == 0) {
+		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+			print_publish_usage(stdout);
+			return 0;
+		} else if (strcmp(argv[i], "--private") == 0) {
 			force_private = 1;
 		} else if (strcmp(argv[i], "--access=public") == 0 || strcmp(argv[i], "--public") == 0) {
 			force_public = 1;
@@ -1936,8 +2325,14 @@ static int cmd_publish(int argc, char **argv) {
 			}
 		} else if (strcmp(argv[i], "--tag") == 0 && i + 1 < argc) {
 			tag = argv[++i];
+			tag_explicit = 1;
 		} else if (strncmp(argv[i], "--tag=", 6) == 0) {
 			tag = argv[i] + 6;
+			tag_explicit = 1;
+		} else if (strcmp(argv[i], "--nightly") == 0) {
+			nightly = 1;
+		} else if (strcmp(argv[i], "--no-nightly") == 0) {
+			nightly = 0;
 		} else if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
 			(void)add_target_regs_csv(targets, &ntargets, 8, argv[++i]);
 		} else if (strncmp(argv[i], "--registry=", 11) == 0) {
@@ -1954,7 +2349,11 @@ static int cmd_publish(int argc, char **argv) {
 			as_json = 1;
 		} else if (strcmp(argv[i], "--dry-run") == 0) {
 			dry_run = 1;
-		} else if (argv[i][0] != '-') {
+		} else if (argv[i][0] == '-') {
+			fprintf(stderr, "holywisp pm publish: unknown option '%s'\n", argv[i]);
+			print_publish_usage(stderr);
+			return 2;
+		} else {
 			dir = argv[i];
 		}
 	}
@@ -2008,7 +2407,29 @@ static int cmd_publish(int argc, char **argv) {
 		             "add a semver \"version\" field to package.json");
 		return 1;
 	}
+	if (nightly) {
+		if (!tag_explicit) tag = "nightly";
+		char short_sha[32] = "0000000";
+		(void)publish_git_short_sha(dir, short_sha, sizeof(short_sha));
+		char nightly_ver[128];
+		if (hw_hnpm_format_nightly_version(ver, time(NULL), short_sha, nightly_ver, sizeof(nightly_ver)) != 0) {
+			free(pkg_raw);
+			hw_tui_error(&etui, "holywisp pm publish", "failed to compute nightly version",
+			             "check package.json \"version\" length");
+			return 1;
+		}
+		snprintf(ver, sizeof(ver), "%s", nightly_ver);
+	}
 	(void)json_extract_bool_field((const char *)pkg_raw, "private", &pkg_private);
+
+	pack_files_filter pfilter;
+	memset(&pfilter, 0, sizeof(pfilter));
+	if (pack_parse_files_filter((const char *)pkg_raw, &pfilter) != 0) {
+		free(pkg_raw);
+		hw_tui_error(&etui, "holywisp pm publish", "failed to parse \"files\" in package.json",
+		             "ensure \"files\" is an array of strings");
+		return 1;
+	}
 
 	static const char *const meta_keys[] = {
 	    "dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "bin", "exports", "main",
@@ -2040,7 +2461,9 @@ static int cmd_publish(int argc, char **argv) {
 
 	pack_list pl;
 	memset(&pl, 0, sizeof(pl));
-	if (pack_walk(dir, "", &pl) != 0 || pl.count == 0) {
+	int wrc = pack_walk_filtered(dir, "", pfilter.has_files ? &pfilter : NULL, &pl);
+	pack_files_filter_free(&pfilter);
+	if (wrc != 0 || pl.count == 0) {
 		free(extra_json);
 		pack_list_free(&pl);
 		fprintf(stderr, "holywisp publish: no files found in %s\n", dir);

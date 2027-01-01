@@ -18,7 +18,6 @@ static const uint32_t SHA256_K[64] = {
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 };
 
-#if !(defined(__aarch64__) && defined(__ARM_FEATURE_SHA2))
 static uint32_t rotr32(uint32_t x, unsigned n) {
 	return (x >> n) | (x << (32 - n));
 }
@@ -60,7 +59,6 @@ static void sha256_block_scalar(hw_sha256_ctx *c, const uint8_t *p) {
 	c->h[6] += g;
 	c->h[7] += h;
 }
-#endif
 
 #if defined(__x86_64__)
 #include <cpuid.h>
@@ -84,6 +82,13 @@ static int use_shani(void) {
 	return v;
 }
 
+#if defined(__x86_64__) && defined(__ELF__)
+extern void hw_sha256_blocks_shani_asm(uint32_t h[8], const uint8_t *p, size_t blocks);
+
+static void sha256_blocks_shani(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
+	hw_sha256_blocks_shani_asm(c->h, p, blocks);
+}
+#else
 __attribute__((target("sha,sse4.1"))) static void sha256_blocks_shani(hw_sha256_ctx *c, const uint8_t *p,
                                                                       size_t blocks) {
 	const __m128i bswap = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
@@ -179,6 +184,7 @@ __attribute__((target("sha,sse4.1"))) static void sha256_blocks_shani(hw_sha256_
 	_mm_storeu_si128((__m128i *)&c->h[0], state0);
 	_mm_storeu_si128((__m128i *)&c->h[4], state1);
 }
+#endif
 
 static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
 	if (use_shani()) {
@@ -190,50 +196,52 @@ static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
 		p += HW_SHA256_BLOCK;
 	}
 }
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
-#include <arm_neon.h>
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+#if defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_SHA2
+#define HWCAP_SHA2 (1UL << 6)
+#endif
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
+extern void hw_sha256_blocks_arm64_asm(uint32_t h[8], const uint8_t *p, size_t blocks);
+
+static int cpu_has_arm_sha2(void) {
+#if defined(__linux__)
+	return (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
+#elif defined(__APPLE__)
+	int v = 0;
+	size_t n = sizeof(v);
+	return sysctlbyname("hw.optional.arm.FEAT_SHA256", &v, &n, NULL, 0) == 0 && v == 1;
+#elif defined(__ARM_FEATURE_SHA2)
+	return 1;
+#else
+	return 0;
+#endif
+}
+
+static _Atomic int g_arm_sha2 = -1;
+
+static int use_arm_sha2(void) {
+	int v = atomic_load_explicit(&g_arm_sha2, memory_order_relaxed);
+	if (v < 0) {
+		v = cpu_has_arm_sha2();
+		atomic_store_explicit(&g_arm_sha2, v, memory_order_relaxed);
+	}
+	return v;
+}
 
 static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
-	uint32x4_t state0 = vld1q_u32(&c->h[0]);
-	uint32x4_t state1 = vld1q_u32(&c->h[4]);
-	while (blocks--) {
-		uint32x4_t abcd = state0, efgh = state1;
-		uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 0)));
-		uint32x4_t m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16)));
-		uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 32)));
-		uint32x4_t m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 48)));
-		p += 64;
-		for (int r = 0; r < 64; r += 16) {
-			uint32x4_t t, s;
-			t = vaddq_u32(m0, vld1q_u32(&SHA256_K[r + 0]));
-			s = abcd;
-			abcd = vsha256hq_u32(abcd, efgh, t);
-			efgh = vsha256h2q_u32(efgh, s, t);
-			if (r < 48) m0 = vsha256su1q_u32(vsha256su0q_u32(m0, m1), m2, m3);
-
-			t = vaddq_u32(m1, vld1q_u32(&SHA256_K[r + 4]));
-			s = abcd;
-			abcd = vsha256hq_u32(abcd, efgh, t);
-			efgh = vsha256h2q_u32(efgh, s, t);
-			if (r < 48) m1 = vsha256su1q_u32(vsha256su0q_u32(m1, m2), m3, m0);
-
-			t = vaddq_u32(m2, vld1q_u32(&SHA256_K[r + 8]));
-			s = abcd;
-			abcd = vsha256hq_u32(abcd, efgh, t);
-			efgh = vsha256h2q_u32(efgh, s, t);
-			if (r < 48) m2 = vsha256su1q_u32(vsha256su0q_u32(m2, m3), m0, m1);
-
-			t = vaddq_u32(m3, vld1q_u32(&SHA256_K[r + 12]));
-			s = abcd;
-			abcd = vsha256hq_u32(abcd, efgh, t);
-			efgh = vsha256h2q_u32(efgh, s, t);
-			if (r < 48) m3 = vsha256su1q_u32(vsha256su0q_u32(m3, m0), m1, m2);
-		}
-		state0 = vaddq_u32(state0, abcd);
-		state1 = vaddq_u32(state1, efgh);
+	if (use_arm_sha2()) {
+		hw_sha256_blocks_arm64_asm(c->h, p, blocks);
+		return;
 	}
-	vst1q_u32(&c->h[0], state0);
-	vst1q_u32(&c->h[4], state1);
+	while (blocks--) {
+		sha256_block_scalar(c, p);
+		p += HW_SHA256_BLOCK;
+	}
 }
 #else
 static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {

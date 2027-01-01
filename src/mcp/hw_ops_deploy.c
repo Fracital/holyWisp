@@ -121,41 +121,50 @@ typedef struct deploy_target_spec {
 	const char *restart_unit;
 	const char *release_base;
 	const char *local_dir;
-	const char *kind; /* "remote-binary", "rsync-release", "rsync", "cloak" */
+	const char *kind; /* "remote-binary", "rsync-release", "rsync", "cloak", "cf-pages" */
 	const char *health_url;
 	int rsync_no_delete; /* 1 = omit --delete to preserve edge-only assets */
+	const char *cf_project; /* Cloudflare Pages project name when kind == "cf-pages" */
+	const char *cf_branch;  /* Cloudflare Pages production branch (defaults to "main") */
 } deploy_target_spec;
+
+extern int hw_hnpm_cf_cli(int argc, char **argv);
 
 static const deploy_target_spec DEPLOY_TARGETS[] = {
     {"holywisp", "binary", "/home/dev/src/holyWisp", "/opt/abulxt-wisp/holywisp", "abulxt-edge-wisp.service", NULL,
-     "build/release/holywisp", "remote-binary", "https://wisp.baby/health", 0},
+     "build/release/holywisp", "remote-binary", "https://wisp.baby/health", 0, NULL, NULL},
     {"powermouse", "so", "/home/dev/src/powermouse", "/opt/abulxt-wisp/libstomp_edge.so", "abulxt-edge-wisp.service",
-     NULL, "edge/target/release/libstomp_edge.so", "remote-binary", "https://stomp.fracit.al/", 0},
-    {"vibeos", "web", "/home/dev/src/vibeos", NULL, "abulxt-edge-wisp.service", "/var/cache/holywisp/vibeos", "dist",
-     "rsync-release", "https://vibeos.fracit.al/", 0},
+     NULL, "edge/target/release/libstomp_edge.so", "remote-binary", "https://stomp.fracit.al/", 0, NULL, NULL},
+    {"vibeos", "web", "/home/dev/src/vibeos", NULL, NULL, NULL, "dist", "cf-pages", "https://vibeos.fracit.al/", 0,
+     "vibeos", "main"},
     {"fracital", "web", "/home/dev/src/Fracital", "/var/www/fracital", NULL, NULL, "dist", "rsync",
-     "https://fracit.al/", 0},
+     "https://fracit.al/", 0, NULL, NULL},
     {"cloaks-fracital", "cloak", "/home/dev/src/cloaks-fracital", "/opt/cloaks-fracital", NULL, NULL, NULL, "cloak",
-     NULL, 0},
-    {"kewl", "web", "/home/dev/src/kewl", "/var/www/kewl", NULL, NULL, "dist", "rsync", "https://kewl.fracit.al/", 0},
+     NULL, 0, NULL, NULL},
+    {"kewl", "web", "/home/dev/src/kewl", "/var/www/kewl", NULL, NULL, "dist", "rsync", "https://kewl.fracit.al/", 0,
+     NULL, NULL},
     {"holt", "so", "/home/dev/src/holt", "/usr/lib/holywisp/apps/libhw_holt.so", "abulxt-edge-wisp.service", NULL,
-     "build-c/libhw_holt.so", "remote-binary", "https://fracit.al/_holt/api/filter/vendors", 0},
+     "build-c/libhw_holt.so", "remote-binary", "https://fracit.al/_holt/api/filter/vendors", 0, NULL, NULL},
     {"fg", "web", "/home/dev/src/FlyingGorilla", "/srv/static/pages.eli.gift/fg", NULL, NULL, "dist", "rsync",
-     "https://pages.eli.gift/fg/", 0},
+     "https://pages.eli.gift/fg/", 0, NULL, NULL},
     {"wispbaby", "web", "/home/dev/src/website2", "/var/www/wispbaby-dist", NULL, NULL, "dist", "rsync",
-     "https://wisp.baby/", 0},
+     "https://wisp.baby/", 0, NULL, NULL},
+    {"abstract", "web", "/home/dev/src/abstract", "/var/www/abstracteducation", NULL, NULL, "dist", "rsync",
+     "https://abstracteducation.loan/", 0, NULL, NULL},
+    {"ultraviolet-app", "web", "/home/dev/src/Ultraviolet-App", "/var/www/ultraviolet-app", NULL, NULL, "dist",
+     "rsync", "https://uv.fracit.al/", 0, NULL, NULL},
     {"abstractv2", "web", "/home/dev/src/abulxt", "/opt/abulxt-main-site/dist/current", NULL, NULL, "dist", "rsync",
-     "https://holyunb.locker/", 0},
+     "https://holyunb.locker/", 0, NULL, NULL},
     {"kr-server", "binary", "/home/dev/src/KrunkRust", "/opt/abulxt-wisp/kr-server", "kr-server.service", NULL,
-     "/tmp/kr-server-deploy/release/kr-server", "remote-binary", "https://coordinator.krunk.io/health", 0},
+     "/tmp/kr-server-deploy/release/kr-server", "remote-binary", "https://coordinator.krunk.io/health", 0, NULL, NULL},
     /* Edge /var/www/krunker-frontend/ holds edge-only img/, textures/, static/, and precompressed sidecar assets
      * absent from devbox dist/. Omit --delete so ordinary deploys cannot wipe edge-only assets. */
     {"krunker-frontend", "web", "/home/dev/src/krunker-frontend", "/var/www/krunker-frontend", NULL, NULL, "dist",
-     "rsync", "https://beta.krunk.io/", 1},
+     "rsync", "https://beta.krunk.io/", 1, NULL, NULL},
     {"vibestudio-runtime", "web", "/home/dev/src/vibeos", "/var/www/roblox/dist/vibestudio-runtime", NULL, NULL,
-     "dist/vibestudio-runtime", "rsync", "https://roblox.int.eli.gift/studiowin", 0},
+     "dist/vibestudio-runtime", "rsync", "https://roblox.int.eli.gift/studiowin", 0, NULL, NULL},
     {"cantseegravity", "web", "/home/dev/src/cantseegravity", "/var/www/cantseegravity", "cantseegravity-ssr.service",
-     NULL, "dist/web", "rsync", "https://cantseegravity.int.eli.gift/", 0},
+     NULL, "dist/web", "rsync", "https://cantseegravity.int.eli.gift/", 0, NULL, NULL},
 };
 
 static const deploy_target_spec *find_deploy_target(const char *target) {
@@ -345,6 +354,11 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 		hw_ops_buf_append_json_str(out, spec->kind);
 		if (strcmp(spec->kind, "rsync") == 0) {
 			hw_ops_buf_append_fmt(out, ",\"delete\":%s", spec->rsync_no_delete ? "false" : "true");
+		} else if (strcmp(spec->kind, "cf-pages") == 0 && spec->cf_project) {
+			hw_ops_buf_append_str(out, ",\"project\":");
+			hw_ops_buf_append_json_str(out, spec->cf_project);
+			hw_ops_buf_append_str(out, ",\"branch\":");
+			hw_ops_buf_append_json_str(out, spec->cf_branch ? spec->cf_branch : "main");
 		}
 		hw_ops_buf_append_str(out, "},\"healthChecks\":[],\"verifyCheck\":null,\"rolledBack\":false,\"liveAt\":");
 		hw_ops_buf_append_json_str(out, spec->health_url ? spec->health_url : "");
@@ -689,6 +703,125 @@ int hw_tool_deploy(const char *args_json, hw_buf *out, char *err, size_t err_cap
 			hw_buf_free(&sso);
 			hw_buf_free(&sse);
 		}
+	} else if (strcmp(spec->kind, "cf-pages") == 0 && spec->cf_project && spec->local_dir) {
+		char local_dir[1024];
+		if (spec->local_dir[0] == '/')
+			snprintf(local_dir, sizeof(local_dir), "%s", spec->local_dir);
+		else
+			snprintf(local_dir, sizeof(local_dir), "%s/%s", src_root, spec->local_dir);
+		struct stat st_dir;
+		if (stat(local_dir, &st_dir) != 0 || !S_ISDIR(st_dir.st_mode)) {
+			iso_now(finished, sizeof(finished));
+			char emsg[1100];
+			snprintf(emsg, sizeof(emsg), "Build artifact directory not found: %s", local_dir);
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync", 75, emsg, started, finished,
+			              now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "sync", emsg, err, err_cap);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		const char *branch = (spec->cf_branch && spec->cf_branch[0]) ? spec->cf_branch : "main";
+		char a_cf[] = "cf";
+		char a_pages[] = "pages";
+		char a_proj[] = "--project";
+		char a_branch[] = "--branch";
+		char proj_buf[256], branch_buf[128];
+		snprintf(proj_buf, sizeof(proj_buf), "%s", spec->cf_project);
+		snprintf(branch_buf, sizeof(branch_buf), "%s", branch);
+		char *cf_argv[] = {a_cf, a_pages, local_dir, a_proj, proj_buf, a_branch, branch_buf, NULL};
+
+		int pfd[2];
+		if (pipe(pfd) != 0) {
+			iso_now(finished, sizeof(finished));
+			const char *emsg = "pipe failed launching Cloudflare Pages deploy";
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync", 75, emsg, started, finished,
+			              now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "sync", emsg, err, err_cap);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		pid_t pid = fork();
+		if (pid < 0) {
+			close(pfd[0]);
+			close(pfd[1]);
+			iso_now(finished, sizeof(finished));
+			const char *emsg = "fork failed launching Cloudflare Pages deploy";
+			append_job_log(log_path, emsg);
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync", 75, emsg, started, finished,
+			              now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "sync", emsg, err, err_cap);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		if (pid == 0) {
+			close(pfd[0]);
+			if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+			if (dup2(pfd[1], STDERR_FILENO) < 0) _exit(127);
+			close(pfd[1]);
+			int rc = hw_hnpm_cf_cli(7, cf_argv);
+			fflush(stdout);
+			fflush(stderr);
+			_exit(rc == 0 ? 0 : 1);
+		}
+		close(pfd[1]);
+		hw_buf raw;
+		hw_buf_init(&raw);
+		char chunk[4096];
+		for (;;) {
+			ssize_t n = read(pfd[0], chunk, sizeof(chunk));
+			if (n > 0) {
+				(void)hw_buf_append(&raw, chunk, (size_t)n);
+			} else if (n == 0) {
+				break;
+			} else if (errno != EINTR) {
+				break;
+			}
+		}
+		close(pfd[0]);
+		int st = 0;
+		while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+		}
+		int cf_rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+		const char *cf_out = buf_cstr(&raw);
+		if (cf_out[0]) append_job_log(log_path, cf_out);
+		if (cf_rc != 0) {
+			iso_now(finished, sizeof(finished));
+			const char *emsg = cf_out[0] ? cf_out : "Cloudflare Pages deploy failed";
+			save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync", 75, emsg, started, finished,
+			              now_ms() - t0, log_path, emsg);
+			write_deploy_err(out, "sync", emsg, err, err_cap);
+			hw_buf_free(&raw);
+			free(target);
+			free(mode);
+			free(domain);
+			free(worktree);
+			return 1;
+		}
+		hw_buf_free(&raw);
+	} else {
+		iso_now(finished, sizeof(finished));
+		char emsg[256];
+		snprintf(emsg, sizeof(emsg), "Deploy kind '%s' for target '%s' is not implemented.", spec->kind, spec->name);
+		append_job_log(log_path, emsg);
+		save_job_json(jobs_dir, job_id, kind, spec->name, dmode, "failed", "sync", 50, emsg, started, finished,
+		              now_ms() - t0, log_path, emsg);
+		write_deploy_err(out, "sync", emsg, err, err_cap);
+		free(target);
+		free(mode);
+		free(domain);
+		free(worktree);
+		return 1;
 	}
 
 	iso_now(finished, sizeof(finished));

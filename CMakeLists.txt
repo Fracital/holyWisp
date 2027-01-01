@@ -60,11 +60,18 @@ else()
   message(FATAL_ERROR "holyWisp builds on Linux, macOS and Windows; ${CMAKE_SYSTEM_NAME} has no loop backend or sys.h")
 endif()
 target_compile_options(hw_flags INTERFACE
-  -Wall -Wextra -Wpedantic
-  -Wshadow -Wvla -Wstrict-prototypes -Wmissing-prototypes
-  -Wpointer-arith -Wwrite-strings -Wundef
-  -Wno-unused-parameter
-  -fno-common
+  $<$<COMPILE_LANGUAGE:C>:-Wall>
+  $<$<COMPILE_LANGUAGE:C>:-Wextra>
+  $<$<COMPILE_LANGUAGE:C>:-Wpedantic>
+  $<$<COMPILE_LANGUAGE:C>:-Wshadow>
+  $<$<COMPILE_LANGUAGE:C>:-Wvla>
+  $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>
+  $<$<COMPILE_LANGUAGE:C>:-Wmissing-prototypes>
+  $<$<COMPILE_LANGUAGE:C>:-Wpointer-arith>
+  $<$<COMPILE_LANGUAGE:C>:-Wwrite-strings>
+  $<$<COMPILE_LANGUAGE:C>:-Wundef>
+  $<$<COMPILE_LANGUAGE:C>:-Wno-unused-parameter>
+  $<$<COMPILE_LANGUAGE:C>:-fno-common>
 )
 if(HW_WERROR)
   target_compile_options(hw_flags INTERFACE -Werror)
@@ -74,7 +81,7 @@ if(HW_VERSION_SUFFIX)
   target_compile_definitions(hw_flags INTERFACE HW_VERSION_SUFFIX="${HW_VERSION_SUFFIX}")
 endif()
 if(HW_SANITIZE)
-  target_compile_options(hw_flags INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_compile_options(hw_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:-fsanitize=address,undefined;-fno-omit-frame-pointer>)
   target_link_options(hw_flags INTERFACE -fsanitize=address,undefined)
 endif()
 option(HW_LTO "Enable interprocedural optimization (LTO) in Release builds (pass -DHW_LTO=OFF on GCC 14.2.0 if lto1 hits zstd ICE)" ON)
@@ -121,7 +128,7 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
 endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
-  target_compile_options(hw_flags INTERFACE -O3)
+  target_compile_options(hw_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:-O3>)
   if(HW_LTO AND NOT CMAKE_CROSSCOMPILING)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT HW_IPO_OK OUTPUT HW_IPO_ERR)
@@ -162,7 +169,7 @@ if(HW_HARDEN AND NOT HW_SANITIZE AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWith
     include(CheckCSourceCompiles)
     include(CheckPIESupported)
 
-    target_compile_options(hw_flags INTERFACE -fstack-protector-strong)
+    target_compile_options(hw_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:-fstack-protector-strong>)
 
     # Ubuntu's compilers define _FORTIFY_SOURCE themselves when optimising, and distribution
     # flags (%cmake, dpkg-buildflags) put it on the command line, often at level 3. A second
@@ -190,8 +197,56 @@ int main(void) { return 0; }
 
     target_link_options(hw_flags INTERFACE -Wl,-z,relro,-z,now)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    target_compile_options(hw_flags INTERFACE -fstack-protector-strong)
+    target_compile_options(hw_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:-fstack-protector-strong>)
   endif()
+endif()
+
+# Optional GAS assembly kernels (x86-64 Linux; AArch64 Linux ELF and macOS Mach-O).
+set(HW_X64_LINUX_ASM OFF)
+set(HW_ARM64_ASM OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  enable_language(ASM)
+  set(HW_X64_LINUX_ASM ON)
+elseif((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin") AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+  enable_language(ASM)
+  set(HW_ARM64_ASM ON)
+endif()
+
+set(HW_ASM_COMMON_SOURCES "")
+set(HW_ASM_CRYPTO_SYM_SOURCES "")
+set(HW_ASM_CRYPTO_ASYM_SOURCES "")
+set(HW_ASM_QUIC_WIRE_SOURCES "")
+if(HW_X64_LINUX_ASM)
+  set(HW_ASM_COMMON_SOURCES
+    src/common/asm/ws_unmask_x64.S
+    src/common/asm/http_scan_x64.S
+  )
+  set(HW_ASM_CRYPTO_SYM_SOURCES
+    src/common/asm/aes_gcm_vaes_x64.S
+    src/common/asm/chacha20_poly1305_x64.S
+    src/common/asm/sha256_shani_x64.S
+  )
+  set(HW_ASM_CRYPTO_ASYM_SOURCES
+    src/common/asm/x25519_x64.S
+    src/common/asm/p256_x64.S
+  )
+  set(HW_ASM_QUIC_WIRE_SOURCES src/common/asm/quic_varint_x64.S)
+elseif(HW_ARM64_ASM)
+  set(HW_ASM_COMMON_SOURCES
+    src/common/asm/ws_unmask_arm64.S
+    src/common/asm/http_scan_arm64.S
+  )
+  set(HW_ASM_CRYPTO_SYM_SOURCES
+    src/common/asm/aes_gcm_arm64.S
+    src/common/asm/chacha20_poly1305_arm64.S
+    src/common/asm/sha256_arm64.S
+  )
+  set(HW_ASM_CRYPTO_ASYM_SOURCES
+    src/common/asm/x25519_arm64.S
+    src/common/asm/p256_arm64.S
+  )
+  set(HW_ASM_QUIC_WIRE_SOURCES src/common/asm/quic_varint_arm64.S)
 endif()
 
 # libholywisp: everything the server, client and tests share. ------------------------------
@@ -219,6 +274,7 @@ add_library(holywisp STATIC
   src/common/warp.c
   src/common/wisp.c
   src/common/ws.c
+  ${HW_ASM_COMMON_SOURCES}
   ${HW_PLATFORM_SOURCES}
 )
 target_include_directories(holywisp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -228,13 +284,17 @@ target_link_libraries(holywisp PUBLIC hw_flags Threads::Threads ${HW_PLATFORM_LI
 # The WebTransport stack (docs/webtransport.md), one library per layer, each linking only the
 # ones below it, so that a unit test of one layer builds and runs whatever state the layers above
 # it are in. ----------------------------------------------------------------------------------
-add_library(hw_crypto_sym STATIC src/common/sha256.c src/common/aead.c)
+add_library(hw_crypto_sym STATIC src/common/sha256.c src/common/aead.c ${HW_ASM_CRYPTO_SYM_SOURCES})
 target_link_libraries(hw_crypto_sym PUBLIC holywisp)
-add_library(hw_crypto_asym STATIC src/common/x25519.c src/common/p256.c src/common/cert.c)
+add_library(hw_crypto_asym STATIC src/common/x25519.c src/common/p256.c src/common/cert.c ${HW_ASM_CRYPTO_ASYM_SOURCES})
 target_link_libraries(hw_crypto_asym PUBLIC hw_crypto_sym)
-add_library(hw_tls STATIC src/quic/tls13.c)
+set(HW_TLS_SOURCES src/quic/tls13.c)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
+  list(APPEND HW_TLS_SOURCES src/quic/tls13_tcp.c)
+endif()
+add_library(hw_tls STATIC ${HW_TLS_SOURCES})
 target_link_libraries(hw_tls PUBLIC hw_crypto_asym)
-add_library(hw_quic_wire STATIC src/quic/quic_wire.c)
+add_library(hw_quic_wire STATIC src/quic/quic_wire.c ${HW_ASM_QUIC_WIRE_SOURCES})
 target_link_libraries(hw_quic_wire PUBLIC hw_crypto_sym)
 target_include_directories(hw_quic_wire PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/quic)
 add_library(hw_quic STATIC src/quic/quic.c src/quic/quic_frame.c src/quic/quic_recovery.c src/quic/quic_stream.c)
@@ -559,6 +619,58 @@ set_target_properties(bench_ext_dnr PROPERTIES ENABLE_EXPORTS ON)
 target_link_libraries(bench_ext_dnr PRIVATE holywisp-server)
 target_include_directories(bench_ext_dnr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+add_executable(bench_asm_perf bench/bench_asm_perf.c)
+target_link_libraries(bench_asm_perf PRIVATE hw_quic_wire hw_crypto_asym hw_crypto_sym holywisp)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(bench_asm_perf PRIVATE m)
+endif()
+
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
+  add_executable(holywisp-core src/server/core_main.c)
+  target_link_libraries(holywisp-core PRIVATE hw_wt)
+  target_include_directories(holywisp-core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+endif()
+
+if(HW_X64_LINUX_ASM)
+  # Freestanding zero-dependency static x86-64 Linux ELF binary (no libc, libgcc, or hw_flags).
+  add_executable(holywisp-nano src/nano/start_x64.S src/nano/nano_main.c)
+  set_target_properties(holywisp-nano PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE OFF
+    INTERPROCEDURAL_OPTIMIZATION OFF
+  )
+  target_compile_options(holywisp-nano PRIVATE
+    $<$<COMPILE_LANGUAGE:C>:-Os>
+    $<$<COMPILE_LANGUAGE:C>:-Wall>
+    $<$<COMPILE_LANGUAGE:C>:-Wextra>
+    $<$<COMPILE_LANGUAGE:C>:-Wpedantic>
+    $<$<COMPILE_LANGUAGE:C>:-Wshadow>
+    $<$<COMPILE_LANGUAGE:C>:-Wvla>
+    $<$<COMPILE_LANGUAGE:C>:-Wstrict-prototypes>
+    $<$<COMPILE_LANGUAGE:C>:-Wmissing-prototypes>
+    $<$<COMPILE_LANGUAGE:C>:-Wpointer-arith>
+    $<$<COMPILE_LANGUAGE:C>:-Wwrite-strings>
+    $<$<COMPILE_LANGUAGE:C>:-Wundef>
+    $<$<COMPILE_LANGUAGE:C>:-ffreestanding>
+    $<$<COMPILE_LANGUAGE:C>:-fno-stack-protector>
+    $<$<COMPILE_LANGUAGE:C>:-fno-builtin>
+    $<$<COMPILE_LANGUAGE:C>:-fno-asynchronous-unwind-tables>
+    $<$<COMPILE_LANGUAGE:C>:-fno-unwind-tables>
+    $<$<COMPILE_LANGUAGE:C>:-ffunction-sections>
+    $<$<COMPILE_LANGUAGE:C>:-fdata-sections>
+  )
+  if(HW_WERROR)
+    target_compile_options(holywisp-nano PRIVATE $<$<COMPILE_LANGUAGE:C>:-Werror>)
+  endif()
+  target_link_options(holywisp-nano PRIVATE
+    -nostdlib
+    -static
+    -Wl,--gc-sections,-s,--build-id=none
+  )
+endif()
+
 # libholywisp-client + CLI ------------------------------------------------------------------
 add_library(holywisp-client STATIC src/client/client.c src/client/wt_client.c)
 target_link_libraries(holywisp-client PUBLIC holywisp hw_wt)
@@ -608,10 +720,21 @@ if(HW_BUILD_TESTS)
   hw_unit_test(test_ecc hw_crypto_asym)
   hw_unit_test(test_cert hw_crypto_asym)
   hw_unit_test(test_tls13 hw_tls)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    hw_unit_test(test_tls13_tcp hw_tls)
+  endif()
   hw_unit_test(test_quic_wire hw_quic_wire)
   hw_unit_test(test_quic hw_quic)
   hw_unit_test(test_webtransport hw_wt)
   hw_unit_test(test_wt_quic hw_wt)
+  if(HW_X64_LINUX_ASM)
+    add_executable(test_nano tests/test_nano.c)
+    target_link_libraries(test_nano PRIVATE hw_flags Threads::Threads)
+    target_compile_definitions(test_nano PRIVATE NANO_BIN_PATH="$<TARGET_FILE:holywisp-nano>")
+    add_dependencies(test_nano holywisp-nano)
+    add_test(NAME test_nano COMMAND test_nano)
+    set_tests_properties(test_nano PROPERTIES TIMEOUT 60)
+  endif()
   hw_test(test_buf)
   hw_test(test_crypto)
   hw_test(test_warp)

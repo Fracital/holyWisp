@@ -5,19 +5,120 @@
  */
 #include "quic_internal.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+
+// ---- Thread-local power-of-2 slab pool (64 B .. 64 KiB) ------------------------------------
+// Pools range arrays (64..512 B), send/recv ring buffers (128 B..64 KiB), and small stream
+// maps (128 B..4 KiB). Worst-case ~359 KiB per thread; drained cleanly on thread/process exit.
+#define QS_SLAB_MIN_SHIFT 6  // 64 B
+#define QS_SLAB_MAX_SHIFT 16 // 64 KiB
+#define QS_SLAB_CLASSES   (QS_SLAB_MAX_SHIFT - QS_SLAB_MIN_SHIFT + 1)
+
+static const uint8_t QS_SLAB_LIMITS[QS_SLAB_CLASSES] = {
+    16, // 64 B (hw_qc_range[4])
+    16, // 128 B
+    16, // 256 B
+    16, // 512 B
+    8,  // 1 KiB
+    8,  // 2 KiB
+    8,  // 4 KiB
+    4,  // 8 KiB
+    4,  // 16 KiB
+    2,  // 32 KiB
+    2,  // 64 KiB
+};
+
+typedef struct qs_slab_node {
+	struct qs_slab_node *next;
+} qs_slab_node;
+
+typedef struct qs_tls_cache {
+	qs_slab_node *head[QS_SLAB_CLASSES];
+	uint8_t count[QS_SLAB_CLASSES];
+	uint8_t registered; // 0: unregistered, 1: active, 2: tearing down
+} qs_tls_cache;
+
+static _Thread_local qs_tls_cache g_qs_tls;
+static pthread_once_t g_qs_tls_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_qs_tls_key;
+
+static void qs_tls_drain(qs_tls_cache *c) {
+	c->registered = 2;
+	for (int i = 0; i < QS_SLAB_CLASSES; i++) {
+		qs_slab_node *n = c->head[i];
+		while (n) {
+			qs_slab_node *next = n->next;
+			free(n);
+			n = next;
+		}
+		c->head[i] = NULL;
+		c->count[i] = 0;
+	}
+}
+
+static void qs_tls_destroy(void *p) {
+	qs_tls_drain((qs_tls_cache *)p);
+}
+
+static void qs_tls_atexit(void) {
+	qs_tls_drain(&g_qs_tls);
+}
+
+static void qs_tls_key_init(void) {
+	(void)pthread_key_create(&g_qs_tls_key, qs_tls_destroy);
+	(void)atexit(qs_tls_atexit);
+}
+
+static inline int qs_slab_class(size_t sz) {
+	if (sz < ((size_t)1 << QS_SLAB_MIN_SHIFT) || sz > ((size_t)1 << QS_SLAB_MAX_SHIFT)) return -1;
+	if ((sz & (sz - 1)) != 0) return -1;
+	return __builtin_ctzll((unsigned long long)sz) - QS_SLAB_MIN_SHIFT;
+}
+
+static void *qs_slab_alloc(size_t sz) {
+	int cls = qs_slab_class(sz);
+	if (cls >= 0 && g_qs_tls.head[cls]) {
+		qs_slab_node *n = g_qs_tls.head[cls];
+		g_qs_tls.head[cls] = n->next;
+		g_qs_tls.count[cls]--;
+		return n;
+	}
+	return malloc(sz);
+}
+
+static void qs_slab_free(void *p, size_t sz) {
+	if (!p) return;
+	int cls = qs_slab_class(sz);
+	if (cls >= 0 && g_qs_tls.registered != 2 && g_qs_tls.count[cls] < QS_SLAB_LIMITS[cls]) {
+		if (g_qs_tls.registered == 0) {
+			pthread_once(&g_qs_tls_once, qs_tls_key_init);
+			(void)pthread_setspecific(g_qs_tls_key, &g_qs_tls);
+			g_qs_tls.registered = 1;
+		}
+		qs_slab_node *n = (qs_slab_node *)p;
+		n->next = g_qs_tls.head[cls];
+		g_qs_tls.head[cls] = n;
+		g_qs_tls.count[cls]++;
+		return;
+	}
+	free(p);
+}
 
 // ---- Range sets ----------------------------------------------------------------------------
 
 void hw_qc_ranges_init(hw_qc_ranges *s, size_t max, int drop) {
-	memset(s, 0, sizeof(*s));
+	s->r = NULL;
+	s->n = 0;
+	s->cap = 0;
 	s->max = max;
 	s->drop = drop;
+	s->floor = 0;
 }
 
 void hw_qc_ranges_clear(hw_qc_ranges *s) {
-	free(s->r);
+	qs_slab_free(s->r, s->cap * sizeof(*s->r));
 	s->r = NULL;
 	s->n = s->cap = 0;
 }
@@ -25,8 +126,17 @@ void hw_qc_ranges_clear(hw_qc_ranges *s) {
 static int ranges_grow(hw_qc_ranges *s) {
 	if (s->n < s->cap) return 0;
 	size_t cap = s->cap ? s->cap * 2 : 4;
-	hw_qc_range *r = realloc(s->r, cap * sizeof(*r));
-	if (!r) return -1;
+	size_t bytes = cap * sizeof(*s->r);
+	hw_qc_range *r;
+	if (bytes <= ((size_t)1 << QS_SLAB_MAX_SHIFT)) {
+		r = qs_slab_alloc(bytes);
+		if (!r) return -1;
+		if (s->n) memcpy(r, s->r, s->n * sizeof(*r));
+		qs_slab_free(s->r, s->cap * sizeof(*s->r));
+	} else {
+		r = realloc(s->r, bytes);
+		if (!r) return -1;
+	}
 	s->r = r;
 	s->cap = cap;
 	return 0;
@@ -151,21 +261,29 @@ static void ring_get(const uint8_t *buf, size_t cap, uint64_t off, uint8_t *dst,
 }
 
 static size_t pow2_at_least(size_t n) {
-	size_t c = 128;
-	while (c < n) c *= 2;
-	return c;
+	if (n <= 128) return 128;
+	if (n > ((size_t)1 << (sizeof(size_t) * 8 - 1))) return n;
+	return (size_t)1 << (sizeof(size_t) * 8 - (unsigned)__builtin_clzll((unsigned long long)(n - 1)));
 }
 
 // ---- Send buffer ---------------------------------------------------------------------------
 
 void hw_qc_sendbuf_init(hw_qc_sendbuf *b) {
-	memset(b, 0, sizeof(*b));
+	b->buf = NULL;
+	b->cap = 0;
+	b->base = 0;
+	b->end = 0;
+	b->sent = 0;
 	hw_qc_ranges_init(&b->acked, 0, 0);
 	hw_qc_ranges_init(&b->lost, 0, 0);
+	b->fin = 0;
+	b->fin_sent = 0;
+	b->fin_acked = 0;
+	b->fin_lost = 0;
 }
 
 void hw_qc_sendbuf_clear(hw_qc_sendbuf *b) {
-	free(b->buf);
+	qs_slab_free(b->buf, b->cap);
 	hw_qc_ranges_clear(&b->acked);
 	hw_qc_ranges_clear(&b->lost);
 	b->buf = NULL;
@@ -177,16 +295,18 @@ int hw_qc_sendbuf_write(hw_qc_sendbuf *b, const uint8_t *data, size_t len) {
 	size_t held = (size_t)(b->end - b->base);
 	if (held + len > b->cap) {
 		size_t cap = pow2_at_least(held + len);
-		uint8_t *nb = malloc(cap);
+		uint8_t *nb = qs_slab_alloc(cap);
 		if (!nb) return -1;
 		// Re-lay the held bytes at their positions in the bigger ring.
-		for (uint64_t off = b->base; off < b->end;) {
-			size_t pos = (size_t)(off & (b->cap - 1));
-			size_t n = (size_t)HW_MIN(b->end - off, (uint64_t)(b->cap - pos));
-			ring_put(nb, cap, off, b->buf + pos, n);
-			off += n;
+		if (b->buf) {
+			for (uint64_t off = b->base; off < b->end;) {
+				size_t pos = (size_t)(off & (b->cap - 1));
+				size_t n = (size_t)HW_MIN(b->end - off, (uint64_t)(b->cap - pos));
+				ring_put(nb, cap, off, b->buf + pos, n);
+				off += n;
+			}
+			qs_slab_free(b->buf, b->cap);
 		}
-		free(b->buf);
 		b->buf = nb;
 		b->cap = cap;
 	}
@@ -258,7 +378,7 @@ size_t hw_qc_sendbuf_ack(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
 		// In-order acknowledgment, the usual case: no range to keep.
 		b->base = hi;
 		if (b->base == b->end && !b->acked.n && !b->lost.n && b->cap > 16384) {
-			free(b->buf);
+			qs_slab_free(b->buf, b->cap);
 			b->buf = NULL;
 			b->cap = 0;
 		}
@@ -269,10 +389,12 @@ size_t hw_qc_sendbuf_ack(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
 	uint64_t nb = b->acked.r[0].hi;
 	size_t freed = (size_t)(nb - b->base);
 	b->base = nb;
-	memmove(&b->acked.r[0], &b->acked.r[1], (b->acked.n - 1) * sizeof(b->acked.r[0]));
+	if (b->acked.n > 1) {
+		memmove(&b->acked.r[0], &b->acked.r[1], (b->acked.n - 1) * sizeof(b->acked.r[0]));
+	}
 	b->acked.n--;
 	if (b->base == b->end && !b->acked.n && !b->lost.n && b->cap > 16384) {
-		free(b->buf);
+		qs_slab_free(b->buf, b->cap);
 		b->buf = NULL;
 		b->cap = 0;
 	}
@@ -298,13 +420,16 @@ void hw_qc_sendbuf_lost(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
 // ---- Receive reassembly --------------------------------------------------------------------
 
 void hw_qc_recvbuf_init(hw_qc_recvbuf *b, size_t max_ranges) {
-	memset(b, 0, sizeof(*b));
+	b->buf = NULL;
+	b->cap = 0;
+	b->off = 0;
+	b->highest = 0;
 	b->final = HW_QC_NONE;
 	hw_qc_ranges_init(&b->have, max_ranges, 0);
 }
 
 void hw_qc_recvbuf_clear(hw_qc_recvbuf *b) {
-	free(b->buf);
+	qs_slab_free(b->buf, b->cap);
 	b->buf = NULL;
 	b->cap = 0;
 	hw_qc_ranges_clear(&b->have);
@@ -314,17 +439,19 @@ static int recvbuf_fit(hw_qc_recvbuf *b, uint64_t hi) {
 	size_t need = (size_t)(hi - b->off);
 	if (need <= b->cap) return 0;
 	size_t cap = pow2_at_least(need);
-	uint8_t *nb = malloc(cap);
+	uint8_t *nb = qs_slab_alloc(cap);
 	if (!nb) return -1;
-	for (size_t i = 0; i < b->have.n; i++) {
-		for (uint64_t off = b->have.r[i].lo; off < b->have.r[i].hi;) {
-			size_t pos = (size_t)(off & (b->cap - 1));
-			size_t n = (size_t)HW_MIN(b->have.r[i].hi - off, (uint64_t)(b->cap - pos));
-			ring_put(nb, cap, off, b->buf + pos, n);
-			off += n;
+	if (b->buf) {
+		for (size_t i = 0; i < b->have.n; i++) {
+			for (uint64_t off = b->have.r[i].lo; off < b->have.r[i].hi;) {
+				size_t pos = (size_t)(off & (b->cap - 1));
+				size_t n = (size_t)HW_MIN(b->have.r[i].hi - off, (uint64_t)(b->cap - pos));
+				ring_put(nb, cap, off, b->buf + pos, n);
+				off += n;
+			}
 		}
+		qs_slab_free(b->buf, b->cap);
 	}
-	free(b->buf);
 	b->buf = nb;
 	b->cap = cap;
 	return 0;
@@ -372,12 +499,21 @@ size_t hw_qc_recvbuf_peek(const hw_qc_recvbuf *b, const uint8_t **p) {
 // ---- Stream map ----------------------------------------------------------------------------
 
 void hw_qc_smap_init(hw_qc_smap *m) {
-	memset(m, 0, sizeof(*m));
+	m->slot = NULL;
+	m->cap = 0;
+	m->count = 0;
 }
 
 void hw_qc_smap_clear(hw_qc_smap *m) {
-	free(m->slot);
-	memset(m, 0, sizeof(*m));
+	size_t bytes = m->cap * sizeof(*m->slot);
+	if (bytes <= 4096) {
+		qs_slab_free(m->slot, bytes);
+	} else {
+		free(m->slot);
+	}
+	m->slot = NULL;
+	m->cap = 0;
+	m->count = 0;
 }
 
 // Stream ids are bounded by the stream limits the endpoint grants, so the peer cannot pick them
@@ -408,12 +544,25 @@ static int smap_insert(hw_qc_stream **slot, size_t cap, hw_qc_stream *s) {
 int hw_qc_smap_put(hw_qc_smap *m, hw_qc_stream *s) {
 	if ((m->count + 1) * 2 > m->cap) {
 		size_t cap = m->cap ? m->cap * 2 : 16;
-		hw_qc_stream **slot = calloc(cap, sizeof(*slot));
-		if (!slot) return -1;
+		size_t bytes = cap * sizeof(*m->slot);
+		hw_qc_stream **slot;
+		if (bytes <= 4096) {
+			slot = qs_slab_alloc(bytes);
+			if (!slot) return -1;
+			memset(slot, 0, bytes);
+		} else {
+			slot = calloc(cap, sizeof(*slot));
+			if (!slot) return -1;
+		}
 		for (size_t i = 0; i < m->cap; i++) {
 			if (m->slot[i]) smap_insert(slot, cap, m->slot[i]);
 		}
-		free(m->slot);
+		size_t old_bytes = m->cap * sizeof(*m->slot);
+		if (old_bytes <= 4096) {
+			qs_slab_free(m->slot, old_bytes);
+		} else {
+			free(m->slot);
+		}
 		m->slot = slot;
 		m->cap = cap;
 	}

@@ -54,12 +54,120 @@
 
 #include "quic_internal.h"
 
+#include <pthread.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <netinet/in.h>
 #include <sys/socket.h>
+
+// ---- Thread-local freelists for hot QUIC objects -------------------------------------------
+// Avoids per-stream calloc/free and per-connection datagram-slot malloc/free on short-lived
+// streams and connections. Bounded to <= ~64 KiB per thread and drained on thread/process exit.
+#define QC_STREAM_POOL_MAX 64
+#define QC_DGRAM_POOL_MAX  32
+
+typedef struct qc_pool_node {
+	struct qc_pool_node *next;
+} qc_pool_node;
+
+typedef struct qc_tls_pool {
+	qc_pool_node *streams;
+	qc_pool_node *dgrams;
+	uint8_t nstreams;
+	uint8_t ndgrams;
+	uint8_t registered; // 0: unregistered, 1: active, 2: tearing down
+} qc_tls_pool;
+
+static _Thread_local qc_tls_pool g_qc_pool;
+static pthread_once_t g_qc_pool_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_qc_pool_key;
+
+static void qc_pool_drain_list(qc_pool_node **head, uint8_t *count) {
+	qc_pool_node *n = *head;
+	while (n) {
+		qc_pool_node *next = n->next;
+		free(n);
+		n = next;
+	}
+	*head = NULL;
+	*count = 0;
+}
+
+static void qc_pool_drain(qc_tls_pool *p) {
+	p->registered = 2;
+	qc_pool_drain_list(&p->streams, &p->nstreams);
+	qc_pool_drain_list(&p->dgrams, &p->ndgrams);
+}
+
+static void qc_pool_destroy(void *p) {
+	qc_pool_drain((qc_tls_pool *)p);
+}
+
+static void qc_pool_atexit(void) {
+	qc_pool_drain(&g_qc_pool);
+}
+
+static void qc_pool_key_init(void) {
+	(void)pthread_key_create(&g_qc_pool_key, qc_pool_destroy);
+	(void)atexit(qc_pool_atexit);
+}
+
+static inline void qc_pool_register(void) {
+	if (g_qc_pool.registered == 0) {
+		pthread_once(&g_qc_pool_once, qc_pool_key_init);
+		(void)pthread_setspecific(g_qc_pool_key, &g_qc_pool);
+		g_qc_pool.registered = 1;
+	}
+}
+
+static hw_qc_stream *stream_pool_alloc(void) {
+	if (g_qc_pool.streams) {
+		qc_pool_node *n = g_qc_pool.streams;
+		g_qc_pool.streams = n->next;
+		g_qc_pool.nstreams--;
+		memset(n, 0, sizeof(hw_qc_stream));
+		return (hw_qc_stream *)(void *)n;
+	}
+	return calloc(1, sizeof(hw_qc_stream));
+}
+
+static void stream_pool_free(hw_qc_stream *s) {
+	if (!s) return;
+	if (g_qc_pool.registered != 2 && g_qc_pool.nstreams < QC_STREAM_POOL_MAX) {
+		qc_pool_register();
+		qc_pool_node *n = (qc_pool_node *)(void *)s;
+		n->next = g_qc_pool.streams;
+		g_qc_pool.streams = n;
+		g_qc_pool.nstreams++;
+		return;
+	}
+	free(s);
+}
+
+static uint8_t *dgram_pool_alloc(void) {
+	if (g_qc_pool.dgrams) {
+		qc_pool_node *n = g_qc_pool.dgrams;
+		g_qc_pool.dgrams = n->next;
+		g_qc_pool.ndgrams--;
+		return (uint8_t *)n;
+	}
+	return malloc(HW_QUIC_MAX_DGRAM);
+}
+
+static void dgram_pool_free(uint8_t *buf) {
+	if (!buf) return;
+	if (g_qc_pool.registered != 2 && g_qc_pool.ndgrams < QC_DGRAM_POOL_MAX) {
+		qc_pool_register();
+		qc_pool_node *n = (qc_pool_node *)(void *)buf;
+		n->next = g_qc_pool.dgrams;
+		g_qc_pool.dgrams = n;
+		g_qc_pool.ndgrams++;
+		return;
+	}
+	free(buf);
+}
 
 #define DEFAULT_STREAM_SEND_MAX (1u << 20)
 #define DEFAULT_CONN_SEND_MAX   (16u << 20)
@@ -99,8 +207,8 @@ static int addr_eq(const struct sockaddr *a, const struct sockaddr_storage *b, i
 
 static void addr_set(struct sockaddr_storage *dst, socklen_t *dst_len, const struct sockaddr *src, socklen_t len) {
 	if (len > (socklen_t)sizeof(*dst)) len = (socklen_t)sizeof(*dst);
-	memset(dst, 0, sizeof(*dst));
 	memcpy(dst, src, (size_t)len);
+	if ((size_t)len < sizeof(*dst)) memset((uint8_t *)dst + len, 0, sizeof(*dst) - (size_t)len);
 	*dst_len = len;
 }
 
@@ -209,7 +317,7 @@ static void blk_add(hw_quic_conn *q, hw_qc_stream *s) {
 }
 
 static hw_qc_stream *stream_new(hw_quic_conn *q, uint64_t id) {
-	hw_qc_stream *s = calloc(1, sizeof(*s));
+	hw_qc_stream *s = stream_pool_alloc();
 	if (!s) return NULL;
 	s->id = id;
 	int local = stream_local(q, id), bidi = !(id & 2);
@@ -226,7 +334,7 @@ static hw_qc_stream *stream_new(hw_quic_conn *q, uint64_t id) {
 		}
 	}
 	if (hw_qc_smap_put(&q->streams, s) < 0) {
-		free(s);
+		stream_pool_free(s);
 		return NULL;
 	}
 	s->all_next = q->all;
@@ -365,7 +473,6 @@ static void conn_consume(hw_quic_conn *q, uint64_t n) {
 // ---- Keys and spaces -------------------------------------------------------------------------
 
 static void space_init(hw_qc_space *sp) {
-	memset(sp, 0, sizeof(*sp));
 	hw_qc_ranges_init(&sp->recv, HW_QC_ACK_RANGES_MAX, 1);
 	hw_qc_ranges_init(&sp->seen, HW_QC_SEEN_RANGES_MAX, 1);
 	sp->largest_rx = -1;
@@ -1986,17 +2093,21 @@ static size_t pkt_header(hw_quic_conn *q, int spi, uint8_t *p, size_t room, pkt_
 		}
 		h += LONG_HDR_LEN_FIELD; // written once the payload is known
 	}
-	memset(h, 0, pn_len);
 	h += pn_len;
-	memset(b, 0, offsetof(pkt_build, pieces));
 	b->spi = spi;
 	b->start = p;
 	b->hdr_len = (size_t)(h - p);
 	b->pn_len = pn_len;
 	b->pn = pn;
+	b->payload_len = 0;
 	b->long_hdr = spi != HW_QC_SP_APP;
 	b->room = room - b->hdr_len - HW_AEAD_TAG;
+	b->ae = 0;
+	b->padded = 0;
+	b->challenge = 0;
 	b->frame0 = sp->ring.fhead;
+	b->nframes = 0;
+	b->npieces = 0;
 	return b->hdr_len;
 }
 
@@ -2343,12 +2454,7 @@ static size_t pkt_finish(hw_quic_conn *q, pkt_build *b, size_t pad_to_total) {
 	size_t n = hw_qw_protect_pieces(&sp->tx, b->start, b->hdr_len - b->pn_len, b->pn_len, b->pn, b->payload_len,
 	                                b->pieces, b->npieces);
 	if (!n) return 0;
-	hw_qc_sent s;
-	memset(&s, 0, sizeof(s));
-	s.time = q->now;
-	s.frame0 = b->frame0;
-	s.nframes = b->nframes;
-	s.size = (uint16_t)n;
+	hw_qc_sent s = {.time = q->now, .frame0 = b->frame0, .size = (uint16_t)n, .nframes = b->nframes};
 	if (b->ae) s.flags |= HW_QC_SENT_ACK_ELICITING;
 	if (b->ae || b->padded) s.flags |= HW_QC_SENT_IN_FLIGHT;
 	if (b->spi == HW_QC_SP_APP && q->tx_phase) s.flags |= HW_QC_SENT_PHASE;
@@ -2701,7 +2807,7 @@ done:
 static void stream_free(hw_qc_stream *s) {
 	hw_qc_sendbuf_clear(&s->sb);
 	hw_qc_recvbuf_clear(&s->rb);
-	free(s);
+	stream_pool_free(s);
 }
 
 static void conn_gc(hw_quic_conn *q) {
@@ -2905,7 +3011,7 @@ void hw_quic_free(hw_quic_conn *q) {
 	hw_qw_keys_clear(&q->rx_prev);
 	hw_qw_keys_clear(&q->rx_next);
 	if (q->dq) {
-		for (size_t i = 0; i < q->dq_cap; i++) free(q->dq[i].data);
+		for (size_t i = 0; i < q->dq_cap; i++) dgram_pool_free(q->dq[i].data);
 		free(q->dq);
 	}
 	hw_tls_free(q->tls);
@@ -3026,7 +3132,7 @@ int hw_quic_datagram_send_parts(hw_quic_conn *q, const uint8_t *prefix, size_t p
 	if (q->dq_n == 0) q->dq_head = 0;
 	hw_qc_dgram *d = &q->dq[(q->dq_head + q->dq_n) % q->dq_cap];
 	if (!d->data) {
-		d->data = malloc(HW_QUIC_MAX_DGRAM);
+		d->data = dgram_pool_alloc();
 		if (!d->data) return -1;
 	}
 	if (prefix_len) memcpy(d->data, prefix, prefix_len);

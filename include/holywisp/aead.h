@@ -42,6 +42,13 @@ void hw_aes128_encrypt(const hw_aes128 *k, const uint8_t in[16], uint8_t out[16]
 typedef struct {
 	hw_aes128 aes;
 	uint64_t htable[36]; // GHASH multiplication table for H (H^1..H^16 for 512-bit VPCLMULQDQ)
+#if defined(__x86_64__)
+	// Precomputed byte-swapped AES round keys and reversed GHASH powers (H^16..H^1) with
+	// Karatsuba middle operands (h_lo ^ h_hi), eliminating per-packet setup on x86-64.
+	uint8_t rk_sw[11 * 16]; // offset 464: 11x 16B round keys in AES-NI/VAES byte order
+	uint64_t hp_rev[32];    // offset 640: [H^16..H^13], [H^12..H^9], [H^8..H^5], [H^4..H^1]
+	uint64_t hx_rev[32];    // offset 896: hp_rev ^ swap64(hp_rev) for Karatsuba VPCLMULQDQ
+#endif
 } hw_aes128gcm;
 
 void hw_aes128gcm_init(hw_aes128gcm *g, const uint8_t key[16]);
@@ -82,6 +89,13 @@ void hw_poly1305(const uint8_t key[32], const uint8_t *msg, size_t len, uint8_t 
 
 void hw_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
                               size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
+// Seal in place, as hw_chacha20poly1305_seal with in == out, except that the plaintext's bytes
+// in each piece are read from the piece's src (out holds anything there until then): a packet's
+// stream data is encrypted from the send buffer straight into the packet, with no copy in between.
+// pieces are in order of at, do not overlap each other, lie within len and do not overlap out.
+void hw_chacha20poly1305_seal_pieces(const uint8_t key[32], const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                                     size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
+                                     size_t npieces);
 int hw_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
                              size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
 

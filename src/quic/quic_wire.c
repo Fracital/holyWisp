@@ -57,6 +57,9 @@ static uint32_t get_be32(const uint8_t *p) {
 }
 
 // ---- Variable-length integers ---------------------------------------------------------------
+// Kept as pure C11 so GCC/Clang LTO inlines these tiny codecs straight into hot callers
+// (cross-TU .S dispatch + atomic CPUID check regressed decode 0.16x-0.72x in #3507).
+// Standalone x86-64 GAS kernels remain exported in src/common/asm/quic_varint_x64.S.
 
 size_t hw_qw_varint_len(uint64_t v) {
 	if (v < 0x40) return 1;
@@ -95,37 +98,59 @@ size_t hw_qw_varint_put_n(uint8_t *p, size_t cap, uint64_t v, size_t n) {
 }
 
 size_t hw_qw_varint_put(uint8_t *p, size_t cap, uint64_t v) {
-	if (v > HW_QW_VARINT_MAX) return 0;
-	return hw_qw_varint_put_n(p, cap, v, hw_qw_varint_len(v));
+	if (v < 0x40u) {
+		if (HW_UNLIKELY(cap < 1)) return 0;
+		p[0] = (uint8_t)v;
+		return 1;
+	}
+	if (v < 0x4000u) {
+		if (HW_UNLIKELY(cap < 2)) return 0;
+		uint16_t b = __builtin_bswap16((uint16_t)(v | 0x4000u));
+		memcpy(p, &b, 2);
+		return 2;
+	}
+	if (v < 0x40000000u) {
+		if (HW_UNLIKELY(cap < 4)) return 0;
+		uint32_t b = __builtin_bswap32((uint32_t)(v | 0x80000000u));
+		memcpy(p, &b, 4);
+		return 4;
+	}
+	if (HW_UNLIKELY(v > HW_QW_VARINT_MAX || cap < 8)) return 0;
+	uint64_t b = __builtin_bswap64(v | 0xc000000000000000ULL);
+	memcpy(p, &b, 8);
+	return 8;
 }
 
 size_t hw_qw_varint_get(const uint8_t *p, size_t len, uint64_t *v) {
-	if (len < 1) return 0;
+	if (HW_UNLIKELY(len < 1)) return 0;
 	uint8_t b0 = p[0];
-	switch (b0 >> 6) {
+	unsigned tag = b0 >> 6;
+	size_t n = (size_t)1u << tag;
+	if (HW_UNLIKELY(len < n)) return 0;
+	if (HW_LIKELY(len >= 8)) {
+		uint64_t raw;
+		memcpy(&raw, p, 8);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		raw = __builtin_bswap64(raw);
+#endif
+		*v = (raw & 0x3fffffffffffffffULL) >> (64u - (8u << tag));
+		return n;
+	}
+	switch (tag) {
 	case 0:
 		*v = b0;
 		return 1;
 	case 1: {
-		if (len < 2) return 0;
 		uint16_t b;
 		memcpy(&b, p, 2);
 		*v = __builtin_bswap16(b) & 0x3fffu;
 		return 2;
 	}
-	case 2: {
-		if (len < 4) return 0;
+	default: {
 		uint32_t b;
 		memcpy(&b, p, 4);
 		*v = __builtin_bswap32(b) & 0x3fffffffu;
 		return 4;
-	}
-	default: {
-		if (len < 8) return 0;
-		uint64_t b;
-		memcpy(&b, p, 8);
-		*v = __builtin_bswap64(b) & 0x3fffffffffffffffULL;
-		return 8;
 	}
 	}
 }
@@ -133,7 +158,11 @@ size_t hw_qw_varint_get(const uint8_t *p, size_t len, uint64_t *v) {
 // ---- Packet headers -------------------------------------------------------------------------
 
 int hw_qw_parse(const uint8_t *p, size_t len, size_t dcid_len_short, hw_qw_hdr *h) {
-	memset(h, 0, sizeof(*h));
+	h->scid = NULL;
+	h->scid_len = 0;
+	h->token = NULL;
+	h->token_len = 0;
+	h->pn_offset = 0;
 	if (len < 1) return -1;
 	uint8_t b0 = p[0];
 	if (!(b0 & 0x80)) {
@@ -322,8 +351,7 @@ size_t hw_qw_protect_pieces(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset,
 	if (k->cipher == HW_TLS_CIPHER_AES128GCM) {
 		hw_aes128gcm_seal_pieces(&k->gcm, nonce, pkt, hdr_len, body, payload_len, pieces, npieces);
 	} else {
-		for (size_t i = 0; i < npieces; i++) memcpy(body + pieces[i].at, pieces[i].src, pieces[i].len);
-		hw_chacha20poly1305_seal(k->key, nonce, pkt, hdr_len, body, payload_len, body);
+		hw_chacha20poly1305_seal_pieces(k->key, nonce, pkt, hdr_len, body, payload_len, pieces, npieces);
 	}
 	uint8_t mask[5];
 	hw_qw_hp_mask(k, pkt + pn_offset + PN_LEN_MAX, mask);

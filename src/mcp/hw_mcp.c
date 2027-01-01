@@ -313,18 +313,38 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		return;
 	}
 	if (strcmp(tool_name, "hw_edge_status") == 0 || strcmp(tool_name, "hw_config_test") == 0) {
-		const char *cmd =
-		    strcmp(tool_name, "hw_config_test") == 0
-		        ? "ssh edge 'HOLYWISP_CHECK_TIMEOUT_S=60 /opt/abulxt-wisp/holywisp -t --nginx-config /etc/holywisp/holywisp.conf' 2>&1"
-		        : "ssh edge 'systemctl show abulxt-edge-wisp.service -p ActiveState -p MainPID -p NRestarts --no-pager' 2>&1";
+		const char *eh = hw_ops_edge_host();
+		if (!is_safe_arg(eh)) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid HOLYWISP_EDGE_HOST\"}\n", 1);
+			return;
+		}
+		char cmd[512];
+		if (strcmp(tool_name, "hw_config_test") == 0) {
+			snprintf(cmd, sizeof(cmd),
+			         "ssh %s 'HOLYWISP_CHECK_TIMEOUT_S=60 /usr/local/bin/holywisp --check-config -c "
+			         "/etc/holywisp/holywisp.conf' 2>&1",
+			         eh);
+		} else {
+			snprintf(cmd, sizeof(cmd),
+			         "ssh %s 'systemctl show holywisp.service -p ActiveState -p MainPID -p NRestarts --no-pager' 2>&1",
+			         eh);
+		}
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf, rc != 0);
 		return;
 	}
 	if (strcmp(tool_name, "hw_edge_reload") == 0) {
-		rc = run_cmd_capture(
-		    "ssh edge 'HOLYWISP_CHECK_TIMEOUT_S=60 /opt/abulxt-wisp/holywisp -t --nginx-config /etc/holywisp/holywisp.conf && systemctl reload abulxt-edge-wisp.service' 2>&1",
-		    buf, sizeof(buf));
+		const char *eh = hw_ops_edge_host();
+		if (!is_safe_arg(eh)) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid HOLYWISP_EDGE_HOST\"}\n", 1);
+			return;
+		}
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd),
+		         "ssh %s 'HOLYWISP_CHECK_TIMEOUT_S=60 /usr/local/bin/holywisp --check-config -c "
+		         "/etc/holywisp/holywisp.conf && systemctl reload holywisp.service' 2>&1",
+		         eh);
+		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":true}\n", rc != 0);
 		return;
 	}
@@ -353,12 +373,17 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 			write_tool_text(out, id, msg, 1);
 			return;
 		}
+		const char *eh = hw_ops_edge_host();
+		if (!is_safe_arg(eh)) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid HOLYWISP_EDGE_HOST\"}\n", 1);
+			return;
+		}
 		char cmd[512];
 		if (strcmp(action, "restart") == 0 &&
 		    (strcmp(unit, "abulxt-edge-wisp.service") == 0 || strcmp(unit, "holywisp") == 0)) {
-			snprintf(cmd, sizeof(cmd), "ssh edge '/usr/local/sbin/holywisp-zero-downtime-swap' 2>&1");
+			snprintf(cmd, sizeof(cmd), "ssh %s '/usr/local/sbin/holywisp-zero-downtime-swap' 2>&1", eh);
 		} else {
-			snprintf(cmd, sizeof(cmd), "ssh edge 'systemctl %s %s' 2>&1", action, unit);
+			snprintf(cmd, sizeof(cmd), "ssh %s 'systemctl %s %s' 2>&1", eh, action, unit);
 		}
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf[0] ? buf : "{\"ok\":true}\n", rc != 0);
@@ -382,8 +407,13 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid args\"}\n", 1);
 			return;
 		}
+		const char *eh = hw_ops_edge_host();
+		if (!is_safe_arg(eh)) {
+			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid HOLYWISP_EDGE_HOST\"}\n", 1);
+			return;
+		}
 		char cmd[512];
-		snprintf(cmd, sizeof(cmd), "ssh edge 'journalctl -u %s -n %s --no-pager' 2>&1", unit, lines);
+		snprintf(cmd, sizeof(cmd), "ssh %s 'journalctl -u %s -n %s --no-pager' 2>&1", eh, unit, lines);
 		rc = run_cmd_capture(cmd, buf, sizeof(buf));
 		write_tool_text(out, id, buf, rc != 0);
 		return;
@@ -465,6 +495,11 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		int also_npmjs = (strstr(args_json, "\"alsoNpmjs\":true") != NULL ||
 		                  strstr(args_json, "\"alsoNpmjs\": true") != NULL);
 		int dry_run = (strstr(args_json, "\"dryRun\":true") != NULL || strstr(args_json, "\"dryRun\": true") != NULL);
+		int nightly_true =
+		    (strstr(args_json, "\"nightly\":true") != NULL || strstr(args_json, "\"nightly\": true") != NULL);
+		int nightly_false =
+		    (strstr(args_json, "\"nightly\":false") != NULL || strstr(args_json, "\"nightly\": false") != NULL);
+		int nightly = nightly_true ? 1 : (nightly_false ? 0 : (tag[0] && strcmp(tag, "nightly") != 0 ? 0 : 1));
 		if (!is_safe_arg(dir) || (reg[0] && !is_safe_arg(reg)) || (tag[0] && !is_safe_arg(tag)) ||
 		    (access[0] && !is_safe_arg(access)) || (otp[0] && !is_safe_arg(otp))) {
 			write_tool_text(out, id, "{\"ok\":false,\"error\":\"invalid publish argument\"}\n", 1);
@@ -481,6 +516,7 @@ static void exec_tool(FILE *out, const char *id, const char *tool_name, const ch
 		if (also_npmjs && strcmp(reg, "both") != 0 && off + 32 < sizeof(cmd))
 			off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --both");
 		if (tag[0] && off + 64 < sizeof(cmd)) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --tag '%s'", tag);
+		if (nightly && off + 16 < sizeof(cmd)) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --nightly");
 		if (access[0] && off + 48 < sizeof(cmd))
 			off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --access '%s'", access);
 		if (otp[0] && off + 48 < sizeof(cmd)) off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --otp '%s'", otp);

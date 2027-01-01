@@ -1253,6 +1253,8 @@ static void worker_destroy(hw_worker *w) {
 	hw_upstream_table_unref(w->upstreams);
 	w->upstreams = NULL;
 	free(w->scratch);
+	free(w->http_req_scratch);
+	w->http_req_scratch = NULL;
 	hw_sys_udp_rx_free(w->udp_rx);
 	stream_pools_free(w);
 }
@@ -2216,8 +2218,11 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	hw_log_set_level(cfg->log_level);
 	s->nworkers = cfg->workers > 0 ? cfg->workers : hw_sys_cpu_count();
 	if (s->nworkers < 1) s->nworkers = 1;
-	s->workers = calloc((size_t)s->nworkers, sizeof(*s->workers));
-	if (!s->workers) goto fail;
+	size_t workers_bytes = (size_t)s->nworkers * sizeof(*s->workers);
+	void *workers_mem = hw_sys_aligned_alloc(_Alignof(hw_worker), workers_bytes);
+	if (!workers_mem) goto fail;
+	memset(workers_mem, 0, workers_bytes);
+	s->workers = workers_mem;
 
 	if (proxy_config_parse(cfg->proxy, &s->proxy, err, sizeof(err)) != 0) goto fail;
 	if (proxy_config_resolve(&s->proxy) != 0) {
@@ -2626,7 +2631,7 @@ fail: {
 	pthread_mutex_destroy(&s->maint_lock);
 	pthread_cond_destroy(&s->maint_cond);
 	free(s->webclient_page);
-	free(s->workers);
+	hw_sys_aligned_free(s->workers);
 	free(s);
 	errno = saved ? saved : EINVAL;
 	return NULL;
@@ -2808,7 +2813,7 @@ void hw_server_free(hw_server *s) {
 	hw_upstream_table_unref(s->upstreams_cur);
 	server_config_watch_free(s);
 	free(s->webclient_page);
-	free(s->workers);
+	hw_sys_aligned_free(s->workers);
 	free(s);
 }
 

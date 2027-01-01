@@ -2300,14 +2300,15 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 
 	// Format upstream HTTP/1.1 request head (inline buffer for typical heads, malloc for larger).
 	int want_ka = (!rp->disable_keepalive && !rp->req_is_upgrade);
+	const char *eff_path = (opts->path_override && opts->path_override[0]) ? opts->path_override : opts->upstream_path;
 	rp->req_head = rp->req_head_inline;
-	rp->req_head_len = hw_upstream_format_request(opts->req, opts->upstream_path, opts->client_ip, opts->scheme,
+	rp->req_head_len = hw_upstream_format_request(opts->req, eff_path, opts->client_ip, opts->scheme,
 	                                              opts->set_headers, opts->set_header_count, want_ka, rp->req_head,
 	                                              sizeof(rp->req_head_inline));
 	if (rp->req_head_len == 0) {
 		rp->req_head = malloc(RPROXY_REQ_HEAD_CAP);
 		if (!rp->req_head) goto fail;
-		rp->req_head_len = hw_upstream_format_request(opts->req, opts->upstream_path, opts->client_ip, opts->scheme,
+		rp->req_head_len = hw_upstream_format_request(opts->req, eff_path, opts->client_ip, opts->scheme,
 		                                              opts->set_headers, opts->set_header_count, want_ka, rp->req_head,
 		                                              RPROXY_REQ_HEAD_CAP);
 		if (rp->req_head_len == 0) goto fail;

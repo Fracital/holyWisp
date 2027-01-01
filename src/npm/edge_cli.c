@@ -3724,7 +3724,7 @@ static int run_ops_libs_cli(int argc, char **argv) {
 		init_tui_from_args(&ctx, stdout, argc, argv);
 		hw_etui_theme theme;
 		init_etui_theme(&theme, &ctx);
-		char hname[96] = "edge";
+		char hname[96] = "frvr";
 		uint64_t pid = 0;
 		json_get_str(txt, "host", NULL, hname, sizeof(hname));
 		json_get_u64(txt, "mainPid", NULL, &pid);
@@ -3942,6 +3942,8 @@ static int run_ops_test_cli(int argc, char **argv) {
 static int run_ops_rbac_cli(int argc, char **argv) {
 	const char *action = (argc >= 3 && argv[2][0] != '-') ? argv[2] : "whoami";
 	const char *host = get_opt(argc, argv, "--host");
+	const char *id_file = get_opt(argc, argv, "-i");
+	if (!id_file) id_file = get_opt(argc, argv, "--identity");
 	const char *principal = get_opt(argc, argv, "--principal");
 	const char *domain = get_opt(argc, argv, "--domain");
 
@@ -3952,6 +3954,10 @@ static int run_ops_rbac_cli(int argc, char **argv) {
 	if (host) {
 		buf_append_str(&args, ",\"host\":");
 		hw_dt_buf_append_json_str(&args, host);
+	}
+	if (id_file) {
+		buf_append_str(&args, ",\"identityFile\":");
+		hw_dt_buf_append_json_str(&args, id_file);
 	}
 	if (principal) {
 		buf_append_str(&args, ",\"principal\":");

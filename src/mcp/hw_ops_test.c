@@ -12,6 +12,7 @@
 #include "hw_ops_test.h"
 
 #include "hw_ci.h"
+#include "hw_ops_config.h"
 #include "hw_ops_libs.h"
 
 #include <ctype.h>
@@ -388,6 +389,8 @@ static const project_def g_projects[] = {
     {"fg", {"flyinggorilla", "FlyingGorilla", NULL, NULL}, "/home/dev/src/FlyingGorilla", "so"},
     {"wispbaby", {"wisp.baby", NULL, NULL, NULL}, "/home/dev/src/wisp.baby", "web"},
     {"abstractv2", {"abstract", "abulxt", NULL, NULL}, "/home/dev/src/abstractv2", "spa"},
+    {"ultraviolet", {"@sysce/ultraviolet", "UltravioletV4", "UltravioletV2", "uv"}, "/home/dev/src/Ultraviolet2",
+     "default"},
     {"pm-cdn", {"pm", "npm-cdn", "pm.eli.gift"}, "/home/dev/src/holyWisp", "worker"},
 };
 
@@ -1665,8 +1668,8 @@ int hw_ops_test(const char *args_json, hw_buf *out, int *is_error) {
 
 	if (strcmp(suite, "config-edge") == 0) {
 		const char *argv[] = {
-		    "ssh", "edge",
-		    "HOLYWISP_CHECK_TIMEOUT_S=60 /opt/abulxt-wisp/holywisp -t --nginx-config /etc/holywisp/holywisp.conf",
+		    "ssh", hw_ops_edge_host(),
+		    "HOLYWISP_CHECK_TIMEOUT_S=60 /usr/local/bin/holywisp --check-config -c /etc/holywisp/holywisp.conf",
 		    NULL};
 		hw_buf so, se;
 		hw_buf_init(&so);
