@@ -4330,7 +4330,15 @@ static int http_process(hw_conn *c) {
 				}
 				cl = cl * 10ULL + d;
 			}
-			if (cl > HW_APP_MAX_BODY) {
+			uint64_t max_body = HW_APP_MAX_BODY;
+			if (site && site->has_client_max_body_size && site->client_max_body_size > 0) {
+				max_body = site->client_max_body_size;
+			}
+			if (route && route->has_client_max_body_size && route->client_max_body_size > 0) {
+				max_body = route->client_max_body_size;
+			}
+			if (max_body > HW_APP_MAX_BODY) max_body = HW_APP_MAX_BODY;
+			if (cl > max_body) {
 				conn_head_done(c);
 				http_reply(c, 413, "Payload Too Large", "text/plain; charset=utf-8", "payload too large\n");
 				return 0;

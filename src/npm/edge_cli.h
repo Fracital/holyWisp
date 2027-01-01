@@ -30,6 +30,7 @@ typedef struct {
 	int pid;
 	char comm[64];
 	char cmdline[256];
+	char container[64];
 	uint64_t rss_bytes;
 	int threads;
 	int64_t uptime_s;
@@ -38,9 +39,10 @@ typedef struct {
 
 typedef struct {
 	char name[128];
-	char kind[32];   /* "systemd", "process", or "edge" */
+	char kind[32];   /* "systemd", "process", "container:<name>", or "edge" */
 	char status[32]; /* "online", "deactivating", "stopped", "failed", ... */
 	char unit[96];
+	char container[64];
 	int pid;
 	int restarts;
 	double cpu_pct;

@@ -1332,6 +1332,11 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	int xnu_ok = file_exists("/home/dev/src/xnu-metal-unkernel");
 	int bwrap_ok = probe_bwrap();
 
+	const char *armd_host = getenv("HW_CI_ARMD_HOST");
+	if (!armd_host || !armd_host[0]) armd_host = "127.0.0.1";
+	const char *armd_port_env = getenv("HW_CI_ARMD_PORT");
+	int armd_port = (armd_port_env && armd_port_env[0]) ? atoi(armd_port_env) : 9477;
+	if (armd_port <= 0 || armd_port > 65535) armd_port = 9477;
 	char wine_tmpl[512];
 	snprintf(wine_tmpl, sizeof(wine_tmpl), "%s/wine/<runId>", ci_tmp_root());
 	return snprintf(
@@ -1344,7 +1349,7 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	    "\"macos-x64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"dmgBytes\":%lld,\"xnuMetalAvailable\":%s},"
 	    "\"macos-arm64\":{\"available\":%s,\"osxcross\":%s%s%s,\"zig\":%s%s%s,\"dmgStaged\":%s,\"xnuMetalAvailable\":%s},"
 	    "\"ios-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"sdk\":%s%s%s,\"target\":\"aarch64-ios\",\"idroidAvailable\":%s},"
-	    "\"android-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"armctl\":%s%s%s,\"armdPort\":9477,\"reverseCasPort\":9478,\"target\":\"aarch64-linux-musl\"},"
+	    "\"android-arm64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"armctl\":%s%s%s,\"armdHost\":\"%s\",\"armdPort\":%d,\"reverseCasPort\":9478,\"target\":\"aarch64-linux-musl\"},"
 	    "\"android-x64\":{\"available\":%s,\"zig\":%s%s%s,\"ndk\":%s%s%s,\"target\":\"x86_64-linux-musl\"}"
 	    "}}\n",
 	    bwrap_ok ? "true" : "false", has_ccache ? "\"" : "", has_ccache ? ccache : "null", has_ccache ? "\"" : "",
@@ -1364,8 +1369,9 @@ int hw_ci_targets_json(char *out, size_t cap) {
 	    has_ios_sdk ? "\"" : "", (has_armctl || has_adb) ? "true" : "false", (has_zig || has_ndk) ? "true" : "false",
 	    has_zig ? "\"" : "", has_zig ? zig : "null", has_zig ? "\"" : "", has_ndk ? "\"" : "",
 	    has_ndk ? ndk_env : "null", has_ndk ? "\"" : "", has_armctl ? "\"" : "", has_armctl ? armctl : "null",
-	    has_armctl ? "\"" : "", (has_zig || has_ndk) ? "true" : "false", has_zig ? "\"" : "", has_zig ? zig : "null",
-	    has_zig ? "\"" : "", has_ndk ? "\"" : "", has_ndk ? ndk_env : "null", has_ndk ? "\"" : "");
+	    has_armctl ? "\"" : "", armd_host, armd_port, (has_zig || has_ndk) ? "true" : "false", has_zig ? "\"" : "",
+	    has_zig ? zig : "null", has_zig ? "\"" : "", has_ndk ? "\"" : "", has_ndk ? ndk_env : "null",
+	    has_ndk ? "\"" : "");
 }
 
 int hw_ci_repos_json(char *out, size_t cap) {
@@ -2999,20 +3005,30 @@ static int run_cross_target(const char *run_id, const char *target, const char *
 		rc = run_exec_capture(NULL, cargv, envp, 0, log_buf, log_cap, NULL);
 		if (rc == 0) {
 			const char *armd_exec = getenv("HW_CI_ARMD_EXEC");
+			const char *armd_host = getenv("HW_CI_ARMD_HOST");
+			if (!armd_host || !armd_host[0]) armd_host = "127.0.0.1";
+			const char *armd_port_str = getenv("HW_CI_ARMD_PORT");
+			if (!armd_port_str || !armd_port_str[0]) armd_port_str = "9477";
+			const char *armd_key_env = getenv("HW_CI_ARMD_KEY");
 			char armctl[256] = "";
 			const char *home = getenv("HOME");
 			char key_path[512] = "";
-			if (home && home[0]) snprintf(key_path, sizeof(key_path), "%s/.config/holywisp-armd.key", home);
+			if (armd_key_env && armd_key_env[0]) {
+				snprintf(key_path, sizeof(key_path), "%s", armd_key_env);
+			} else if (home && home[0]) {
+				snprintf(key_path, sizeof(key_path), "%s/.config/holywisp-armd.key", home);
+			}
 			if (armd_exec && strcmp(armd_exec, "1") == 0 && find_in_path("holywisp-armctl", armctl, sizeof(armctl)) &&
 			    key_path[0] && file_exists(key_path)) {
 				char alog[4096] = "";
-				const char *aargv[] = {armctl, "--host", "127.0.0.1", "--port", "9477", "--key-file", key_path,
-				                       "--src",  out_dir, "--out",    out_dir,  "--job", "hw-ci-probe", "--cmd",
-				                       "./probe", NULL};
+				const char *aargv[] = {armctl, "--host", armd_host, "--port", armd_port_str, "--key-file", key_path,
+				                       "--src",  out_dir,   "--out",  out_dir,       "--job",      "hw-ci-probe",
+				                       "--cmd",  "./probe", NULL};
 				int arc = run_exec_capture(out_dir, aargv, envp, 0, alog, sizeof(alog), NULL);
 				if (log_buf && log_cap) {
 					size_t ul = strlen(log_buf);
-					snprintf(log_buf + ul, log_cap - ul, "[armd] exit=%d %s\n", arc, alog);
+					snprintf(log_buf + ul, log_cap - ul, "[armd] host=%s:%s exit=%d %s\n", armd_host, armd_port_str,
+					         arc, alog);
 				}
 				rc = (arc == 0 && strstr(alog, "hw-ci-ok") != NULL) ? 0 : 1;
 			}

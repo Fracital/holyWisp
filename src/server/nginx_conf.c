@@ -2680,6 +2680,8 @@ static void compile_location_to_route(hw_site *site, const hw_nginx_location *lo
 		}
 	}
 	rt->etag_sha256 = loc->etag_sha256;
+	rt->client_max_body_size = loc->client_max_body_size;
+	rt->has_client_max_body_size = loc->has_client_max_body_size;
 
 	if (loc->is_wisp) {
 		rt->action = HW_ACTION_WISP;
@@ -2836,6 +2838,13 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		if (srv->default_server) site->catch_all = 1;
 		if (!site->name[0]) snprintf(site->name, sizeof(site->name), "server_%d", i);
 		site->ip_deny_all = srv->ip_deny_all;
+		if (srv->has_client_max_body_size) {
+			site->client_max_body_size = srv->client_max_body_size;
+			site->has_client_max_body_size = 1;
+		} else if (cfg->has_client_max_body_size) {
+			site->client_max_body_size = cfg->client_max_body_size;
+			site->has_client_max_body_size = 1;
+		}
 		site->ip_allow_count = srv->ip_allow_count;
 		if (srv->ip_allow_count > 0) {
 			memcpy(site->ip_allows, srv->ip_allows, (size_t)srv->ip_allow_count * sizeof(site->ip_allows[0]));

@@ -510,6 +510,46 @@ static int cmp_proc_entry(const void *a, const void *b) {
 	return (pa->pid > pb->pid) - (pa->pid < pb->pid);
 }
 
+static int hex_nibble(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static void parse_proc_cgroup_container(const char *path, char *out, size_t cap) {
+	if (!out || cap == 0) return;
+	out[0] = '\0';
+	char buf[1024];
+	int n = read_small_file(path, buf, sizeof(buf));
+	if (n <= 0) return;
+	const char *p = strstr(buf, "machine.slice/machine-");
+	if (!p) return;
+	p += strlen("machine.slice/machine-");
+	const char *end = strstr(p, ".scope");
+	if (!end || end <= p) return;
+	size_t w = 0;
+	while (p < end && w + 1 < cap) {
+		if (p[0] == '\\' && p[1] == 'x' && p + 4 <= end) {
+			int hi = hex_nibble(p[2]);
+			int lo = hex_nibble(p[3]);
+			if (hi >= 0 && lo >= 0) {
+				char ch = (char)((hi << 4) | lo);
+				if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' ||
+				    ch == '_' || ch == '.') {
+					out[w++] = ch;
+				}
+				p += 4;
+				continue;
+			}
+		}
+		char ch = *p++;
+		if (ch == '/' || ch == '\n' || ch == '\r') break;
+		out[w++] = ch;
+	}
+	out[w] = '\0';
+}
+
 size_t hw_edge_scan_procs(const char *proc_root, hw_edge_proc_entry *out, size_t max_out, int skip_pid) {
 	if (!out || max_out == 0) return 0;
 	const char *root = (proc_root && proc_root[0]) ? proc_root : "/proc";
@@ -568,6 +608,9 @@ size_t hw_edge_scan_procs(const char *proc_root, hw_edge_proc_entry *out, size_t
 
 		snprintf(path, sizeof(path), "%s/%d/stat", root, pid);
 		ent->uptime_s = parse_proc_stat(root, pid, path, sys_up, &ent->cpu_pct);
+
+		snprintf(path, sizeof(path), "%s/%d/cgroup", root, pid);
+		parse_proc_cgroup_container(path, ent->container, sizeof(ent->container));
 		count++;
 	}
 	closedir(d);
@@ -1404,9 +1447,14 @@ static int render_list_with_host(const hw_edge_service_row *rows, size_t n_rows,
 			json_write_str(out, r->unit);
 			fprintf(out,
 			        ", \"pid\": %d, \"restarts\": %d, \"cpuPct\": %.1f, \"rssBytes\": %llu, \"threads\": %d, "
-			        "\"uptimeSeconds\": %lld}",
+			        "\"uptimeSeconds\": %lld",
 			        r->pid, r->restarts, r->cpu_pct, (unsigned long long)r->rss_bytes, r->threads,
 			        (long long)r->uptime_s);
+			if (r->container[0]) {
+				fputs(", \"container\": ", out);
+				json_write_str(out, r->container);
+			}
+			fputc('}', out);
 		}
 		if (n_rows > 0) fputs("\n  ", out);
 		fputs("],\n  \"sites\": [", out);
@@ -1593,7 +1641,8 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 	int json_mode = has_flag(argc, argv, "--json");
 	int local_only = has_flag(argc, argv, "--local-only");
 	int remote_only = has_flag(argc, argv, "--remote-only");
-	const char *scope = local_only ? "local" : (remote_only ? "remote" : "all");
+	int host_only = has_flag(argc, argv, "--host-only");
+	const char *scope = local_only ? "local" : (remote_only ? "remote" : (host_only ? "host" : "all"));
 
 	hw_tui_ctx ctx;
 	init_tui_from_args(&ctx, out, argc, argv);
@@ -1633,6 +1682,7 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 				}
 			}
 			if (!merged && n_rows < HW_EDGE_MAX_SERVICES) {
+				if (host_only && procs[i].container[0] != '\0') continue;
 				hw_edge_service_row *r = &rows[n_rows++];
 				memset(r, 0, sizeof(*r));
 				const char *disp = procs[i].comm;
@@ -1646,7 +1696,12 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 					disp = "hwpk-rclone";
 				}
 				copy_str(r->name, sizeof(r->name), disp);
-				copy_str(r->kind, sizeof(r->kind), "process");
+				if (procs[i].container[0]) {
+					copy_str(r->container, sizeof(r->container), procs[i].container);
+					snprintf(r->kind, sizeof(r->kind), "container:%s", procs[i].container);
+				} else {
+					copy_str(r->kind, sizeof(r->kind), "process");
+				}
 				copy_str(r->status, sizeof(r->status), "online");
 				r->pid = procs[i].pid;
 				r->rss_bytes = procs[i].rss_bytes;

@@ -2339,8 +2339,9 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	}
 	s->client_rcvbuf = server_client_rcvbuf(cfg);
 	if (s->window < cfg->buffer_remaining) {
-		HW_INFO("server",
-		        "buffer-remaining %u capped to %u: a window of %zu-byte packets must fit in stream-queue-max %zu",
+		HW_WARN("server",
+		        "buffer-remaining %u capped to %u: a window of %zu-byte packets must fit in stream-queue-max %zu "
+		        "(raise stream-queue-max or lower max-message-size to advertise the full window)",
 		        cfg->buffer_remaining, s->window, cfg->max_message_size - HW_WISP_HEADER_LEN, cfg->stream_queue_max);
 	}
 

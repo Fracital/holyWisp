@@ -79,6 +79,8 @@ typedef struct hw_site_route {
 	int proxy_header_count;
 	uint16_t raw_port_lo;
 	uint16_t raw_port_hi;
+	uint64_t client_max_body_size;
+	int has_client_max_body_size;
 } hw_site_route;
 
 typedef struct hw_site {
@@ -114,6 +116,9 @@ typedef struct hw_site {
 	hw_site_cidr ip_allows[HW_SITE_MAX_IP_ALLOWS];
 	int ip_allow_count;
 	int ip_deny_all;
+	// Optional per-server `client_max_body_size` (0 = global HW_APP_MAX_BODY cap).
+	uint64_t client_max_body_size;
+	int has_client_max_body_size;
 	// Optional native Holt client guard (`_cv` cookie v0x03, cover/gate) and Wisp /s/<ticket>.
 	int holt_guard;
 	char holt_guard_mount[128];
