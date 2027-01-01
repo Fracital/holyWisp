@@ -2664,19 +2664,32 @@ static void apply_header_to_site(hw_site *site, const hw_nginx_header *h) {
 	}
 }
 
-static void compile_location_to_route(hw_site *site, const hw_nginx_location *loc) {
-	if (site->route_count >= HW_SITE_MAX_ROUTES) return;
+static int compile_location_to_route(hw_site *site, const hw_nginx_location *loc) {
+	if (site->route_count >= HW_SITE_MAX_ROUTES) return 0;
 	// Only compile path-based locations (=, ^~, prefix) into hw_site_route; regex locations
 	// stay on hw_nginx_server for hw_nginx_match_location().
-	if (loc->match == HW_LOC_REGEX || loc->match == HW_LOC_REGEX_ICASE) return;
+	if (loc->match == HW_LOC_REGEX || loc->match == HW_LOC_REGEX_ICASE) return 0;
 
 	hw_site_route *rt = &site->routes[site->route_count++];
 	memset(rt, 0, sizeof(*rt));
 	rt->match = (loc->match == HW_LOC_EXACT) ? HW_ROUTE_EXACT : HW_ROUTE_PREFIX;
 	copy_str(rt->pattern, sizeof(rt->pattern), loc->pattern);
+	int extra_hdr_count = 0;
 	for (int h = 0; h < loc->add_header_count; h++) {
 		if (strcasecmp(loc->add_headers[h].name, "Cache-Control") == 0) {
 			copy_str(rt->cache_control, sizeof(rt->cache_control), loc->add_headers[h].value);
+		} else if (extra_hdr_count < HW_SITE_MAX_HEADERS) {
+			extra_hdr_count++;
+		}
+	}
+	if (extra_hdr_count > 0) {
+		rt->headers = calloc((size_t)extra_hdr_count, sizeof(*rt->headers));
+		if (!rt->headers) return -1;
+		for (int h = 0; h < loc->add_header_count && rt->header_count < extra_hdr_count; h++) {
+			if (strcasecmp(loc->add_headers[h].name, "Cache-Control") == 0) continue;
+			hw_site_header *dst = &rt->headers[rt->header_count++];
+			copy_str(dst->name, sizeof(dst->name), loc->add_headers[h].name);
+			copy_str(dst->value, sizeof(dst->value), loc->add_headers[h].value);
 		}
 	}
 	rt->etag_sha256 = loc->etag_sha256;
@@ -2721,6 +2734,7 @@ static void compile_location_to_route(hw_site *site, const hw_nginx_location *lo
 			copy_str(rt->target, sizeof(rt->target), loc->root);
 		}
 	}
+	return 0;
 }
 
 static int compile_tables(nx_parse_ctx *ctx) {
@@ -3051,7 +3065,13 @@ static int compile_tables(nx_parse_ctx *ctx) {
 
 		// Compile locations into ordered hw_site_route entries: exact first, then krunk_raw_udp, then longest prefix.
 		for (int j = 0; j < srv->location_count; j++) {
-			if (srv->locations[j].match == HW_LOC_EXACT) compile_location_to_route(site, &srv->locations[j]);
+			if (srv->locations[j].match == HW_LOC_EXACT) {
+				if (compile_location_to_route(site, &srv->locations[j]) != 0) {
+					hw_site_table_unref(st);
+					snprintf(ctx->err, ctx->err_cap, "out of memory compiling route headers");
+					return -1;
+				}
+			}
 		}
 		if (srv->krunk_raw_udp.enabled && site->route_count < HW_SITE_MAX_ROUTES) {
 			hw_site_route *rt = &site->routes[site->route_count++];
@@ -3081,7 +3101,11 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			}
 			if (best < 0) break;
 			used[best] = 1;
-			compile_location_to_route(site, &srv->locations[best]);
+			if (compile_location_to_route(site, &srv->locations[best]) != 0) {
+				hw_site_table_unref(st);
+				snprintf(ctx->err, ctx->err_cap, "out of memory compiling route headers");
+				return -1;
+			}
 		}
 		if (srv->reviq && site->route_count < HW_SITE_MAX_ROUTES) {
 			int has_ads = 0;

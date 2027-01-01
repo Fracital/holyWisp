@@ -95,6 +95,10 @@ extern int hw_hnpm_update_apply_staged(const char *staged_path, const char *dest
 
 extern int hw_hnpm_format_audit_table(const char *jsonl, size_t len, FILE *out);
 extern void hw_blake3_hex32(const uint8_t *data, size_t len, char out_hex[33]);
+extern int hw_pm_packument_upsert_member(const char *doc, const char *section_key, const char *member_key,
+                                         const char *raw_value_json, char **out_json, size_t *out_len);
+extern int hw_hnpm_rewrite_pkg_json_version(const char *json, size_t len, const char *new_ver, uint8_t **out,
+                                            size_t *out_len);
 
 typedef struct {
 	char registry[256];
@@ -1024,6 +1028,78 @@ static void test_publish_nightly_and_files_filter(void) {
 	fflush(stdout);
 }
 
+static size_t count_substr(const char *hay, const char *needle) {
+	size_t count = 0;
+	size_t nlen = strlen(needle);
+	if (nlen == 0) return 0;
+	const char *p = hay;
+	while ((p = strstr(p, needle)) != NULL) {
+		count++;
+		p += nlen;
+	}
+	return count;
+}
+
+static void test_packument_upsert_and_pkg_version_rewrite(void) {
+	/* 1. Replacing an existing dist-tags.nightly leaves exactly one key with the new value. */
+	const char *doc =
+	    "{\"name\":\"@sysce/estrogen\",\"dist-tags\":{\"latest\":\"0.5.8\",\"nightly\":\"0.5.9\"},"
+	    "\"time\":{\"0.5.8\":100,\"0.5.9\":200},\"versions\":{\"0.5.8\":{\"name\":\"@sysce/estrogen\","
+	    "\"nested\":{\"a\":1}},\"0.5.9\":{\"name\":\"@sysce/estrogen\",\"old\":true}}}";
+	char *out = NULL;
+	size_t out_len = 0;
+	CHECK_EQ(hw_pm_packument_upsert_member(doc, "dist-tags", "nightly", "\"0.5.10-nightly.1\"", &out, &out_len), 0);
+	CHECK(out != NULL, "upsert dist-tags out");
+	CHECK_EQ(count_substr(out, "\"nightly\":"), (size_t)1);
+	CHECK(strstr(out, "\"nightly\":\"0.5.10-nightly.1\"") != NULL, "nightly updated");
+	CHECK(strstr(out, "0.5.9") != NULL, "0.5.9 remains in time/versions");
+
+	/* 2. Replacing existing time and versions entries (including nested objects) leaves no duplicates. */
+	char *out2 = NULL;
+	size_t out2_len = 0;
+	CHECK_EQ(hw_pm_packument_upsert_member(out, "time", "0.5.9", "999", &out2, &out2_len), 0);
+	free(out);
+	CHECK_EQ(count_substr(out2, "\"0.5.9\":999"), (size_t)1);
+	CHECK(strstr(out2, "\"0.5.9\":200") == NULL, "old time entry removed");
+
+	char *out3 = NULL;
+	size_t out3_len = 0;
+	CHECK_EQ(hw_pm_packument_upsert_member(
+	             out2, "versions", "0.5.9", "{\"name\":\"@sysce/estrogen\",\"replaced\":true}", &out3, &out3_len),
+	         0);
+	free(out2);
+	CHECK(strstr(out3, "\"old\":true") == NULL, "old version entry removed");
+	CHECK(strstr(out3, "\"replaced\":true") != NULL, "new version entry present");
+	CHECK_EQ(count_substr(out3, "\"0.5.9\":{\"name\":\"@sysce/estrogen\""), (size_t)1);
+	free(out3);
+
+	/* 3. Inserting into an empty {} object emits no stray comma. */
+	const char *empty_doc = "{\"name\":\"x\",\"dist-tags\":{},\"time\":{},\"versions\":{}}";
+	out = NULL;
+	CHECK_EQ(hw_pm_packument_upsert_member(empty_doc, "dist-tags", "latest", "\"1.0.0\"", &out, &out_len), 0);
+	CHECK(strstr(out, "\"dist-tags\":{\"latest\":\"1.0.0\"}") != NULL, "empty object upsert");
+	free(out);
+
+	/* 4. hw_hnpm_rewrite_pkg_json_version rewrites only top-level "version", leaving nested ones intact. */
+	const char *pkg =
+	    "{\"name\":\"@sysce/ultraviolet\",\"dependencies\":{\"foo\":{\"version\":\"1.2.3\"}},"
+	    "\"version\":\"4.0.0\",\"description\":\"proxy\"}";
+	uint8_t *pkg_out = NULL;
+	size_t pkg_out_len = 0;
+	CHECK_EQ(hw_hnpm_rewrite_pkg_json_version(pkg, strlen(pkg), "4.0.0-nightly.202701011935.gcb7bd16", &pkg_out,
+	                                          &pkg_out_len),
+	         0);
+	CHECK(pkg_out != NULL, "pkg_out non-null");
+	CHECK(strstr((const char *)pkg_out, "\"version\":\"4.0.0-nightly.202701011935.gcb7bd16\"") != NULL,
+	      "top-level version rewritten");
+	CHECK(strstr((const char *)pkg_out, "\"foo\":{\"version\":\"1.2.3\"}") != NULL, "nested version preserved");
+	CHECK(strstr((const char *)pkg_out, "\"version\":\"4.0.0\"") == NULL, "old top-level version replaced");
+	free(pkg_out);
+
+	printf("ok packument_upsert_and_pkg_version_rewrite\n");
+	fflush(stdout);
+}
+
 int main(void) {
 	test_lock_v3_roundtrip_and_invalidation();
 	test_resolver_semver_overrides_and_github();
@@ -1038,6 +1114,7 @@ int main(void) {
 	test_workspace_discover_and_link();
 	test_workspace_security_and_json();
 	test_publish_nightly_and_files_filter();
+	test_packument_upsert_and_pkg_version_rewrite();
 	printf("test_hnpm: %d checks passed\n", g_checks);
 	return 0;
 }

@@ -41,6 +41,7 @@
 extern int hw_hnpm_pm_publish_static(const char *name, const char *ver, const char *tag, int is_public,
                                      const uint8_t *tgz, size_t tgz_len, const char *sri, const char *sha1_hex,
                                      int dry_run);
+int hw_hnpm_rewrite_pkg_json_version(const char *json, size_t len, const char *new_ver, uint8_t **out, size_t *out_len);
 
 #define HW_NPM_DEFAULT_REGISTRY  "https://pm.eli.gift/"
 #define HW_NPM_UPSTREAM_REGISTRY "https://registry.npmjs.org/"
@@ -2293,6 +2294,145 @@ int hw_hnpm_format_nightly_version(const char *base_ver, time_t now, const char 
 	return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
 }
 
+static int cmd_json_append_escaped(char **buf, size_t *len, size_t *cap, const char *s) {
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		switch (c) {
+		case '"':
+			if (buf_append_bytes(buf, len, cap, "\\\"", 2) != 0) return -1;
+			break;
+		case '\\':
+			if (buf_append_bytes(buf, len, cap, "\\\\", 2) != 0) return -1;
+			break;
+		case '\n':
+			if (buf_append_bytes(buf, len, cap, "\\n", 2) != 0) return -1;
+			break;
+		case '\r':
+			if (buf_append_bytes(buf, len, cap, "\\r", 2) != 0) return -1;
+			break;
+		case '\t':
+			if (buf_append_bytes(buf, len, cap, "\\t", 2) != 0) return -1;
+			break;
+		default:
+			if (c < 0x20) {
+				char esc[8];
+				int n = snprintf(esc, sizeof(esc), "\\u%04x", c);
+				if (n <= 0 || buf_append_bytes(buf, len, cap, esc, (size_t)n) != 0) return -1;
+			} else {
+				char ch = (char)c;
+				if (buf_append_bytes(buf, len, cap, &ch, 1) != 0) return -1;
+			}
+			break;
+		}
+	}
+	return 0;
+}
+
+static size_t cmd_json_skip_ws(const char *s, size_t pos, size_t len) {
+	while (pos < len && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) pos++;
+	return pos;
+}
+
+static int cmd_json_skip_string(const char *s, size_t pos, size_t len, size_t *out_end) {
+	if (pos >= len || s[pos] != '"') return -1;
+	pos++;
+	while (pos < len) {
+		if (s[pos] == '\\') {
+			pos++;
+			if (pos >= len) return -1;
+			pos++;
+			continue;
+		}
+		if (s[pos] == '"') {
+			*out_end = pos + 1;
+			return 0;
+		}
+		pos++;
+	}
+	return -1;
+}
+
+static int cmd_json_skip_value(const char *s, size_t pos, size_t len, size_t *out_end) {
+	pos = cmd_json_skip_ws(s, pos, len);
+	if (pos >= len) return -1;
+	if (s[pos] == '"') return cmd_json_skip_string(s, pos, len, out_end);
+	if (s[pos] == '{' || s[pos] == '[') {
+		int depth = 0;
+		while (pos < len) {
+			if (s[pos] == '"') {
+				if (cmd_json_skip_string(s, pos, len, &pos) != 0) return -1;
+				continue;
+			}
+			if (s[pos] == '{' || s[pos] == '[') {
+				depth++;
+			} else if (s[pos] == '}' || s[pos] == ']') {
+				depth--;
+				if (depth == 0) {
+					*out_end = pos + 1;
+					return 0;
+				}
+			}
+			pos++;
+		}
+		return -1;
+	}
+	while (pos < len && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' && s[pos] != ' ' && s[pos] != '\t' &&
+	       s[pos] != '\r' && s[pos] != '\n') {
+		pos++;
+	}
+	*out_end = pos;
+	return 0;
+}
+
+int hw_hnpm_rewrite_pkg_json_version(const char *json, size_t len, const char *new_ver, uint8_t **out, size_t *out_len) {
+	if (!json || !new_ver || !out) return -1;
+	size_t pos = cmd_json_skip_ws(json, 0, len);
+	if (pos >= len || json[pos] != '{') return -1;
+	pos++;
+	size_t val_start = 0, val_end = 0;
+	int found = 0;
+	for (;;) {
+		pos = cmd_json_skip_ws(json, pos, len);
+		if (pos >= len || json[pos] == '}') break;
+		size_t kstart = pos, kend = 0;
+		if (cmd_json_skip_string(json, pos, len, &kend) != 0) return -1;
+		size_t klen = kend - kstart;
+		int is_version = (klen == 9 && memcmp(json + kstart, "\"version\"", 9) == 0);
+		pos = cmd_json_skip_ws(json, kend, len);
+		if (pos >= len || json[pos] != ':') return -1;
+		pos = cmd_json_skip_ws(json, pos + 1, len);
+		if (is_version) {
+			if (pos >= len || json[pos] != '"') return -1;
+			val_start = pos;
+			if (cmd_json_skip_string(json, pos, len, &val_end) != 0) return -1;
+			found = 1;
+			break;
+		}
+		if (cmd_json_skip_value(json, pos, len, &pos) != 0) return -1;
+		pos = cmd_json_skip_ws(json, pos, len);
+		if (pos < len && json[pos] == ',') {
+			pos++;
+			continue;
+		}
+		if (pos < len && json[pos] == '}') break;
+		return -1;
+	}
+	if (!found) return -1;
+
+	char *buf = NULL;
+	size_t blen = 0, bcap = 0;
+	if (buf_append_bytes(&buf, &blen, &bcap, json, val_start) != 0 || buf_append_bytes(&buf, &blen, &bcap, "\"", 1) != 0 ||
+	    cmd_json_append_escaped(&buf, &blen, &bcap, new_ver) != 0 ||
+	    buf_append_bytes(&buf, &blen, &bcap, "\"", 1) != 0 ||
+	    buf_append_bytes(&buf, &blen, &bcap, json + val_end, len - val_end) != 0) {
+		free(buf);
+		return -1;
+	}
+	*out = (uint8_t *)buf;
+	if (out_len) *out_len = blen;
+	return 0;
+}
+
 static int cmd_publish(int argc, char **argv) {
 	const char *dir = ".";
 	int force_private = 0;
@@ -2470,6 +2610,29 @@ static int cmd_publish(int argc, char **argv) {
 		return 1;
 	}
 
+	/* For --nightly, rewrite package/package.json inside the in-memory tarball only
+	 * so registry.npmjs.org accepts the publish without mutating the repo checkout. */
+	if (nightly) {
+		for (size_t i = 0; i < pl.count; i++) {
+			if (strcmp(pl.paths[i], "package/package.json") != 0) continue;
+			uint8_t *rewritten_pkg = NULL;
+			size_t rewritten_len = 0;
+			if (hw_hnpm_rewrite_pkg_json_version((const char *)pl.contents[i], pl.sizes[i], ver, &rewritten_pkg,
+			                                     &rewritten_len) != 0) {
+				free(extra_json);
+				pack_list_free(&pl);
+				fprintf(stderr, "holywisp publish: failed to rewrite package/package.json version for --nightly\n");
+				return 1;
+			}
+			free(pl.contents[i]);
+			pl.contents[i] = rewritten_pkg;
+			pl.sizes[i] = rewritten_len;
+			pl.tree[i].size = (uint64_t)rewritten_len;
+			hw_sha512(rewritten_pkg, rewritten_len, pl.tree[i].sha512);
+			break;
+		}
+	}
+
 	/* Build npmjs tarball BEFORE appending package/.holywisp-attest.json so the
 	 * public npmjs.org artifact does not carry internal attestation metadata. */
 	int need_npmjs = 0;
@@ -2623,19 +2786,36 @@ static int cmd_publish(int argc, char **argv) {
 		}
 
 		if (!auth.header_value[0]) {
-			if (!for_npmjs && is_public &&
-			    hw_hnpm_pm_publish_static(name, ver, tag, is_public, pm_tgz, pm_tgz_len, pm_sri, pm_sha1, 0) == 0) {
-				if (as_json) {
-					char row[1024];
-					int rn = snprintf(row, sizeof(row),
-					                  "%s{\"ok\":true,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"cf-pages\","
-					                  "\"authSource\":\"direct-pages\",\"status\":200}",
-					                  i > 0 ? "," : "", treg, url);
-					if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+			if (!for_npmjs && is_public) {
+				int prc =
+				    hw_hnpm_pm_publish_static(name, ver, tag, is_public, pm_tgz, pm_tgz_len, pm_sri, pm_sha1, 0);
+				if (prc == 0) {
+					if (as_json) {
+						char row[1024];
+						int rn = snprintf(row, sizeof(row),
+						                  "%s{\"ok\":true,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"cf-pages\","
+						                  "\"authSource\":\"direct-pages\",\"status\":200}",
+						                  i > 0 ? "," : "", treg, url);
+						if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+					} else {
+						char ok_s[704];
+						snprintf(ok_s, sizeof(ok_s), "%s (direct Cloudflare Pages deploy)", url);
+						hw_tui_kv(&tui, "published", ok_s);
+					}
 				} else {
-					char ok_s[704];
-					snprintf(ok_s, sizeof(ok_s), "%s (direct Cloudflare Pages deploy)", url);
-					hw_tui_kv(&tui, "published", ok_s);
+					all_ok = 0;
+					const char *emsg =
+					    "direct static Cloudflare Pages deploy failed (check pm-build/pm-verify output on stderr)";
+					if (as_json) {
+						char row[1408];
+						int rn = snprintf(row, sizeof(row),
+						                  "%s{\"ok\":false,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"cf-pages\","
+						                  "\"status\":0,\"error\":\"%s\"}",
+						                  i > 0 ? "," : "", treg, url, emsg);
+						if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+					} else {
+						fprintf(stderr, "  [FAIL] %s: %s\n", treg, emsg);
+					}
 				}
 				continue;
 			}
@@ -2685,6 +2865,7 @@ static int cmd_publish(int argc, char **argv) {
 		size_t resp_len = 0;
 		long status = 0;
 		hw_hnpm_http_meta meta;
+		memset(&meta, 0, sizeof(meta));
 		int hrc = hw_hnpm_http_request_ex("PUT", url, "application/json", "application/json", auth.header_value,
 		                                  (otp && otp[0]) ? otp : NULL, (const uint8_t *)body, body_len, &resp,
 		                                  &resp_len, &status, &meta);
@@ -2734,16 +2915,37 @@ static int cmd_publish(int argc, char **argv) {
 			}
 		} else {
 			if (as_json) {
+				char *esc_notice = NULL;
+				size_t en_len = 0, en_cap = 0;
+				if (meta.npm_notice[0]) {
+					(void)cmd_json_append_escaped(&esc_notice, &en_len, &en_cap, meta.npm_notice);
+				}
 				char row[1024];
 				int rn = snprintf(row, sizeof(row),
 				                  "%s{\"ok\":true,\"registry\":\"%s\",\"url\":\"%s\",\"authType\":\"%s\","
-				                  "\"authSource\":\"%s\",\"status\":%ld}",
-				                  i > 0 ? "," : "", treg, url, auth.auth_type, auth.source, status);
+				                  "\"authSource\":\"%s\",\"status\":%ld%s",
+				                  i > 0 ? "," : "", treg, url, auth.auth_type, auth.source, status,
+				                  status == 202 ? ",\"accepted\":true" : "");
 				if (rn > 0) (void)buf_append_bytes(&results_json, &rj_len, &rj_cap, row, (size_t)rn);
+				if (esc_notice) {
+					(void)buf_append_bytes(&results_json, &rj_len, &rj_cap, ",\"notice\":\"", 11);
+					(void)buf_append_bytes(&results_json, &rj_len, &rj_cap, esc_notice, en_len);
+					(void)buf_append_bytes(&results_json, &rj_len, &rj_cap, "\"", 1);
+					free(esc_notice);
+				}
+				(void)buf_append_bytes(&results_json, &rj_len, &rj_cap, "}", 1);
 			} else {
-				char ok_s[704];
-				snprintf(ok_s, sizeof(ok_s), "%s (HTTP %ld, %s)", url, status, auth.source);
+				char ok_s[768];
+				if (status == 202) {
+					snprintf(ok_s, sizeof(ok_s), "%s (HTTP 202 Accepted, processing asynchronously, %s)", url,
+					         auth.source);
+				} else {
+					snprintf(ok_s, sizeof(ok_s), "%s (HTTP %ld, %s)", url, status, auth.source);
+				}
 				hw_tui_kv(&tui, "published", ok_s);
+				if (meta.npm_notice[0]) {
+					hw_tui_kv(&tui, "notice", meta.npm_notice);
+				}
 			}
 			if (!for_npmjs) {
 				char ev[512];

@@ -39,6 +39,8 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv);
 int hw_hnpm_pm_deploy_cli(int argc, char **argv);
 int hw_hnpm_pm_publish_static(const char *name, const char *ver, const char *tag, int is_public, const uint8_t *tgz,
                               size_t tgz_len, const char *sri, const char *sha1_hex, int dry_run);
+int hw_pm_packument_upsert_member(const char *doc, const char *section_key, const char *member_key,
+                                  const char *raw_value_json, char **out_json, size_t *out_len);
 
 typedef struct {
 	int active;
@@ -1891,6 +1893,205 @@ static const char *pkg_theme_color(const char *name) {
 	return "#0b57d0";
 }
 
+static const char *pm_json_skip_ws(const char *p) {
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	return p;
+}
+
+static const char *pm_json_skip_string(const char *p) {
+	if (*p != '"') return NULL;
+	p++;
+	while (*p) {
+		if (*p == '\\') {
+			p++;
+			if (!*p) return NULL;
+			p++;
+			continue;
+		}
+		if (*p == '"') return p + 1;
+		p++;
+	}
+	return NULL;
+}
+
+static int pm_json_parse_string_dup(const char *p, char **out_str, const char **out_end) {
+	if (*p != '"') return -1;
+	p++;
+	sb tmp;
+	sb_init(&tmp);
+	while (*p) {
+		if (*p == '\\') {
+			p++;
+			if (!*p) {
+				sb_free(&tmp);
+				return -1;
+			}
+			switch (*p) {
+			case '"':
+			case '\\':
+			case '/':
+				sb_putc(&tmp, *p);
+				break;
+			case 'b':
+				sb_putc(&tmp, '\b');
+				break;
+			case 'f':
+				sb_putc(&tmp, '\f');
+				break;
+			case 'n':
+				sb_putc(&tmp, '\n');
+				break;
+			case 'r':
+				sb_putc(&tmp, '\r');
+				break;
+			case 't':
+				sb_putc(&tmp, '\t');
+				break;
+			default:
+				sb_putc(&tmp, '\\');
+				sb_putc(&tmp, *p);
+				break;
+			}
+			p++;
+			continue;
+		}
+		if (*p == '"') {
+			if (!tmp.data) {
+				sb_puts(&tmp, "");
+			}
+			*out_str = tmp.data;
+			*out_end = p + 1;
+			return 0;
+		}
+		sb_putc(&tmp, *p);
+		p++;
+	}
+	sb_free(&tmp);
+	return -1;
+}
+
+static const char *pm_json_skip_value(const char *p) {
+	p = pm_json_skip_ws(p);
+	if (*p == '"') return pm_json_skip_string(p);
+	if (*p == '{' || *p == '[') {
+		int depth = 0;
+		while (*p) {
+			if (*p == '"') {
+				p = pm_json_skip_string(p);
+				if (!p) return NULL;
+				continue;
+			}
+			if (*p == '{' || *p == '[') {
+				depth++;
+			} else if (*p == '}' || *p == ']') {
+				depth--;
+				if (depth == 0) return p + 1;
+			}
+			p++;
+		}
+		return NULL;
+	}
+	while (*p && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+	return p;
+}
+
+int hw_pm_packument_upsert_member(const char *doc, const char *section_key, const char *member_key,
+                                  const char *raw_value_json, char **out_json, size_t *out_len) {
+	if (!doc || !section_key || !member_key || !raw_value_json || !out_json) return -1;
+	const char *p = pm_json_skip_ws(doc);
+	if (*p != '{') return -1;
+	p++;
+	const char *obj_open = NULL;
+	for (;;) {
+		p = pm_json_skip_ws(p);
+		if (!*p || *p == '}') break;
+		char *k = NULL;
+		const char *kend = NULL;
+		if (pm_json_parse_string_dup(p, &k, &kend) != 0) return -1;
+		p = pm_json_skip_ws(kend);
+		if (*p != ':') {
+			free(k);
+			return -1;
+		}
+		p = pm_json_skip_ws(p + 1);
+		int match = (strcmp(k, section_key) == 0);
+		free(k);
+		if (match && *p == '{') {
+			obj_open = p;
+			break;
+		}
+		const char *vend = pm_json_skip_value(p);
+		if (!vend) return -1;
+		p = pm_json_skip_ws(vend);
+		if (*p == ',') {
+			p++;
+			continue;
+		}
+		if (*p == '}') break;
+		return -1;
+	}
+	if (!obj_open) return -1;
+
+	sb next;
+	sb_init(&next);
+	sb_append_n(&next, doc, (size_t)((obj_open + 1) - doc));
+
+	p = pm_json_skip_ws(obj_open + 1);
+	int emitted = 0;
+	while (*p && *p != '}') {
+		const char *entry_start = p;
+		char *k = NULL;
+		const char *kend = NULL;
+		if (pm_json_parse_string_dup(p, &k, &kend) != 0) {
+			sb_free(&next);
+			return -1;
+		}
+		int is_target = (strcmp(k, member_key) == 0);
+		free(k);
+		p = pm_json_skip_ws(kend);
+		if (*p != ':') {
+			sb_free(&next);
+			return -1;
+		}
+		const char *vend = pm_json_skip_value(p + 1);
+		if (!vend) {
+			sb_free(&next);
+			return -1;
+		}
+		if (!is_target) {
+			if (emitted) sb_putc(&next, ',');
+			sb_append_n(&next, entry_start, (size_t)(vend - entry_start));
+			emitted = 1;
+		}
+		p = pm_json_skip_ws(vend);
+		if (*p == ',') {
+			p = pm_json_skip_ws(p + 1);
+			continue;
+		}
+		if (*p != '}') {
+			sb_free(&next);
+			return -1;
+		}
+	}
+	if (*p != '}') {
+		sb_free(&next);
+		return -1;
+	}
+	if (emitted) sb_putc(&next, ',');
+	sb_putc(&next, '"');
+	sb_json_esc(&next, member_key);
+	sb_puts(&next, "\":");
+	sb_puts(&next, raw_value_json);
+	sb_puts(&next, p);
+	if (!next.data) {
+		sb_free(&next);
+		return -1;
+	}
+	*out_json = next.data;
+	if (out_len) *out_len = next.len;
+	return 0;
+}
+
 static void append_head(sb *out, const char *title, const char *desc, const char *canon, const char *og_img,
                         const char *favicon_rel, const char *css_name, const char *theme_color, int reviq_on) {
 	const char *tc = (theme_color && theme_color[0]) ? theme_color : "#0b57d0";
@@ -3029,8 +3230,11 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		}
 	}
 	snprintf(pbuf, sizeof(pbuf), "%s/assets/poster.png", out_dir);
-	write_poster_png(pbuf, "pm.eli.gift", "holywisp C11", "Static package registry and product showcase",
-	                 "$ holywisp install", 11, 87, 208);
+	if (write_poster_png(pbuf, "pm.eli.gift", "holywisp C11", "Static package registry and product showcase",
+	                     "$ holywisp install", 11, 87, 208) != 0) {
+		fprintf(stderr, "FAIL pm-build: failed to write %s\n", pbuf);
+		return 1;
+	}
 	char home_poster_ver[16] = "1";
 	{
 		size_t hplen = 0;
@@ -3318,54 +3522,44 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb_esc(&vobj, turl_new);
 			sb_puts(&vobj, "\"}}");
 			const char *tag_name = (g_overlay.tag && g_overlay.tag[0]) ? g_overlay.tag : "latest";
-			/* Patch dist-tags by inserting/replacing the tag right after "dist-tags":{ */
-			const char *dt_pos = strstr(rewritten.data, "\"dist-tags\":{");
-			if (dt_pos) {
-				sb next_doc;
-				sb_init(&next_doc);
-				size_t prefix_len = (size_t)((dt_pos + 13) - rewritten.data);
-				sb_append_n(&next_doc, rewritten.data, prefix_len);
-				sb_puts(&next_doc, "\"");
-				sb_esc(&next_doc, tag_name);
-				sb_puts(&next_doc, "\":\"");
-				sb_esc(&next_doc, g_overlay.ver);
-				sb_puts(&next_doc, "\"");
-				if (dt_pos[13] != '}') sb_puts(&next_doc, ",");
-				sb_puts(&next_doc, dt_pos + 13);
+			/* Replace any existing member in dist-tags, time, and versions instead of duplicating keys. */
+			sb tag_val;
+			sb_init(&tag_val);
+			sb_putc(&tag_val, '"');
+			sb_json_esc(&tag_val, g_overlay.ver);
+			sb_putc(&tag_val, '"');
+			char *up_json = NULL;
+			size_t up_len = 0;
+			if (tag_val.data &&
+			    hw_pm_packument_upsert_member(rewritten.data, "dist-tags", tag_name, tag_val.data, &up_json, &up_len) ==
+			        0) {
 				sb_free(&rewritten);
-				rewritten = next_doc;
+				rewritten.data = up_json;
+				rewritten.len = up_len;
+				rewritten.cap = up_len + 1;
 			}
-			const char *tm_pos = strstr(rewritten.data, "\"time\":{");
-			if (tm_pos) {
-				sb next_doc;
-				sb_init(&next_doc);
-				size_t prefix_len = (size_t)((tm_pos + 8) - rewritten.data);
-				sb_append_n(&next_doc, rewritten.data, prefix_len);
-				char tbuf[64];
-				snprintf(tbuf, sizeof(tbuf), "%lld", now_sec);
-				sb_puts(&next_doc, "\"");
-				sb_esc(&next_doc, g_overlay.ver);
-				sb_puts(&next_doc, "\":");
-				sb_puts(&next_doc, tbuf);
-				if (tm_pos[8] != '}') sb_puts(&next_doc, ",");
-				sb_puts(&next_doc, tm_pos + 8);
+			sb_free(&tag_val);
+
+			char tbuf[64];
+			snprintf(tbuf, sizeof(tbuf), "%lld", now_sec);
+			up_json = NULL;
+			up_len = 0;
+			if (hw_pm_packument_upsert_member(rewritten.data, "time", g_overlay.ver, tbuf, &up_json, &up_len) == 0) {
 				sb_free(&rewritten);
-				rewritten = next_doc;
+				rewritten.data = up_json;
+				rewritten.len = up_len;
+				rewritten.cap = up_len + 1;
 			}
-			const char *vs_pos = strstr(rewritten.data, "\"versions\":{");
-			if (vs_pos) {
-				sb next_doc;
-				sb_init(&next_doc);
-				size_t prefix_len = (size_t)((vs_pos + 12) - rewritten.data);
-				sb_append_n(&next_doc, rewritten.data, prefix_len);
-				sb_puts(&next_doc, "\"");
-				sb_esc(&next_doc, g_overlay.ver);
-				sb_puts(&next_doc, "\":");
-				sb_append_n(&next_doc, vobj.data, vobj.len);
-				if (vs_pos[12] != '}') sb_puts(&next_doc, ",");
-				sb_puts(&next_doc, vs_pos + 12);
+
+			up_json = NULL;
+			up_len = 0;
+			if (vobj.data &&
+			    hw_pm_packument_upsert_member(rewritten.data, "versions", g_overlay.ver, vobj.data, &up_json, &up_len) ==
+			        0) {
 				sb_free(&rewritten);
-				rewritten = next_doc;
+				rewritten.data = up_json;
+				rewritten.len = up_len;
+				rewritten.cap = up_len + 1;
 			}
 			sb_free(&vobj);
 			if (strcmp(tag_name, "latest") == 0) {
@@ -4568,7 +4762,9 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 
 int hw_hnpm_pm_deploy_cli(int argc, char **argv) {
 	int dry_run = 0;
-	const char *out_dir = PM_DEFAULT_OUT;
+	char default_out[128];
+	snprintf(default_out, sizeof(default_out), "/tmp/pm-pages-dist-%ld", (long)getpid());
+	const char *out_dir = default_out;
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--dry-run") == 0)
 			dry_run = 1;
@@ -4603,11 +4799,12 @@ int hw_hnpm_pm_publish_static(const char *name, const char *ver, const char *tag
 	g_overlay.tgz_len = tgz_len;
 	g_overlay.sri = sri;
 	g_overlay.sha1_hex = sha1_hex;
-	const char *out_dir = PM_DEFAULT_OUT;
-	char *b_argv[2] = {(char *)"pm-build", (char *)out_dir};
+	char out_dir[128];
+	snprintf(out_dir, sizeof(out_dir), "/tmp/pm-pages-dist-%ld", (long)getpid());
+	char *b_argv[2] = {(char *)"pm-build", out_dir};
 	int rc = hw_hnpm_pm_build_cli(2, b_argv);
 	if (rc == 0) {
-		char *v_argv[2] = {(char *)"pm-verify", (char *)out_dir};
+		char *v_argv[2] = {(char *)"pm-verify", out_dir};
 		rc = hw_hnpm_pm_verify_cli(2, v_argv);
 	}
 	if (rc == 0) {

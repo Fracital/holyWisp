@@ -72,6 +72,8 @@ typedef struct hw_site_route {
 	char target[256];
 	char proxy_path[256]; // optional URI prefix from `proxy_pass http://up/prefix/;`
 	char cache_control[128];
+	hw_site_header *headers; // heap-allocated location-level add_header entries (non-Cache-Control)
+	int header_count;
 	int etag_sha256; // 1 when `etag_sha256 on;` emits strong SHA-256 ETag instead of weak size-mtime
 	int proxy_tls;
 	char proxy_sni[256];
@@ -253,6 +255,14 @@ int hw_site_cors_varies(const hw_site *site);
 // Format a site's configured security, CORS and custom response headers into `buf`.
 // Returns bytes written (always NUL-terminated when cap > 0).
 size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap);
+
+// Format a site's headers merged with optional route-level add_header entries.
+// Route-level entries supplement and override site-level headers of the same name.
+size_t hw_site_format_headers_for_route(const hw_site *site, const hw_site_route *route, const char *req_origin,
+                                        int is_preflight, char *buf, size_t cap);
+
+// Returns 1 when `route` defines a non-empty location-level add_header matching `name` (case-insensitive).
+int hw_site_route_has_header(const hw_site_route *route, const char *name);
 
 // Expand Nginx-style variables ($host, $http_host, $request_uri, $uri, $args, $is_args, $scheme)
 // in a redirect target template. Returns 0 on success, -1 on overflow, invalid args, or CR/LF.

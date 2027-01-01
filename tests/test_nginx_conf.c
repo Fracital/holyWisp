@@ -983,6 +983,70 @@ static void test_server_name_many_hosts_and_check_only(void) {
 	CHECK(strstr(err, "exceeds maximum length") != NULL, "loud error message: %s", err);
 }
 
+static void test_location_add_headers_preserved(void) {
+	const char *conf =
+	    "http {\n"
+	    "  server {\n"
+	    "    listen 443;\n"
+	    "    server_name pages.eli.gift;\n"
+	    "    add_header Cross-Origin-Opener-Policy \"same-origin\" always;\n"
+	    "    add_header Cross-Origin-Resource-Policy \"same-origin\" always;\n"
+	    "    add_header Origin-Agent-Cluster \"?1\" always;\n"
+	    "    location ^~ /vibedos/ {\n"
+	    "      add_header Access-Control-Allow-Origin \"*\" always;\n"
+	    "      add_header Access-Control-Allow-Headers \"Range, If-Range, If-None-Match, If-Modified-Since\" always;\n"
+	    "      add_header Access-Control-Expose-Headers \"Content-Range, Content-Length, Accept-Ranges, ETag, Last-Modified\" always;\n"
+	    "      add_header Cross-Origin-Resource-Policy \"cross-origin\" always;\n"
+	    "      add_header Origin-Agent-Cluster \"?0\" always;\n"
+	    "      add_header Cache-Control \"public, max-age=86400\" always;\n"
+	    "    }\n"
+	    "    location / {\n"
+	    "      add_header Cache-Control \"no-cache\" always;\n"
+	    "    }\n"
+	    "  }\n"
+	    "}\n";
+
+	char err[512] = "";
+	hw_nginx_config *cfg = hw_nginx_config_parse_str_ex(conf, "pages_cors.conf", NULL, 1, err, sizeof(err));
+	CHECK(cfg != NULL, "pages_cors.conf parsed cleanly: %s", err);
+	const hw_site *site = hw_site_match_host(cfg->sites, "pages.eli.gift");
+	CHECK(site != NULL, "pages.eli.gift site compiled");
+
+	const hw_site_route *rt_vibe = hw_site_match_route(site, "/vibedos/win98.vds.br");
+	CHECK(rt_vibe != NULL, "matched /vibedos/ route");
+	CHECK_STR(rt_vibe->cache_control, "public, max-age=86400");
+	CHECK_EQ(rt_vibe->header_count, 5);
+	CHECK_EQ(hw_site_route_has_header(rt_vibe, "Access-Control-Allow-Origin"), 1);
+	CHECK_EQ(hw_site_route_has_header(rt_vibe, "Cross-Origin-Resource-Policy"), 1);
+
+	char buf[2048] = "";
+	size_t n = hw_site_format_headers_for_route(site, rt_vibe, "https://vibeos.fracit.al", 0, buf, sizeof(buf));
+	CHECK(n > 0, "formatted headers non-empty");
+	CHECK(strstr(buf, "Access-Control-Allow-Origin: *\r\n") != NULL, "route ACAO emitted: %s", buf);
+	CHECK(strstr(buf, "Access-Control-Allow-Headers: Range, If-Range, If-None-Match, If-Modified-Since\r\n") != NULL,
+	      "route ACAH emitted: %s", buf);
+	CHECK(strstr(buf, "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges, ETag, Last-Modified\r\n") !=
+	          NULL,
+	      "route ACEH emitted: %s", buf);
+	CHECK(strstr(buf, "Cross-Origin-Resource-Policy: cross-origin\r\n") != NULL, "route CORP emitted: %s", buf);
+	CHECK(strstr(buf, "Cross-Origin-Resource-Policy: same-origin\r\n") == NULL, "server CORP overridden: %s", buf);
+	CHECK(strstr(buf, "Cross-Origin-Opener-Policy: same-origin\r\n") != NULL, "unrelated server COOP kept: %s", buf);
+	CHECK(strstr(buf, "Origin-Agent-Cluster: ?0\r\n") != NULL, "route custom header override emitted: %s", buf);
+	CHECK(strstr(buf, "Origin-Agent-Cluster: ?1\r\n") == NULL, "server custom header overridden: %s", buf);
+
+	const hw_site_route *rt_root = hw_site_match_route(site, "/index.html");
+	CHECK(rt_root != NULL, "matched / route");
+	CHECK_STR(rt_root->cache_control, "no-cache");
+	CHECK_EQ(rt_root->header_count, 0);
+	buf[0] = '\0';
+	n = hw_site_format_headers_for_route(site, rt_root, "https://vibeos.fracit.al", 0, buf, sizeof(buf));
+	CHECK(n > 0, "root headers non-empty");
+	CHECK(strstr(buf, "Access-Control-Allow-Origin:") == NULL, "root does not inherit /vibedos/ ACAO: %s", buf);
+	CHECK(strstr(buf, "Cross-Origin-Resource-Policy: same-origin\r\n") != NULL, "root keeps server CORP: %s", buf);
+
+	hw_nginx_config_free(cfg);
+}
+
 int main(void) {
 	RUN(test_full_openresty_parse_and_lua_hooks);
 	RUN(test_first_class_holywisp_directives_and_dump);
@@ -997,5 +1061,6 @@ int main(void) {
 	RUN(test_oneline_site_and_framework_autodetect);
 	RUN(test_abstract_conf_topology_and_git_autobake_parse);
 	RUN(test_server_name_many_hosts_and_check_only);
+	RUN(test_location_add_headers_preserved);
 	return 0;
 }

@@ -597,6 +597,11 @@ static void site_table_destroy_now(hw_site_table *t) {
 		if (t->sites[i].nextjs) hw_nextjs_free(t->sites[i].nextjs);
 		if (t->sites[i].hmr) hw_dev_hmr_free(t->sites[i].hmr);
 		if (t->sites[i].apps) hw_app_registry_free(t->sites[i].apps);
+		for (int j = 0; j < t->sites[i].route_count; j++) {
+			free(t->sites[i].routes[j].headers);
+			t->sites[i].routes[j].headers = NULL;
+			t->sites[i].routes[j].header_count = 0;
+		}
 		if (t->sites[i].has_root_fd && t->sites[i].root_fd >= 0) {
 			close(t->sites[i].root_fd);
 			t->sites[i].root_fd = -1;
@@ -1788,6 +1793,7 @@ static int singleton_sec_hdr_idx(const char *name) {
 	    "Strict-Transport-Security",
 	    "Referrer-Policy",
 	    "X-Content-Type-Options",
+	    "Access-Control-Allow-Origin",
 	};
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		if (strcasecmp(name, names[i]) == 0) return (int)i;
@@ -1795,47 +1801,86 @@ static int singleton_sec_hdr_idx(const char *name) {
 	return -1;
 }
 
-size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap) {
+int hw_site_route_has_header(const hw_site_route *route, const char *name) {
+	if (!route || !route->headers || !name || !name[0]) return 0;
+	for (int i = 0; i < route->header_count; i++) {
+		if (route->headers[i].value[0] && strcasecmp(route->headers[i].name, name) == 0) return 1;
+	}
+	return 0;
+}
+
+size_t hw_site_format_headers_for_route(const hw_site *site, const hw_site_route *route, const char *req_origin,
+                                        int is_preflight, char *buf, size_t cap) {
 	size_t off = 0;
 	if (!site || cap == 0) return 0;
 	buf[0] = '\0';
 
-	// Deduplicate single-value security headers (last-wins, case-insensitive) so a later
-	// site->headers[] directive overrides an earlier one or a structured site field.
-	int last_idx[6] = {-1, -1, -1, -1, -1, -1};
+	const int rcount = (route && route->headers) ? route->header_count : 0;
+
+	// Deduplicate single-value security/CORS headers (last-wins, case-insensitive) across
+	// site->headers[] followed by route->headers[] so location-level add_header overrides
+	// server-level directives and structured site fields cleanly.
+	int last_idx[7] = {-1, -1, -1, -1, -1, -1, -1};
 	for (int i = 0; i < site->header_count; i++) {
 		if (!site->headers[i].value[0]) continue;
 		int si = singleton_sec_hdr_idx(site->headers[i].name);
 		if (si >= 0) last_idx[si] = i;
+	}
+	for (int j = 0; j < rcount; j++) {
+		if (!route->headers[j].value[0]) continue;
+		int si = singleton_sec_hdr_idx(route->headers[j].name);
+		if (si >= 0) last_idx[si] = site->header_count + j;
 	}
 
 	if (last_idx[0] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Opener-Policy", site->coop);
 	if (last_idx[1] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Embedder-Policy", site->coep);
 	if (last_idx[2] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Resource-Policy", site->corp);
 	if (last_idx[3] < 0) append_hdr(buf, cap, &off, "Strict-Transport-Security", site->hsts);
-	append_hdr(buf, cap, &off, "Content-Security-Policy", site->csp);
+	if (!hw_site_route_has_header(route, "Content-Security-Policy")) {
+		append_hdr(buf, cap, &off, "Content-Security-Policy", site->csp);
+	}
 	if (last_idx[4] < 0) append_hdr(buf, cap, &off, "Referrer-Policy", site->referrer_policy);
-	append_hdr(buf, cap, &off, "X-Frame-Options", site->x_frame_options);
+	if (!hw_site_route_has_header(route, "X-Frame-Options")) {
+		append_hdr(buf, cap, &off, "X-Frame-Options", site->x_frame_options);
+	}
 	if (last_idx[5] < 0) append_hdr(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
 
 	if (site->cors_origin[0]) {
-		int need_vary = 0;
-		const char *acao = hw_site_resolve_cors_origin(site, req_origin, &need_vary);
-		if (acao) append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", acao);
-		if (need_vary) append_hdr(buf, cap, &off, "Vary", "Origin");
+		if (last_idx[6] < 0) {
+			int need_vary = 0;
+			const char *acao = hw_site_resolve_cors_origin(site, req_origin, &need_vary);
+			if (acao) append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", acao);
+			if (need_vary) append_hdr(buf, cap, &off, "Vary", "Origin");
+		}
 		if (is_preflight) {
-			append_hdr(buf, cap, &off, "Access-Control-Allow-Methods", site->cors_methods);
-			append_hdr(buf, cap, &off, "Access-Control-Allow-Headers", site->cors_headers);
-			append_hdr(buf, cap, &off, "Access-Control-Max-Age", "86400");
+			if (!hw_site_route_has_header(route, "Access-Control-Allow-Methods")) {
+				append_hdr(buf, cap, &off, "Access-Control-Allow-Methods", site->cors_methods);
+			}
+			if (!hw_site_route_has_header(route, "Access-Control-Allow-Headers")) {
+				append_hdr(buf, cap, &off, "Access-Control-Allow-Headers", site->cors_headers);
+			}
+			if (!hw_site_route_has_header(route, "Access-Control-Max-Age")) {
+				append_hdr(buf, cap, &off, "Access-Control-Max-Age", "86400");
+			}
 		}
 	}
 
 	for (int i = 0; i < site->header_count; i++) {
 		int si = singleton_sec_hdr_idx(site->headers[i].name);
 		if (si >= 0 && last_idx[si] != i) continue;
+		if (rcount > 0 && hw_site_route_has_header(route, site->headers[i].name)) continue;
 		append_hdr(buf, cap, &off, site->headers[i].name, site->headers[i].value);
 	}
+	for (int j = 0; j < rcount; j++) {
+		int si = singleton_sec_hdr_idx(route->headers[j].name);
+		if (si >= 0 && last_idx[si] != site->header_count + j) continue;
+		append_hdr(buf, cap, &off, route->headers[j].name, route->headers[j].value);
+	}
 	return off;
+}
+
+size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int is_preflight, char *buf, size_t cap) {
+	return hw_site_format_headers_for_route(site, NULL, req_origin, is_preflight, buf, cap);
 }
 
 static int append_clean(char *out, size_t cap, size_t *off, const char *src, size_t len, int lower) {
