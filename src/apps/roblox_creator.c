@@ -258,8 +258,14 @@ static int resp_405(hw_app_http_resp *resp, const char *allow) {
 
 static const char *req_header(const hw_app_http_req *req, const char *name) {
 	if (!req || !req->headers || !name) return NULL;
+	unsigned char n0 = (unsigned char)name[0];
+	unsigned char nl = (n0 >= 'A' && n0 <= 'Z') ? (unsigned char)(n0 + 32) : n0;
 	for (size_t i = 0; i < req->header_count; i++) {
-		if (req->headers[i].name && strcasecmp(req->headers[i].name, name) == 0) {
+		const char *hn = req->headers[i].name;
+		if (!hn) continue;
+		unsigned char h0 = (unsigned char)hn[0];
+		if (h0 >= 'A' && h0 <= 'Z') h0 = (unsigned char)(h0 + 32);
+		if (h0 == nl && strcasecmp(hn, name) == 0) {
 			return req->headers[i].value ? req->headers[i].value : "";
 		}
 	}
@@ -747,7 +753,7 @@ static void extract_disp_attr(const char *hdr, size_t hlen, const char *attr, ch
 			unsigned char prev = (unsigned char)disp[i - 1];
 			if (isalnum(prev) || prev == '-' || prev == '_') continue;
 		}
-		if (strncasecmp(disp + i, attr, alen) == 0 && disp[i + alen] == '=') {
+		if (disp[i + alen] == '=' && strncasecmp(disp + i, attr, alen) == 0) {
 			const char *p = disp + i + alen + 1;
 			const char *end = disp + disp_len;
 			int q = 0;
