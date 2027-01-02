@@ -642,6 +642,10 @@ typedef struct dnr_index {
 	size_t other_count;
 	char *dom_pool;
 	size_t rule_count;
+	uint64_t dot_mask;
+	uint16_t min_dom_len;
+	uint16_t max_dom_len;
+	uint8_t dot_mask_overflow;
 } dnr_index;
 
 static void dnr_index_free(dnr_index *idx) {
@@ -843,6 +847,7 @@ static dnr_index *dnr_index_build(const hw_ext_compiled_rule *rules, size_t coun
 	dnr_index *idx = calloc(1, sizeof(*idx));
 	if (!idx) return NULL;
 	idx->rule_count = count;
+	idx->min_dom_len = UINT16_MAX;
 
 	// First pass: count indexed domain entries, other entries, and regex-domain pool bytes.
 	size_t dom_count = 0;
@@ -924,6 +929,17 @@ static dnr_index *dnr_index_build(const hw_ext_compiled_rule *rules, size_t coun
 			continue;
 		}
 
+		unsigned dots = 0;
+		for (size_t k = 0; k < klen; k++) {
+			if (key[k] == '.') dots++;
+		}
+		if (dots < 64u)
+			idx->dot_mask |= (1ULL << dots);
+		else
+			idx->dot_mask_overflow = 1;
+		if (klen < idx->min_dom_len) idx->min_dom_len = (uint16_t)klen;
+		if (klen > idx->max_dom_len) idx->max_dom_len = (uint16_t)klen;
+
 		uint64_t h = dnr_hash_rev(key, klen);
 		size_t pos = (size_t)h & idx->slot_mask;
 		for (;;) {
@@ -1004,20 +1020,43 @@ static const hw_ext_dnr_rule *eval_dnr_bucket(const hw_ext_compiled_rule *rules,
 	// If a higher-precedence winner already exists from an earlier bucket, clamp search ceiling.
 	if (ceil_spec && hw_ext_dnr_rule_cmp(&rules[0].spec, ceil_spec) >= 0) return NULL;
 
-	// Probe all suffix labels of lowercased host in a single backward hash pass.
-	if (idx->slots && host_len > 0) {
+	// Probe suffix labels of lowercased host in a single backward hash pass,
+	// skipping lengths and dot counts absent from this bucket's domain index.
+	if (idx->slots && host_len >= idx->min_dom_len) {
 		uint64_t h = 14695981039346656037ULL;
+		unsigned dots = 0;
+		size_t min_len = idx->min_dom_len;
+		size_t max_len = idx->max_dom_len;
+		uint64_t dmask = idx->dot_mask;
+		int overflow = idx->dot_mask_overflow;
+		int check_full = 1;
 		for (size_t i = host_len; i > 0; i--) {
 			unsigned char c = (unsigned char)host[i - 1u];
 			if (c == '.') {
-				dnr_probe_slot(idx, rules, host + i, host_len - i, h, url, host, initiator_host, method_mask,
-				               resource_type, &best_idx);
+				size_t slen = host_len - i;
+				if (slen > max_len) {
+					check_full = 0;
+					break;
+				}
+				if (slen >= min_len && (overflow || dots >= 64u || (dmask & (1ULL << dots)))) {
+					dnr_probe_slot(idx, rules, host + i, slen, h, url, host, initiator_host, method_mask,
+					               resource_type, &best_idx);
+					if (best_idx == 0) return &rules[0].spec;
+				}
+				if (slen == max_len) {
+					check_full = 0;
+					break;
+				}
+				dots++;
 			}
 			h ^= c;
 			h *= 1099511628211ULL;
 		}
-		dnr_probe_slot(idx, rules, host, host_len, h, url, host, initiator_host, method_mask, resource_type,
-		               &best_idx);
+		if (check_full && host_len <= max_len && (overflow || dots >= 64u || (dmask & (1ULL << dots)))) {
+			dnr_probe_slot(idx, rules, host, host_len, h, url, host, initiator_host, method_mask, resource_type,
+			               &best_idx);
+			if (best_idx == 0) return &rules[0].spec;
+		}
 	}
 
 	// Scan non-domain rules strictly ahead of current best_idx.
