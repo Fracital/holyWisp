@@ -1534,40 +1534,55 @@
 	vpshufb		%zmm25, %zmm16, %zmm17
 	vpaddd		.Lgcm256_step4(%rip), %zmm16, %zmm18
 	vpshufb		%zmm25, %zmm18, %zmm18
+	movl		$1, %eax
+	vmovdqa32	STK_J0(%rbp), %xmm20
+	vpinsrd		$3, %eax, %xmm20, %xmm20
+	vpshufb		%xmm25, %xmm20, %xmm20
 	vpxord		%zmm0, %zmm17, %zmm17
 	vpxord		%zmm0, %zmm18, %zmm18
+	vpxord		%xmm0, %xmm20, %xmm20
 
 	GHASH256_REG_INIT	%zmm11, %zmm26, 0
 	vaesenc		%zmm1, %zmm17, %zmm17
 	vaesenc		%zmm1, %zmm18, %zmm18
+	vaesenc		%xmm1, %xmm20, %xmm20
 	GHASH256_REG_ADD	%zmm12, %zmm27, 64
 	vaesenc		%zmm2, %zmm17, %zmm17
 	vaesenc		%zmm2, %zmm18, %zmm18
+	vaesenc		%xmm2, %xmm20, %xmm20
 	GHASH256_REG_ADD	%zmm13, %zmm28, 128
 	vaesenc		%zmm3, %zmm17, %zmm17
 	vaesenc		%zmm3, %zmm18, %zmm18
+	vaesenc		%xmm3, %xmm20, %xmm20
 	GHASH256_REG_ADD	%zmm14, %zmm29, 192
 	vaesenc		%zmm4, %zmm17, %zmm17
 	vaesenc		%zmm4, %zmm18, %zmm18
+	vaesenc		%xmm4, %xmm20, %xmm20
 	vaesenc		%zmm5, %zmm17, %zmm17
 	vaesenc		%zmm5, %zmm18, %zmm18
+	vaesenc		%xmm5, %xmm20, %xmm20
 	CLMUL256_FINISH_K
 	.irp rk, 6, 7, 8, 9, 10
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenc		%zmm31, %zmm17, %zmm17
 	vaesenc		%zmm31, %zmm18, %zmm18
+	vaesenc		%xmm31, %xmm20, %xmm20
 	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenclast	%zmm31, %zmm17, %zmm17
 	vaesenclast	%zmm31, %zmm18, %zmm18
+	vaesenclast	%xmm31, %xmm20, %xmm20
 	jmp		.Lss256_t128_emit
 
 .Lss256_drain_plain:
@@ -1609,24 +1624,34 @@
 	vpshufb		%zmm25, %zmm16, %zmm17
 	vpaddd		.Lgcm256_step4(%rip), %zmm16, %zmm18
 	vpshufb		%zmm25, %zmm18, %zmm18
+	movl		$1, %eax
+	vmovdqa32	STK_J0(%rbp), %xmm20
+	vpinsrd		$3, %eax, %xmm20, %xmm20
+	vpshufb		%xmm25, %xmm20, %xmm20
 	vpxord		%zmm0, %zmm17, %zmm17
 	vpxord		%zmm0, %zmm18, %zmm18
+	vpxord		%xmm0, %xmm20, %xmm20
 	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenc		%zmm31, %zmm17, %zmm17
 	vaesenc		%zmm31, %zmm18, %zmm18
+	vaesenc		%xmm31, %xmm20, %xmm20
 	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenclast	%zmm31, %zmm17, %zmm17
 	vaesenclast	%zmm31, %zmm18, %zmm18
+	vaesenclast	%xmm31, %xmm20, %xmm20
 .Lss256_t128_emit:
 	vpxord		0(%r12), %zmm17, %zmm17
 	vmovdqu64	%zmm17, 0(%r13)
@@ -1652,7 +1677,7 @@
 	vpshufb		%zmm24, %zmm18, %zmm18
 	GHASH256_REG_INIT	%zmm18, %zmm29, 192
 	CLMUL256_FINISH_K
-	jmp		.Lss256_finish
+	jmp		.Lss256_t128_done
 
 .Lss256_t128_lanes:
 	xorl		%ecx, %ecx
@@ -1664,7 +1689,7 @@
 	GF256_MUL_H1_ADD_Y
 	addq		$16, %rcx
 	subq		$16, %r9
-	jz		.Lss256_finish
+	jz		.Lss256_t128_done
 
 	vextracti32x4	$1, %zmm18, %xmm19
 	cmpq		$16, %r9
@@ -1675,7 +1700,7 @@
 	GF256_MUL_H1_ADD_Y
 	addq		$16, %rcx
 	subq		$16, %r9
-	jz		.Lss256_finish
+	jz		.Lss256_t128_done
 
 	vextracti32x4	$2, %zmm18, %xmm19
 	cmpq		$16, %r9
@@ -1686,7 +1711,7 @@
 	GF256_MUL_H1_ADD_Y
 	addq		$16, %rcx
 	subq		$16, %r9
-	jz		.Lss256_finish
+	jz		.Lss256_t128_done
 
 	vextracti32x4	$3, %zmm18, %xmm19
 	cmpq		$16, %r9
@@ -1695,7 +1720,7 @@
 	vmovdqu32	%xmm30, 48(%r10)
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF256_MUL_H1_ADD_Y
-	jmp		.Lss256_finish
+	jmp		.Lss256_t128_done
 
 .Lss256_t128_p0:
 	vmovdqa32	%xmm18, %xmm19
@@ -1717,7 +1742,14 @@
 	vmovdqa32	STK_TMP(%rbp), %xmm30
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF256_MUL_H1_ADD_Y
-	jmp		.Lss256_finish
+.Lss256_t128_done:
+	cmpq		$0, STK_SP_TAIL_LEN(%rbp)
+	jne		.Lss256_finish
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF256_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm20, %xmm15, %xmm30
+	ret
 
 .Lss256_tail_slow:
 	movq		%r13, STK_TAIL_OUT(%rbp)
@@ -1992,11 +2024,17 @@
 	vpshufb		%zmm25, %zmm18, %zmm18
 	vpxord		%zmm0, %zmm17, %zmm17
 	vpxord		%zmm0, %zmm18, %zmm18
+	movl		$1, %eax
+	vmovdqa32	STK_J0(%rbp), %xmm20
+	vpinsrd		$3, %eax, %xmm20, %xmm20
+	vpshufb		%xmm25, %xmm20, %xmm20
+	vpxord		%xmm0, %xmm20, %xmm20
 	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
 	GHASH256_REG_INIT	%zmm28, %zmm29, 192
 	.irp rk, 1, 2, 3, 4
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	CLMUL256_FINISH_K
 	cmpq		$49, %r9
@@ -2006,43 +2044,57 @@
 	.irp rk, 5, 6, 7, 8, 9, 10
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	CLMUL256_FINISH_K
 	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenc		%zmm31, %zmm17, %zmm17
 	vaesenc		%zmm31, %zmm18, %zmm18
+	vaesenc		%xmm31, %xmm20, %xmm20
 	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenclast	%zmm31, %zmm17, %zmm17
 	vaesenclast	%zmm31, %zmm18, %zmm18
+	vaesenclast	%xmm31, %xmm20, %xmm20
 	vpxord		%zmm26, %zmm17, %zmm17
 	vpxord		%zmm27, %zmm18, %zmm18
 	vmovdqu64	%zmm17, 0(%r13)
 	vmovdqu8	%zmm18, 64(%r13){%k2}
-	jmp		.Los256_fin_lens
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF256_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm20, %xmm15, %xmm30
+	ret
 
 .Los256_t128_short:
 	.irp rk, 5, 6, 7, 8, 9, 10
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenc		%zmm31, %zmm17, %zmm17
 	vaesenc		%zmm31, %zmm18, %zmm18
+	vaesenc		%xmm31, %xmm20, %xmm20
 	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
 	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
 	vaesenc		%zmm30, %zmm17, %zmm17
 	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%xmm30, %xmm20, %xmm20
 	vaesenclast	%zmm31, %zmm17, %zmm17
 	vaesenclast	%zmm31, %zmm18, %zmm18
+	vaesenclast	%xmm31, %xmm20, %xmm20
 	vpxord		%zmm26, %zmm17, %zmm17
 	vpxord		%zmm27, %zmm18, %zmm18
 	vmovdqu64	%zmm17, 0(%r13)
@@ -2050,16 +2102,21 @@
 	vpshufb		%xmm24, %xmm27, %xmm30
 	GF256_MUL_H1_ADD_Y
 	cmpq		$16, %r9
-	jbe		.Los256_fin_lens
+	jbe		.Los256_t128_fin_ej0
 	vextracti32x4	$1, %zmm27, %xmm30
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF256_MUL_H1_ADD_Y
 	cmpq		$32, %r9
-	jbe		.Los256_fin_lens
+	jbe		.Los256_t128_fin_ej0
 	vextracti32x4	$2, %zmm27, %xmm30
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF256_MUL_H1_ADD_Y
-	jmp		.Los256_fin_lens
+.Los256_t128_fin_ej0:
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF256_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm20, %xmm15, %xmm30
+	ret
 
 .Los256_tail_slow:
 	movq		%r12, %r8
