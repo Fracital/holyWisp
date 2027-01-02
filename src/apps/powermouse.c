@@ -2065,7 +2065,7 @@ static int pm_serve_install_script(pm_state *st, const char *filename, const hw_
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+	memcpy(resp->content_type, "text/plain; charset=utf-8", sizeof("text/plain; charset=utf-8"));
 	pm_add_hdr(resp, "Cache-Control: no-cache");
 	pm_add_hdr(resp, "X-Content-Type-Options: nosniff");
 	if (strcmp(req->method, "HEAD") == 0) {
@@ -2146,7 +2146,8 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			return -1;
 		}
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/javascript; charset=utf-8");
+		memcpy(resp->content_type, "application/javascript; charset=utf-8",
+		       sizeof("application/javascript; charset=utf-8"));
 		pm_set_no_store(resp);
 		int rc = hw_app_http_resp_set_body(resp, js.data, js.len);
 		pm_sb_free(&js);
@@ -2231,7 +2232,7 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		pm_sb sse = {0};
 		(void)pm_sb_str(&sse, "retry: 5000\n\n", PM_HTTP_MAX_BYTES);
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/event-stream; charset=utf-8");
+		memcpy(resp->content_type, "text/event-stream; charset=utf-8", sizeof("text/event-stream; charset=utf-8"));
 		pm_add_hdr(resp, "Cache-Control: no-cache, no-store, no-transform");
 		pm_add_hdr(resp, "X-Accel-Buffering: no");
 		resp->sse_open = pm_sse_open;
@@ -2356,7 +2357,7 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		if (st->answer_json && st->answer_len > 0) {
 			pm_add_hdr(resp, "Cache-Control: public, max-age=60");
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+			memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 			int rc = hw_app_http_resp_set_body(resp, st->answer_json, st->answer_len);
 			pthread_mutex_unlock(&st->mu);
 			return rc == 0 ? 1 : -1;
@@ -2369,7 +2370,7 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			size_t vlen = 0;
 			if (st->redis->ops->get(st->redis->impl, "powermouse:commits", &val, &vlen) == 1 && val) {
 				resp->status = 200;
-				snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+				memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 				int rc = hw_app_http_resp_set_body(resp, val, vlen);
 				free(val);
 				return rc == 0 ? 1 : -1;
@@ -2398,7 +2399,7 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		pm_add_hdr(resp, etag_hdr);
 		pm_add_hdr(resp, "Vary: Accept-Encoding");
 		pm_add_hdr(resp, "X-Content-Type-Options: nosniff");
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/zip");
+		memcpy(resp->content_type, "application/zip", sizeof("application/zip"));
 
 		const char *inm = pm_req_hdr(req, "If-None-Match");
 		if (inm && strcmp(inm, st->snap.etag) == 0) {
@@ -2468,7 +2469,7 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		              existing_url[0] != '\0';
 		if (has_url || !fallback_wt_url[0]) {
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+			memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 			int rc = hw_app_http_resp_set_body(resp, wt.body, wt.body_len);
 			free(wt.body);
 			return rc == 0 ? 1 : -1;
@@ -2494,7 +2495,7 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		(void)pm_sb_append(&out, rest, rest_len, 65536);
 		free(wt.body);
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		int rc = hw_app_http_resp_set_body(resp, out.data ? out.data : "", out.len);
 		pm_sb_free(&out);
 		return rc == 0 ? 1 : -1;
@@ -2506,7 +2507,7 @@ static int pm_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 static void pm_destroy(void *state) {
 	pm_state *st = state;
 	if (!st) return;
-	atomic_store(&st->stop, 1);
+	atomic_store_explicit(&st->stop, 1, memory_order_release);
 	pthread_mutex_lock(&st->mu);
 	int joined = st->poller_started;
 	int ua_joined = st->ua_thread_started;

@@ -1666,7 +1666,7 @@ static void resp_auth_error(hw_app_http_resp *resp, int status, int rbx_code, co
 		return;
 	}
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 }
@@ -1700,7 +1700,7 @@ static int resp_session_json_ex(hw_app_http_resp *resp, int status, int64_t acco
 		return -1;
 	}
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	int rc = hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return rc;
@@ -1869,7 +1869,7 @@ static int resp_guest_json(hw_app_http_resp *resp, int status, int64_t account_i
 		return -1;
 	}
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	int rc = hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return rc;
@@ -3083,7 +3083,7 @@ static int handle_otp_validate(ra_state *st, const hw_app_http_req *req, hw_app_
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -3545,7 +3545,7 @@ static int handle_quick_redeem(ra_state *st, const hw_app_http_req *req, hw_app_
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -4241,7 +4241,7 @@ static int handle_user_badges(ra_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -4362,7 +4362,7 @@ static int handle_user_badges_awarded_dates(ra_state *st, const hw_app_http_req 
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -4444,7 +4444,7 @@ static int handle_public_profile(ra_state *st, const hw_app_http_req *req, hw_ap
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -4558,7 +4558,7 @@ static int handle_patch_me(ra_state *st, const hw_app_http_req *req, hw_app_http
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -4824,7 +4824,7 @@ static int handle_list_sessions(ra_state *st, const hw_app_http_req *req, hw_app
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto encode_err;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -4975,7 +4975,7 @@ static int handle_friends_list(ra_state *st, const hw_app_http_req *req, hw_app_
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -5075,7 +5075,7 @@ static int handle_friends_statuses(ra_state *st, const hw_app_http_req *req, hw_
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -5162,7 +5162,7 @@ static int handle_friend_requests_list(ra_state *st, const hw_app_http_req *req,
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -5689,7 +5689,7 @@ static int handle_presence_users(ra_state *st, const hw_app_http_req *req, hw_ap
 
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -5894,7 +5894,7 @@ static int respond_avatar_state(ra_state *st, int64_t account_id, hw_app_http_re
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&ares);
@@ -6002,7 +6002,7 @@ static int handle_avatar_currently_wearing(ra_state *st, const hw_app_http_req *
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -6437,7 +6437,7 @@ static int handle_avatar_outfits(ra_state *st, const hw_app_http_req *req, hw_ap
 		}
 		if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_err;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -6721,7 +6721,7 @@ static int handle_groups_collection(ra_state *st, const hw_app_http_req *req, hw
 		}
 		if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -6915,7 +6915,7 @@ static int handle_group_detail(ra_state *st, const hw_app_http_req *req, hw_app_
 	                  o_verified ? "true" : "false", mcnt, pub ? "true" : "false", created);
 	if (tn <= 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -7119,7 +7119,7 @@ static int handle_group_roles(ra_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -7231,7 +7231,7 @@ static int handle_group_roles_create(ra_state *st, const hw_app_http_req *req, h
 		return 1;
 	}
 	resp->status = 201;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -7411,7 +7411,7 @@ static int handle_group_role_update(ra_state *st, const hw_app_http_req *req, hw
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -7574,7 +7574,7 @@ static int handle_group_wall(ra_state *st, const hw_app_http_req *req, hw_app_ht
 		}
 		if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -7788,7 +7788,7 @@ static int handle_chat_conversations(ra_state *st, const hw_app_http_req *req, h
 		}
 		if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -8023,7 +8023,7 @@ static int handle_chat_messages(ra_state *st, const hw_app_http_req *req, hw_app
 		}
 		if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -8178,7 +8178,7 @@ static int handle_private_messages(ra_state *st, const hw_app_http_req *req, hw_
 		}
 		if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -8396,7 +8396,7 @@ static int handle_users_search(ra_state *st, const hw_app_http_req *req, hw_app_
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -8511,7 +8511,7 @@ static int handle_users_by_usernames(ra_state *st, const hw_app_http_req *req, h
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -8633,7 +8633,7 @@ static int handle_users_batch(ra_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -8746,7 +8746,7 @@ static int handle_follow_list(ra_state *st, const hw_app_http_req *req, hw_app_h
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -8803,7 +8803,7 @@ static int handle_notifications_list(ra_state *st, const hw_app_http_req *req, h
 	}
 	if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	pg_result_free(&res);
@@ -9187,7 +9187,7 @@ static int handle_group_members(ra_state *st, const hw_app_http_req *req, hw_app
 		}
 		if (hw_buf_append(&b, "]}\n", 3) != 0) goto enc_fail;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 		hw_buf_free(&b);
 		pg_result_free(&res);
@@ -10534,7 +10534,7 @@ static int handle_security_get(ra_state *st, const hw_app_http_req *req, hw_app_
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -10742,7 +10742,7 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&ob), hw_buf_avail(&ob));
 	hw_buf_free(&ob);
 	return 1;
@@ -10907,7 +10907,7 @@ static int handle_totp_setup(ra_state *st, const hw_app_http_req *req, hw_app_ht
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	if (b.data) ra_secure_zero(b.data, b.cap);
 	hw_buf_free(&b);
@@ -11123,7 +11123,7 @@ static int handle_backup_codes(ra_state *st, const hw_app_http_req *req, hw_app_
 	}
 	ra_audit(st, "backup_codes_generate", "ok", sess.account_id, sess.session_id, req_client_ip(req), "generated_8");
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	if (b.data) ra_secure_zero(b.data, b.cap);
 	hw_buf_free(&b);
@@ -11174,7 +11174,7 @@ static int handle_passkeys_list(ra_state *st, const hw_app_http_req *req, hw_app
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -11232,7 +11232,7 @@ static int handle_passkey_register_options(ra_state *st, const hw_app_http_req *
 		return 1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;
@@ -11326,7 +11326,7 @@ static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *r
 		return 1;
 	}
 	resp->status = 201;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);
 	return 1;

@@ -1350,7 +1350,8 @@ static int ee_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			memcpy(resp->extra_headers[resp->extra_header_count++], cc, sizeof(cc));
 		}
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; version=0.0.4; charset=utf-8");
+		memcpy(resp->content_type, "text/plain; version=0.0.4; charset=utf-8",
+		       sizeof("text/plain; version=0.0.4; charset=utf-8"));
 		hw_app_http_resp_set_body(resp, body, (size_t)blen);
 		return 1;
 	}

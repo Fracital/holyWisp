@@ -264,7 +264,7 @@ static int ci_app_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		ev[total] = '\0';
 		free(snap);
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/event-stream; charset=utf-8");
+		memcpy(resp->content_type, "text/event-stream; charset=utf-8", sizeof("text/event-stream; charset=utf-8"));
 		add_hdr(resp, "Cache-Control: no-cache, no-transform");
 		add_hdr(resp, "X-Accel-Buffering: no");
 		int rc = hw_app_http_resp_set_body(resp, ev, total);

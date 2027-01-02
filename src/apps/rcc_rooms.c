@@ -12725,7 +12725,7 @@ static int handle_list_rooms(rcc_rooms_state *st, const hw_app_http_req *req, hw
 		return -1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;
@@ -12793,7 +12793,7 @@ static int handle_create_room(rcc_rooms_state *st, const hw_app_http_req *req, h
 		(void)json_append_escaped(&eb, err[0] ? err : "failed to create room");
 		(void)json_append(&eb, "}\n");
 		resp->status = (rc == -2) ? 503 : 400;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&eb), hw_buf_avail(&eb));
 		hw_buf_free(&eb);
 		return 1;
@@ -12873,7 +12873,7 @@ static int handle_create_room(rcc_rooms_state *st, const hw_app_http_req *req, h
 	add_hdr(resp, cres.place_cache_hit ? "X-RCC-Place-Cache: hit" : "X-RCC-Place-Cache: miss");
 	add_hdr(resp, cres.slab_warm_hit ? "X-RCC-Slab-Pool: warm" : "X-RCC-Slab-Pool: cold");
 	resp->status = 201;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;
@@ -13045,7 +13045,7 @@ static int handle_get_room(rcc_rooms_state *st, const hw_app_http_req *req, cons
 	pthread_mutex_unlock(&st->mu);
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;
@@ -13202,7 +13202,7 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 	(void)json_append_escaped(&out, part_name);
 	(void)json_append(&out, "}\n");
 	resp->status = 201;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;
@@ -13745,7 +13745,7 @@ static int handle_join_room(rcc_rooms_state *st, const hw_app_http_req *req, con
 	pthread_mutex_unlock(&st->mu);
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;
@@ -13897,7 +13897,7 @@ static int handle_list_places(rcc_rooms_state *st, hw_app_http_resp *resp) {
 		return -1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;
@@ -14036,7 +14036,7 @@ static int handle_upload_place(rcc_rooms_state *st, const hw_app_http_req *req, 
 		(void)json_append_escaped(&eb, perr[0] ? perr : "invalid rbxl place");
 		(void)json_append(&eb, "}\n");
 		resp->status = 400;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		(void)hw_app_http_resp_set_body(resp, hw_buf_head(&eb), hw_buf_avail(&eb));
 		hw_buf_free(&eb);
 		return 1;
@@ -14072,7 +14072,7 @@ static int handle_upload_place(rcc_rooms_state *st, const hw_app_http_req *req, 
 	        filename, req->body_len, classes, instances);
 
 	resp->status = 201;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;
@@ -16149,7 +16149,7 @@ static int handle_upsert_room_instance(rcc_rooms_state *st, const hw_app_http_re
 	rcc_dyn_part_append_json(&out, &snap);
 	(void)json_append(&out, "}\n");
 	resp->status = has_id ? 200 : 201;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	(void)hw_app_http_resp_set_body(resp, hw_buf_head(&out), hw_buf_avail(&out));
 	hw_buf_free(&out);
 	return 1;

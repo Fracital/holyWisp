@@ -465,7 +465,7 @@ static int eg_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		int n = snprintf(deny, sizeof(deny),
 		                 "<!doctype html><title>Access denied</title><p>Access denied (Ray ID: %s)</p>\n", ray_id);
 		resp->status = 403;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+		memcpy(resp->content_type, "text/html; charset=utf-8", sizeof("text/html; charset=utf-8"));
 		hw_app_http_resp_set_body(resp, deny, (size_t)(n > 0 ? n : 0));
 		return 1;
 	}
@@ -482,7 +482,7 @@ static int eg_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	                 "signature:\"%s\",verifyPath:\"/__estrogen_fw/verify\"};</script></body></html>\n",
 	                 ray_id, nonce, st->difficulty, (long long)issued, (long long)expires, sig);
 	resp->status = 403;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+	memcpy(resp->content_type, "text/html; charset=utf-8", sizeof("text/html; charset=utf-8"));
 	hw_app_http_resp_set_body(resp, html, (size_t)(n > 0 ? n : 0));
 	return 1;
 }
