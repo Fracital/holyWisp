@@ -19,6 +19,7 @@
 #include "../server/internal.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -256,6 +257,36 @@ static int wb_buf_reserve(wb_buf *b, size_t extra) {
 	return 0;
 }
 
+static void wb_buf_append_n(wb_buf *b, const char *s, size_t n) {
+	if (b->oom || !s || n == 0) return;
+	if (wb_buf_reserve(b, n) != 0) return;
+	memcpy(b->data + b->len, s, n);
+	b->len += n;
+	b->data[b->len] = '\0';
+}
+
+#define WB_BUF_LIT(b, lit) wb_buf_append_n((b), (lit), sizeof(lit) - 1u)
+
+static void wb_buf_append_u64(wb_buf *b, uint64_t v) {
+	if (b->oom) return;
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	do {
+		*--p = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	wb_buf_append_n(b, p, (size_t)(tmp + sizeof(tmp) - p));
+}
+
+static void wb_buf_append_i64(wb_buf *b, int64_t v) {
+	if (v < 0) {
+		wb_buf_append_n(b, "-", 1);
+		wb_buf_append_u64(b, (uint64_t)(-(v + 1)) + 1u);
+	} else {
+		wb_buf_append_u64(b, (uint64_t)v);
+	}
+}
+
 static void wb_buf_appendf(wb_buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 static void wb_buf_appendf(wb_buf *b, const char *fmt, ...) {
@@ -423,8 +454,8 @@ typedef struct wb_raw_counters {
 
 static void wb_read_counters(const wb_state *st, wb_raw_counters *out) {
 	memset(out, 0, sizeof(*out));
-	uint64_t st_down = atomic_load(&st->speedtest_down_bytes);
-	uint64_t st_up = atomic_load(&st->speedtest_up_bytes);
+	uint64_t st_down = atomic_load_explicit(&st->speedtest_down_bytes, memory_order_relaxed);
+	uint64_t st_up = atomic_load_explicit(&st->speedtest_up_bytes, memory_order_relaxed);
 	out->speedtest_bytes = st_down + st_up;
 
 	pthread_mutex_lock(&g_wb_mu);
@@ -637,13 +668,22 @@ static int wb_write_snapshot_file(const char *path, const wb_snapshot *snap) {
 	char tmp_path[544];
 	int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path, (long)getpid());
 	if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) return -1;
-	FILE *f = fopen(tmp_path, "wb");
-	if (!f) return -1;
-	size_t wrote = fwrite(snap, sizeof(*snap), 1, f);
-	int rc = fclose(f);
-	if (wrote == 1 && rc == 0) {
-		if (rename(tmp_path, path) == 0) return 0;
+	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) return -1;
+	const uint8_t *p = (const uint8_t *)snap;
+	size_t left = sizeof(*snap);
+	while (left > 0) {
+		ssize_t nw = write(fd, p, left);
+		if (nw < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			(void)remove(tmp_path);
+			return -1;
+		}
+		p += (size_t)nw;
+		left -= (size_t)nw;
 	}
+	if (close(fd) == 0 && rename(tmp_path, path) == 0) return 0;
 	(void)remove(tmp_path);
 	return -1;
 }
@@ -657,14 +697,25 @@ static const char *wb_fallback_state_path(const wb_state *st) {
 
 static int wb_read_valid_snapshot(const char *path, wb_snapshot *out) {
 	if (!path || !*path) return -1;
-	FILE *f = fopen(path, "rb");
-	if (!f) return -1;
-	size_t nread = fread(out, sizeof(*out), 1, f);
-	fclose(f);
-	if (nread != 1 || out->magic != WB_SNAP_MAGIC || out->version != WB_SNAP_VERSION || out->m10_count > WB_M10_SLOTS ||
-	    out->m10_head >= WB_M10_SLOTS || out->h24_count > WB_H24_SLOTS || out->h24_head >= WB_H24_SLOTS ||
-	    out->d7_count > WB_D7_SLOTS || out->d7_head >= WB_D7_SLOTS || out->h24_accum_n >= WB_H24_ACCUM_TICKS ||
-	    out->d7_accum_n >= WB_D7_ACCUM_BUCKETS) {
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	uint8_t *p = (uint8_t *)out;
+	size_t got = 0;
+	while (got < sizeof(*out)) {
+		ssize_t nr = read(fd, p + got, sizeof(*out) - got);
+		if (nr < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			return -1;
+		}
+		if (nr == 0) break;
+		got += (size_t)nr;
+	}
+	close(fd);
+	if (got != sizeof(*out) || out->magic != WB_SNAP_MAGIC || out->version != WB_SNAP_VERSION ||
+	    out->m10_count > WB_M10_SLOTS || out->m10_head >= WB_M10_SLOTS || out->h24_count > WB_H24_SLOTS ||
+	    out->h24_head >= WB_H24_SLOTS || out->d7_count > WB_D7_SLOTS || out->d7_head >= WB_D7_SLOTS ||
+	    out->h24_accum_n >= WB_H24_ACCUM_TICKS || out->d7_accum_n >= WB_D7_ACCUM_BUCKETS) {
 		return -1;
 	}
 	return 0;
@@ -918,13 +969,9 @@ static void wb_client_hash(const wb_state *st, const char *ip, uint8_t out16[16]
 }
 
 static uint8_t wb_hll_rho(uint64_t w) {
-	if (w == 0) return 58;
-	uint8_t r = 1;
-	while ((w & (1ULL << 56)) == 0 && r < 58) {
-		w <<= 1;
-		r++;
-	}
-	return r;
+	uint64_t masked = w & ((1ULL << 57) - 1ULL);
+	if (masked == 0) return 58;
+	return (uint8_t)(__builtin_clzll(masked << 7) + 1);
 }
 
 static double wb_ln(double x) {
@@ -1092,21 +1139,33 @@ static void wb_buf_append_ring_block(wb_buf *b, const char *site_esc, int64_t st
                                      const uint64_t *site_vals, const uint64_t *dom_flat, size_t dom_stride,
                                      uint32_t count, int64_t now_ms) {
 	int64_t block_t0 = count > 0 ? t0_ms : (now_ms / step_ms) * step_ms;
-	wb_buf_appendf(b, "{\"step\":%lld,\"t0\":%lld,\"sites\":{\"%s\":[", (long long)step_ms, (long long)block_t0,
-	               site_esc);
+	WB_BUF_LIT(b, "{\"step\":");
+	wb_buf_append_i64(b, step_ms);
+	WB_BUF_LIT(b, ",\"t0\":");
+	wb_buf_append_i64(b, block_t0);
+	WB_BUF_LIT(b, ",\"sites\":{\"");
+	wb_buf_append_n(b, site_esc, strlen(site_esc));
+	WB_BUF_LIT(b, "\":[");
+	// Reserve rough upper bound up front to avoid realloc churn while emitting rings.
+	(void)wb_buf_reserve(b, (size_t)count * (HW_WBDOM_COUNT + 1u) * 8u + 256u);
 	for (uint32_t i = 0; i < count; i++) {
-		wb_buf_appendf(b, "%s%llu", i ? "," : "", (unsigned long long)site_vals[i]);
+		if (i) wb_buf_append_n(b, ",", 1);
+		wb_buf_append_u64(b, site_vals[i]);
 	}
-	wb_buf_appendf(b, "]},\"domains\":{");
+	WB_BUF_LIT(b, "]},\"domains\":{");
 	for (int d = 0; d < HW_WBDOM_COUNT; d++) {
-		wb_buf_appendf(b, "%s\"%s\":[", d ? "," : "", WB_DOM_KEYS[d]);
+		if (d) wb_buf_append_n(b, ",", 1);
+		WB_BUF_LIT(b, "\"");
+		wb_buf_append_n(b, WB_DOM_KEYS[d], strlen(WB_DOM_KEYS[d]));
+		WB_BUF_LIT(b, "\":[");
 		const uint64_t *dv = dom_flat + (size_t)d * dom_stride;
 		for (uint32_t i = 0; i < count; i++) {
-			wb_buf_appendf(b, "%s%llu", i ? "," : "", (unsigned long long)dv[i]);
+			if (i) wb_buf_append_n(b, ",", 1);
+			wb_buf_append_u64(b, dv[i]);
 		}
-		wb_buf_appendf(b, "]");
+		WB_BUF_LIT(b, "]");
 	}
-	wb_buf_appendf(b, "}}");
+	WB_BUF_LIT(b, "}}");
 }
 
 static void wb_append_partial_to_copy(uint64_t *site_copy, uint64_t *dom_flat, size_t dom_stride, uint32_t cap,
@@ -1272,44 +1331,37 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	if (!st || !req || !req->path || !resp) return 0;
 
 	if (strcmp(req->path, "/live") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: public, max-age=1");
 		int64_t now_sec = wb_now_sec(st);
 		int64_t now_ms = now_sec * 1000LL;
 		int64_t now_hour = now_sec / 3600;
 
-		// Serve directly from in-memory Redis cache (refreshed on the background thread).
-		char *cached = NULL;
-		size_t cached_len = 0;
-		int64_t cached_ms = 0;
+		// Serve directly from in-memory Redis cache (single alloc, refreshed on background thread).
+		char *redis_out = NULL;
 		pthread_mutex_lock(&st->stats_mu);
 		if (st->last_redis_live && st->last_redis_live_len > 2 && st->last_redis_live[0] == '{') {
-			cached = malloc(st->last_redis_live_len + 1);
-			if (cached) {
-				memcpy(cached, st->last_redis_live, st->last_redis_live_len + 1);
-				cached_len = st->last_redis_live_len;
-				cached_ms = st->last_redis_live_ms;
+			int stale = (now_ms - st->last_redis_live_ms) > WB_REDIS_STALE_MS;
+			char prefix[128];
+			int plen = snprintf(prefix, sizeof(prefix), "{\"served\":%lld,\"stale\":%s,", (long long)now_ms,
+			                    stale ? "true" : "false");
+			if (plen > 0) {
+				size_t body_tail = st->last_redis_live_len - 1;
+				size_t total = (size_t)plen + body_tail;
+				redis_out = malloc(total + 1);
+				if (redis_out) {
+					memcpy(redis_out, prefix, (size_t)plen);
+					memcpy(redis_out + plen, st->last_redis_live + 1, body_tail);
+					redis_out[total] = '\0';
+				}
 			}
 		}
 		pthread_mutex_unlock(&st->stats_mu);
 
-		if (cached) {
-			int stale = (now_ms - cached_ms) > WB_REDIS_STALE_MS;
-			char prefix[128];
-			int plen = snprintf(prefix, sizeof(prefix), "{\"served\":%lld,\"stale\":%s,", (long long)now_ms,
-			                    stale ? "true" : "false");
-			size_t total = (size_t)plen + (cached_len - 1);
-			char *out = malloc(total + 1);
-			if (out) {
-				memcpy(out, prefix, (size_t)plen);
-				memcpy(out + plen, cached + 1, cached_len - 1);
-				out[total] = '\0';
-				hw_app_http_resp_set_json(resp, 200, out);
-				free(out);
-				free(cached);
-				return 1;
-			}
-			free(cached);
+		if (redis_out) {
+			hw_app_http_resp_set_json(resp, 200, redis_out);
+			free(redis_out);
+			return 1;
 		}
 
 		char site_esc[128], city_esc[128], cc_esc[32];
@@ -1449,7 +1501,7 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 
 	if (strcmp(req->path, "/live/history") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: public, max-age=30");
 
 		// Serve directly from in-memory Redis cache when available.
@@ -1548,7 +1600,7 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 
 	if (strcmp(req->path, "/you") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		const char *ip = req->client_ip ? req->client_ip : "";
 		uint64_t bytes = 0, sessions = 0, open_sessions = 0;
@@ -1567,7 +1619,7 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 
 	if (strcmp(req->path, "/where") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		const char *addr_env = getenv("WISPBABY_ADDR");
 		const char *host_env = getenv("WISPBABY_HOST");
@@ -1589,7 +1641,7 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 
 	if (strcmp(req->path, "/stats.json") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		char site_esc[128];
 		json_escape(st->site, site_esc, sizeof(site_esc));
@@ -1612,7 +1664,7 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 
 	if (strcmp(req->path, "/speedtest/ping") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		resp->status = 204;
 		resp->content_type[0] = '\0';
@@ -1620,10 +1672,10 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	}
 
 	if (strncmp(req->path, "/speedtest/range/", 17) == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		if (strcmp(req->method, "POST") == 0) {
-			atomic_fetch_add(&st->speedtest_up_bytes, req->body_len);
+			atomic_fetch_add_explicit(&st->speedtest_up_bytes, req->body_len, memory_order_relaxed);
 			wb_you_record(st, req->client_ip, req->body_len, 0);
 			hw_app_http_resp_set_json(resp, 200, "{\"ok\":true}\n");
 			return 1;
@@ -1657,13 +1709,13 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
 		hw_app_http_resp_set_body(resp, buf, n);
 		free(buf);
-		atomic_fetch_add(&st->speedtest_down_bytes, n);
+		atomic_fetch_add_explicit(&st->speedtest_down_bytes, n, memory_order_relaxed);
 		wb_you_record(st, req->client_ip, n, 0);
 		return 1;
 	}
 
 	if (strcmp(req->path, "/speedtest/down") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		size_t n = parse_down_bytes(req->query);
 		uint8_t *buf = malloc(n);
@@ -1685,15 +1737,15 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
 		hw_app_http_resp_set_body(resp, buf, n);
 		free(buf);
-		atomic_fetch_add(&st->speedtest_down_bytes, n);
+		atomic_fetch_add_explicit(&st->speedtest_down_bytes, n, memory_order_relaxed);
 		wb_you_record(st, req->client_ip, n, 0);
 		return 1;
 	}
 
 	if (strcmp(req->path, "/speedtest/up") == 0 && strcmp(req->method, "POST") == 0) {
-		atomic_fetch_add(&st->http_requests, 1);
+		atomic_fetch_add_explicit(&st->http_requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
-		atomic_fetch_add(&st->speedtest_up_bytes, req->body_len);
+		atomic_fetch_add_explicit(&st->speedtest_up_bytes, req->body_len, memory_order_relaxed);
 		wb_you_record(st, req->client_ip, req->body_len, 0);
 		char json[128];
 		snprintf(json, sizeof(json), "{\"ok\":true,\"bytes\":%zu}\n", req->body_len);

@@ -59,11 +59,15 @@ static void hex_encode_lower(const uint8_t *in, size_t len, char *out) {
 	out[len * 2] = '\0';
 }
 
+static const uint8_t EG_HEX_LOWER_LUT[256] = {
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1,
+    ['8'] = 1, ['9'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1,
+};
+
 static int is_valid_hex16(const char *s) {
 	if (!s) return 0;
 	for (int i = 0; i < 16; i++) {
-		char c = s[i];
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+		if (!EG_HEX_LOWER_LUT[(unsigned char)s[i]]) return 0;
 	}
 	return s[16] == '\0';
 }
@@ -71,8 +75,7 @@ static int is_valid_hex16(const char *s) {
 static int is_valid_hex64(const char *s) {
 	if (!s) return 0;
 	for (int i = 0; i < 64; i++) {
-		char c = s[i];
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+		if (!EG_HEX_LOWER_LUT[(unsigned char)s[i]]) return 0;
 	}
 	return s[64] == '\0';
 }
@@ -144,7 +147,27 @@ static int ci_contains(const char *hay, const char *needle) {
 }
 
 static int is_blocked_ua(const hw_app_http_req *req) {
-	const char *ua = req_hdr(req, "User-Agent");
+	const char *ua = NULL;
+	const char *accept = NULL;
+	const char *lang = NULL;
+	const char *sfm = NULL;
+	if (req && req->headers) {
+		for (size_t i = 0; i < req->header_count; i++) {
+			const char *n = req->headers[i].name;
+			if (!n) continue;
+			unsigned char c0 = (unsigned char)n[0] | 0x20u;
+			if (c0 == 'u' && !ua && strcasecmp(n, "User-Agent") == 0) {
+				ua = req->headers[i].value;
+			} else if (c0 == 'a') {
+				if (!accept && strcasecmp(n, "Accept") == 0)
+					accept = req->headers[i].value;
+				else if (!lang && strcasecmp(n, "Accept-Language") == 0)
+					lang = req->headers[i].value;
+			} else if (c0 == 's' && !sfm && strcasecmp(n, "Sec-Fetch-Mode") == 0) {
+				sfm = req->headers[i].value;
+			}
+		}
+	}
 	if (!ua || !*ua) return 1;
 	static const char *const k_bots[] = {
 	    "curl/",      "wget/",  "python-requests", "httpx/",     "go-http-client", "axios/",
@@ -154,28 +177,41 @@ static int is_blocked_ua(const hw_app_http_req *req) {
 	for (size_t i = 0; i < HW_ARRAY_LEN(k_bots); i++) {
 		if (ci_contains(ua, k_bots[i])) return 1;
 	}
-	const char *accept = req_hdr(req, "Accept");
-	const char *lang = req_hdr(req, "Accept-Language");
-	const char *sfm = req_hdr(req, "Sec-Fetch-Mode");
 	if (accept && strcmp(accept, "*/*") == 0 && !lang && !sfm) return 1;
 	return 0;
 }
 
 static int is_exempt_path(const char *path) {
-	if (!path) return 0;
-	if (strncmp(path, "/.well-known/", 13) == 0) return 1;
-	if (strcmp(path, "/health") == 0 || strcmp(path, "/favicon.ico") == 0 || strcmp(path, "/favicon.svg") == 0 ||
-	    strcmp(path, "/icon.svg") == 0 || strcmp(path, "/robots.txt") == 0 || strcmp(path, "/ads.txt") == 0 ||
-	    strcmp(path, "/sw.js") == 0 || strcmp(path, "/_/v") == 0) {
-		return 1;
+	if (!path || path[0] != '/') return 0;
+	switch (path[1]) {
+	case '.':
+		return strncmp(path, "/.well-known/", 13) == 0;
+	case 'h':
+		return strcmp(path, "/health") == 0;
+	case 'f':
+		return strcmp(path, "/favicon.ico") == 0 || strcmp(path, "/favicon.svg") == 0;
+	case 'i':
+		return strcmp(path, "/icon.svg") == 0;
+	case 'r':
+		return strcmp(path, "/robots.txt") == 0 || strncmp(path, "/roblox/tix/", 12) == 0 ||
+		       strcmp(path, "/roblox/tix") == 0;
+	case 'a':
+		return strcmp(path, "/ads.txt") == 0 || strncmp(path, "/assets/", 8) == 0 || strncmp(path, "/api/", 5) == 0;
+	case 's':
+		return strcmp(path, "/sw.js") == 0;
+	case '_':
+		return strcmp(path, "/_/v") == 0 || strncmp(path, "/_astro/", 8) == 0;
+	case 'p':
+		return strncmp(path, "/pipe/", 6) == 0;
+	case 'w':
+		return strncmp(path, "/wisp/", 6) == 0;
+	case 'v':
+		return strncmp(path, "/vendor/", 8) == 0;
+	case 'l':
+		return strncmp(path, "/libs/", 6) == 0;
+	default:
+		return 0;
 	}
-	if (strncmp(path, "/api/", 5) == 0 || strncmp(path, "/pipe/", 6) == 0 || strncmp(path, "/wisp/", 6) == 0 ||
-	    strncmp(path, "/assets/", 8) == 0 || strncmp(path, "/vendor/", 8) == 0 || strncmp(path, "/libs/", 6) == 0 ||
-	    strncmp(path, "/_astro/", 8) == 0 || strncmp(path, "/roblox/tix/", 12) == 0 ||
-	    strcmp(path, "/roblox/tix") == 0) {
-		return 1;
-	}
-	return 0;
 }
 
 static int verify_clearance_cookie(const eg_state *st, const hw_app_http_req *req) {
@@ -246,11 +282,16 @@ static int replay_check_and_mark(eg_state *st, const char *nonce, int64_t now_ms
 
 // Tiny JSON field extractors for /__estrogen_fw/verify payload.
 static int json_get_str(const char *body, const char *key, char *out, size_t cap) {
+	size_t klen = strlen(key);
+	if (klen + 3 > 64) return -1;
 	char pat[64];
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[1 + klen] = '"';
+	pat[2 + klen] = '\0';
 	const char *p = strstr(body, pat);
 	if (!p) return -1;
-	p += strlen(pat);
+	p += klen + 2;
 	while (*p == ' ' || *p == '\t' || *p == ':') p++;
 	if (*p != '"') return -1;
 	p++;
@@ -265,11 +306,16 @@ static int json_get_str(const char *body, const char *key, char *out, size_t cap
 }
 
 static int json_get_i64(const char *body, const char *key, int64_t *out) {
+	size_t klen = strlen(key);
+	if (klen + 3 > 64) return -1;
 	char pat[64];
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[1 + klen] = '"';
+	pat[2 + klen] = '\0';
 	const char *p = strstr(body, pat);
 	if (!p) return -1;
-	p += strlen(pat);
+	p += klen + 2;
 	while (*p == ' ' || *p == '\t' || *p == ':') p++;
 	char *end = NULL;
 	long long v = strtoll(p, &end, 10);

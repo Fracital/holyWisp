@@ -255,6 +255,29 @@ static void ws5_send_reply(int fd, uint8_t rep, int wake_fd) {
 
 /* ---- Outbound connect with SO_MARK --------------------------------------------------------- */
 
+static int ws5_connect_marked_addr(const struct sockaddr *addr, socklen_t alen, uint32_t mark, int skip_mark,
+                                   int wake_fd) {
+	int fd = hw_sys_socket(addr->sa_family, SOCK_STREAM, 0, 1);
+	if (fd < 0) return -1;
+	if (!skip_mark && hw_sys_set_mark(fd, mark) != 0) {
+		close(fd);
+		return -1;
+	}
+	int rc = hw_sys_connect(fd, addr, alen);
+	if (rc == 0) return fd;
+	if (errno == EINPROGRESS) {
+		if (ws5_wait_fd(fd, POLLOUT, wake_fd, WS5_CONNECT_TIMEOUT_MS) == 0) {
+			int so_err = 0;
+			socklen_t slen = sizeof(so_err);
+			if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+				return fd;
+			}
+		}
+	}
+	close(fd);
+	return -1;
+}
+
 static int ws5_connect_marked(const char *host, uint16_t port, uint32_t mark, int skip_mark, int wake_fd) {
 	char port_str[16];
 	snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
@@ -269,29 +292,8 @@ static int ws5_connect_marked(const char *host, uint16_t port, uint32_t mark, in
 
 	int connected_fd = -1;
 	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-		int fd = hw_sys_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol, 1);
-		if (fd < 0) continue;
-		if (!skip_mark && hw_sys_set_mark(fd, mark) != 0) {
-			close(fd);
-			continue;
-		}
-		int rc = hw_sys_connect(fd, ai->ai_addr, ai->ai_addrlen);
-		if (rc == 0) {
-			connected_fd = fd;
-			break;
-		}
-		if (errno == EINPROGRESS) {
-			if (ws5_wait_fd(fd, POLLOUT, wake_fd, WS5_CONNECT_TIMEOUT_MS) == 0) {
-				int so_err = 0;
-				socklen_t slen = sizeof(so_err);
-				if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
-					connected_fd = fd;
-					break;
-				}
-			}
-		}
-		close(fd);
-		if (errno == ECANCELED) break;
+		connected_fd = ws5_connect_marked_addr(ai->ai_addr, ai->ai_addrlen, mark, skip_mark, wake_fd);
+		if (connected_fd >= 0 || errno == ECANCELED) break;
 	}
 	freeaddrinfo(res);
 	return connected_fd;
@@ -330,7 +332,7 @@ static int ws5_relay_step_write(int dst_fd, ws5_pipe_buf *b, _Atomic uint64_t *c
 		ssize_t n = hw_sys_send(dst_fd, b->data + b->off, b->len - b->off, HW_MSG_NOSIGNAL);
 		if (n > 0) {
 			b->off += (size_t)n;
-			atomic_fetch_add(counter, (uint64_t)n);
+			atomic_fetch_add_explicit(counter, (uint64_t)n, memory_order_relaxed);
 			if (b->off == b->len) {
 				b->off = 0;
 				b->len = 0;
@@ -348,13 +350,9 @@ static int ws5_relay_step_write(int dst_fd, ws5_pipe_buf *b, _Atomic uint64_t *c
 }
 
 static void ws5_relay(ws5_state *st, int cfd, int ufd) {
-	uint8_t *buf_c2u = malloc(WS5_RELAY_BUF_SIZE);
-	uint8_t *buf_u2c = malloc(WS5_RELAY_BUF_SIZE);
-	if (!buf_c2u || !buf_u2c) {
-		free(buf_c2u);
-		free(buf_u2c);
-		return;
-	}
+	uint8_t *buf_c2u = malloc(WS5_RELAY_BUF_SIZE * 2);
+	if (!buf_c2u) return;
+	uint8_t *buf_u2c = buf_c2u + WS5_RELAY_BUF_SIZE;
 
 	ws5_pipe_buf c2u = {buf_c2u, 0, 0, 0, 0};
 	ws5_pipe_buf u2c = {buf_u2c, 0, 0, 0, 0};
@@ -402,7 +400,6 @@ static void ws5_relay(ws5_state *st, int cfd, int ufd) {
 	}
 
 	free(buf_c2u);
-	free(buf_u2c);
 }
 
 /* ---- Client handler & accept loop ---------------------------------------------------------- */
@@ -441,49 +438,74 @@ static void *ws5_client_main(void *arg) {
 	}
 
 	char host[256];
+	struct sockaddr_storage direct_ss;
+	socklen_t direct_len = 0;
+	int have_direct = 0;
 	uint8_t atyp = req[3];
 	if (atyp == 1) {
 		uint8_t raw[4];
-		if (ws5_read_exact(cfd, raw, 4, wake_fd, WS5_IO_TIMEOUT_MS) != 0 ||
-		    !inet_ntop(AF_INET, raw, host, sizeof(host))) {
-			atomic_fetch_add(&st->failed_conns, 1);
+		if (ws5_read_exact(cfd, raw, 4, wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
+			atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 			goto done;
 		}
+		struct sockaddr_in sin;
+		memset(&sin, 0, sizeof(sin));
+		sin.sin_family = AF_INET;
+		memcpy(&sin.sin_addr, raw, 4);
+		memcpy(&direct_ss, &sin, sizeof(sin));
+		direct_len = sizeof(sin);
+		have_direct = 1;
 	} else if (atyp == 3) {
 		uint8_t dlen = 0;
 		if (ws5_read_exact(cfd, &dlen, 1, wake_fd, WS5_IO_TIMEOUT_MS) != 0 || dlen == 0) {
-			atomic_fetch_add(&st->failed_conns, 1);
+			atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 			goto done;
 		}
 		if (ws5_read_exact(cfd, (uint8_t *)host, dlen, wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
-			atomic_fetch_add(&st->failed_conns, 1);
+			atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 			goto done;
 		}
 		host[dlen] = '\0';
 	} else if (atyp == 4) {
 		uint8_t raw[16];
-		if (ws5_read_exact(cfd, raw, 16, wake_fd, WS5_IO_TIMEOUT_MS) != 0 ||
-		    !inet_ntop(AF_INET6, raw, host, sizeof(host))) {
-			atomic_fetch_add(&st->failed_conns, 1);
+		if (ws5_read_exact(cfd, raw, 16, wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
+			atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 			goto done;
 		}
+		struct sockaddr_in6 sin6;
+		memset(&sin6, 0, sizeof(sin6));
+		sin6.sin6_family = AF_INET6;
+		memcpy(&sin6.sin6_addr, raw, 16);
+		memcpy(&direct_ss, &sin6, sizeof(sin6));
+		direct_len = sizeof(sin6);
+		have_direct = 1;
 	} else {
 		ws5_send_reply(cfd, 0x08, wake_fd);
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 
 	uint8_t pbuf[2];
 	if (ws5_read_exact(cfd, pbuf, 2, wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 	uint16_t port = (uint16_t)(((uint16_t)pbuf[0] << 8) | pbuf[1]);
 
-	int ufd = ws5_connect_marked(host, port, c->mark, st->skip_mark, wake_fd);
+	int ufd;
+	if (have_direct) {
+		if (direct_ss.ss_family == AF_INET) {
+			((struct sockaddr_in *)&direct_ss)->sin_port = htons(port);
+		} else {
+			((struct sockaddr_in6 *)&direct_ss)->sin6_port = htons(port);
+		}
+		ufd = ws5_connect_marked_addr((struct sockaddr *)&direct_ss, direct_len, c->mark, st->skip_mark, wake_fd);
+	} else {
+		ufd = ws5_connect_marked(host, port, c->mark, st->skip_mark, wake_fd);
+	}
 	if (ufd < 0) {
 		if (!atomic_load(&st->stopping)) ws5_send_reply(cfd, 0x05, wake_fd);
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 
@@ -594,7 +616,7 @@ static void *ws5_accept_main(void *arg) {
 				st->active_conns++;
 				pthread_mutex_unlock(&st->mu);
 
-				atomic_fetch_add(&st->total_conns, 1);
+				atomic_fetch_add_explicit(&st->total_conns, 1, memory_order_relaxed);
 				if (pthread_create(&c->thread, NULL, ws5_client_main, c) != 0) {
 					pthread_mutex_lock(&st->mu);
 					if (c->prev)
