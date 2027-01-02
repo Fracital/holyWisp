@@ -117,10 +117,25 @@ static int rs_curl_ready(void) {
 	return g_rs_curl.loaded == 1;
 }
 
+static const signed char RS_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
 static size_t rs_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
 	hw_buf *b = (hw_buf *)ud;
+	if (!b || (size != 0 && nmemb > SIZE_MAX / size)) return 0;
 	size_t n = size * nmemb;
-	if (hw_buf_avail(b) + n > HW_RS_MAX_BODY) return 0;
+	if (n == 0) return 0;
+	size_t avail = hw_buf_avail(b);
+	if (avail > HW_RS_MAX_BODY || n > HW_RS_MAX_BODY - avail) return 0;
 	if (hw_buf_append(b, ptr, n) != 0) return 0;
 	return n;
 }
@@ -151,26 +166,37 @@ static void buf_nul_terminate_view(hw_buf *b) {
 	}
 }
 
+#define RS_LIT(b, s) ((void)hw_buf_append((b), (s), sizeof(s) - 1))
+
 static void buf_json_str_len(hw_buf *b, const char *s, size_t len) {
-	buf_puts(b, "\"");
-	for (size_t i = 0; i < len; i++) {
-		unsigned char c = (unsigned char)s[i];
+	static const char HEX[] = "0123456789abcdef";
+	RS_LIT(b, "\"");
+	size_t i = 0;
+	while (i < len) {
+		size_t run = i;
+		while (i < len) {
+			unsigned char c = (unsigned char)s[i];
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			i++;
+		}
+		if (i > run) (void)hw_buf_append(b, s + run, i - run);
+		if (i >= len) break;
+		unsigned char c = (unsigned char)s[i++];
 		if (c == '"' || c == '\\') {
 			char esc[2] = {'\\', (char)c};
 			(void)hw_buf_append(b, esc, 2);
 		} else if (c == '\n') {
-			buf_puts(b, "\\n");
+			RS_LIT(b, "\\n");
 		} else if (c == '\r') {
-			buf_puts(b, "\\r");
+			RS_LIT(b, "\\r");
 		} else if (c == '\t') {
-			buf_puts(b, "\\t");
-		} else if (c < 0x20) {
-			buf_printf(b, "\\u%04x", (unsigned)c);
+			RS_LIT(b, "\\t");
 		} else {
-			(void)hw_buf_append_u8(b, c);
+			char uesc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			(void)hw_buf_append(b, uesc, 6);
 		}
 	}
-	buf_puts(b, "\"");
+	RS_LIT(b, "\"");
 }
 
 static void buf_json_str(hw_buf *b, const char *s) {
@@ -250,6 +276,16 @@ static int j_unescape_str_buf(const char *v, char *out, size_t cap) {
 	v++;
 	size_t o = 0;
 	while (*v && *v != '"' && o + 1 < cap) {
+		const char *run = v;
+		while (*v && *v != '"' && *v != '\\') v++;
+		if (v > run) {
+			size_t rlen = (size_t)(v - run);
+			size_t avail = cap - 1 - o;
+			if (rlen > avail) rlen = avail;
+			memcpy(out + o, run, rlen);
+			o += rlen;
+			if (o + 1 >= cap) break;
+		}
 		if (*v == '\\' && v[1]) {
 			v++;
 			if (*v == 'n')
@@ -262,17 +298,23 @@ static int j_unescape_str_buf(const char *v, char *out, size_t cap) {
 				out[o++] = '\b';
 			else if (*v == 'f')
 				out[o++] = '\f';
-			else if (*v == 'u' && isxdigit((unsigned char)v[1]) && isxdigit((unsigned char)v[2]) &&
-			         isxdigit((unsigned char)v[3]) && isxdigit((unsigned char)v[4])) {
-				char hx[5] = {v[1], v[2], v[3], v[4], '\0'};
-				unsigned long cp = strtoul(hx, NULL, 16);
-				out[o++] = (cp < 0x80) ? (char)cp : '?';
-				v += 4;
+			else if (*v == 'u') {
+				int h0 = RS_HEX_VAL[(unsigned char)v[1]];
+				int h1 = (h0 >= 0) ? RS_HEX_VAL[(unsigned char)v[2]] : -1;
+				int h2 = (h1 >= 0) ? RS_HEX_VAL[(unsigned char)v[3]] : -1;
+				int h3 = (h2 >= 0) ? RS_HEX_VAL[(unsigned char)v[4]] : -1;
+				if (h3 >= 0) {
+					unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+					out[o++] = (cp < 0x80) ? (char)cp : '?';
+					v += 4;
+				} else {
+					out[o++] = *v;
+				}
 			} else
 				out[o++] = *v;
 			v++;
 		} else {
-			out[o++] = *v++;
+			break;
 		}
 	}
 	out[o] = '\0';
@@ -369,9 +411,11 @@ static void buf_json_vec3(hw_buf *b, const double v[3]) {
 static int str_contains_ci(const char *hay, const char *needle) {
 	if (!needle || !needle[0]) return 1;
 	if (!hay) return 0;
+	int n0 = tolower((unsigned char)needle[0]);
 	size_t nlen = strlen(needle);
 	for (const char *p = hay; *p; p++) {
-		size_t i = 0;
+		if (tolower((unsigned char)*p) != n0) continue;
+		size_t i = 1;
 		while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
 		if (i == nlen) return 1;
 	}
@@ -395,31 +439,65 @@ static char *dup_str_len(const char *s, size_t n) {
 	return p;
 }
 
+static void rs_put2(char *dst, int v) {
+	dst[0] = (char)('0' + (v / 10) % 10);
+	dst[1] = (char)('0' + (v % 10));
+}
+
 static void iso_now_utc(char *out, size_t cap) {
+	if (!out || cap == 0) return;
 	struct timespec ts;
 	if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
-		snprintf(out, cap, "1970-01-01T00:00:00.000Z");
+		static const char K_EPOCH[] = "1970-01-01T00:00:00.000Z";
+		size_t n = sizeof(K_EPOCH) - 1;
+		if (n >= cap) n = cap - 1;
+		memcpy(out, K_EPOCH, n);
+		out[n] = '\0';
 		return;
 	}
 	struct tm tmv;
 	gmtime_r(&ts.tv_sec, &tmv);
+	int yr = tmv.tm_year + 1900;
 	long ms = ts.tv_nsec / 1000000L;
-	char tbuf[64];
-	int tn = snprintf(tbuf, sizeof(tbuf), "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ", tmv.tm_year + 1900, tmv.tm_mon + 1,
-	                  tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms);
-	if (tn < 0) tn = 0;
-	if ((size_t)tn >= cap) tn = (int)(cap - 1);
-	memcpy(out, tbuf, (size_t)tn);
-	out[tn] = '\0';
+	char tbuf[25];
+	rs_put2(tbuf + 0, yr / 100);
+	rs_put2(tbuf + 2, yr % 100);
+	tbuf[4] = '-';
+	rs_put2(tbuf + 5, tmv.tm_mon + 1);
+	tbuf[7] = '-';
+	rs_put2(tbuf + 8, tmv.tm_mday);
+	tbuf[10] = 'T';
+	rs_put2(tbuf + 11, tmv.tm_hour);
+	tbuf[13] = ':';
+	rs_put2(tbuf + 14, tmv.tm_min);
+	tbuf[16] = ':';
+	rs_put2(tbuf + 17, tmv.tm_sec);
+	tbuf[19] = '.';
+	tbuf[20] = (char)('0' + (ms / 100) % 10);
+	rs_put2(tbuf + 21, (int)(ms % 100));
+	tbuf[23] = 'Z';
+	tbuf[24] = '\0';
+	size_t n = (cap > 24) ? 24 : (cap - 1);
+	memcpy(out, tbuf, n);
+	out[n] = '\0';
 }
 
 static void url_encode_component(const char *src, char *dst, size_t cap) {
+	static const unsigned char UNRESERVED[256] = {
+	    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	    ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	    ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1,
+	    ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1,
+	    ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1,
+	    ['y'] = 1, ['z'] = 1, ['-'] = 1, ['_'] = 1, ['.'] = 1, ['!'] = 1, ['~'] = 1, ['*'] = 1, ['\''] = 1,
+	    ['('] = 1, [')'] = 1,
+	};
 	static const char hex[] = "0123456789ABCDEF";
 	size_t o = 0;
 	for (const char *p = src ? src : ""; *p && o + 4 < cap; p++) {
 		unsigned char c = (unsigned char)*p;
-		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-		    c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')') {
+		if (UNRESERVED[c]) {
 			dst[o++] = (char)c;
 		} else {
 			dst[o++] = '%';
@@ -431,6 +509,7 @@ static void url_encode_component(const char *src, char *dst, size_t cap) {
 }
 
 static void random_inst_id(char out[16]) {
+	static const char HEX[] = "0123456789abcdef";
 	uint8_t b[4] = {0};
 	int fd = open("/dev/urandom", O_RDONLY);
 	if (fd >= 0) {
@@ -448,7 +527,12 @@ static void random_inst_id(char out[16]) {
 		uint32_t v = (uint32_t)(ts.tv_nsec ^ ts.tv_sec ^ (uintptr_t)out);
 		memcpy(b, &v, 4);
 	}
-	snprintf(out, 16, "inst_%02x%02x%02x%02x", b[0], b[1], b[2], b[3]);
+	memcpy(out, "inst_", 5);
+	for (int i = 0; i < 4; i++) {
+		out[5 + i * 2] = HEX[(b[i] >> 4) & 0x0f];
+		out[5 + i * 2 + 1] = HEX[b[i] & 0x0f];
+	}
+	out[13] = '\0';
 }
 
 // ---- In-process Studio DataModel state -------------------------------------------------------
@@ -478,6 +562,7 @@ typedef struct rs_state {
 	size_t ninsts;
 	size_t cap_insts;
 	rs_log *logs;
+	size_t log_head;
 	size_t nlogs;
 	size_t cap_logs;
 } rs_state;
@@ -499,7 +584,10 @@ static void rs_inst_free(rs_inst *inst) {
 static void rs_state_clear_locked(rs_state *st) {
 	for (size_t i = 0; i < st->ninsts; i++) rs_inst_free(&st->insts[i]);
 	free(st->insts);
-	for (size_t i = 0; i < st->nlogs; i++) free(st->logs[i].message);
+	for (size_t i = 0; i < st->nlogs; i++) {
+		size_t idx = st->cap_logs ? ((st->log_head + i) % st->cap_logs) : i;
+		free(st->logs[idx].message);
+	}
 	free(st->logs);
 	memset(st, 0, sizeof(*st));
 }
@@ -572,32 +660,35 @@ static rs_inst *rs_state_find(rs_state *st, const char *id) {
 }
 
 static void rs_inst_serialize(const rs_inst *inst, hw_buf *out) {
-	buf_puts(out, "{");
+	RS_LIT(out, "{");
 	for (size_t i = 0; i < inst->nprops; i++) {
-		if (i > 0) buf_puts(out, ",");
+		if (i > 0) RS_LIT(out, ",");
 		buf_json_str(out, inst->props[i].key);
-		buf_puts(out, ":");
+		RS_LIT(out, ":");
 		buf_puts(out, inst->props[i].raw_json);
 	}
-	buf_puts(out, "}");
+	RS_LIT(out, "}");
 }
 
 static void rs_log_push(rs_state *st, const char *level, const char *message) {
-	if (st->nlogs >= HW_RS_MAX_CONSOLE) {
-		size_t drop = st->nlogs - HW_RS_MAX_CONSOLE + 1;
-		for (size_t i = 0; i < drop; i++) free(st->logs[i].message);
-		memmove(st->logs, st->logs + drop, (st->nlogs - drop) * sizeof(*st->logs));
-		st->nlogs -= drop;
+	rs_log *e = NULL;
+	if (st->nlogs < HW_RS_MAX_CONSOLE) {
+		if (st->nlogs == st->cap_logs) {
+			size_t ncap = st->cap_logs ? st->cap_logs * 2 : 64;
+			if (ncap > HW_RS_MAX_CONSOLE) ncap = HW_RS_MAX_CONSOLE;
+			rs_log *nl = realloc(st->logs, ncap * sizeof(*nl));
+			if (!nl) return;
+			// Linearize existing ring entries when growing (only happens while log_head == 0 here).
+			st->logs = nl;
+			st->cap_logs = ncap;
+		}
+		e = &st->logs[(st->log_head + st->nlogs) % st->cap_logs];
+		st->nlogs++;
+	} else {
+		e = &st->logs[st->log_head];
+		free(e->message);
+		st->log_head = (st->log_head + 1) % st->cap_logs;
 	}
-	if (st->nlogs == st->cap_logs) {
-		size_t ncap = st->cap_logs ? st->cap_logs * 2 : 64;
-		if (ncap > HW_RS_MAX_CONSOLE) ncap = HW_RS_MAX_CONSOLE;
-		rs_log *nl = realloc(st->logs, ncap * sizeof(*nl));
-		if (!nl) return;
-		st->logs = nl;
-		st->cap_logs = ncap;
-	}
-	rs_log *e = &st->logs[st->nlogs++];
 	iso_now_utc(e->ts, sizeof(e->ts));
 	snprintf(e->level, sizeof(e->level), "%s", level ? level : "info");
 	e->message = dup_str(message ? message : "");
@@ -866,18 +957,31 @@ static int tool_search_game_tree(const char *args, hw_buf *out, int *is_error) {
 	buf_puts(&items, "[");
 	for (size_t i = 0; i < g_rs_state.ninsts; i++) {
 		const rs_inst *inst = &g_rs_state.insts[i];
-		char *name = rs_inst_get_str_dup(inst, "name");
-		char *cn = rs_inst_get_str_dup(inst, "className");
 		int keep = 1;
-		if (cls[0] && strcasecmp(cn, cls) != 0) keep = 0;
-		if (keep && query[0] && !str_contains_ci(name, query) && !str_contains_ci(cn, query)) keep = 0;
-		free(name);
-		free(cn);
+		if (cls[0]) {
+			char cn_buf[256] = "";
+			const char *cn_raw = rs_inst_get_raw(inst, "className");
+			if (cn_raw && *cn_raw == '"') (void)j_unescape_str_buf(cn_raw, cn_buf, sizeof(cn_buf));
+			if (strcasecmp(cn_buf, cls) != 0) keep = 0;
+			if (keep && query[0]) {
+				char name_buf[256] = "";
+				const char *n_raw = rs_inst_get_raw(inst, "name");
+				if (n_raw && *n_raw == '"') (void)j_unescape_str_buf(n_raw, name_buf, sizeof(name_buf));
+				if (!str_contains_ci(name_buf, query) && !str_contains_ci(cn_buf, query)) keep = 0;
+			}
+		} else if (query[0]) {
+			char name_buf[256] = "", cn_buf[256] = "";
+			const char *n_raw = rs_inst_get_raw(inst, "name");
+			const char *cn_raw = rs_inst_get_raw(inst, "className");
+			if (n_raw && *n_raw == '"') (void)j_unescape_str_buf(n_raw, name_buf, sizeof(name_buf));
+			if (cn_raw && *cn_raw == '"') (void)j_unescape_str_buf(cn_raw, cn_buf, sizeof(cn_buf));
+			if (!str_contains_ci(name_buf, query) && !str_contains_ci(cn_buf, query)) keep = 0;
+		}
 		if (!keep) continue;
-		if (count++ > 0) buf_puts(&items, ",");
+		if (count++ > 0) RS_LIT(&items, ",");
 		rs_inst_serialize(inst, &items);
 	}
-	buf_puts(&items, "]");
+	RS_LIT(&items, "]");
 	buf_nul_terminate_view(&items);
 	pthread_mutex_unlock(&g_rs_mu);
 
@@ -1307,19 +1411,19 @@ static int tool_get_console_output(const char *args, hw_buf *out, int *is_error)
 	pthread_mutex_lock(&g_rs_mu);
 	rs_ensure_init_locked();
 	size_t start = (g_rs_state.nlogs > limit) ? (g_rs_state.nlogs - limit) : 0;
-	buf_puts(out, "{\"ok\":true,\"lines\":[");
+	RS_LIT(out, "{\"ok\":true,\"lines\":[");
 	for (size_t i = start; i < g_rs_state.nlogs; i++) {
-		if (i > start) buf_puts(out, ",");
-		const rs_log *e = &g_rs_state.logs[i];
-		buf_puts(out, "{\"ts\":");
+		if (i > start) RS_LIT(out, ",");
+		const rs_log *e = &g_rs_state.logs[(g_rs_state.log_head + i) % g_rs_state.cap_logs];
+		RS_LIT(out, "{\"ts\":");
 		buf_json_str(out, e->ts);
-		buf_puts(out, ",\"level\":");
+		RS_LIT(out, ",\"level\":");
 		buf_json_str(out, e->level);
-		buf_puts(out, ",\"message\":");
+		RS_LIT(out, ",\"message\":");
 		buf_json_str(out, e->message ? e->message : "");
-		buf_puts(out, "}");
+		RS_LIT(out, "}");
 	}
-	buf_puts(out, "]}");
+	RS_LIT(out, "]}");
 	buf_nul_terminate_view(out);
 	pthread_mutex_unlock(&g_rs_mu);
 	if (is_error) *is_error = 0;
