@@ -492,7 +492,7 @@ static void wb_read_counters(const wb_state *st, wb_raw_counters *out) {
 	out->up_bytes = st_up;
 	out->dom_down_bytes[HW_WBDOM_WISPBABY] = st_down;
 	out->dom_up_bytes[HW_WBDOM_WISPBABY] = st_up;
-	out->sessions_total = atomic_load(&st->http_requests);
+	out->sessions_total = atomic_load_explicit(&st->http_requests, memory_order_relaxed);
 }
 
 static void wb_sample_tick(wb_state *st, int64_t dt_ms) {
@@ -731,9 +731,9 @@ static void wb_snapshot_save(wb_state *st) {
 	snap->version = WB_SNAP_VERSION;
 	snap->saved_ms = wb_now_sec(st) * 1000LL;
 	snap->started_sec = st->started_sec;
-	snap->total_down_bytes = atomic_load(&st->speedtest_down_bytes);
-	snap->total_up_bytes = atomic_load(&st->speedtest_up_bytes);
-	snap->total_http_requests = atomic_load(&st->http_requests);
+	snap->total_down_bytes = atomic_load_explicit(&st->speedtest_down_bytes, memory_order_relaxed);
+	snap->total_up_bytes = atomic_load_explicit(&st->speedtest_up_bytes, memory_order_relaxed);
+	snap->total_http_requests = atomic_load_explicit(&st->http_requests, memory_order_relaxed);
 
 	pthread_mutex_lock(&st->stats_mu);
 	snap->all_bytes = st->all_bytes;
@@ -816,9 +816,9 @@ static void wb_snapshot_load(wb_state *st) {
 	if (snap->started_sec > 0 && snap->started_sec <= wb_now_sec(st)) {
 		st->started_sec = snap->started_sec;
 	}
-	atomic_store(&st->speedtest_down_bytes, snap->total_down_bytes);
-	atomic_store(&st->speedtest_up_bytes, snap->total_up_bytes);
-	atomic_store(&st->http_requests, snap->total_http_requests);
+	atomic_store_explicit(&st->speedtest_down_bytes, snap->total_down_bytes, memory_order_relaxed);
+	atomic_store_explicit(&st->speedtest_up_bytes, snap->total_up_bytes, memory_order_relaxed);
+	atomic_store_explicit(&st->http_requests, snap->total_http_requests, memory_order_relaxed);
 
 	pthread_mutex_lock(&st->you_mu);
 	memcpy(st->hll, snap->hll, sizeof(st->hll));
@@ -910,7 +910,7 @@ static void *wb_sampler_main(void *arg) {
 	void *stack = hw_sys_thread_begin("hw-wispbaby");
 
 	// Warm the Redis cache immediately on startup without blocking wb_init or workers.
-	if (!atomic_load(&st->stop) && st->redis) {
+	if (!atomic_load_explicit(&st->stop, memory_order_relaxed) && st->redis) {
 		wb_refresh_redis(st, 1);
 	}
 
@@ -920,7 +920,7 @@ static void *wb_sampler_main(void *arg) {
 
 	for (;;) {
 		pthread_mutex_lock(&st->stop_mu);
-		while (!atomic_load(&st->stop)) {
+		while (!atomic_load_explicit(&st->stop, memory_order_relaxed)) {
 			int64_t rem_ms = next_tick_mono_ms - wb_mono_ms();
 			if (rem_ms <= 0) break;
 			if (rem_ms > WB_M10_STEP_MS) rem_ms = WB_M10_STEP_MS;
@@ -934,7 +934,7 @@ static void *wb_sampler_main(void *arg) {
 			}
 			pthread_cond_timedwait(&st->stop_cv, &st->stop_mu, &ts);
 		}
-		int stopping = atomic_load(&st->stop);
+		int stopping = atomic_load_explicit(&st->stop, memory_order_relaxed);
 		pthread_mutex_unlock(&st->stop_mu);
 		if (stopping) break;
 
@@ -949,10 +949,10 @@ static void *wb_sampler_main(void *arg) {
 
 		wb_sample_tick(st, dt_ms);
 
-		if (!atomic_load(&st->stop) && st->redis) {
+		if (!atomic_load_explicit(&st->stop, memory_order_relaxed) && st->redis) {
 			wb_refresh_redis(st, (ticks % WB_HISTORY_EVERY) == 0);
 		}
-		if (!atomic_load(&st->stop) && (ticks % WB_SNAPSHOT_EVERY) == 0) {
+		if (!atomic_load_explicit(&st->stop, memory_order_relaxed) && (ticks % WB_SNAPSHOT_EVERY) == 0) {
 			wb_snapshot_save(st);
 		}
 	}
@@ -1371,7 +1371,8 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		json_escape((city_env && *city_env) ? city_env : "Ashburn", city_esc, sizeof(city_esc));
 		json_escape((cc_env && *cc_env) ? cc_env : "US", cc_esc, sizeof(cc_esc));
 
-		uint64_t st_total = atomic_load(&st->speedtest_down_bytes) + atomic_load(&st->speedtest_up_bytes);
+		uint64_t st_total = atomic_load_explicit(&st->speedtest_down_bytes, memory_order_relaxed) +
+		                    atomic_load_explicit(&st->speedtest_up_bytes, memory_order_relaxed);
 
 		uint64_t down_bps, up_bps, sessions_active, streams_active;
 		uint64_t dom_down_bps[HW_WBDOM_COUNT], dom_up_bps[HW_WBDOM_COUNT], dom_sess_active[HW_WBDOM_COUNT];
@@ -1508,7 +1509,8 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		pthread_mutex_lock(&st->stats_mu);
 		if (st->last_redis_history && st->last_redis_history_len > 1) {
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+			static const char ct[] = "application/json; charset=utf-8";
+			memcpy(resp->content_type, ct, sizeof(ct));
 			hw_app_http_resp_set_body(resp, st->last_redis_history, st->last_redis_history_len);
 			pthread_mutex_unlock(&st->stats_mu);
 			return 1;
@@ -1654,9 +1656,11 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		         "{\"v\":1,\"site\":\"%s\",\"engine\":\"holywisp-c11\",\"uptime\":%lld,"
 		         "\"httpRequests\":%llu,\"speedtestBytesDown\":%llu,\"speedtestBytesUp\":%llu,"
 		         "\"relayBytesDown\":%llu,\"relayBytesUp\":%llu,\"sessionsActive\":%llu,\"streamsActive\":%llu}\n",
-		         site_esc, (long long)up, (unsigned long long)atomic_load(&st->http_requests),
-		         (unsigned long long)atomic_load(&st->speedtest_down_bytes),
-		         (unsigned long long)atomic_load(&st->speedtest_up_bytes), (unsigned long long)cur.down_bytes,
+		         site_esc, (long long)up,
+		         (unsigned long long)atomic_load_explicit(&st->http_requests, memory_order_relaxed),
+		         (unsigned long long)atomic_load_explicit(&st->speedtest_down_bytes, memory_order_relaxed),
+		         (unsigned long long)atomic_load_explicit(&st->speedtest_up_bytes, memory_order_relaxed),
+		         (unsigned long long)cur.down_bytes,
 		         (unsigned long long)cur.up_bytes, (unsigned long long)cur.sessions_active,
 		         (unsigned long long)cur.streams_active);
 		hw_app_http_resp_set_json(resp, 200, json);
@@ -1706,7 +1710,8 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		}
 		for (; i < n; i++) buf[i] = (uint8_t)(x >> ((i & 7u) * 8u));
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+		static const char ct[] = "application/octet-stream";
+		memcpy(resp->content_type, ct, sizeof(ct));
 		hw_app_http_resp_set_body(resp, buf, n);
 		free(buf);
 		atomic_fetch_add_explicit(&st->speedtest_down_bytes, n, memory_order_relaxed);
@@ -1734,7 +1739,8 @@ static int wb_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 		}
 		for (; i < n; i++) buf[i] = (uint8_t)(x >> ((i & 7u) * 8u));
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+		static const char ct[] = "application/octet-stream";
+		memcpy(resp->content_type, ct, sizeof(ct));
 		hw_app_http_resp_set_body(resp, buf, n);
 		free(buf);
 		atomic_fetch_add_explicit(&st->speedtest_down_bytes, n, memory_order_relaxed);
@@ -1765,7 +1771,7 @@ static void wb_destroy(void *state) {
 	pthread_mutex_unlock(&g_wb_mu);
 
 	pthread_mutex_lock(&st->stop_mu);
-	atomic_store(&st->stop, 1);
+	atomic_store_explicit(&st->stop, 1, memory_order_release);
 	pthread_cond_broadcast(&st->stop_cv);
 	pthread_mutex_unlock(&st->stop_mu);
 	if (st->sampler_started) {

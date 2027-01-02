@@ -357,7 +357,7 @@ static void ws5_relay(ws5_state *st, int cfd, int ufd) {
 	ws5_pipe_buf c2u = {buf_c2u, 0, 0, 0, 0};
 	ws5_pipe_buf u2c = {buf_u2c, 0, 0, 0, 0};
 
-	while (!atomic_load(&st->stopping) && !(c2u.dst_shut && u2c.dst_shut)) {
+	while (!atomic_load_explicit(&st->stopping, memory_order_relaxed) && !(c2u.dst_shut && u2c.dst_shut)) {
 		struct pollfd pfds[3];
 		pfds[0].fd = cfd;
 		pfds[0].events = 0;
@@ -412,28 +412,28 @@ static void *ws5_client_main(void *arg) {
 
 	uint8_t hdr[2];
 	if (ws5_read_exact(cfd, hdr, 2, wake_fd, WS5_IO_TIMEOUT_MS) != 0 || hdr[0] != 0x05) {
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 	uint8_t methods[256];
 	if (hdr[1] > 0 && ws5_read_exact(cfd, methods, hdr[1], wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 	uint8_t auth_ok[2] = {0x05, 0x00};
 	if (ws5_write_all(cfd, auth_ok, 2, wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 
 	uint8_t req[4];
 	if (ws5_read_exact(cfd, req, 4, wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 	if (req[0] != 0x05 || req[1] != 0x01) {
 		ws5_send_reply(cfd, 0x07, wake_fd);
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 
@@ -504,13 +504,13 @@ static void *ws5_client_main(void *arg) {
 		ufd = ws5_connect_marked(host, port, c->mark, st->skip_mark, wake_fd);
 	}
 	if (ufd < 0) {
-		if (!atomic_load(&st->stopping)) ws5_send_reply(cfd, 0x05, wake_fd);
+		if (!atomic_load_explicit(&st->stopping, memory_order_relaxed)) ws5_send_reply(cfd, 0x05, wake_fd);
 		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 
 	pthread_mutex_lock(&st->mu);
-	if (atomic_load(&st->stopping)) {
+	if (atomic_load_explicit(&st->stopping, memory_order_relaxed)) {
 		pthread_mutex_unlock(&st->mu);
 		close(ufd);
 		goto done;
@@ -520,7 +520,7 @@ static void *ws5_client_main(void *arg) {
 
 	uint8_t ok_rep[10] = {0x05, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 	if (ws5_write_all(cfd, ok_rep, sizeof(ok_rep), wake_fd, WS5_IO_TIMEOUT_MS) != 0) {
-		atomic_fetch_add(&st->failed_conns, 1);
+		atomic_fetch_add_explicit(&st->failed_conns, 1, memory_order_relaxed);
 		goto done;
 	}
 
@@ -536,7 +536,7 @@ done:
 		close(c->client_fd);
 		c->client_fd = -1;
 	}
-	atomic_store(&c->done, 1);
+	atomic_store_explicit(&c->done, 1, memory_order_release);
 	pthread_mutex_unlock(&st->mu);
 	return NULL;
 }
@@ -547,7 +547,7 @@ static void ws5_reap_done(ws5_state *st) {
 	ws5_conn *cur = st->conns_head;
 	while (cur) {
 		ws5_conn *next = cur->next;
-		if (atomic_load(&cur->done)) {
+		if (atomic_load_explicit(&cur->done, memory_order_acquire)) {
 			if (cur->prev)
 				cur->prev->next = cur->next;
 			else
@@ -573,7 +573,7 @@ static void *ws5_accept_main(void *arg) {
 	ws5_state *st = (ws5_state *)arg;
 	struct pollfd pfds[WS5_MAX_LISTENERS + 1];
 
-	while (!atomic_load(&st->stopping)) {
+	while (!atomic_load_explicit(&st->stopping, memory_order_relaxed)) {
 		ws5_reap_done(st);
 
 		size_t n = st->listener_count;
@@ -666,7 +666,7 @@ static void ws5_destroy(void *state) {
 	ws5_state *st = (ws5_state *)state;
 	if (!st) return;
 
-	atomic_store(&st->stopping, 1);
+	atomic_store_explicit(&st->stopping, 1, memory_order_release);
 	ws5_wake_signal(st);
 
 	if (st->accept_started) {
@@ -798,7 +798,7 @@ static void *ws5_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 
 static void ws5_resp_set_json(hw_app_http_resp *resp, int status, const char *json, size_t len) {
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", 32);
 	if (len < HW_APP_INLINE_BODY && (!resp->body || resp->body == resp->inline_body)) {
 		resp->body = resp->inline_body;
 		resp->body_cap = HW_APP_INLINE_BODY - 1;
@@ -832,9 +832,10 @@ static int ws5_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp
 	                 "{\"ok\":true,\"count\":%zu,\"skip_mark\":%s,\"active_conns\":%zu,"
 	                 "\"total_conns\":%llu,\"failed_conns\":%llu,\"bytes_c2u\":%llu,\"bytes_u2c\":%llu,\"ports\":[",
 	                 st->listener_count, st->skip_mark ? "true" : "false", active,
-	                 (unsigned long long)atomic_load(&st->total_conns),
-	                 (unsigned long long)atomic_load(&st->failed_conns),
-	                 (unsigned long long)atomic_load(&st->bytes_c2u), (unsigned long long)atomic_load(&st->bytes_u2c));
+	                 (unsigned long long)atomic_load_explicit(&st->total_conns, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->failed_conns, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->bytes_c2u, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->bytes_u2c, memory_order_relaxed));
 	if (n < 0 || (size_t)n >= sizeof(json)) return -1;
 	off = (size_t)n;
 	for (size_t i = 0; i < st->listener_count; i++) {
@@ -887,7 +888,7 @@ int hw_app_health_v1(void *state, char *detail, size_t detail_cap) {
 		snprintf(detail, detail_cap, "listeners=%zu port0=%u mark0=0x%x skip_mark=%d active=%zu total=%llu",
 		         st->listener_count, st->listener_count ? (unsigned)st->listeners[0].port : 0u,
 		         st->listener_count ? (unsigned)st->listeners[0].mark : 0u, st->skip_mark, active,
-		         (unsigned long long)atomic_load(&st->total_conns));
+		         (unsigned long long)atomic_load_explicit(&st->total_conns, memory_order_relaxed));
 	}
-	return (st->listener_count > 0 && !atomic_load(&st->stopping)) ? 0 : -1;
+	return (st->listener_count > 0 && !atomic_load_explicit(&st->stopping, memory_order_relaxed)) ? 0 : -1;
 }
