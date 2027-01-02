@@ -1828,7 +1828,7 @@ static ssize_t ws_io_read_locked(js_ws_client *ws, uint8_t *buf, size_t len) {
 
 static ssize_t ws_io_read(js_ws_client *ws, uint8_t *buf, size_t len) {
 	for (;;) {
-		if (atomic_load(&ws->closing)) return -1;
+		if (atomic_load_explicit(&ws->closing, memory_order_relaxed)) return -1;
 		int need_poll = 1;
 #ifdef HW_HAVE_OPENSSL
 		pthread_mutex_lock(&ws->io_mu);
@@ -1847,7 +1847,7 @@ static ssize_t ws_io_read(js_ws_client *ws, uint8_t *buf, size_t len) {
 			}
 			if (pr == 0) continue;
 		}
-		if (atomic_load(&ws->closing)) return -1;
+		if (atomic_load_explicit(&ws->closing, memory_order_relaxed)) return -1;
 		pthread_mutex_lock(&ws->io_mu);
 		ssize_t r = ws_io_read_locked(ws, buf, len);
 		pthread_mutex_unlock(&ws->io_mu);
@@ -1878,7 +1878,7 @@ static int ws_io_write_all_locked(js_ws_client *ws, const uint8_t *buf, size_t l
 static int ws_read_exact(js_ws_client *ws, uint8_t *buf, size_t n) {
 	size_t off = 0;
 	while (off < n) {
-		if (atomic_load(&ws->closing)) return -1;
+		if (atomic_load_explicit(&ws->closing, memory_order_relaxed)) return -1;
 		ssize_t r = ws_io_read(ws, buf + off, n - off);
 		if (r <= 0) return -1;
 		off += (size_t)r;
@@ -1908,7 +1908,19 @@ static int ws_send_masked_frame(js_ws_client *ws, uint8_t opcode, const uint8_t 
 
 	uint8_t *masked = len > 0 ? malloc(len) : NULL;
 	if (len > 0 && !masked) return -1;
-	for (size_t i = 0; i < len; i++) masked[i] = data[i] ^ mask[i & 3u];
+	size_t i = 0;
+	if (len >= 8) {
+		uint32_t m32;
+		memcpy(&m32, mask, 4);
+		uint64_t m64 = ((uint64_t)m32 << 32) | (uint64_t)m32;
+		for (; i + 8 <= len; i += 8) {
+			uint64_t w;
+			memcpy(&w, data + i, 8);
+			w ^= m64;
+			memcpy(masked + i, &w, 8);
+		}
+	}
+	for (; i < len; i++) masked[i] = data[i] ^ mask[i & 3u];
 
 	pthread_mutex_lock(&ws->io_mu);
 	int rc = ws_io_write_all_locked(ws, hdr, hlen);
@@ -1920,7 +1932,7 @@ static int ws_send_masked_frame(js_ws_client *ws, uint8_t opcode, const uint8_t 
 
 static void *ws_reader_thread(void *arg) {
 	js_ws_client *ws = (js_ws_client *)arg;
-	while (!atomic_load(&ws->closing)) {
+	while (!atomic_load_explicit(&ws->closing, memory_order_relaxed)) {
 		uint8_t h2[2];
 		if (ws_read_exact(ws, h2, 2) != 0) break;
 		uint8_t op = h2[0] & 0x0fu;
@@ -2158,7 +2170,7 @@ static int host_ws_send(void *host_ctx, uint64_t ws_id, int is_binary, const uin
 	pthread_mutex_lock(&c->mu);
 	for (int i = 0; i < HW_JS_MAX_WS_CLIENTS; i++) {
 		if (c->ws_clients[i] && c->ws_clients[i]->id == ws_id) {
-			if (!atomic_load(&c->ws_clients[i]->closing)) {
+			if (!atomic_load_explicit(&c->ws_clients[i]->closing, memory_order_relaxed)) {
 				ws = c->ws_clients[i];
 				ws_client_ref(ws);
 			}

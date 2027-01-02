@@ -1624,18 +1624,30 @@ static bool http_probe_get(const char *ip, uint16_t port, const char *path,
     return true;
 }
 
-static bool json_find_int(const char *json, const char *key, int *out) {
+static const char *json_find_key_val(const char *json, const char *key) {
     char pat[80];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    size_t klen = strlen(key);
+    if (klen + 3 > sizeof(pat)) {
+        return NULL;
+    }
+    pat[0] = '"';
+    memcpy(pat + 1, key, klen);
+    pat[1 + klen] = '"';
+    pat[2 + klen] = '\0';
     const char *p = strstr(json, pat);
     if (!p) {
-        return false;
+        return NULL;
     }
-    p += strlen(pat);
+    p += klen + 2;
     while (*p && (*p == ' ' || *p == '\t' || *p == ':')) {
         p++;
     }
-    if (!isdigit((unsigned char)*p) && *p != '-') {
+    return p;
+}
+
+static bool json_find_int(const char *json, const char *key, int *out) {
+    const char *p = json_find_key_val(json, key);
+    if (!p || (!isdigit((unsigned char)*p) && *p != '-')) {
         return false;
     }
     *out = (int)strtol(p, NULL, 10);
@@ -1643,17 +1655,8 @@ static bool json_find_int(const char *json, const char *key, int *out) {
 }
 
 static bool json_find_double(const char *json, const char *key, double *out) {
-    char pat[80];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(json, pat);
-    if (!p) {
-        return false;
-    }
-    p += strlen(pat);
-    while (*p && (*p == ' ' || *p == '\t' || *p == ':')) {
-        p++;
-    }
-    if (!isdigit((unsigned char)*p) && *p != '-') {
+    const char *p = json_find_key_val(json, key);
+    if (!p || (!isdigit((unsigned char)*p) && *p != '-')) {
         return false;
     }
     *out = strtod(p, NULL);
@@ -1661,17 +1664,8 @@ static bool json_find_double(const char *json, const char *key, double *out) {
 }
 
 static bool json_find_str(const char *json, const char *key, char *out, size_t cap) {
-    char pat[80];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(json, pat);
-    if (!p) {
-        return false;
-    }
-    p += strlen(pat);
-    while (*p && (*p == ' ' || *p == '\t' || *p == ':')) {
-        p++;
-    }
-    if (*p != '"') {
+    const char *p = json_find_key_val(json, key);
+    if (!p || *p != '"') {
         return false;
     }
     p++;

@@ -1774,7 +1774,7 @@ static void *dev_watch_thread(void *arg) {
 	if (ifd >= 0) {
 		(void)inotify_add_watch(ifd, ctx->dir, IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
 		uint8_t buf[4096];
-		while (!atomic_load(&ctx->stop)) {
+		while (!atomic_load_explicit(&ctx->stop, memory_order_relaxed)) {
 			ssize_t n = read(ifd, buf, sizeof(buf));
 			if (n > 0) {
 				int css_only = 1;

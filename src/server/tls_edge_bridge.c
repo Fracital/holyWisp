@@ -1176,17 +1176,26 @@ static void eb_drive_http80(eb_conn *c, uint64_t now_ms) {
 		if (rc < 0) {
 			eb_set_http80_bad_request(c);
 		} else if (rc == 0 || rlen == 0) {
-			int n = snprintf(c->io.http80.resp, sizeof(c->io.http80.resp),
-			                 "HTTP/1.1 301 Moved Permanently\r\n"
-			                 "Location: https://%s%s\r\n"
-			                 "X-Content-Type-Options: nosniff\r\n"
-			                 "Content-Length: 0\r\n"
-			                 "Connection: close\r\n\r\n",
-			                 host[0] ? host : "localhost", uri);
-			if (n < 0 || (size_t)n >= sizeof(c->io.http80.resp)) {
+			static const char p1[] = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://";
+			static const char p2[] = "\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+			const char *h = host[0] ? host : "localhost";
+			size_t hlen = strlen(h);
+			size_t ulen = strlen(uri);
+			size_t need = (sizeof(p1) - 1) + hlen + ulen + (sizeof(p2) - 1);
+			if (need >= sizeof(c->io.http80.resp)) {
 				eb_set_http80_bad_request(c);
 			} else {
-				c->http_resp_len = (size_t)n;
+				char *dst = c->io.http80.resp;
+				memcpy(dst, p1, sizeof(p1) - 1);
+				dst += sizeof(p1) - 1;
+				memcpy(dst, h, hlen);
+				dst += hlen;
+				memcpy(dst, uri, ulen);
+				dst += ulen;
+				memcpy(dst, p2, sizeof(p2) - 1);
+				dst += sizeof(p2) - 1;
+				*dst = '\0';
+				c->http_resp_len = need;
 				c->http_resp_off = 0;
 			}
 		} else {
@@ -1393,7 +1402,7 @@ static void *eb_thread_main(void *ud) {
 	eb_worker *w = ud;
 	hw_tls_edge_bridge *b = w->bridge;
 	struct epoll_event evs[EB_MAX_EVENTS];
-	while (!atomic_load(&b->stop_req)) {
+	while (!atomic_load_explicit(&b->stop_req, memory_order_relaxed)) {
 		int n = epoll_wait(w->epfd, evs, EB_MAX_EVENTS, 250);
 		if (n < 0) {
 			if (errno == EINTR) continue;

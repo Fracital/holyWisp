@@ -1086,7 +1086,7 @@ static int sub_sleep_or_wake(hw_redis_sub *sub, int ms) {
 	pfd.events = POLLIN;
 	pfd.revents = 0;
 	(void)poll(&pfd, 1, ms);
-	return atomic_load(&sub->stop);
+	return atomic_load_explicit(&sub->stop, memory_order_relaxed);
 }
 
 static void *redis_sub_thread(void *arg) {
@@ -1100,7 +1100,7 @@ static void *redis_sub_thread(void *arg) {
 	hw_buf_init(&rx);
 	hw_buf_init(&tx);
 
-	while (!atomic_load(&sub->stop)) {
+	while (!atomic_load_explicit(&sub->stop, memory_order_relaxed)) {
 		int fd = redis_dial_socket(&sub->cfg);
 		if (fd < 0) {
 			if (sub_sleep_or_wake(sub, backoff)) break;
@@ -1127,7 +1127,7 @@ static void *redis_sub_thread(void *arg) {
 		}
 		backoff = sub->cfg.backoff_min_ms > 0 ? sub->cfg.backoff_min_ms : 100;
 
-		while (!atomic_load(&sub->stop)) {
+		while (!atomic_load_explicit(&sub->stop, memory_order_relaxed)) {
 			// Drain any already-buffered frames first.
 			int proto_err = 0;
 			while (hw_buf_avail(&rx) > 0) {
