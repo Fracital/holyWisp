@@ -4779,7 +4779,8 @@ static int http_process(hw_conn *c) {
 
 	int cf_on_loopback = (has_cf_ip && hw_addr_classify((const struct sockaddr *)&c->peer_addr) == HW_ADDR_LOOPBACK);
 	c->http_keepalive = (!req->is_websocket && !req->conn_close && (req->http_minor >= 1 || req->conn_keepalive) &&
-	                     (c->http_reqs + 1 < CONN_HTTP_MAX_REQS) && !cf_on_loopback && !atomic_load(&srv->draining))
+	                     (c->http_reqs + 1 < CONN_HTTP_MAX_REQS) && !cf_on_loopback &&
+	                     !atomic_load_explicit(&srv->draining, memory_order_relaxed))
 	                        ? 1
 	                        : 0;
 
@@ -4848,18 +4849,29 @@ static int http_process(hw_conn *c) {
 	switch (conn_admit(c)) {
 	case ADMIT_OK:
 		break;
-	case ADMIT_RATE:
-		snprintf(retry, sizeof(retry), "Retry-After: %d\r\n", cfg->connection_window_s);
+	case ADMIT_RATE: {
+		hdr_writer rw;
+		hw_w_init(&rw, retry, sizeof(retry) - 1);
+		HW_W_LIT(&rw, "Retry-After: ");
+		hw_w_u64(&rw, (uint64_t)(cfg->connection_window_s > 0 ? cfg->connection_window_s : 0));
+		HW_W_LIT(&rw, "\r\n");
+		retry[rw.err ? 0 : rw.len] = '\0';
 		http_reply_x(c, 429, "Too Many Requests", "text/plain; charset=utf-8", retry, "rate limit\n", 11);
 		return 0;
+	}
 	case ADMIT_REPUTATION:
 		http_reply(c, 403, "Forbidden", "text/plain; charset=utf-8", "blocked\n");
 		return 0;
-	case ADMIT_PER_IP:
-		snprintf(retry, sizeof(retry), "Retry-After: %d\r\n",
-		         cfg->connection_window_s > 0 ? cfg->connection_window_s : 10);
+	case ADMIT_PER_IP: {
+		hdr_writer rw;
+		hw_w_init(&rw, retry, sizeof(retry) - 1);
+		HW_W_LIT(&rw, "Retry-After: ");
+		hw_w_u64(&rw, (uint64_t)(cfg->connection_window_s > 0 ? cfg->connection_window_s : 10));
+		HW_W_LIT(&rw, "\r\n");
+		retry[rw.err ? 0 : rw.len] = '\0';
 		http_reply_x(c, 429, "Too Many Requests", "text/plain; charset=utf-8", retry, "too many connections\n", 21);
 		return 0;
+	}
 	case ADMIT_CAPACITY:
 		http_reply(c, 503, "Service Unavailable", "text/plain; charset=utf-8", "at capacity\n");
 		return 0;
@@ -4905,14 +4917,15 @@ static int http_process(hw_conn *c) {
 		char accept[HW_WS_ACCEPT_LEN + 1];
 		hw_ws_accept_key(req->ws_key, accept);
 		char head[512];
-		int n = snprintf(head, sizeof(head),
-		                 "HTTP/1.1 101 Switching Protocols\r\n"
-		                 "Upgrade: websocket\r\n"
-		                 "Connection: Upgrade\r\n"
-		                 "Sec-WebSocket-Accept: %s\r\n"
-		                 "\r\n",
-		                 accept);
-		if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+		hdr_writer hw;
+		hw_w_init(&hw, head, sizeof(head));
+		HW_W_LIT(&hw, "HTTP/1.1 101 Switching Protocols\r\n"
+		              "Upgrade: websocket\r\n"
+		              "Connection: Upgrade\r\n"
+		              "Sec-WebSocket-Accept: ");
+		hw_w_bytes(&hw, accept, HW_WS_ACCEPT_LEN);
+		HW_W_LIT(&hw, "\r\n\r\n");
+		if (hw.err || hw_buf_append(&c->wbuf, head, hw.len) != 0) {
 			hw_loop_forget_fd(c->w->loop, rs->udp_fd);
 			hw_knet_raw_session_free(rs);
 			hw_knet_bridge_free(br);
@@ -4933,8 +4946,8 @@ static int http_process(hw_conn *c) {
 			c->handshake_timer = NULL;
 		}
 		c->ws_counted = 1;
-		atomic_fetch_add(&srv->ws_connections_total, 1);
-		atomic_fetch_add(&srv->ws_connections_active, 1);
+		atomic_fetch_add_explicit(&srv->ws_connections_total, 1, memory_order_relaxed);
+		atomic_fetch_add_explicit(&srv->ws_connections_active, 1, memory_order_relaxed);
 		HW_DEBUG("conn", "%s (%s): websocket krunk_raw_udp -> %s:%u", c->peer, c->ip, route->target,
 		         (unsigned)target_port);
 		if (!c->closing && !c->write_armed) conn_flush(c);
@@ -4984,17 +4997,22 @@ static int http_process(hw_conn *c) {
 			char accept[HW_WS_ACCEPT_LEN + 1];
 			hw_ws_accept_key(req->ws_key, accept);
 			char head[512];
-			int n = snprintf(head, sizeof(head),
-			                 "HTTP/1.1 101 Switching Protocols\r\n"
-			                 "Upgrade: websocket\r\n"
-			                 "Connection: Upgrade\r\n"
-			                 "Sec-WebSocket-Accept: %s\r\n"
-			                 "%s%s%s"
-			                 "\r\n",
-			                 accept, req->ws_protocol[0] ? "Sec-WebSocket-Protocol: " : "",
-			                 req->ws_protocol[0] ? req->ws_protocol : "", req->ws_protocol[0] ? "\r\n" : "");
+			hdr_writer hw;
+			hw_w_init(&hw, head, sizeof(head));
+			HW_W_LIT(&hw, "HTTP/1.1 101 Switching Protocols\r\n"
+			              "Upgrade: websocket\r\n"
+			              "Connection: Upgrade\r\n"
+			              "Sec-WebSocket-Accept: ");
+			hw_w_bytes(&hw, accept, HW_WS_ACCEPT_LEN);
+			HW_W_LIT(&hw, "\r\n");
+			if (req->ws_protocol[0]) {
+				HW_W_LIT(&hw, "Sec-WebSocket-Protocol: ");
+				hw_w_str(&hw, req->ws_protocol);
+				HW_W_LIT(&hw, "\r\n");
+			}
+			HW_W_LIT(&hw, "\r\n");
 			size_t wbuf_before = c->wbuf.len;
-			if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+			if (hw.err || hw_buf_append(&c->wbuf, head, hw.len) != 0) {
 				free(aws);
 				conn_close(c);
 				return 0;
@@ -5027,7 +5045,7 @@ static int http_process(hw_conn *c) {
 
 			aws->reg = site->apps;
 			if (c->w->sites) {
-				atomic_fetch_add(&c->w->sites->refs, 1);
+				atomic_fetch_add_explicit(&c->w->sites->refs, 1, memory_order_relaxed);
 				aws->sites_ref = c->w->sites;
 			}
 			aws->loop = c->w->loop;
@@ -5089,8 +5107,8 @@ static int http_process(hw_conn *c) {
 				c->handshake_timer = NULL;
 			}
 			c->ws_counted = 1;
-			atomic_fetch_add(&srv->ws_connections_total, 1);
-			atomic_fetch_add(&srv->ws_connections_active, 1);
+			atomic_fetch_add_explicit(&srv->ws_connections_total, 1, memory_order_relaxed);
+			atomic_fetch_add_explicit(&srv->ws_connections_active, 1, memory_order_relaxed);
 			if (!c->closing && !c->write_armed) conn_flush(c);
 			return !c->closing;
 		}
@@ -5125,17 +5143,22 @@ static int http_process(hw_conn *c) {
 			char accept[HW_WS_ACCEPT_LEN + 1];
 			hw_ws_accept_key(req->ws_key, accept);
 			char head[512];
-			int n = snprintf(head, sizeof(head),
-			                 "HTTP/1.1 101 Switching Protocols\r\n"
-			                 "Upgrade: websocket\r\n"
-			                 "Connection: Upgrade\r\n"
-			                 "Sec-WebSocket-Accept: %s\r\n"
-			                 "%s%s%s"
-			                 "\r\n",
-			                 accept, req->ws_protocol[0] ? "Sec-WebSocket-Protocol: " : "",
-			                 req->ws_protocol[0] ? req->ws_protocol : "", req->ws_protocol[0] ? "\r\n" : "");
+			hdr_writer hw;
+			hw_w_init(&hw, head, sizeof(head));
+			HW_W_LIT(&hw, "HTTP/1.1 101 Switching Protocols\r\n"
+			              "Upgrade: websocket\r\n"
+			              "Connection: Upgrade\r\n"
+			              "Sec-WebSocket-Accept: ");
+			hw_w_bytes(&hw, accept, HW_WS_ACCEPT_LEN);
+			HW_W_LIT(&hw, "\r\n");
+			if (req->ws_protocol[0]) {
+				HW_W_LIT(&hw, "Sec-WebSocket-Protocol: ");
+				hw_w_str(&hw, req->ws_protocol);
+				HW_W_LIT(&hw, "\r\n");
+			}
+			HW_W_LIT(&hw, "\r\n");
 			size_t wbuf_before = c->wbuf.len;
-			if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+			if (hw.err || hw_buf_append(&c->wbuf, head, hw.len) != 0) {
 				free(aws);
 				conn_close(c);
 				return 0;
@@ -5153,7 +5176,7 @@ static int http_process(hw_conn *c) {
 			aws->nextjs = site->nextjs;
 			aws->js_host = site->js_host;
 			if (c->w->sites) {
-				atomic_fetch_add(&c->w->sites->refs, 1);
+				atomic_fetch_add_explicit(&c->w->sites->refs, 1, memory_order_relaxed);
 				aws->sites_ref = c->w->sites;
 			}
 			aws->loop = c->w->loop;
@@ -5219,8 +5242,8 @@ static int http_process(hw_conn *c) {
 				c->handshake_timer = NULL;
 			}
 			c->ws_counted = 1;
-			atomic_fetch_add(&srv->ws_connections_total, 1);
-			atomic_fetch_add(&srv->ws_connections_active, 1);
+			atomic_fetch_add_explicit(&srv->ws_connections_total, 1, memory_order_relaxed);
+			atomic_fetch_add_explicit(&srv->ws_connections_active, 1, memory_order_relaxed);
 			if (!c->closing && !c->write_armed) conn_flush(c);
 			return !c->closing;
 		}
@@ -5279,7 +5302,7 @@ static int http_process(hw_conn *c) {
 	}
 	c->state = CONN_WS;
 	if (site && site->holt_filter && site->apps && c->w->sites) {
-		atomic_fetch_add(&c->w->sites->refs, 1);
+		atomic_fetch_add_explicit(&c->w->sites->refs, 1, memory_order_relaxed);
 		c->wisp_sites_ref = c->w->sites;
 		c->wisp_site = site;
 	}

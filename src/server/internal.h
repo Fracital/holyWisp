@@ -563,7 +563,7 @@ struct hw_server {
 	uint8_t client_key_secret[128]; // proxy-client-key's secret (the configured one, or random)
 };
 
-#define HW_STAT_INC(server, field) atomic_fetch_add(&(server)->field, 1)
+#define HW_STAT_INC(server, field) atomic_fetch_add_explicit(&(server)->field, 1, memory_order_relaxed)
 
 enum conn_state {
 	CONN_HTTP = 0,   // reading the request head
