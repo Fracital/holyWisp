@@ -48,6 +48,39 @@
 #define HW_DOCTOR_SHM_MIN_SIZE     (64U * 1024U)
 #define HW_DOCTOR_MIN_DISK_BYTES   (5ULL * 1024ULL * 1024ULL * 1024ULL)
 
+static const char DOC_HEX_LOWER[] = "0123456789abcdef";
+
+static int doc_join2(char *out, size_t cap, const char *a, size_t alen, const char *b, size_t blen) {
+	if (alen >= cap || blen >= cap - alen) return -1;
+	memcpy(out, a, alen);
+	memcpy(out + alen, b, blen);
+	out[alen + blen] = '\0';
+	return 0;
+}
+
+static size_t doc_fmt_u64(uint64_t val, char out[21]) {
+	char rev[20];
+	size_t n = 0;
+	do {
+		rev[n++] = (char)('0' + (val % 10u));
+		val /= 10u;
+	} while (val > 0);
+	for (size_t i = 0; i < n; i++) out[i] = rev[n - 1 - i];
+	out[n] = '\0';
+	return n;
+}
+
+static int doc_tmp_pid_path(const char *dest, char *out, size_t cap) {
+	size_t dlen = strlen(dest);
+	char pid_buf[21];
+	size_t plen = doc_fmt_u64((uint64_t)(unsigned long)getpid(), pid_buf);
+	if (dlen + 5 + plen + 1 > cap) return -1;
+	memcpy(out, dest, dlen);
+	memcpy(out + dlen, ".tmp.", 5);
+	memcpy(out + dlen + 5, pid_buf, plen + 1);
+	return 0;
+}
+
 static const char *status_label(hw_check_status st) {
 	switch (st) {
 	case HW_CHECK_PASS:
@@ -121,10 +154,9 @@ int hw_doctor_sha256_file(const char *path, char hex_out[65]) {
 
 	uint8_t digest[HW_SHA256_LEN];
 	hw_sha256_final(&ctx, digest);
-	static const char hex[] = "0123456789abcdef";
 	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
-		hex_out[i * 2] = hex[(digest[i] >> 4) & 0xFU];
-		hex_out[i * 2 + 1] = hex[digest[i] & 0xFU];
+		hex_out[i * 2] = DOC_HEX_LOWER[(digest[i] >> 4) & 0xFU];
+		hex_out[i * 2 + 1] = DOC_HEX_LOWER[digest[i] & 0xFU];
 	}
 	hex_out[64] = '\0';
 	return 0;
@@ -168,14 +200,15 @@ static int resolve_defaults(const hw_doctor_opts *in, char *user_home, size_t uh
 
 static int find_in_path(const char *path_env, const char *name, char *out, size_t out_cap) {
 	if (!path_env || !*path_env || !name || !*name) return -1;
+	size_t nlen = strlen(name);
 	const char *p = path_env;
 	while (*p) {
 		const char *colon = strchr(p, ':');
 		size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
-		if (dlen > 0 && dlen + 1 + strlen(name) < out_cap) {
+		if (dlen > 0 && dlen + 1 + nlen < out_cap) {
 			memcpy(out, p, dlen);
 			out[dlen] = '/';
-			strcpy(out + dlen + 1, name);
+			memcpy(out + dlen + 1, name, nlen + 1);
 			struct stat st;
 			if (stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0) {
 				return 0;
@@ -246,8 +279,7 @@ static int copy_file_atomic(const char *src, const char *dest, mode_t mode) {
 	}
 
 	char tmp[PATH_MAX];
-	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", dest, (long)getpid());
-	if (tn < 0 || (size_t)tn >= sizeof(tmp)) {
+	if (doc_tmp_pid_path(dest, tmp, sizeof(tmp)) != 0) {
 		close(sfd);
 		errno = ENAMETOOLONG;
 		return -1;
@@ -351,8 +383,7 @@ static int read_small_file(const char *path, char *buf, size_t cap) {
 
 static int write_shim_atomic(const char *dest, const char *content, size_t len) {
 	char tmp[PATH_MAX];
-	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", dest, (long)getpid());
-	if (tn < 0 || (size_t)tn >= sizeof(tmp)) return -1;
+	if (doc_tmp_pid_path(dest, tmp, sizeof(tmp)) != 0) return -1;
 	unlink(tmp);
 	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0755);
 	if (fd < 0) return -1;
@@ -829,7 +860,10 @@ static void check_shared_libs(const char *binary_path, hw_doctor_report *r) {
 
 static void check_npmrc(const char *user_home, int fix, hw_doctor_report *r) {
 	char path[PATH_MAX];
-	snprintf(path, sizeof(path), "%.*s/.npmrc", (int)(sizeof(path) - 8), user_home);
+	if (doc_join2(path, sizeof(path), user_home, strlen(user_home), "/.npmrc", 7) != 0) {
+		report_add(r, "npmrc", HW_CHECK_FAIL, 1, "npmrc path exceeds PATH_MAX");
+		return;
+	}
 	struct stat st;
 	if (lstat(path, &st) != 0) {
 		if (errno == ENOENT) {
@@ -905,7 +939,10 @@ static void check_config(const char *home_dir, const char *etc_dir, int is_serve
 	}
 
 	char edge_conf[PATH_MAX];
-	snprintf(edge_conf, sizeof(edge_conf), "%s/holywisp.conf", etc_dir);
+	if (doc_join2(edge_conf, sizeof(edge_conf), etc_dir, strlen(etc_dir), "/holywisp.conf", 14) != 0) {
+		report_add(r, "config", HW_CHECK_FAIL, 1, "edge config path exceeds PATH_MAX");
+		return;
+	}
 	int have_edge_conf = (stat(edge_conf, &st) == 0);
 	if (is_server && !have_edge_conf) {
 		report_add(r, "config", HW_CHECK_FAIL, 1, "server config %s missing (requires operator setup)", edge_conf);
@@ -1007,12 +1044,16 @@ static void check_shm_arena(const char *shm_dir, int fix, hw_doctor_report *r) {
 	int manual = 0;
 	char first_bad[128] = {0};
 
+	size_t shm_dir_len = strlen(shm_dir);
 	struct dirent *ent;
 	while ((ent = readdir(dir)) != NULL) {
 		if (strncmp(ent->d_name, "holywisp", 8) != 0) continue;
 		char full[PATH_MAX];
-		int fn = snprintf(full, sizeof(full), "%s/%s", shm_dir, ent->d_name);
-		if (fn < 0 || (size_t)fn >= sizeof(full)) continue;
+		size_t nlen = strlen(ent->d_name);
+		if (shm_dir_len + 1 + nlen >= sizeof(full)) continue;
+		memcpy(full, shm_dir, shm_dir_len);
+		full[shm_dir_len] = '/';
+		memcpy(full + shm_dir_len + 1, ent->d_name, nlen + 1);
 		struct stat st;
 		if (lstat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
 		found++;
@@ -1126,13 +1167,30 @@ static int rm_tree(const char *path, int depth) {
 	if (depth > 32) return -1;
 	DIR *d = opendir(path);
 	if (!d) return -1;
+	size_t plen = strlen(path);
 	struct dirent *e;
 	int rc = 0;
 	while ((e = readdir(d)) != NULL) {
-		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+		const char *name = e->d_name;
+		if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+		size_t nlen = strlen(name);
 		char child[PATH_MAX];
-		int n = snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
-		if (n <= 0 || (size_t)n >= sizeof(child) || rm_tree(child, depth + 1) != 0) rc = -1;
+		if (plen + 1 + nlen >= sizeof(child)) {
+			rc = -1;
+			continue;
+		}
+		memcpy(child, path, plen);
+		child[plen] = '/';
+		memcpy(child + plen + 1, name, nlen + 1);
+		if (e->d_type != DT_UNKNOWN) {
+			if (e->d_type == DT_DIR) {
+				if (rm_tree(child, depth + 1) != 0) rc = -1;
+			} else {
+				if (unlink(child) != 0 && errno != ENOENT) rc = -1;
+			}
+		} else {
+			if (rm_tree(child, depth + 1) != 0) rc = -1;
+		}
 	}
 	closedir(d);
 	return rc == 0 ? rmdir(path) : -1;
@@ -1265,22 +1323,27 @@ int hw_setup_run(const hw_doctor_opts *opts, hw_doctor_report *report) {
 
 static void print_json_escaped(FILE *out, const char *s) {
 	fputc('"', out);
-	for (const char *p = s; *p; p++) {
-		unsigned char c = (unsigned char)*p;
-		if (c == '"')
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p >= 0x20 && *p != '"' && *p != '\\') p++;
+		if (p > run) fwrite(run, 1, (size_t)(p - run), out);
+		if (!*p) break;
+		unsigned char c = *p++;
+		if (c == '"') {
 			fputs("\\\"", out);
-		else if (c == '\\')
+		} else if (c == '\\') {
 			fputs("\\\\", out);
-		else if (c == '\n')
+		} else if (c == '\n') {
 			fputs("\\n", out);
-		else if (c == '\r')
+		} else if (c == '\r') {
 			fputs("\\r", out);
-		else if (c == '\t')
+		} else if (c == '\t') {
 			fputs("\\t", out);
-		else if (c < 0x20)
-			fprintf(out, "\\u%04x", (unsigned)c);
-		else
-			fputc((int)c, out);
+		} else {
+			char esc[6] = {'\\', 'u', '0', '0', DOC_HEX_LOWER[(c >> 4) & 0xf], DOC_HEX_LOWER[c & 0xf]};
+			fwrite(esc, 1, sizeof(esc), out);
+		}
 	}
 	fputc('"', out);
 }
