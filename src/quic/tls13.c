@@ -152,14 +152,23 @@ static void th_peek(const hw_sha256_ctx *c, uint8_t out[TLS_HASH]) {
 	wipe(&x, sizeof x);
 }
 
-// A growable buffer to build a message in. An allocation failure or a vector that overflows its
-// length field sets err, which every later call honours.
+// A growable buffer to build a message in, optionally backed by a caller stack buffer.
+// An allocation failure or a vector that overflows its length field sets err, which every later call honours.
 typedef struct {
 	uint8_t *p;
+	uint8_t *inline_buf;
 	size_t len;
 	size_t cap;
 	int err;
 } tbuf;
+
+static void tbuf_init_inline(tbuf *b, uint8_t *buf, size_t cap) {
+	b->p = buf;
+	b->inline_buf = buf;
+	b->len = 0;
+	b->cap = cap;
+	b->err = 0;
+}
 
 static void tbuf_put(tbuf *b, const void *d, size_t n) {
 	if (b->err || n == 0) return;
@@ -169,7 +178,13 @@ static void tbuf_put(tbuf *b, const void *d, size_t n) {
 			return;
 		}
 		size_t cap = HW_MAX(HW_MAX(b->cap * 2, b->len + n), (size_t)256);
-		uint8_t *p = realloc(b->p, cap);
+		uint8_t *p;
+		if (b->p == b->inline_buf) {
+			p = malloc(cap);
+			if (p && b->len) memcpy(p, b->p, b->len);
+		} else {
+			p = realloc(b->p, cap);
+		}
 		if (!p) {
 			b->err = 1;
 			return;
@@ -210,9 +225,10 @@ static void tbuf_close(tbuf *b, size_t at, size_t n) {
 }
 
 static void tbuf_free(tbuf *b) {
-	free(b->p);
-	b->p = NULL;
-	b->len = b->cap = 0;
+	if (b->p != b->inline_buf) free(b->p);
+	b->p = b->inline_buf;
+	b->len = 0;
+	b->cap = b->inline_buf ? b->cap : 0;
 }
 
 // A reader over received bytes. Every read checks what is left; -1 when it is not enough.
@@ -257,9 +273,20 @@ static int rd_vec(rd *r, size_t lb, rd *out) {
 }
 
 // Extension types seen in one message, for refusing duplicates (illegal_parameter).
+// Keeps up to EXT_SEEN_SMALL entries on the stack with a 64-bit bloom filter, spilling to an 8 KiB
+// bitmap only for unusually large extension lists.
+#define EXT_SEEN_SMALL 64
+
 typedef struct {
 	uint8_t bits[65536 / 8];
 } ext_seen;
+
+typedef struct {
+	uint64_t bloom;
+	size_t count;
+	ext_seen *heap;
+	uint16_t list[EXT_SEEN_SMALL];
+} ext_seen_fast;
 
 static int ext_seen_add(ext_seen *s, uint16_t type) {
 	uint8_t bit = (uint8_t)(1u << (type & 7));
@@ -268,7 +295,105 @@ static int ext_seen_add(ext_seen *s, uint16_t type) {
 	return 0;
 }
 
+static void ext_seen_fast_init(ext_seen_fast *s) {
+	s->bloom = 0;
+	s->count = 0;
+	s->heap = NULL;
+}
+
+// Returns 0 added, -1 duplicate, -2 OOM.
+static int ext_seen_fast_add(ext_seen_fast *s, uint16_t type) {
+	if (s->heap) return ext_seen_add(s->heap, type);
+	uint64_t bit = 1ull << (type & 63u);
+	if (s->bloom & bit) {
+		for (size_t i = 0; i < s->count; i++) {
+			if (s->list[i] == type) return -1;
+		}
+	}
+	if (s->count == EXT_SEEN_SMALL) {
+		ext_seen *h = calloc(1, sizeof *h);
+		if (!h) return -2;
+		for (size_t i = 0; i < EXT_SEEN_SMALL; i++) (void)ext_seen_add(h, s->list[i]);
+		s->heap = h;
+		return ext_seen_add(h, type);
+	}
+	s->bloom |= bit;
+	s->list[s->count++] = type;
+	return 0;
+}
+
+static void ext_seen_fast_free(ext_seen_fast *s) {
+	free(s->heap);
+	s->heap = NULL;
+}
+
 // ---- key schedule (RFC 8446 section 7.1) ---------------------------------------------------
+
+// SHA-256("")
+static const uint8_t TLS_EMPTY_SHA256[TLS_HASH] = {
+    0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+    0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+};
+
+// Derive-Secret(HKDF-Extract(0^32, 0^32), "derived", "") (RFC 8448 section 3).
+static const uint8_t TLS_DERIVED_EARLY[TLS_HASH] = {
+    0x6f, 0x26, 0x15, 0xa1, 0x08, 0xc7, 0x02, 0xc5, 0x67, 0x8f, 0x54, 0xfc, 0x9d, 0xba, 0xb6, 0x97,
+    0x16, 0xc0, 0x76, 0x18, 0x9c, 0x48, 0x25, 0x0c, 0xeb, 0xea, 0xc3, 0x57, 0x6c, 0x36, 0x11, 0xba,
+};
+
+typedef struct {
+	hw_sha256_ctx inner;
+	hw_sha256_ctx outer;
+} tls_hmac_ctx;
+
+static void tls_hmac_init32(tls_hmac_ctx *m, const uint8_t key[TLS_HASH]) {
+	uint64_t ipad[8], opad[8];
+	const uint64_t i36 = 0x3636363636363636ull;
+	const uint64_t o5c = 0x5c5c5c5c5c5c5c5cull;
+	for (int i = 0; i < 4; i++) {
+		uint64_t w;
+		memcpy(&w, key + i * 8, 8);
+		ipad[i] = w ^ i36;
+		opad[i] = w ^ o5c;
+	}
+	for (int i = 4; i < 8; i++) {
+		ipad[i] = i36;
+		opad[i] = o5c;
+	}
+	hw_sha256_init(&m->inner);
+	hw_sha256_update(&m->inner, ipad, sizeof ipad);
+	hw_sha256_init(&m->outer);
+	hw_sha256_update(&m->outer, opad, sizeof opad);
+	wipe(ipad, sizeof ipad);
+	wipe(opad, sizeof opad);
+}
+
+static void tls_hmac_expand_label32(const tls_hmac_ctx *m, const char *label, size_t label_len, const uint8_t th[TLS_HASH],
+                                    uint8_t out[TLS_HASH]) {
+	// struct HkdfLabel { uint16 len=32; opaque label<7..255> = "tls13 " + label; opaque ctx<32> = th; } || 0x01
+	uint8_t info[2 + 1 + 6 + 32 + 1 + TLS_HASH + 1];
+	size_t n = 0;
+	info[n++] = 0x00;
+	info[n++] = TLS_HASH;
+	info[n++] = (uint8_t)(6 + label_len);
+	memcpy(info + n, "tls13 ", 6);
+	n += 6;
+	memcpy(info + n, label, label_len);
+	n += label_len;
+	info[n++] = TLS_HASH;
+	memcpy(info + n, th, TLS_HASH);
+	n += TLS_HASH;
+	info[n++] = 0x01;
+
+	hw_sha256_ctx inner = m->inner;
+	hw_sha256_ctx outer = m->outer;
+	uint8_t ih[TLS_HASH];
+	hw_sha256_update(&inner, info, n);
+	hw_sha256_final(&inner, ih);
+	hw_sha256_update(&outer, ih, sizeof ih);
+	hw_sha256_final(&outer, out);
+	wipe(ih, sizeof ih);
+}
 
 void hw_tls_derive_secret(const uint8_t secret[32], const char *label, const uint8_t th[32], uint8_t out[32]) {
 	// Only fails for labels over 249 bytes; these are this file's own and short.
@@ -277,26 +402,28 @@ void hw_tls_derive_secret(const uint8_t secret[32], const char *label, const uin
 
 void hw_tls_schedule_handshake(const uint8_t ecdhe[32], const uint8_t th_sh[32], uint8_t hs[32], uint8_t c_hs[32],
                                uint8_t s_hs[32]) {
-	uint8_t zero[TLS_HASH] = {0}, empty[TLS_HASH], early[TLS_HASH], derived[TLS_HASH];
-	hw_sha256("", 0, empty);
-	hw_hkdf_extract(NULL, 0, zero, sizeof zero, early); // no PSK: the IKM is HashLen zeros
-	hw_tls_derive_secret(early, "derived", empty, derived);
-	hw_hkdf_extract(derived, sizeof derived, ecdhe, 32, hs);
-	hw_tls_derive_secret(hs, "c hs traffic", th_sh, c_hs);
-	hw_tls_derive_secret(hs, "s hs traffic", th_sh, s_hs);
-	wipe(early, sizeof early);
-	wipe(derived, sizeof derived);
+	hw_hkdf_extract(TLS_DERIVED_EARLY, sizeof TLS_DERIVED_EARLY, ecdhe, 32, hs);
+	tls_hmac_ctx m;
+	tls_hmac_init32(&m, hs);
+	tls_hmac_expand_label32(&m, "c hs traffic", 12, th_sh, c_hs);
+	tls_hmac_expand_label32(&m, "s hs traffic", 12, th_sh, s_hs);
+	wipe(&m, sizeof m);
 }
 
 void hw_tls_schedule_app(const uint8_t hs[32], const uint8_t th_sf[32], uint8_t master[32], uint8_t c_ap[32],
                          uint8_t s_ap[32]) {
-	uint8_t zero[TLS_HASH] = {0}, empty[TLS_HASH], derived[TLS_HASH];
-	hw_sha256("", 0, empty);
-	hw_tls_derive_secret(hs, "derived", empty, derived);
+	static const uint8_t zero[TLS_HASH] = {0};
+	uint8_t derived[TLS_HASH];
+	tls_hmac_ctx m;
+	tls_hmac_init32(&m, hs);
+	tls_hmac_expand_label32(&m, "derived", 7, TLS_EMPTY_SHA256, derived);
+	wipe(&m, sizeof m);
 	hw_hkdf_extract(derived, sizeof derived, zero, sizeof zero, master);
-	hw_tls_derive_secret(master, "c ap traffic", th_sf, c_ap);
-	hw_tls_derive_secret(master, "s ap traffic", th_sf, s_ap);
 	wipe(derived, sizeof derived);
+	tls_hmac_init32(&m, master);
+	tls_hmac_expand_label32(&m, "c ap traffic", 12, th_sf, c_ap);
+	tls_hmac_expand_label32(&m, "s ap traffic", 12, th_sf, s_ap);
+	wipe(&m, sizeof m);
 }
 
 void hw_tls_finished_key(const uint8_t traffic[32], uint8_t out[32]) {
@@ -314,13 +441,12 @@ static void verify_data(const uint8_t traffic[TLS_HASH], const uint8_t th[TLS_HA
 // The digest a server's CertificateVerify signs: 64 spaces, the context string, a zero byte, and
 // Transcript-Hash(ClientHello..Certificate) (RFC 8446 section 4.4.3).
 static void cv_digest(const uint8_t th[TLS_HASH], uint8_t out[TLS_HASH]) {
-	static const char context[] = "TLS 1.3, server CertificateVerify"; // its NUL is the separator
-	uint8_t pad[64];
-	memset(pad, 0x20, sizeof pad);
+	static const uint8_t prefix[64 + 34] =
+	    "                                                                "
+	    "TLS 1.3, server CertificateVerify"; // trailing NUL is the separator
 	hw_sha256_ctx c;
 	hw_sha256_init(&c);
-	hw_sha256_update(&c, pad, sizeof pad);
-	hw_sha256_update(&c, context, sizeof context);
+	hw_sha256_update(&c, prefix, sizeof prefix);
 	hw_sha256_update(&c, th, TLS_HASH);
 	hw_sha256_final(&c, out);
 }
@@ -592,22 +718,27 @@ static uint8_t ch_parse(const uint8_t *p, size_t len, client_hello *ch) {
 	hw_sha256_init(&dig);
 	hw_sha256_update(&dig, p, len - r.n);
 	if (rd_vec(&r, 2, &exts) || r.n) return HW_TLS_ALERT_DECODE_ERROR;
-	ext_seen *seen = calloc(1, sizeof *seen);
-	if (!seen) return HW_TLS_ALERT_INTERNAL_ERROR;
+	ext_seen_fast seen;
+	ext_seen_fast_init(&seen);
 	uint8_t alert = 0;
 	while (exts.n && !alert) {
 		const uint8_t *at = exts.p;
 		rd body;
 		if (rd_u16(&exts, &x) || rd_vec(&exts, 2, &body)) {
 			alert = HW_TLS_ALERT_DECODE_ERROR;
-		} else if (ext_seen_add(seen, x) || (x == EXT_PRE_SHARED_KEY && exts.n)) {
-			alert = HW_TLS_ALERT_ILLEGAL_PARAMETER; // a duplicate, or a pre_shared_key that is not last
 		} else {
-			if (!ext_may_change_on_retry(x)) hw_sha256_update(&dig, at, (size_t)(exts.p - at));
-			alert = ch_ext(ch, x, body);
+			int dup = ext_seen_fast_add(&seen, x);
+			if (dup == -2) {
+				alert = HW_TLS_ALERT_INTERNAL_ERROR;
+			} else if (dup || (x == EXT_PRE_SHARED_KEY && exts.n)) {
+				alert = HW_TLS_ALERT_ILLEGAL_PARAMETER; // a duplicate, or a pre_shared_key that is not last
+			} else {
+				if (!ext_may_change_on_retry(x)) hw_sha256_update(&dig, at, (size_t)(exts.p - at));
+				alert = ch_ext(ch, x, body);
+			}
 		}
 	}
-	free(seen);
+	ext_seen_fast_free(&seen);
 	hw_sha256_final(&dig, ch->digest);
 	return alert;
 }
@@ -652,7 +783,9 @@ static void th_restart_hrr(hw_tls *t) {
 // EncryptedExtensions, Certificate, CertificateVerify and Finished at the Handshake level, then
 // the application secrets.
 static int server_flight(hw_tls *t) {
-	tbuf b = {0};
+	uint8_t sbuf[2048];
+	tbuf b;
+	tbuf_init_inline(&b, sbuf, sizeof sbuf);
 	size_t exts, at, list;
 	uint8_t th[TLS_HASH], digest[TLS_HASH], sig[HW_P256_SIG_DER_MAX], fin[TLS_HASH];
 	int sig_len;
@@ -779,7 +912,9 @@ static int server_on_client_hello(hw_tls *t, const uint8_t *msg, size_t len) {
 		memcpy(t->ch1_digest, ch.digest, TLS_HASH);
 		hw_sha256_update(&t->th, msg, len);
 		th_restart_hrr(t);
-		tbuf b = {0};
+		uint8_t sbuf[256];
+		tbuf b;
+		tbuf_init_inline(&b, sbuf, sizeof sbuf);
 		server_hello_build(t, &ch, 1, &b);
 		int rc = tls_send(t, HW_TLS_INITIAL, &b);
 		tbuf_free(&b);
@@ -818,7 +953,9 @@ static int server_on_client_hello(hw_tls *t, const uint8_t *msg, size_t len) {
 		return tls_fail(t, HW_TLS_ALERT_ILLEGAL_PARAMETER); // a small-order point
 	}
 	hw_sha256_update(&t->th, msg, len);
-	tbuf b = {0};
+	uint8_t sbuf[256];
+	tbuf b;
+	tbuf_init_inline(&b, sbuf, sizeof sbuf);
 	server_hello_build(t, &ch, 0, &b);
 	int rc = tls_send(t, HW_TLS_INITIAL, &b);
 	tbuf_free(&b);
@@ -843,7 +980,9 @@ static int server_on_finished(hw_tls *t, const uint8_t *msg, size_t len) {
 // ---- client --------------------------------------------------------------------------------
 
 static int client_send_hello(hw_tls *t) {
-	tbuf b = {0};
+	uint8_t sbuf[512];
+	tbuf b;
+	tbuf_init_inline(&b, sbuf, sizeof sbuf);
 	size_t at, list;
 	msg_open(&b, HS_CLIENT_HELLO);
 	tbuf_u16(&b, LEGACY_VERSION);
@@ -936,8 +1075,8 @@ static int client_on_server_hello(hw_tls *t, const uint8_t *msg, size_t len) {
 		return tls_fail(t, HW_TLS_ALERT_ILLEGAL_PARAMETER);
 	}
 	t->cipher = cipher;
-	ext_seen *seen = calloc(1, sizeof *seen);
-	if (!seen) return tls_fail(t, HW_TLS_ALERT_INTERNAL_ERROR);
+	ext_seen_fast seen;
+	ext_seen_fast_init(&seen);
 	int has_version = 0, has_share = 0;
 	uint16_t group = 0;
 	rd share = {0}, cookie = {0};
@@ -946,27 +1085,32 @@ static int client_on_server_hello(hw_tls *t, const uint8_t *msg, size_t len) {
 		rd body;
 		if (rd_u16(&exts, &x) || rd_vec(&exts, 2, &body)) {
 			alert = HW_TLS_ALERT_DECODE_ERROR;
-		} else if (ext_seen_add(seen, x)) {
-			alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
-		} else if (x == EXT_SUPPORTED_VERSIONS) {
-			if (rd_u16(&body, &version) || body.n) {
-				alert = HW_TLS_ALERT_DECODE_ERROR;
-			} else if (version != TLS13_VERSION) {
-				alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
-			}
-			has_version = 1;
-		} else if (x == EXT_KEY_SHARE) {
-			if (rd_u16(&body, &group) || (!hrr && (rd_vec(&body, 2, &share) || share.n == 0)) || body.n) {
-				alert = HW_TLS_ALERT_DECODE_ERROR;
-			}
-			has_share = 1;
-		} else if (x == EXT_COOKIE && hrr) {
-			if (rd_vec(&body, 2, &cookie) || body.n || cookie.n == 0) alert = HW_TLS_ALERT_DECODE_ERROR;
 		} else {
-			alert = HW_TLS_ALERT_UNSUPPORTED_EXT; // includes pre_shared_key, which this client never offers
+			int dup = ext_seen_fast_add(&seen, x);
+			if (dup == -2) {
+				alert = HW_TLS_ALERT_INTERNAL_ERROR;
+			} else if (dup) {
+				alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+			} else if (x == EXT_SUPPORTED_VERSIONS) {
+				if (rd_u16(&body, &version) || body.n) {
+					alert = HW_TLS_ALERT_DECODE_ERROR;
+				} else if (version != TLS13_VERSION) {
+					alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+				}
+				has_version = 1;
+			} else if (x == EXT_KEY_SHARE) {
+				if (rd_u16(&body, &group) || (!hrr && (rd_vec(&body, 2, &share) || share.n == 0)) || body.n) {
+					alert = HW_TLS_ALERT_DECODE_ERROR;
+				}
+				has_share = 1;
+			} else if (x == EXT_COOKIE && hrr) {
+				if (rd_vec(&body, 2, &cookie) || body.n || cookie.n == 0) alert = HW_TLS_ALERT_DECODE_ERROR;
+			} else {
+				alert = HW_TLS_ALERT_UNSUPPORTED_EXT; // includes pre_shared_key, which this client never offers
+			}
 		}
 	}
-	free(seen);
+	ext_seen_fast_free(&seen);
 	if (alert) return tls_fail(t, alert);
 	if (!has_version) return tls_fail(t, HW_TLS_ALERT_PROTOCOL_VERSION);
 	if (!has_share) return tls_fail(t, HW_TLS_ALERT_MISSING_EXTENSION);
@@ -1004,8 +1148,8 @@ static int client_on_encrypted_extensions(hw_tls *t, const uint8_t *msg, size_t 
 	rd r = {msg + 4, len - 4}, exts;
 	uint16_t x;
 	if (rd_vec(&r, 2, &exts) || r.n) return tls_fail(t, HW_TLS_ALERT_DECODE_ERROR);
-	ext_seen *seen = calloc(1, sizeof *seen);
-	if (!seen) return tls_fail(t, HW_TLS_ALERT_INTERNAL_ERROR);
+	ext_seen_fast seen;
+	ext_seen_fast_init(&seen);
 	int has_tp = 0;
 	rd tp = {0};
 	uint8_t alert = 0;
@@ -1013,32 +1157,37 @@ static int client_on_encrypted_extensions(hw_tls *t, const uint8_t *msg, size_t 
 		rd body, list, name;
 		if (rd_u16(&exts, &x) || rd_vec(&exts, 2, &body)) {
 			alert = HW_TLS_ALERT_DECODE_ERROR;
-		} else if (ext_seen_add(seen, x)) {
-			alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
-		} else if (x == EXT_ALPN) {
-			// Exactly one name, and one this client offered.
-			if (rd_vec(&body, 2, &list) || body.n || rd_vec(&list, 1, &name) || list.n || name.n == 0) {
-				alert = HW_TLS_ALERT_DECODE_ERROR;
-				continue;
-			}
-			alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
-			for (size_t i = 0; i < t->alpn_count; i++) {
-				if (strlen(t->alpn[i]) == name.n && memcmp(t->alpn[i], name.p, name.n) == 0) {
-					tls_set_alpn(t, name.p, name.n);
-					alert = 0;
-					break;
+		} else {
+			int dup = ext_seen_fast_add(&seen, x);
+			if (dup == -2) {
+				alert = HW_TLS_ALERT_INTERNAL_ERROR;
+			} else if (dup) {
+				alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+			} else if (x == EXT_ALPN) {
+				// Exactly one name, and one this client offered.
+				if (rd_vec(&body, 2, &list) || body.n || rd_vec(&list, 1, &name) || list.n || name.n == 0) {
+					alert = HW_TLS_ALERT_DECODE_ERROR;
+					continue;
 				}
+				alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+				for (size_t i = 0; i < t->alpn_count; i++) {
+					if (strlen(t->alpn[i]) == name.n && memcmp(t->alpn[i], name.p, name.n) == 0) {
+						tls_set_alpn(t, name.p, name.n);
+						alert = 0;
+						break;
+					}
+				}
+			} else if (x == EXT_QUIC_TRANSPORT_PARAMETERS) {
+				has_tp = 1;
+				tp = body;
+			} else if (x == EXT_SERVER_NAME && t->server_name) {
+				if (body.n) alert = HW_TLS_ALERT_DECODE_ERROR; // the acknowledgement is empty
+			} else if (x != EXT_SUPPORTED_GROUPS) {
+				alert = HW_TLS_ALERT_UNSUPPORTED_EXT;
 			}
-		} else if (x == EXT_QUIC_TRANSPORT_PARAMETERS) {
-			has_tp = 1;
-			tp = body;
-		} else if (x == EXT_SERVER_NAME && t->server_name) {
-			if (body.n) alert = HW_TLS_ALERT_DECODE_ERROR; // the acknowledgement is empty
-		} else if (x != EXT_SUPPORTED_GROUPS) {
-			alert = HW_TLS_ALERT_UNSUPPORTED_EXT;
 		}
 	}
-	free(seen);
+	ext_seen_fast_free(&seen);
 	if (alert) return tls_fail(t, alert);
 	if (!t->has_alpn) return tls_fail(t, HW_TLS_ALERT_NO_APP_PROTOCOL);
 	if (!has_tp) return tls_fail(t, HW_TLS_ALERT_MISSING_EXTENSION);
@@ -1105,9 +1254,10 @@ static int client_on_finished(hw_tls *t, const uint8_t *msg, size_t len) {
 	if (!bytes_equal_ct(msg + 4, want, TLS_HASH)) return tls_fail(t, HW_TLS_ALERT_DECRYPT_ERROR);
 	hw_sha256_update(&t->th, msg, len);
 	th_peek(&t->th, th);
-	uint8_t fin[TLS_HASH];
+	uint8_t fin[TLS_HASH], sbuf[64];
 	verify_data(t->c_hs, th, fin);
-	tbuf b = {0};
+	tbuf b;
+	tbuf_init_inline(&b, sbuf, sizeof sbuf);
 	msg_open(&b, HS_FINISHED);
 	tbuf_put(&b, fin, sizeof fin);
 	tbuf_close(&b, 1, 3);
@@ -1314,8 +1464,11 @@ int hw_tls_input(hw_tls *t, hw_tls_level level, const uint8_t *data, size_t len)
 		// Checked again after each message: a message may not continue past a change of keys.
 		if (level != tls_expected_level(t)) return tls_fail(t, HW_TLS_ALERT_UNEXPECTED_MESSAGE);
 		if (t->hdr_len < 4) {
-			t->hdr[t->hdr_len++] = *data++;
-			len--;
+			size_t take = HW_MIN(4 - t->hdr_len, len);
+			memcpy(t->hdr + t->hdr_len, data, take);
+			t->hdr_len += take;
+			data += take;
+			len -= take;
 			if (t->hdr_len < 4) continue;
 			size_t want = 4 + ((size_t)t->hdr[1] << 16 | (size_t)t->hdr[2] << 8 | t->hdr[3]);
 			if (want > TLS_MSG_MAX) return tls_fail(t, HW_TLS_ALERT_DECODE_ERROR);

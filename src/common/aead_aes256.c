@@ -43,12 +43,41 @@ extern int hw_gcm256_vaes512_open_asm(const hw_aes256gcm *g, const uint8_t nonce
 extern void hw_gcm256_vaes512_seal_pieces_asm(const hw_aes256gcm *g, const uint8_t nonce[12], const uint8_t *aad,
                                               size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
                                               size_t npieces);
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+#define HW_AES256_ARM64_ASM 1
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/auxv.h>
+#ifndef AT_HWCAP
+#define AT_HWCAP 16
+#endif
+#ifndef HWCAP_AES
+#define HWCAP_AES (1UL << 3)
+#endif
+#ifndef HWCAP_PMULL
+#define HWCAP_PMULL (1UL << 4)
+#endif
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 
+_Static_assert(offsetof(hw_aes256gcm, aes.rk) == 0, "aes256_gcm_arm64.S expects aes.rk at offset 0");
+_Static_assert(offsetof(hw_aes256gcm, htable) + 4 * sizeof(uint64_t) == 272,
+               "aes256_gcm_arm64.S expects H^1..H^8 at offset 272");
+
+extern void hw_aes256_encrypt_arm64_asm(const hw_aes256 *k, const uint8_t in[16], uint8_t out[16]);
+extern void hw_gcm256_arm64_init_asm(hw_aes256gcm *g);
+extern void hw_gcm256_arm64_seal_asm(const hw_aes256gcm *g, const uint8_t nonce[12], const uint8_t *aad, size_t aad_len,
+                                     const uint8_t *in, size_t len, uint8_t *out);
+extern int hw_gcm256_arm64_open_asm(const hw_aes256gcm *g, const uint8_t nonce[12], const uint8_t *aad, size_t aad_len,
+                                    const uint8_t *in, size_t len, uint8_t *out);
+#endif
+
+#if defined(HW_AES256_X64_ASM)
 static void *(*const volatile WIPE_FN256)(void *, int, size_t) = memset;
 static void wipe256(void *p, size_t n) {
 	WIPE_FN256(p, 0, n);
 }
+#endif
 
 static inline uint32_t load_be32(const uint8_t *p) {
 	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
@@ -99,6 +128,20 @@ static int detect_aes256_level(void) {
 		}
 	}
 	return 1;
+#elif defined(HW_AES256_ARM64_ASM)
+#if defined(__linux__) || defined(__ANDROID__)
+	unsigned long hwcap = getauxval(AT_HWCAP);
+	return (hwcap & (HWCAP_AES | HWCAP_PMULL)) == (HWCAP_AES | HWCAP_PMULL) ? 1 : 0;
+#elif defined(__APPLE__)
+	int has_aes = 0, has_pmull = 0;
+	size_t sz = sizeof(has_aes);
+	if (sysctlbyname("hw.optional.arm.FEAT_AES", &has_aes, &sz, NULL, 0) != 0) return 0;
+	sz = sizeof(has_pmull);
+	if (sysctlbyname("hw.optional.arm.FEAT_PMULL", &has_pmull, &sz, NULL, 0) != 0) return 0;
+	return (has_aes == 1 && has_pmull == 1) ? 1 : 0;
+#else
+	return 0;
+#endif
 #else
 	return 0;
 #endif
@@ -297,6 +340,11 @@ void hw_aes256_encrypt(const hw_aes256 *k, const uint8_t in[16], uint8_t out[16]
 		wipe256(rk_sw, sizeof rk_sw);
 		return;
 	}
+#elif defined(HW_AES256_ARM64_ASM)
+	if (aes256_active_level() > 0) {
+		hw_aes256_encrypt_arm64_asm(k, in, out);
+		return;
+	}
 #endif
 	uint8_t blk_in[64] = {0}, blk_out[64];
 	memcpy(blk_in, in, 16);
@@ -404,6 +452,10 @@ void hw_aes256gcm_init(hw_aes256gcm *g, const uint8_t key[32]) {
 	if (aes256_cpu_level() > 0) {
 		hw_gcm256_aesni_init_asm(g);
 	}
+#elif defined(HW_AES256_ARM64_ASM)
+	if (aes256_cpu_level() > 0) {
+		hw_gcm256_arm64_init_asm(g);
+	}
 #endif
 }
 
@@ -417,6 +469,11 @@ void hw_aes256gcm_seal(const hw_aes256gcm *g, const uint8_t nonce[HW_AEAD_NONCE]
 	}
 	if (lvl == 1) {
 		hw_gcm256_aesni_seal_asm(g, nonce, aad, aad_len, in, len, out);
+		return;
+	}
+#elif defined(HW_AES256_ARM64_ASM)
+	if (aes256_active_level() > 0) {
+		hw_gcm256_arm64_seal_asm(g, nonce, aad, aad_len, in, len, out);
 		return;
 	}
 #endif
@@ -435,6 +492,10 @@ int hw_aes256gcm_open(const hw_aes256gcm *g, const uint8_t nonce[HW_AEAD_NONCE],
 	}
 	if (lvl == 1) {
 		return hw_gcm256_aesni_open_asm(g, nonce, aad, aad_len, in, pt_len, out);
+	}
+#elif defined(HW_AES256_ARM64_ASM)
+	if (aes256_active_level() > 0) {
+		return hw_gcm256_arm64_open_asm(g, nonce, aad, aad_len, in, pt_len, out);
 	}
 #endif
 	uint8_t tag[16];

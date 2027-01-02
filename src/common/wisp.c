@@ -7,19 +7,67 @@
 
 #include <string.h>
 
+static inline uint16_t wisp_rd16_le(const uint8_t *p) {
+	uint16_t v;
+	memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap16(v);
+#endif
+	return v;
+}
+
+static inline uint32_t wisp_rd32_le(const uint8_t *p) {
+	uint32_t v;
+	memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap32(v);
+#endif
+	return v;
+}
+
+static inline uint64_t wisp_rd64_le(const uint8_t *p) {
+	uint64_t v;
+	memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap64(v);
+#endif
+	return v;
+}
+
+static inline void wisp_wr16_le(uint8_t *p, uint16_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap16(v);
+#endif
+	memcpy(p, &v, sizeof(v));
+}
+
+static inline void wisp_wr32_le(uint8_t *p, uint32_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap32(v);
+#endif
+	memcpy(p, &v, sizeof(v));
+}
+
+static inline void wisp_wr64_le(uint8_t *p, uint64_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap64(v);
+#endif
+	memcpy(p, &v, sizeof(v));
+}
+
 int hw_wisp_parse(const uint8_t *data, size_t len, hw_wisp_packet *p) {
-	if (len < HW_WISP_HEADER_LEN) return HW_ERR_INVALID;
+	if (HW_UNLIKELY(len < HW_WISP_HEADER_LEN)) return HW_ERR_INVALID;
 	p->type = data[0];
-	p->stream_id = hw_le32(data + 1);
+	p->stream_id = wisp_rd32_le(data + 1);
 	p->payload = data + HW_WISP_HEADER_LEN;
 	p->payload_len = len - HW_WISP_HEADER_LEN;
 	return HW_OK;
 }
 
 int hw_wisp_parse_connect(const hw_wisp_packet *p, hw_wisp_connect *out) {
-	if (p->payload_len < 3) return HW_ERR_INVALID;
+	if (HW_UNLIKELY(p->payload_len < 3)) return HW_ERR_INVALID;
 	out->stream_type = p->payload[0];
-	out->port = hw_le16(p->payload + 1);
+	out->port = wisp_rd16_le(p->payload + 1);
 	out->host = (const char *)p->payload + 3;
 	out->host_len = p->payload_len - 3;
 	return HW_OK;
@@ -138,81 +186,86 @@ size_t hw_wisp_build_vlan(uint8_t *out, size_t cap, uint32_t stream_id, uint8_t 
 
 void hw_wisp_write_header(uint8_t out[HW_WISP_HEADER_LEN], uint8_t type, uint32_t stream_id) {
 	out[0] = type;
-	hw_put_le32(out + 1, stream_id);
+	wisp_wr32_le(out + 1, stream_id);
 }
 
 size_t hw_wisp_build_connect(uint8_t *out, size_t cap, uint32_t stream_id, uint8_t stream_type, uint16_t port,
                              const char *host, size_t host_len) {
-	size_t need = HW_WISP_HEADER_LEN + 3 + host_len;
-	if (cap < need) return 0;
-	hw_wisp_write_header(out, HW_WISP_CONNECT, stream_id);
+	if (HW_UNLIKELY(cap < HW_WISP_HEADER_LEN + 3 || host_len > cap - (HW_WISP_HEADER_LEN + 3))) return 0;
+	out[0] = HW_WISP_CONNECT;
+	wisp_wr32_le(out + 1, stream_id);
 	out[5] = stream_type;
-	hw_put_le16(out + 6, port);
-	memcpy(out + 8, host, host_len);
-	return need;
+	wisp_wr16_le(out + 6, port);
+	if (host_len) memcpy(out + 8, host, host_len);
+	return HW_WISP_HEADER_LEN + 3 + host_len;
 }
 
 size_t hw_wisp_build_continue(uint8_t out[HW_WISP_HEADER_LEN + 4], uint32_t stream_id, uint32_t buffer_remaining) {
-	hw_wisp_write_header(out, HW_WISP_CONTINUE, stream_id);
-	hw_put_le32(out + 5, buffer_remaining);
+	out[0] = HW_WISP_CONTINUE;
+	wisp_wr32_le(out + 1, stream_id);
+	wisp_wr32_le(out + 5, buffer_remaining);
 	return HW_WISP_HEADER_LEN + 4;
 }
 
 size_t hw_wisp_build_close(uint8_t out[HW_WISP_HEADER_LEN + 1], uint32_t stream_id, uint8_t reason) {
-	hw_wisp_write_header(out, HW_WISP_CLOSE, stream_id);
+	out[0] = HW_WISP_CLOSE;
+	wisp_wr32_le(out + 1, stream_id);
 	out[5] = reason;
 	return HW_WISP_HEADER_LEN + 1;
 }
 
 size_t hw_wisp_build_info(uint8_t out[HW_WISP_HEADER_LEN + 2], uint8_t major, uint8_t minor) {
-	hw_wisp_write_header(out, HW_WISP_INFO, 0);
+	out[0] = HW_WISP_INFO;
+	wisp_wr32_le(out + 1, 0);
 	out[5] = major;
 	out[6] = minor;
 	return HW_WISP_HEADER_LEN + 2;
 }
 
 size_t hw_wisp_build_extension(uint8_t *out, size_t cap, uint8_t id, const void *meta, uint32_t meta_len) {
-	size_t need = 5 + meta_len;
-	if (cap < need) return 0;
+	if (HW_UNLIKELY(cap < 5 || meta_len > cap - 5)) return 0;
 	out[0] = id;
-	hw_put_le32(out + 1, meta_len);
+	wisp_wr32_le(out + 1, meta_len);
 	if (meta_len) memcpy(out + 5, meta, meta_len);
-	return need;
+	return 5 + meta_len;
 }
 
 size_t hw_wisp_build_lane(uint8_t out[HW_WISP_HEADER_LEN + 1], uint8_t index) {
-	hw_wisp_write_header(out, HW_WISP_LANE, 0);
+	out[0] = HW_WISP_LANE;
+	wisp_wr32_le(out + 1, 0);
 	out[5] = index;
 	return HW_WISP_HEADER_LEN + 1;
 }
 
 int hw_wisp_parse_lane(const hw_wisp_packet *p, uint8_t *index) {
-	if (p->type != HW_WISP_LANE || p->stream_id != 0 || p->payload_len < 1) return HW_ERR_INVALID;
+	if (HW_UNLIKELY(p->type != HW_WISP_LANE || p->stream_id != 0 || p->payload_len < 1)) return HW_ERR_INVALID;
 	*index = p->payload[0];
 	return HW_OK;
 }
 
 size_t hw_wisp_build_credit(uint8_t out[HW_WISP_HEADER_LEN + 8], uint32_t stream_id, uint64_t limit) {
-	hw_wisp_write_header(out, HW_WISP_CREDIT, stream_id);
-	hw_put_le64(out + HW_WISP_HEADER_LEN, limit);
+	out[0] = HW_WISP_CREDIT;
+	wisp_wr32_le(out + 1, stream_id);
+	wisp_wr64_le(out + HW_WISP_HEADER_LEN, limit);
 	return HW_WISP_HEADER_LEN + 8;
 }
 
 int hw_wisp_parse_credit(const hw_wisp_packet *p, uint64_t *limit) {
-	if (p->type != HW_WISP_CREDIT || p->payload_len < 8) return HW_ERR_INVALID;
-	*limit = hw_le64(p->payload);
+	if (HW_UNLIKELY(p->type != HW_WISP_CREDIT || p->payload_len < 8)) return HW_ERR_INVALID;
+	*limit = wisp_rd64_le(p->payload);
 	return HW_OK;
 }
 
 size_t hw_wisp_build_upload_credit(uint8_t out[HW_WISP_HEADER_LEN + 8], uint32_t stream_id, uint64_t limit) {
-	hw_wisp_write_header(out, HW_WISP_UPLOAD_CREDIT, stream_id);
-	hw_put_le64(out + HW_WISP_HEADER_LEN, limit);
+	out[0] = HW_WISP_UPLOAD_CREDIT;
+	wisp_wr32_le(out + 1, stream_id);
+	wisp_wr64_le(out + HW_WISP_HEADER_LEN, limit);
 	return HW_WISP_HEADER_LEN + 8;
 }
 
 int hw_wisp_parse_upload_credit(const hw_wisp_packet *p, uint64_t *limit) {
-	if (p->type != HW_WISP_UPLOAD_CREDIT || p->payload_len < 8) return HW_ERR_INVALID;
-	*limit = hw_le64(p->payload);
+	if (HW_UNLIKELY(p->type != HW_WISP_UPLOAD_CREDIT || p->payload_len < 8)) return HW_ERR_INVALID;
+	*limit = wisp_rd64_le(p->payload);
 	return HW_OK;
 }
 

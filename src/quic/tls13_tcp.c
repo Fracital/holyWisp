@@ -9,6 +9,7 @@
 #include "holywisp/buf.h"
 #include "holywisp/ecc.h"
 #include "holywisp/hw.h"
+#include "holywisp/mlkem768.h"
 #include "holywisp/net.h"
 #include "holywisp/sha256.h"
 #include "holywisp/sha512.h"
@@ -38,9 +39,10 @@
 #define TLS13_VER            0x0304
 #define TLS13_LEGACY_VER_CH  0x0301
 #define TLS13_LEGACY_VER_REC 0x0303
-#define TLS13_GROUP_P256     0x0017
-#define TLS13_GROUP_X25519   0x001d
-#define TLS13_SIG_ECDSA_P256 0x0403
+#define TLS13_GROUP_P256           0x0017
+#define TLS13_GROUP_X25519         0x001d
+#define TLS13_GROUP_X25519MLKEM768 0x11ec
+#define TLS13_SIG_ECDSA_P256       0x0403
 
 #define TLS13_HS_CLIENT_HELLO         1
 #define TLS13_HS_SERVER_HELLO         2
@@ -885,9 +887,11 @@ typedef struct {
 	int has_tls13;
 	int has_x25519_group;
 	int has_p256_group;
+	int has_mlkem_group;
 	int has_ecdsa_p256;
 	const uint8_t *x25519_share;
 	const uint8_t *p256_share;
+	const uint8_t *mlkem_share;
 	int has_sni;
 	rd_cur sni;
 	int has_alpn;
@@ -980,6 +984,7 @@ static int std_ch_parse(const uint8_t *buf, size_t len, const char *const *alpn_
 			while (!rdc_u16(&v, &x)) {
 				if (x == TLS13_GROUP_X25519) out->has_x25519_group = 1;
 				else if (x == TLS13_GROUP_P256) out->has_p256_group = 1;
+				else if (x == TLS13_GROUP_X25519MLKEM768) out->has_mlkem_group = 1;
 			}
 			break;
 		case TLS13_EXT_SIGNATURE_ALGS:
@@ -999,6 +1004,9 @@ static int std_ch_parse(const uint8_t *buf, size_t len, const char *const *alpn_
 				} else if (x == TLS13_GROUP_P256) {
 					if (out->p256_share || ke.n != HW_P256_PUB_LEN || ke.p[0] != 0x04) return -1;
 					out->p256_share = ke.p;
+				} else if (x == TLS13_GROUP_X25519MLKEM768) {
+					if (out->mlkem_share || ke.n != HW_X25519MLKEM768_CLIENT_SHARE_LEN) return -1;
+					out->mlkem_share = ke.p;
 				}
 			}
 			break;
@@ -1036,7 +1044,9 @@ static int std_ch_parse(const uint8_t *buf, size_t len, const char *const *alpn_
 	}
 
 	if (!out->has_tls13 || !out->has_ecdsa_p256) return -1;
-	if (out->has_x25519_group && out->x25519_share) {
+	if (out->has_mlkem_group && out->mlkem_share) {
+		out->chosen_group = TLS13_GROUP_X25519MLKEM768;
+	} else if (out->has_x25519_group && out->x25519_share) {
 		out->chosen_group = TLS13_GROUP_X25519;
 	} else if (out->has_p256_group && out->p256_share) {
 		out->chosen_group = TLS13_GROUP_P256;
@@ -1301,15 +1311,40 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 		return -1;
 	}
 
-	// Ephemeral ECDHE: X25519 (x25519_x64.S ASM) or P-256 (p256_x64.S BMI2+ADX ASM).
-	uint8_t srv_rnd[32], eph_priv[32], srv_pub[HW_P256_PUB_LEN], ecdhe[32];
+	// Ephemeral key exchange: X25519MLKEM768 (FIPS 203 + X25519), X25519, or P-256.
+	uint8_t srv_rnd[32], eph_priv[32];
+	uint8_t srv_pub[HW_X25519MLKEM768_SERVER_SHARE_LEN];
+	uint8_t ecdhe[HW_X25519MLKEM768_SS_LEN];
 	size_t srv_pub_len = 0;
+	size_t ecdhe_len = 32;
 	if (hw_sys_random(srv_rnd, sizeof srv_rnd) != 0) {
 		s->local_alert = HW_TLS_ALERT_INTERNAL_ERROR;
 		s->fatal = 1;
 		return -1;
 	}
-	if (ch.chosen_group == TLS13_GROUP_X25519) {
+	if (ch.chosen_group == TLS13_GROUP_X25519MLKEM768) {
+		if (hw_mlkem768_encaps(srv_pub, ecdhe, ch.mlkem_share) != 0) {
+			wipe_bytes(ecdhe, sizeof ecdhe);
+			s->local_alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+			s->fatal = 1;
+			return -1;
+		}
+		if (hw_x25519_keygen(eph_priv, srv_pub + HW_MLKEM768_CT_LEN) != 0) {
+			wipe_bytes(ecdhe, sizeof ecdhe);
+			s->local_alert = HW_TLS_ALERT_INTERNAL_ERROR;
+			s->fatal = 1;
+			return -1;
+		}
+		if (hw_x25519(ecdhe + HW_MLKEM768_SS_LEN, eph_priv, ch.mlkem_share + HW_MLKEM768_EK_LEN) != 0) {
+			wipe_bytes(eph_priv, sizeof eph_priv);
+			wipe_bytes(ecdhe, sizeof ecdhe);
+			s->local_alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+			s->fatal = 1;
+			return -1;
+		}
+		srv_pub_len = HW_X25519MLKEM768_SERVER_SHARE_LEN;
+		ecdhe_len = HW_X25519MLKEM768_SS_LEN;
+	} else if (ch.chosen_group == TLS13_GROUP_X25519) {
 		if (hw_x25519_keygen(eph_priv, srv_pub) != 0) {
 			s->local_alert = HW_TLS_ALERT_INTERNAL_ERROR;
 			s->fatal = 1;
@@ -1351,7 +1386,7 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	hw_buf_consume(&s->rx_wire, ch.record_len);
 
 	// Build ServerHello on stack and frame into tx_wire.
-	uint8_t sh[256];
+	uint8_t sh[1536];
 	size_t p = 0;
 	sh[p++] = TLS13_HS_SERVER_HELLO;
 	size_t sh_len_pos = p;
@@ -1421,7 +1456,7 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	std_hash_empty(hlen, empty);
 	std_hkdf_extract(hlen, NULL, 0, zero, hlen, early);
 	std_derive_secret(hlen, early, "derived", empty, derived);
-	std_hkdf_extract(hlen, derived, hlen, ecdhe, sizeof ecdhe, hs_sec);
+	std_hkdf_extract(hlen, derived, hlen, ecdhe, ecdhe_len, hs_sec);
 	std_derive_secret(hlen, hs_sec, "c hs traffic", th, c_hs);
 	std_derive_secret(hlen, hs_sec, "s hs traffic", th, s_hs);
 	wipe_bytes(ecdhe, sizeof ecdhe);

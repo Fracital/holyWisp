@@ -608,6 +608,82 @@ static void test_inspect_ch(void) {
 	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, 5 + hs_len, srv_alpn, 2, 1, &info), 1);
 	CHECK_EQ(info.chosen_cipher, HW_TLS_CIPHER_AES256GCM);
 	CHECK_EQ(info.chosen_group, 0x0017);
+
+	// X25519MLKEM768 (0x11ec, 1216-byte client share) returns 1 natively with chosen_group == 0x11ec.
+	uint8_t pq_ch[1400], pq_rec[1420];
+	size_t qp = 0;
+	pq_ch[qp++] = 0x03;
+	pq_ch[qp++] = 0x03;
+	memset(pq_ch + qp, 0x22, 32);
+	qp += 32;
+	pq_ch[qp++] = 0;
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x02;
+	pq_ch[qp++] = 0x13;
+	pq_ch[qp++] = 0x02; // TLS_AES_256_GCM_SHA384
+	pq_ch[qp++] = 0x01;
+	pq_ch[qp++] = 0x00;
+	size_t qe_pos = qp;
+	qp += 2;
+	size_t qe_start = qp;
+	// supported_versions: 0x0304
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x2b;
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x03;
+	pq_ch[qp++] = 0x02;
+	pq_ch[qp++] = 0x03;
+	pq_ch[qp++] = 0x04;
+	// supported_groups: X25519MLKEM768 (0x11ec)
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x0a;
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x04;
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x02;
+	pq_ch[qp++] = 0x11;
+	pq_ch[qp++] = 0xec;
+	// signature_algorithms: ecdsa_secp256r1_sha256
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x0d;
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x04;
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x02;
+	pq_ch[qp++] = 0x04;
+	pq_ch[qp++] = 0x03;
+	// key_share: X25519MLKEM768 (1216 B)
+	uint16_t ks_list_len = 2 + 2 + 1216;
+	uint16_t ks_ext_len = 2 + ks_list_len;
+	pq_ch[qp++] = 0x00;
+	pq_ch[qp++] = 0x33;
+	pq_ch[qp++] = (uint8_t)(ks_ext_len >> 8);
+	pq_ch[qp++] = (uint8_t)ks_ext_len;
+	pq_ch[qp++] = (uint8_t)(ks_list_len >> 8);
+	pq_ch[qp++] = (uint8_t)ks_list_len;
+	pq_ch[qp++] = 0x11;
+	pq_ch[qp++] = 0xec;
+	pq_ch[qp++] = (uint8_t)(1216 >> 8);
+	pq_ch[qp++] = (uint8_t)(1216 & 0xff);
+	memset(pq_ch + qp, 0x55, 1216);
+	qp += 1216;
+	size_t qe_len = qp - qe_start;
+	pq_ch[qe_pos] = (uint8_t)(qe_len >> 8);
+	pq_ch[qe_pos + 1] = (uint8_t)qe_len;
+	size_t qhs_len = 4 + qp;
+	pq_rec[0] = 0x16;
+	pq_rec[1] = 0x03;
+	pq_rec[2] = 0x01;
+	pq_rec[3] = (uint8_t)(qhs_len >> 8);
+	pq_rec[4] = (uint8_t)qhs_len;
+	pq_rec[5] = 0x01;
+	pq_rec[6] = (uint8_t)(qp >> 16);
+	pq_rec[7] = (uint8_t)(qp >> 8);
+	pq_rec[8] = (uint8_t)qp;
+	memcpy(pq_rec + 9, pq_ch, qp);
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(pq_rec, 5 + qhs_len, srv_alpn, 2, 1, &info), 1);
+	CHECK_EQ(info.chosen_cipher, HW_TLS_CIPHER_AES256GCM);
+	CHECK_EQ(info.chosen_group, 0x11ec);
 }
 
 int main(void) {

@@ -1173,7 +1173,44 @@ static ssize_t rproxy_up_recv(hw_rproxy *rp, void *buf, size_t len) {
 static int rproxy_flush_up(hw_rproxy *rp) {
 	if (rp->up_fd < 0 || (rp->state != RPROXY_PROXYING && rp->state != RPROXY_TUNNEL)) return 0;
 
-	// First flush the formatted HTTP/1.1 request head.
+	// Batch request head + initial body into one sendmsg when both are ready on a plaintext socket.
+	if (!rp->up_tls && rp->req_head_off < rp->req_head_len && hw_buf_avail(&rp->c2u) > 0) {
+		size_t hrem = rp->req_head_len - rp->req_head_off;
+		size_t brem = hw_buf_avail(&rp->c2u);
+		struct iovec iov[2];
+		iov[0].iov_base = rp->req_head + rp->req_head_off;
+		iov[0].iov_len = hrem;
+		iov[1].iov_base = (void *)hw_buf_head(&rp->c2u);
+		iov[1].iov_len = brem;
+		struct msghdr msg;
+		memset(&msg, 0, sizeof(msg));
+		msg.msg_iov = iov;
+		msg.msg_iovlen = 2;
+		for (;;) {
+			ssize_t n = hw_sys_sendmsg(rp->up_fd, &msg, HW_MSG_NOSIGNAL);
+			if (n > 0) {
+				size_t sent = (size_t)n;
+				rp->last_activity_ms = rproxy_now_ms(rp);
+				if (sent < hrem) {
+					rp->req_head_off += sent;
+					return 0;
+				}
+				rp->req_head_off += hrem;
+				sent -= hrem;
+				if (sent > 0) {
+					hw_buf_consume(&rp->c2u, sent);
+					rp->body_bytes_sent += (uint64_t)sent;
+				}
+				break;
+			}
+			if (n < 0 && errno == EINTR) continue;
+			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+			rproxy_set_fail(rp, "send_req_head_body", n < 0 ? errno : 0);
+			return rproxy_retry_or_fail(rp, 0);
+		}
+	}
+
+	// First flush any remaining formatted HTTP/1.1 request head.
 	while (rp->req_head_off < rp->req_head_len) {
 		size_t rem = rp->req_head_len - rp->req_head_off;
 		ssize_t n = rproxy_up_send(rp, rp->req_head + rp->req_head_off, rem);
@@ -1216,60 +1253,6 @@ static int rproxy_flush_up(hw_rproxy *rp) {
 }
 
 // ---- Upstream & client read handlers ----------------------------------------------------------
-
-// Strip hop-by-hop Connection / Keep-Alive headers from an upstream HTTP/1.x response head,
-// append optional site headers and our own Connection header for the client leg.
-static size_t rproxy_rewrite_resp_head(const uint8_t *raw, size_t len, const char *extra_hdrs, int keep_client,
-                                       uint8_t *out, size_t out_cap) {
-	const char *p = (const char *)raw;
-	const char *end = p + len;
-	const char *eol = memchr(p, '\n', len);
-	if (!eol) return 0;
-	size_t pos = 0;
-	size_t status_len = (size_t)(eol - p + 1);
-	if (status_len > out_cap) return 0;
-	memcpy(out, p, status_len);
-	pos += status_len;
-	p = eol + 1;
-
-	while (p < end) {
-		eol = memchr(p, '\n', (size_t)(end - p));
-		if (!eol) break;
-		size_t line_raw_len = (size_t)(eol - p + 1);
-		size_t line_len = (size_t)(eol - p);
-		if (line_len > 0 && p[line_len - 1] == '\r') line_len--;
-		if (line_len == 0) break;
-
-		const char *colon = memchr(p, ':', line_len);
-		if (colon) {
-			size_t nlen = (size_t)(colon - p);
-			if (nlen == 10 && (strncasecmp(p, "Connection", 10) == 0 || strncasecmp(p, "Keep-Alive", 10) == 0)) {
-				p = eol + 1;
-				continue;
-			}
-		}
-		if (pos + line_raw_len > out_cap) return 0;
-		memcpy(out + pos, p, line_raw_len);
-		pos += line_raw_len;
-		p = eol + 1;
-	}
-
-	if (extra_hdrs && extra_hdrs[0]) {
-		size_t elen = strlen(extra_hdrs);
-		if (pos + elen > out_cap) return 0;
-		memcpy(out + pos, extra_hdrs, elen);
-		pos += elen;
-	}
-
-	const char *conn_hdr = keep_client ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
-	size_t clen = strlen(conn_hdr);
-	if (pos + clen + 2 > out_cap) return 0;
-	memcpy(out + pos, conn_hdr, clen);
-	pos += clen;
-	out[pos++] = '\r';
-	out[pos++] = '\n';
-	return pos;
-}
 
 static void rproxy_apply_head_meta(hw_rproxy *rp, const hw_rproxy_head_meta *meta) {
 	rp->resp_status = meta->status;
@@ -1349,11 +1332,11 @@ static int rproxy_up_read(hw_rproxy *rp) {
 						size_t total = norm_len + keep;
 						size_t off = 0;
 						int more = (!rp->resp_body_done && rp->resp_body_rem > 0) ? HW_MSG_MORE : 0;
+						struct iovec iov[2];
+						struct msghdr msg;
+						memset(&msg, 0, sizeof(msg));
+						msg.msg_iov = iov;
 						while (off < total) {
-							struct iovec iov[2];
-							struct msghdr msg;
-							memset(&msg, 0, sizeof(msg));
-							msg.msg_iov = iov;
 							if (off < norm_len) {
 								iov[0].iov_base = out + off;
 								iov[0].iov_len = norm_len - off;
@@ -1486,9 +1469,12 @@ static int rproxy_up_read(hw_rproxy *rp) {
 			size_t seeded_avail = hw_buf_avail(&rp->head_buf);
 			ssize_t n = 0;
 			int skip_recv = 0;
-			if (seeded_avail > 0 && hw_http_head_end(hw_buf_head(&rp->head_buf), seeded_avail, 0) > 0) {
-				skip_recv = 1;
-			} else {
+			size_t seeded_end = 0;
+			if (seeded_avail > 0) {
+				seeded_end = hw_http_head_end(hw_buf_head(&rp->head_buf), seeded_avail, 0);
+				if (seeded_end > 0) skip_recv = 1;
+			}
+			if (!skip_recv) {
 				size_t room = RPROXY_MAX_RESP_HEAD - seeded_avail;
 				if (room > 4096U) room = 4096U;
 				if (hw_buf_reserve(&rp->head_buf, room) != 0) {
@@ -1507,7 +1493,9 @@ static int rproxy_up_read(hw_rproxy *rp) {
 				// Check if one or more complete heads arrived (handles 100 Continue + final head).
 				while (!rp->resp_head_done) {
 					size_t avail = hw_buf_avail(&rp->head_buf);
-					size_t end = hw_http_head_end(hw_buf_head(&rp->head_buf), avail, rp->head_scanned);
+					size_t end =
+					    seeded_end ? seeded_end : hw_http_head_end(hw_buf_head(&rp->head_buf), avail, rp->head_scanned);
+					seeded_end = 0;
 					if (end == 0) {
 						rp->head_scanned = avail;
 						break;
@@ -1518,10 +1506,7 @@ static int rproxy_up_read(hw_rproxy *rp) {
 						return rproxy_retry_or_fail(rp, 0);
 					}
 					// Strip hop-by-hop Connection/Keep-Alive, splice site headers, emit client Connection,
-					// and normalize so singletons like Access-Control-Allow-Origin are never duplicated.
-					// Fast-path: when no extra_resp_headers are configured, use single-pass
-					// hw_hdr_rewrite_rproxy_head directly into one stack buffer (avoiding the
-					// combined_head -> norm_head double-copy).
+					// and normalize in a single pass via hw_hdr_rewrite_rproxy_head.
 					uint8_t norm_head[RPROXY_MAX_RESP_HEAD + 256];
 					const uint8_t *emit_ptr = hw_buf_head(&rp->head_buf);
 					size_t emit_len = end;
@@ -1532,38 +1517,27 @@ static int rproxy_up_read(hw_rproxy *rp) {
 						                  ? 1
 						                  : 0;
 						size_t norm_len = 0;
-						if (!rp->extra_resp_headers || !rp->extra_resp_headers[0]) {
-							hw_rproxy_head_meta meta;
-							int bad_framing = 0;
-							int hrc = hw_hdr_rewrite_rproxy_head(hw_buf_head(&rp->head_buf), end, NULL, rp->req_is_head,
-							                                     rp->req_is_upgrade, keep_client, norm_head,
-							                                     sizeof(norm_head), &norm_len, &meta, &bad_framing);
-							if (hrc != 0) {
-								rp->up_keepalive = 0;
-								rproxy_set_fail(rp, "resp_head_rewrite_slow", 0);
-								rproxy_send_error(rp, 502, "Bad Gateway");
-								return 1;
-							}
-							if (!meta.up_keepalive) rp->up_keepalive = 0;
-						} else {
-							uint8_t combined_head[RPROXY_MAX_RESP_HEAD + 256];
-							size_t rewritten_len = rproxy_rewrite_resp_head(hw_buf_head(&rp->head_buf), end,
-							                                                rp->extra_resp_headers, keep_client,
-							                                                combined_head, sizeof(combined_head));
-							if (rewritten_len == 0 ||
-							    hw_hdr_normalize_http1_head(combined_head, rewritten_len, norm_head, sizeof(norm_head),
-							                                &norm_len) != 0) {
-								rp->up_keepalive = 0;
-								rproxy_set_fail(rp, "resp_head_normalize", 0);
-								rproxy_send_error(rp, 502, "Bad Gateway");
-								return 1;
-							}
+						hw_rproxy_head_meta meta;
+						int bad_framing = 0;
+						int hrc = hw_hdr_rewrite_rproxy_head(hw_buf_head(&rp->head_buf), end, rp->extra_resp_headers,
+						                                     rp->req_is_head, rp->req_is_upgrade, keep_client, norm_head,
+						                                     sizeof(norm_head), &norm_len, &meta, &bad_framing);
+						if (hrc != 0) {
+							rp->up_keepalive = 0;
+							rproxy_set_fail(rp, "resp_head_rewrite_slow", 0);
+							rproxy_send_error(rp, 502, "Bad Gateway");
+							return 1;
 						}
+						if (!meta.up_keepalive) rp->up_keepalive = 0;
 						emit_ptr = norm_head;
 						emit_len = norm_len;
 					}
-					// Direct send when u2c is empty to avoid copying the response head through rp->u2c.
-					if (hw_buf_avail(&rp->u2c) == 0 && rp->splice_pipe_pending == 0) {
+					int head_deferred_send = 0;
+					if (pr == 0 && !rp->upgraded && !rp->client_tls && hw_buf_avail(&rp->u2c) == 0 &&
+					    rp->splice_pipe_pending == 0 && hw_buf_avail(&rp->head_buf) > end) {
+						// Coalesce normalized final head + initial body tail into one sendmsg below.
+						head_deferred_send = 1;
+					} else if (hw_buf_avail(&rp->u2c) == 0 && rp->splice_pipe_pending == 0) {
 						size_t off = 0;
 						while (off < emit_len) {
 							ssize_t sent = rproxy_client_send(rp, emit_ptr + off, emit_len - off);
@@ -1621,7 +1595,77 @@ static int rproxy_up_read(hw_rproxy *rp) {
 
 					// Forward any body or WebSocket frame bytes that arrived right behind the head.
 					size_t tail = hw_buf_avail(&rp->head_buf);
-					if (tail > 0) {
+					if (head_deferred_send) {
+						const uint8_t *tptr = hw_buf_head(&rp->head_buf);
+						size_t keep = 0;
+						if (rp->resp_body_done) {
+							rp->resp_extra_bytes = 1;
+						} else {
+							keep = rproxy_track_resp_body(rp, tptr, tail);
+						}
+						if (keep > 0) {
+							size_t total = emit_len + keep;
+							size_t off = 0;
+							int more = (!rp->resp_body_done && rp->resp_body_rem > 0) ? HW_MSG_MORE : 0;
+							struct iovec iov[2];
+							struct msghdr msg;
+							memset(&msg, 0, sizeof(msg));
+							msg.msg_iov = iov;
+							while (off < total) {
+								if (off < emit_len) {
+									iov[0].iov_base = (void *)(emit_ptr + off);
+									iov[0].iov_len = emit_len - off;
+									iov[1].iov_base = (void *)tptr;
+									iov[1].iov_len = keep;
+									msg.msg_iovlen = 2;
+								} else {
+									iov[0].iov_base = (void *)(tptr + (off - emit_len));
+									iov[0].iov_len = total - off;
+									msg.msg_iovlen = 1;
+								}
+								ssize_t sent = hw_sys_sendmsg(rp->client_fd, &msg, HW_MSG_NOSIGNAL | more);
+								if (sent > 0) {
+									off += (size_t)sent;
+									rp->resp_bytes_sent += (uint64_t)sent;
+									rp->last_activity_ms = rproxy_now_ms(rp);
+									continue;
+								}
+								if (sent < 0 && errno == EINTR) continue;
+								if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+								rproxy_finish(rp, HW_ERR_IO);
+								return 1;
+							}
+							if (off < emit_len) {
+								if (hw_buf_append(&rp->u2c, emit_ptr + off, emit_len - off) != 0 ||
+								    hw_buf_append(&rp->u2c, tptr, keep) != 0) {
+									rproxy_finish(rp, HW_ERR_NOMEM);
+									return 1;
+								}
+							} else if (off < total && hw_buf_append(&rp->u2c, tptr + (off - emit_len), total - off) != 0) {
+								rproxy_finish(rp, HW_ERR_NOMEM);
+								return 1;
+							}
+						} else {
+							size_t off = 0;
+							while (off < emit_len) {
+								ssize_t sent = rproxy_client_send(rp, emit_ptr + off, emit_len - off);
+								if (sent > 0) {
+									off += (size_t)sent;
+									rp->resp_bytes_sent += (uint64_t)sent;
+									rp->last_activity_ms = rproxy_now_ms(rp);
+									continue;
+								}
+								if (sent < 0 && errno == EINTR) continue;
+								if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+								rproxy_finish(rp, HW_ERR_IO);
+								return 1;
+							}
+							if (off < emit_len && hw_buf_append(&rp->u2c, emit_ptr + off, emit_len - off) != 0) {
+								rproxy_finish(rp, HW_ERR_NOMEM);
+								return 1;
+							}
+						}
+					} else if (tail > 0) {
 						if (!rp->upgraded && rp->resp_body_done) {
 							// Extra bytes behind HEAD/204/304/CL:0: do not forward or reuse socket.
 							rp->resp_extra_bytes = 1;

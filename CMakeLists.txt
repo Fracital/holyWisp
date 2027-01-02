@@ -235,6 +235,7 @@ if(HW_X64_LINUX_ASM)
   set(HW_ASM_CRYPTO_ASYM_SOURCES
     src/common/asm/x25519_x64.S
     src/common/asm/p256_x64.S
+    src/common/asm/mlkem768_x64.S
   )
   set(HW_ASM_QUIC_WIRE_SOURCES src/common/asm/quic_varint_x64.S)
 elseif(HW_ARM64_ASM)
@@ -248,12 +249,14 @@ elseif(HW_ARM64_ASM)
   )
   set(HW_ASM_CRYPTO_SYM_SOURCES
     src/common/asm/aes_gcm_arm64.S
+    src/common/asm/aes256_gcm_arm64.S
     src/common/asm/chacha20_poly1305_arm64.S
     src/common/asm/sha256_arm64.S
   )
   set(HW_ASM_CRYPTO_ASYM_SOURCES
     src/common/asm/x25519_arm64.S
     src/common/asm/p256_arm64.S
+    src/common/asm/mlkem768_arm64.S
   )
   set(HW_ASM_QUIC_WIRE_SOURCES src/common/asm/quic_varint_arm64.S)
 endif()
@@ -295,7 +298,7 @@ target_link_libraries(holywisp PUBLIC hw_flags Threads::Threads ${HW_PLATFORM_LI
 # it are in. ----------------------------------------------------------------------------------
 add_library(hw_crypto_sym STATIC src/common/sha256.c src/common/aead.c src/common/aead_aes256.c ${HW_ASM_CRYPTO_SYM_SOURCES})
 target_link_libraries(hw_crypto_sym PUBLIC holywisp)
-add_library(hw_crypto_asym STATIC src/common/x25519.c src/common/p256.c src/common/cert.c ${HW_ASM_CRYPTO_ASYM_SOURCES})
+add_library(hw_crypto_asym STATIC src/common/x25519.c src/common/p256.c src/common/cert.c src/common/mlkem768.c ${HW_ASM_CRYPTO_ASYM_SOURCES})
 target_link_libraries(hw_crypto_asym PUBLIC hw_crypto_sym)
 set(HW_TLS_SOURCES src/quic/tls13.c)
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")

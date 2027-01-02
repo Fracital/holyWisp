@@ -1114,7 +1114,19 @@ static void test_tls_tcp_native_and_fallbacks(void) {
 	// 7. Native: AES-256-GCM-SHA384 + P-256-only key_share together.
 	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_256_GCM_SHA384", "P-256", NULL, 0, 1, NULL);
 
-	CHECK_EQ(hw_tls_tcp_native_handshakes() - nat0, 5u);
+	// 8. Native PQ: OpenSSL 4.0.4 X25519MLKEM768 (0x11ec) hybrid handshake across all 3 suites.
+	uint64_t pq_nat0 = hw_tls_tcp_native_handshakes();
+	uint64_t pq_fb0 = hw_tls_tcp_openssl_fallbacks();
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_256_GCM_SHA384", "X25519MLKEM768", NULL, 0,
+	                        1, NULL);
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_128_GCM_SHA256", "X25519MLKEM768", NULL, 0,
+	                        1, NULL);
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_CHACHA20_POLY1305_SHA256", "X25519MLKEM768",
+	                        NULL, 0, 1, NULL);
+	CHECK_EQ(hw_tls_tcp_native_handshakes() - pq_nat0, 3u);
+	CHECK_EQ(hw_tls_tcp_openssl_fallbacks() - pq_fb0, 0u);
+
+	CHECK_EQ(hw_tls_tcp_native_handshakes() - nat0, 8u);
 	CHECK_EQ(hw_tls_tcp_openssl_fallbacks() - fb0, 2u);
 
 	// 8. Fallback: RSA-2048 SNI certificate.

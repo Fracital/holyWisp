@@ -43,18 +43,21 @@
 .set STK_J0,		0	/* 16B: nonce[0..11] || 0 */
 .set STK_LENS,		16	/* 16B: [total_len*8, aad_len*8] */
 .set STK_TMP,		32	/* 16B: partial block / keystream scratch */
-.set STK_ORIG_OUT,	48
-.set STK_ORIG_IN,	56
-.set STK_ORIG_LEN,	64
-.set STK_AAD,		72
-.set STK_AAD_LEN,	80
-.set STK_NPIECES,	88
-.set STK_TAIL_OUT,	96
-.set STK_TAIL_REM,	104
-.set STK_PIECES_CUR,	112
-.set STK_NPIECES_CUR,	120
-.set STK_GATHER,	128	/* 256B scratch for boundary-spanning scatter-gather chunks */
-.set STK_SIZE,		392	/* 392 + 48 (6 pushes) + 8 (ret) = 448, 16B aligned! */
+.set STK_OLD_RSP,	48
+.set STK_ORIG_OUT,	56
+.set STK_ORIG_IN,	64
+.set STK_ORIG_LEN,	72
+.set STK_AAD,		80
+.set STK_AAD_LEN,	88
+.set STK_NPIECES,	96
+.set STK_TAIL_OUT,	104
+.set STK_TAIL_REM,	112
+.set STK_PIECES_CUR,	120
+.set STK_NPIECES_CUR,	128
+.set STK_GATHER,	192	/* 256B scratch for boundary-spanning scatter-gather chunks */
+.set STK_HP_S,		448	/* 1024B: [H^64..H^1] shifted left by 1 mod R */
+.set STK_HX_S,		1472	/* 1024B: STK_HP_S ^ swap64(STK_HP_S) for Karatsuba */
+.set STK_SIZE,		2560	/* room so andq $-64, %rsp stays below saved regs */
 
 .macro GCM_ENTER
 	pushq		%rbp
@@ -63,14 +66,17 @@
 	pushq		%r13
 	pushq		%r14
 	pushq		%r15
+	movq		%rsp, %rax
 	subq		$STK_SIZE, %rsp
+	andq		$-64, %rsp
+	movq		%rax, STK_OLD_RSP(%rsp)
 	movq		%rsp, %rbp
-	/* 7th arg at STK_SIZE+56(%rsp), 8th arg at STK_SIZE+64(%rsp) */
+	/* 7th arg at 56(%rax), 8th arg at 64(%rax) */
 .endm
 
 .macro GCM_LEAVE
 	vzeroupper
-	addq		$STK_SIZE, %rsp
+	movq		STK_OLD_RSP(%rbp), %rsp
 	popq		%r15
 	popq		%r14
 	popq		%r13
@@ -695,16 +701,641 @@
 .Lctr_done:
 	ret
 
+/* ============================================================================
+ * 8-way VAES-512 (512 B / step, 1024 B / reduction) + 64-block shifted-H
+ * Karatsuba VPCLMULQDQ (pre-shifts H^k by x mod R so reduction skips << 1)
+ * ============================================================================ */
+
+/* Shift 4x128b reflected GF(2^128) elements left by 1 mod (x^128+x^127+x^126+x^121+1).
+ * Uses r_reg = broadcast({1, 0xc200000000000000}). Clobbers %zmm20..%zmm22. */
+.macro SHL1_MOD4 dst_hp, dst_hx, src_hp, r_reg
+	vmovdqu64	\src_hp, %zmm20
+	vpsrad		$31, %zmm20, %zmm21
+	vpshufd		$0xff, %zmm21, %zmm21
+	vpsrld		$31, %zmm20, %zmm22
+	vpslld		$1, %zmm20, %zmm20
+	vpslldq		$4, %zmm22, %zmm22
+	vpord		%zmm22, %zmm20, %zmm20
+	vpternlogd	$0x78, \r_reg, %zmm21, %zmm20
+	vmovdqa64	%zmm20, \dst_hp
+	vpshufd		$0x4e, %zmm20, %zmm21
+	vpxord		%zmm20, %zmm21, %zmm21
+	vmovdqa64	%zmm21, \dst_hx
+.endm
+
+/* Multiply unshifted 4x128b src_hp by shifted h_sh (h * x) mod R -> shifted dst_hp/dst_hx.
+ * Note: Gueron_reduce(a * (b * x)) gives unshifted (a * b), so we apply SHL1_MOD once to
+ * produce shifted (a * b * x) ready for shift-free inner-loop reductions. */
+.macro GHASH_512_MUL4_NS dst_hp, dst_hx, src_hp, hsh_reg, hxsh_reg, poly_reg, r_reg
+	vmovdqu64	\src_hp, %zmm20
+	vpshufd		$0x4e, %zmm20, %zmm21
+	vpxord		%zmm20, %zmm21, %zmm21
+	vpclmulqdq	$0x00, \hsh_reg, %zmm20, %zmm22
+	vpclmulqdq	$0x11, \hsh_reg, %zmm20, %zmm24
+	vpclmulqdq	$0x00, \hxsh_reg, %zmm21, %zmm23
+	vpternlogd	$0x96, %zmm24, %zmm22, %zmm23
+
+	vpslldq		$8, %zmm23, %zmm20
+	vpsrldq		$8, %zmm23, %zmm21
+	vpxord		%zmm20, %zmm22, %zmm22
+	vpxord		%zmm21, %zmm24, %zmm24
+
+	vpclmulqdq	$0x10, \poly_reg, %zmm22, %zmm20
+	vpshufd		$0x4e, %zmm22, %zmm22
+	vpxord		%zmm20, %zmm22, %zmm22
+	vpclmulqdq	$0x10, \poly_reg, %zmm22, %zmm20
+	vpshufd		$0x4e, %zmm22, %zmm22
+	vpternlogd	$0x96, %zmm20, %zmm24, %zmm22
+
+	/* SHL1_MOD(zmm22) -> shifted (src_hp * h * x) mod R */
+	vpsrad		$31, %zmm22, %zmm20
+	vpshufd		$0xff, %zmm20, %zmm20
+	vpsrld		$31, %zmm22, %zmm21
+	vpslld		$1, %zmm22, %zmm22
+	vpslldq		$4, %zmm21, %zmm21
+	vpord		%zmm21, %zmm22, %zmm22
+	vpternlogd	$0x78, \r_reg, %zmm20, %zmm22
+
+	vmovdqa64	%zmm22, \dst_hp
+	vpshufd		$0x4e, %zmm22, %zmm20
+	vpxord		%zmm22, %zmm20, %zmm20
+	vmovdqa64	%zmm20, \dst_hx
+.endm
+
+/* Build STK_HP_S = [H^64..H^1] * x mod R (1024 B) and STK_HX_S (1024 B).
+ * Layout: +0=[H^64..H^49], +256=[H^48..H^33], +512=[H^32..H^17], +768=[H^16..H^1].
+ * Preserves %xmm15 (Y) and %zmm0..%zmm10 (rk[0..10]). Clobbers %zmm17..%zmm24, %zmm29. */
+.p2align 4
+.Lgcm_build_hp64_sh:
+	vbroadcasti32x4	.Lgcm_poly_r(%rip), %zmm29
+	SHL1_MOD4 STK_HP_S+768(%rbp), STK_HX_S+768(%rbp), OFF_HP_REV+0(%rdi),   %zmm29
+	SHL1_MOD4 STK_HP_S+832(%rbp), STK_HX_S+832(%rbp), OFF_HP_REV+64(%rdi),  %zmm29
+	SHL1_MOD4 STK_HP_S+896(%rbp), STK_HX_S+896(%rbp), OFF_HP_REV+128(%rdi), %zmm29
+	SHL1_MOD4 STK_HP_S+960(%rbp), STK_HX_S+960(%rbp), OFF_HP_REV+192(%rdi), %zmm29
+
+	vbroadcasti32x4	.Lgcm_poly(%rip), %zmm19
+	/* H^16 * x -> H^32..H^17 * x */
+	vbroadcasti32x4	STK_HP_S+768(%rbp), %zmm17
+	vpshufd		$0x4e, %zmm17, %zmm18
+	vpxord		%zmm17, %zmm18, %zmm18
+	GHASH_512_MUL4_NS STK_HP_S+512(%rbp), STK_HX_S+512(%rbp), OFF_HP_REV+0(%rdi),   %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+576(%rbp), STK_HX_S+576(%rbp), OFF_HP_REV+64(%rdi),  %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+640(%rbp), STK_HX_S+640(%rbp), OFF_HP_REV+128(%rdi), %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+704(%rbp), STK_HX_S+704(%rbp), OFF_HP_REV+192(%rdi), %zmm17, %zmm18, %zmm19, %zmm29
+
+	/* H^32 * x -> H^48..H^33 * x */
+	vbroadcasti32x4	STK_HP_S+512(%rbp), %zmm17
+	vpshufd		$0x4e, %zmm17, %zmm18
+	vpxord		%zmm17, %zmm18, %zmm18
+	GHASH_512_MUL4_NS STK_HP_S+256(%rbp), STK_HX_S+256(%rbp), OFF_HP_REV+0(%rdi),   %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+320(%rbp), STK_HX_S+320(%rbp), OFF_HP_REV+64(%rdi),  %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+384(%rbp), STK_HX_S+384(%rbp), OFF_HP_REV+128(%rdi), %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+448(%rbp), STK_HX_S+448(%rbp), OFF_HP_REV+192(%rdi), %zmm17, %zmm18, %zmm19, %zmm29
+
+	/* H^48 * x -> H^64..H^49 * x */
+	vbroadcasti32x4	STK_HP_S+256(%rbp), %zmm17
+	vpshufd		$0x4e, %zmm17, %zmm18
+	vpxord		%zmm17, %zmm18, %zmm18
+	GHASH_512_MUL4_NS STK_HP_S+0(%rbp),   STK_HX_S+0(%rbp),   OFF_HP_REV+0(%rdi),   %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+64(%rbp),  STK_HX_S+64(%rbp),  OFF_HP_REV+64(%rdi),  %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+128(%rbp), STK_HX_S+128(%rbp), OFF_HP_REV+128(%rdi), %zmm17, %zmm18, %zmm19, %zmm29
+	GHASH_512_MUL4_NS STK_HP_S+192(%rbp), STK_HX_S+192(%rbp), OFF_HP_REV+192(%rdi), %zmm17, %zmm18, %zmm19, %zmm29
+	ret
+
+.macro AES8_SEAL_R0
+	vpshufb		%zmm21, %zmm19, %zmm8
+	vpaddd		.Lgcm_step4(%rip),  %zmm19, %zmm9
+	vpaddd		.Lgcm_step8(%rip),  %zmm19, %zmm10
+	vpaddd		.Lgcm_step12(%rip), %zmm19, %zmm11
+	vpaddd		.Lgcm_step16(%rip), %zmm19, %zmm12
+	vpaddd		.Lgcm_step20(%rip), %zmm19, %zmm13
+	vpaddd		.Lgcm_step24(%rip), %zmm19, %zmm14
+	vpaddd		.Lgcm_step28(%rip), %zmm19, %zmm15
+	vpaddd		.Lgcm_step32(%rip), %zmm19, %zmm19
+	vpshufb		%zmm21, %zmm9,  %zmm9
+	vpshufb		%zmm21, %zmm10, %zmm10
+	vpshufb		%zmm21, %zmm11, %zmm11
+	vpshufb		%zmm21, %zmm12, %zmm12
+	vpshufb		%zmm21, %zmm13, %zmm13
+	vpshufb		%zmm21, %zmm14, %zmm14
+	vpshufb		%zmm21, %zmm15, %zmm15
+	vpxord		%zmm22, %zmm8,  %zmm8
+	vpxord		%zmm22, %zmm9,  %zmm9
+	vpxord		%zmm22, %zmm10, %zmm10
+	vpxord		%zmm22, %zmm11, %zmm11
+	vpxord		%zmm22, %zmm12, %zmm12
+	vpxord		%zmm22, %zmm13, %zmm13
+	vpxord		%zmm22, %zmm14, %zmm14
+	vpxord		%zmm22, %zmm15, %zmm15
+.endm
+
+.macro AES8_SEAL_ROUND rk
+	vaesenc		\rk, %zmm8,  %zmm8
+	vaesenc		\rk, %zmm9,  %zmm9
+	vaesenc		\rk, %zmm10, %zmm10
+	vaesenc		\rk, %zmm11, %zmm11
+	vaesenc		\rk, %zmm12, %zmm12
+	vaesenc		\rk, %zmm13, %zmm13
+	vaesenc		\rk, %zmm14, %zmm14
+	vaesenc		\rk, %zmm15, %zmm15
+.endm
+
+.macro AES8_SEAL_LAST rk
+	vaesenclast	\rk, %zmm8,  %zmm8
+	vaesenclast	\rk, %zmm9,  %zmm9
+	vaesenclast	\rk, %zmm10, %zmm10
+	vaesenclast	\rk, %zmm11, %zmm11
+	vaesenclast	\rk, %zmm12, %zmm12
+	vaesenclast	\rk, %zmm13, %zmm13
+	vaesenclast	\rk, %zmm14, %zmm14
+	vaesenclast	\rk, %zmm15, %zmm15
+.endm
+
+.macro AES8_SEAL_EMIT
+	vpxord		0(%r12),   %zmm8,  %zmm0
+	vpxord		64(%r12),  %zmm9,  %zmm1
+	vpxord		128(%r12), %zmm10, %zmm2
+	vpxord		192(%r12), %zmm11, %zmm3
+	vpxord		256(%r12), %zmm12, %zmm4
+	vpxord		320(%r12), %zmm13, %zmm5
+	vpxord		384(%r12), %zmm14, %zmm6
+	vpxord		448(%r12), %zmm15, %zmm7
+	vmovdqu64	%zmm0, 0(%r13)
+	vmovdqu64	%zmm1, 64(%r13)
+	vmovdqu64	%zmm2, 128(%r13)
+	vmovdqu64	%zmm3, 192(%r13)
+	vmovdqu64	%zmm4, 256(%r13)
+	vmovdqu64	%zmm5, 320(%r13)
+	vmovdqu64	%zmm6, 384(%r13)
+	vmovdqu64	%zmm7, 448(%r13)
+	addq		$512, %r12
+	addq		$512, %r13
+	addl		$32, %r15d
+	subq		$512, %r14
+.endm
+
+/* Y stays in %zmm16 (low 128b active, upper 384b zero) across iterations: zero STK_Y stall!
+ * ct_reg holds raw ciphertext; bswap happens here inside AES rounds (no burst at emit). */
+.macro GHASH_REG512_INIT ct_reg, hp_mem, hx_mem
+	vpshufb		%zmm20, \ct_reg, %zmm30
+	vpxord		%zmm16, %zmm30, %zmm30
+	vpshufd		$0x4e, %zmm30, %zmm31
+	vpxord		%zmm30, %zmm31, %zmm31
+	vpclmulqdq	$0x00, \hp_mem, %zmm30, %zmm16
+	vpclmulqdq	$0x11, \hp_mem, %zmm30, %zmm18
+	vpclmulqdq	$0x00, \hx_mem, %zmm31, %zmm17
+.endm
+
+.macro GHASH_REG512_ADD ct_reg, hp_mem, hx_mem
+	vpshufb		%zmm20, \ct_reg, \ct_reg
+	vpshufd		$0x4e, \ct_reg, %zmm30
+	vpxord		\ct_reg, %zmm30, %zmm30
+	vpclmulqdq	$0x00, \hp_mem, \ct_reg, %zmm31
+	vpxord		%zmm31, %zmm16, %zmm16
+	vpclmulqdq	$0x11, \hp_mem, \ct_reg, %zmm31
+	vpxord		%zmm31, %zmm18, %zmm18
+	vpclmulqdq	$0x00, \hx_mem, %zmm30, %zmm30
+	vpxord		%zmm30, %zmm17, %zmm17
+.endm
+
+/* Reduces shifted-H (%zmm16=lo, %zmm17=mid, %zmm18=hi) -> %xmm16 (NO <<1 shift!). */
+.macro CLMUL_REG512_FINISH_NS
+	vextracti64x4	$1, %zmm16, %ymm30
+	vpxord		%ymm16, %ymm30, %ymm16
+	vextracti64x4	$1, %zmm18, %ymm30
+	vpxord		%ymm18, %ymm30, %ymm18
+	vextracti64x4	$1, %zmm17, %ymm30
+	vpxord		%ymm17, %ymm30, %ymm17
+
+	vextracti32x4	$1, %ymm16, %xmm30
+	vpxord		%xmm16, %xmm30, %xmm16
+	vextracti32x4	$1, %ymm18, %xmm30
+	vpxord		%xmm18, %xmm30, %xmm18
+	vextracti32x4	$1, %ymm17, %xmm30
+	vpxord		%xmm17, %xmm30, %xmm17
+
+	vpternlogd	$0x96, %xmm18, %xmm16, %xmm17
+	vpslldq		$8, %xmm17, %xmm30
+	vpsrldq		$8, %xmm17, %xmm31
+	vpxord		%xmm30, %xmm16, %xmm16
+	vpxord		%xmm31, %xmm18, %xmm18
+
+	vmovdqa32	.Lgcm_poly(%rip), %xmm31
+	vpclmulqdq	$0x10, %xmm31, %xmm16, %xmm30
+	vpshufd		$0x4e, %xmm16, %xmm16
+	vpxord		%xmm30, %xmm16, %xmm16
+	vpclmulqdq	$0x10, %xmm31, %xmm16, %xmm30
+	vpshufd		$0x4e, %xmm16, %xmm16
+	vpternlogd	$0x96, %xmm30, %xmm18, %xmm16
+.endm
+
+.macro AES8_OPEN_R0
+	vpshufb		%zmm24, %zmm22, %zmm11
+	vpaddd		.Lgcm_step4(%rip),  %zmm22, %zmm12
+	vpaddd		.Lgcm_step8(%rip),  %zmm22, %zmm13
+	vpaddd		.Lgcm_step12(%rip), %zmm22, %zmm14
+	vpaddd		.Lgcm_step16(%rip), %zmm22, %zmm15
+	vpaddd		.Lgcm_step20(%rip), %zmm22, %zmm16
+	vpaddd		.Lgcm_step24(%rip), %zmm22, %zmm17
+	vpaddd		.Lgcm_step28(%rip), %zmm22, %zmm18
+	vpaddd		.Lgcm_step32(%rip), %zmm22, %zmm22
+	vpshufb		%zmm24, %zmm12, %zmm12
+	vpshufb		%zmm24, %zmm13, %zmm13
+	vpshufb		%zmm24, %zmm14, %zmm14
+	vpshufb		%zmm24, %zmm15, %zmm15
+	vpshufb		%zmm24, %zmm16, %zmm16
+	vpshufb		%zmm24, %zmm17, %zmm17
+	vpshufb		%zmm24, %zmm18, %zmm18
+	vpxord		%zmm0, %zmm11, %zmm11
+	vpxord		%zmm0, %zmm12, %zmm12
+	vpxord		%zmm0, %zmm13, %zmm13
+	vpxord		%zmm0, %zmm14, %zmm14
+	vpxord		%zmm0, %zmm15, %zmm15
+	vpxord		%zmm0, %zmm16, %zmm16
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%zmm0, %zmm18, %zmm18
+.endm
+
+.macro AES8_OPEN_ROUND rk
+	vaesenc		\rk, %zmm11, %zmm11
+	vaesenc		\rk, %zmm12, %zmm12
+	vaesenc		\rk, %zmm13, %zmm13
+	vaesenc		\rk, %zmm14, %zmm14
+	vaesenc		\rk, %zmm15, %zmm15
+	vaesenc		\rk, %zmm16, %zmm16
+	vaesenc		\rk, %zmm17, %zmm17
+	vaesenc		\rk, %zmm18, %zmm18
+.endm
+
+.macro AES8_OPEN_LAST rk
+	vaesenclast	\rk, %zmm11, %zmm11
+	vaesenclast	\rk, %zmm12, %zmm12
+	vaesenclast	\rk, %zmm13, %zmm13
+	vaesenclast	\rk, %zmm14, %zmm14
+	vaesenclast	\rk, %zmm15, %zmm15
+	vaesenclast	\rk, %zmm16, %zmm16
+	vaesenclast	\rk, %zmm17, %zmm17
+	vaesenclast	\rk, %zmm18, %zmm18
+.endm
+
+.macro AES8_OPEN_EMIT
+	vpxord		0(%r12),   %zmm11, %zmm11
+	vpxord		64(%r12),  %zmm12, %zmm12
+	vpxord		128(%r12), %zmm13, %zmm13
+	vpxord		192(%r12), %zmm14, %zmm14
+	vpxord		256(%r12), %zmm15, %zmm15
+	vpxord		320(%r12), %zmm16, %zmm16
+	vpxord		384(%r12), %zmm17, %zmm17
+	vpxord		448(%r12), %zmm18, %zmm18
+	vmovdqu64	%zmm11, 0(%r13)
+	vmovdqu64	%zmm12, 64(%r13)
+	vmovdqu64	%zmm13, 128(%r13)
+	vmovdqu64	%zmm14, 192(%r13)
+	vmovdqu64	%zmm15, 256(%r13)
+	vmovdqu64	%zmm16, 320(%r13)
+	vmovdqu64	%zmm17, 384(%r13)
+	vmovdqu64	%zmm18, 448(%r13)
+	addq		$512, %r12
+	addq		$512, %r13
+	addl		$32, %r15d
+	subq		$512, %r14
+.endm
+
+/* Open uses %zmm19=lo (Y resident in low 128b), %zmm20=mid, %zmm21=hi; %zmm29..%zmm31 scratch. */
+.macro GHASH_MEM512_INIT base_reg, off, hp_mem, hx_mem
+	vmovdqu64	\off(\base_reg), %zmm29
+	vpshufb		%zmm23, %zmm29, %zmm29
+	vpxord		%zmm19, %zmm29, %zmm29
+	vpshufd		$0x4e, %zmm29, %zmm30
+	vpxord		%zmm29, %zmm30, %zmm30
+	vpclmulqdq	$0x00, \hp_mem, %zmm29, %zmm19
+	vpclmulqdq	$0x11, \hp_mem, %zmm29, %zmm21
+	vpclmulqdq	$0x00, \hx_mem, %zmm30, %zmm20
+.endm
+
+.macro GHASH_MEM512_ADD base_reg, off, hp_mem, hx_mem
+	vmovdqu64	\off(\base_reg), %zmm29
+	vpshufb		%zmm23, %zmm29, %zmm29
+	vpshufd		$0x4e, %zmm29, %zmm30
+	vpxord		%zmm29, %zmm30, %zmm30
+	vpclmulqdq	$0x00, \hp_mem, %zmm29, %zmm31
+	vpxord		%zmm31, %zmm19, %zmm19
+	vpclmulqdq	$0x11, \hp_mem, %zmm29, %zmm31
+	vpxord		%zmm31, %zmm21, %zmm21
+	vpclmulqdq	$0x00, \hx_mem, %zmm30, %zmm30
+	vpxord		%zmm30, %zmm20, %zmm20
+.endm
+
+.macro CLMUL_MEM512_FINISH_NS
+	vextracti64x4	$1, %zmm19, %ymm29
+	vpxord		%ymm19, %ymm29, %ymm19
+	vextracti64x4	$1, %zmm21, %ymm29
+	vpxord		%ymm21, %ymm29, %ymm21
+	vextracti64x4	$1, %zmm20, %ymm29
+	vpxord		%ymm20, %ymm29, %ymm20
+
+	vextracti32x4	$1, %ymm19, %xmm29
+	vpxord		%xmm19, %xmm29, %xmm19
+	vextracti32x4	$1, %ymm21, %xmm29
+	vpxord		%xmm21, %xmm29, %xmm21
+	vextracti32x4	$1, %ymm20, %xmm29
+	vpxord		%xmm20, %xmm29, %xmm20
+
+	vpternlogd	$0x96, %xmm21, %xmm19, %xmm20
+	vpslldq		$8, %xmm20, %xmm29
+	vpsrldq		$8, %xmm20, %xmm30
+	vpxord		%xmm29, %xmm19, %xmm19
+	vpxord		%xmm30, %xmm21, %xmm21
+
+	vmovdqa32	.Lgcm_poly(%rip), %xmm30
+	vpclmulqdq	$0x10, %xmm30, %xmm19, %xmm29
+	vpshufd		$0x4e, %xmm19, %xmm19
+	vpxord		%xmm29, %xmm19, %xmm19
+	vpclmulqdq	$0x10, %xmm30, %xmm19, %xmm29
+	vpshufd		$0x4e, %xmm19, %xmm19
+	vpternlogd	$0x96, %xmm29, %xmm21, %xmm19
+.endm
+
 /*
  * Internal helper: .Lgcm_seal_stitched
- * ZERO store-to-load stall 256B register-stitched SEAL:
- *   ct0..ct3 stay in %zmm11..%zmm14 directly into Karatsuba VPCLMULQDQ while b0..b3
- *   run AES rounds. hp4[0..3] stay in %zmm26..%zmm29.
+ * Register-resident 8-way VAES-512 (1024 B/reduction, shifted-H, len >= 4096) with zero-setup
+ * 256 B loop for smaller packets (incl. 1400 B QUIC).
+ *
+ * Register map inside 1024 B seal loop:
+ *   %zmm0..%zmm7   ct0..ct7 (previous 512 B byte-swapped ciphertext, zero STLF!)
+ *   %zmm8..%zmm15  b0..b7   (current 512 B AES state)
+ *   %zmm16..%zmm18 Karatsuba lo/mid/hi (%zmm16 carries Y across iters, upper 384b zero)
+ *   %zmm19         counter vector [n+3..n]
+ *   %zmm20         bswap mask
+ *   %zmm21         ord mask
+ *   %zmm22..%zmm29 rk[0..7] resident (only rk[8..10] broadcast from memory)
+ *   %zmm30..%zmm31 scratch
+ *
  * Inputs: %rdi=g, %r12=in, %r13=out, %r14=rem, %r15d=n0, %xmm15=y, STK_LENS(%rbp) set.
  * Output: %xmm30 = final 16B tag.
  */
 .p2align 4
 .Lgcm_seal_stitched:
+	cmpq		$4096, %r14
+	jb		.Lss_start256
+
+	call		.Lgcm_build_hp64_sh
+	vmovdqa32	%xmm15, %xmm16			/* Y in low 128b, upper 384b zero */
+
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm20
+	vmovdqa64	.Lgcm_ord(%rip), %zmm21
+	vbroadcasti32x4	OFF_RK_SW+0(%rdi),   %zmm22
+	vbroadcasti32x4	OFF_RK_SW+16(%rdi),  %zmm23
+	vbroadcasti32x4	OFF_RK_SW+32(%rdi),  %zmm24
+	vbroadcasti32x4	OFF_RK_SW+48(%rdi),  %zmm25
+	vbroadcasti32x4	OFF_RK_SW+64(%rdi),  %zmm26
+	vbroadcasti32x4	OFF_RK_SW+80(%rdi),  %zmm27
+	vbroadcasti32x4	OFF_RK_SW+96(%rdi),  %zmm28
+	vbroadcasti32x4	OFF_RK_SW+112(%rdi), %zmm29
+
+	vmovdqa32	STK_J0(%rbp), %xmm30
+	vpinsrd		$3, %r15d, %xmm30, %xmm19
+	vshufi32x4	$0x00, %zmm19, %zmm19, %zmm19
+	vpaddd		.Lgcm_idx0123(%rip), %zmm19, %zmm19
+
+	/* Prime first 512 B directly into ct0..ct7 (%zmm0..%zmm7). */
+	AES8_SEAL_R0
+	AES8_SEAL_ROUND	%zmm23
+	AES8_SEAL_ROUND	%zmm24
+	AES8_SEAL_ROUND	%zmm25
+	AES8_SEAL_ROUND	%zmm26
+	AES8_SEAL_ROUND	%zmm27
+	AES8_SEAL_ROUND	%zmm28
+	AES8_SEAL_ROUND	%zmm29
+	vbroadcasti32x4	OFF_RK_SW+128(%rdi), %zmm30
+	vbroadcasti32x4	OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND	%zmm30
+	AES8_SEAL_ROUND	%zmm31
+	vbroadcasti32x4	OFF_RK_SW+160(%rdi), %zmm31
+	AES8_SEAL_LAST	%zmm31
+	AES8_SEAL_EMIT
+
+/* Fused 1-round AES8 + 1-ZMM (4-block) GHASH with fine-grained 2-2-2-2 interleaving so
+ * vpshufb/vpshufd/vpclmulqdq latencies stay hidden behind independent vaesenc chains. */
+.macro SEAL_R_GHASH_INIT rk, ct_reg, hp_mem, hx_mem
+	vpshufb		%zmm20, \ct_reg, %zmm30
+	vaesenc		\rk, %zmm8,  %zmm8
+	vaesenc		\rk, %zmm9,  %zmm9
+	vpxord		%zmm16, %zmm30, %zmm30
+	vaesenc		\rk, %zmm10, %zmm10
+	vaesenc		\rk, %zmm11, %zmm11
+	vpshufd		$0x4e, %zmm30, %zmm31
+	vpxord		%zmm30, %zmm31, %zmm31
+	vpclmulqdq	$0x00, \hp_mem, %zmm30, %zmm16
+	vaesenc		\rk, %zmm12, %zmm12
+	vaesenc		\rk, %zmm13, %zmm13
+	vpclmulqdq	$0x11, \hp_mem, %zmm30, %zmm18
+	vaesenc		\rk, %zmm14, %zmm14
+	vaesenc		\rk, %zmm15, %zmm15
+	vpclmulqdq	$0x00, \hx_mem, %zmm31, %zmm17
+.endm
+
+.macro SEAL_R_GHASH_ADD rk, ct_reg, hp_mem, hx_mem
+	vpshufb		%zmm20, \ct_reg, \ct_reg
+	vaesenc		\rk, %zmm8,  %zmm8
+	vaesenc		\rk, %zmm9,  %zmm9
+	vpshufd		$0x4e, \ct_reg, %zmm30
+	vpxord		\ct_reg, %zmm30, %zmm30
+	vaesenc		\rk, %zmm10, %zmm10
+	vaesenc		\rk, %zmm11, %zmm11
+	vpclmulqdq	$0x00, \hp_mem, \ct_reg, %zmm31
+	vpxord		%zmm31, %zmm16, %zmm16
+	vaesenc		\rk, %zmm12, %zmm12
+	vaesenc		\rk, %zmm13, %zmm13
+	vpclmulqdq	$0x11, \hp_mem, \ct_reg, %zmm31
+	vpxord		%zmm31, %zmm18, %zmm18
+	vaesenc		\rk, %zmm14, %zmm14
+	vaesenc		\rk, %zmm15, %zmm15
+	vpclmulqdq	$0x00, \hx_mem, %zmm30, %zmm30
+	vpxord		%zmm30, %zmm17, %zmm17
+.endm
+
+.macro OPEN_R_GHASH_INIT rk, base_reg, off, hp_mem, hx_mem
+	vmovdqu64	\off(\base_reg), %zmm29
+	vaesenc		\rk, %zmm11, %zmm11
+	vaesenc		\rk, %zmm12, %zmm12
+	vpshufb		%zmm23, %zmm29, %zmm29
+	vpxord		%zmm19, %zmm29, %zmm29
+	vaesenc		\rk, %zmm13, %zmm13
+	vaesenc		\rk, %zmm14, %zmm14
+	vpshufd		$0x4e, %zmm29, %zmm30
+	vpxord		%zmm29, %zmm30, %zmm30
+	vpclmulqdq	$0x00, \hp_mem, %zmm29, %zmm19
+	vaesenc		\rk, %zmm15, %zmm15
+	vaesenc		\rk, %zmm16, %zmm16
+	vpclmulqdq	$0x11, \hp_mem, %zmm29, %zmm21
+	vaesenc		\rk, %zmm17, %zmm17
+	vaesenc		\rk, %zmm18, %zmm18
+	vpclmulqdq	$0x00, \hx_mem, %zmm30, %zmm20
+.endm
+
+.macro OPEN_R_GHASH_ADD rk, base_reg, off, hp_mem, hx_mem
+	vmovdqu64	\off(\base_reg), %zmm29
+	vaesenc		\rk, %zmm11, %zmm11
+	vaesenc		\rk, %zmm12, %zmm12
+	vpshufb		%zmm23, %zmm29, %zmm29
+	vpshufd		$0x4e, %zmm29, %zmm30
+	vaesenc		\rk, %zmm13, %zmm13
+	vaesenc		\rk, %zmm14, %zmm14
+	vpxord		%zmm29, %zmm30, %zmm30
+	vpclmulqdq	$0x00, \hp_mem, %zmm29, %zmm31
+	vpxord		%zmm31, %zmm19, %zmm19
+	vaesenc		\rk, %zmm15, %zmm15
+	vaesenc		\rk, %zmm16, %zmm16
+	vpclmulqdq	$0x11, \hp_mem, %zmm29, %zmm31
+	vpxord		%zmm31, %zmm21, %zmm21
+	vaesenc		\rk, %zmm17, %zmm17
+	vaesenc		\rk, %zmm18, %zmm18
+	vpclmulqdq	$0x00, \hx_mem, %zmm30, %zmm30
+	vpxord		%zmm30, %zmm20, %zmm20
+.endm
+
+.p2align 4
+.Lss_1024_loop:
+	cmpq		$1024, %r14
+	jb		.Lss_1024_tail
+
+	/* Chunk A (512 B): GHASH previous raw ct0..ct7 with H^64..H^33_s (no reduction!) */
+	prefetcht0	512(%r12)
+	AES8_SEAL_R0
+	SEAL_R_GHASH_INIT	%zmm23, %zmm0, STK_HP_S+0(%rbp),   STK_HX_S+0(%rbp)
+	SEAL_R_GHASH_ADD	%zmm24, %zmm1, STK_HP_S+64(%rbp),  STK_HX_S+64(%rbp)
+	SEAL_R_GHASH_ADD	%zmm25, %zmm2, STK_HP_S+128(%rbp), STK_HX_S+128(%rbp)
+	SEAL_R_GHASH_ADD	%zmm26, %zmm3, STK_HP_S+192(%rbp), STK_HX_S+192(%rbp)
+	SEAL_R_GHASH_ADD	%zmm27, %zmm4, STK_HP_S+256(%rbp), STK_HX_S+256(%rbp)
+	SEAL_R_GHASH_ADD	%zmm28, %zmm5, STK_HP_S+320(%rbp), STK_HX_S+320(%rbp)
+	SEAL_R_GHASH_ADD	%zmm29, %zmm6, STK_HP_S+384(%rbp), STK_HX_S+384(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+448(%rbp), STK_HX_S+448(%rbp)
+	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
+	AES8_SEAL_ROUND		%zmm30
+	vbroadcasti32x4		OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND		%zmm31
+	vbroadcasti32x4		OFF_RK_SW+160(%rdi), %zmm30
+	AES8_SEAL_LAST		%zmm30
+	AES8_SEAL_EMIT
+
+	/* Chunk B (512 B): accumulate raw ct0..ct7 with H^32..H^1_s, reduce in rounds 8..10! */
+	prefetcht0	512(%r12)
+	AES8_SEAL_R0
+	SEAL_R_GHASH_ADD	%zmm23, %zmm0, STK_HP_S+512(%rbp), STK_HX_S+512(%rbp)
+	SEAL_R_GHASH_ADD	%zmm24, %zmm1, STK_HP_S+576(%rbp), STK_HX_S+576(%rbp)
+	SEAL_R_GHASH_ADD	%zmm25, %zmm2, STK_HP_S+640(%rbp), STK_HX_S+640(%rbp)
+	SEAL_R_GHASH_ADD	%zmm26, %zmm3, STK_HP_S+704(%rbp), STK_HX_S+704(%rbp)
+	SEAL_R_GHASH_ADD	%zmm27, %zmm4, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
+	SEAL_R_GHASH_ADD	%zmm28, %zmm5, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
+	SEAL_R_GHASH_ADD	%zmm29, %zmm6, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
+
+	/* Interleave CLMUL_REG512_FINISH_NS across rounds 8, 9, 10! */
+	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
+	AES8_SEAL_ROUND		%zmm30
+	vextracti64x4		$1, %zmm16, %ymm30
+	vpxord			%ymm16, %ymm30, %ymm16
+	vextracti64x4		$1, %zmm18, %ymm30
+	vpxord			%ymm18, %ymm30, %ymm18
+	vextracti64x4		$1, %zmm17, %ymm30
+	vpxord			%ymm17, %ymm30, %ymm17
+
+	vbroadcasti32x4		OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND		%zmm31
+	vextracti32x4		$1, %ymm16, %xmm30
+	vpxord			%xmm16, %xmm30, %xmm16
+	vextracti32x4		$1, %ymm18, %xmm30
+	vpxord			%xmm18, %xmm30, %xmm18
+	vextracti32x4		$1, %ymm17, %xmm30
+	vpxord			%xmm17, %xmm30, %xmm17
+	vpternlogd		$0x96, %xmm18, %xmm16, %xmm17
+	vpslldq			$8, %xmm17, %xmm30
+	vpsrldq			$8, %xmm17, %xmm31
+	vpxord			%xmm30, %xmm16, %xmm16
+	vpxord			%xmm31, %xmm18, %xmm18
+
+	vbroadcasti32x4		OFF_RK_SW+160(%rdi), %zmm30
+	AES8_SEAL_LAST		%zmm30
+	vmovdqa32		.Lgcm_poly(%rip), %xmm31
+	vpclmulqdq		$0x10, %xmm31, %xmm16, %xmm30
+	vpshufd			$0x4e, %xmm16, %xmm16
+	vpxord			%xmm30, %xmm16, %xmm16
+	vpclmulqdq		$0x10, %xmm31, %xmm16, %xmm30
+	vpshufd			$0x4e, %xmm16, %xmm16
+	vpternlogd		$0x96, %xmm30, %xmm18, %xmm16
+	AES8_SEAL_EMIT
+	jmp		.Lss_1024_loop
+
+.Lss_1024_tail:
+	/* Handle one final 512 B block with H^64..H^33_s so 16 KiB/1 MiB stay 100% in 8-way! */
+	cmpq		$512, %r14
+	jb		.Lss_1024_drain_single
+
+	AES8_SEAL_R0
+	GHASH_REG512_INIT	%zmm0, STK_HP_S+0(%rbp),   STK_HX_S+0(%rbp)
+	AES8_SEAL_ROUND		%zmm23
+	GHASH_REG512_ADD	%zmm1, STK_HP_S+64(%rbp),  STK_HX_S+64(%rbp)
+	AES8_SEAL_ROUND		%zmm24
+	GHASH_REG512_ADD	%zmm2, STK_HP_S+128(%rbp), STK_HX_S+128(%rbp)
+	AES8_SEAL_ROUND		%zmm25
+	GHASH_REG512_ADD	%zmm3, STK_HP_S+192(%rbp), STK_HX_S+192(%rbp)
+	AES8_SEAL_ROUND		%zmm26
+	GHASH_REG512_ADD	%zmm4, STK_HP_S+256(%rbp), STK_HX_S+256(%rbp)
+	AES8_SEAL_ROUND		%zmm27
+	GHASH_REG512_ADD	%zmm5, STK_HP_S+320(%rbp), STK_HX_S+320(%rbp)
+	AES8_SEAL_ROUND		%zmm28
+	GHASH_REG512_ADD	%zmm6, STK_HP_S+384(%rbp), STK_HX_S+384(%rbp)
+	AES8_SEAL_ROUND		%zmm29
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+448(%rbp), STK_HX_S+448(%rbp)
+	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
+	AES8_SEAL_ROUND		%zmm30
+	vbroadcasti32x4		OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND		%zmm31
+	vbroadcasti32x4		OFF_RK_SW+160(%rdi), %zmm30
+	AES8_SEAL_LAST		%zmm30
+	AES8_SEAL_EMIT
+
+	GHASH_REG512_ADD	%zmm0, STK_HP_S+512(%rbp), STK_HX_S+512(%rbp)
+	GHASH_REG512_ADD	%zmm1, STK_HP_S+576(%rbp), STK_HX_S+576(%rbp)
+	GHASH_REG512_ADD	%zmm2, STK_HP_S+640(%rbp), STK_HX_S+640(%rbp)
+	GHASH_REG512_ADD	%zmm3, STK_HP_S+704(%rbp), STK_HX_S+704(%rbp)
+	GHASH_REG512_ADD	%zmm4, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
+	GHASH_REG512_ADD	%zmm5, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
+	GHASH_REG512_ADD	%zmm6, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
+	jmp		.Lss_1024_drain_fin
+
+.Lss_1024_drain_single:
+	GHASH_REG512_INIT	%zmm0, STK_HP_S+512(%rbp), STK_HX_S+512(%rbp)
+	GHASH_REG512_ADD	%zmm1, STK_HP_S+576(%rbp), STK_HX_S+576(%rbp)
+	GHASH_REG512_ADD	%zmm2, STK_HP_S+640(%rbp), STK_HX_S+640(%rbp)
+	GHASH_REG512_ADD	%zmm3, STK_HP_S+704(%rbp), STK_HX_S+704(%rbp)
+	GHASH_REG512_ADD	%zmm4, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
+	GHASH_REG512_ADD	%zmm5, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
+	GHASH_REG512_ADD	%zmm6, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
+
+.Lss_1024_drain_fin:
+	CLMUL_REG512_FINISH_NS
+	vmovdqa32	%xmm16, %xmm15
+	testq		%r14, %r14
+	jz		.Lss_1024_finish_zero
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vbroadcasti32x4	OFF_RK_SW+(\rki*16)(%rdi), %zmm\rki
+	.endr
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm_ord(%rip), %zmm25
+	jmp		.Lss_start256
+
+.Lss_1024_finish_zero:
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vmovdqu32	OFF_RK_SW+(\rki*16)(%rdi), %xmm\rki
+	.endr
+	vmovdqa32	.Lgcm_bswap(%rip), %xmm24
+	jmp		.Lss_finish
+
+.Lss_start256:
 	LOAD_CTR	%r15d
 	cmpq		$256, %r14
 	jb		.Lss_tail
@@ -965,12 +1596,104 @@
 
 /*
  * Internal helper: .Lgcm_open_stitched
- * In-place safe 256B interleaved OPEN: reads `in` (read-only) for GHASH during AES rounds
- * BEFORE storing plaintext to `out`.
+ * Register-resident 8-way VAES-512 (512 B/iter, len >= 4096, ALL 11 round keys resident!)
+ * with zero-setup 256 B interleaved loop for smaller packets.
+ * In-place safe: reads `in` (read-only) for GHASH during AES rounds BEFORE storing plaintext to `out`.
  * Output: %xmm30 = final 16B tag.
  */
 .p2align 4
 .Lgcm_open_stitched:
+	cmpq		$4096, %r14
+	jb		.Los_start256
+
+	call		.Lgcm_build_hp64_sh
+	vmovdqa32	%xmm15, %xmm19			/* Y in low 128b, upper 384b zero */
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm23
+	vmovdqa64	.Lgcm_ord(%rip), %zmm24
+	vmovdqa32	STK_J0(%rbp), %xmm29
+	vpinsrd		$3, %r15d, %xmm29, %xmm22
+	vshufi32x4	$0x00, %zmm22, %zmm22, %zmm22
+	vpaddd		.Lgcm_idx0123(%rip), %zmm22, %zmm22
+
+.p2align 4
+.Los_1024_loop:
+	cmpq		$1024, %r14
+	jb		.Los_1024_done
+
+	/* Chunk A (512 B): H^64..H^33_s (no reduction!) */
+	prefetcht0	512(%r12)
+	AES8_OPEN_R0
+	OPEN_R_GHASH_INIT	%zmm1, %r12, 0,   STK_HP_S+0(%rbp),   STK_HX_S+0(%rbp)
+	OPEN_R_GHASH_ADD	%zmm2, %r12, 64,  STK_HP_S+64(%rbp),  STK_HX_S+64(%rbp)
+	OPEN_R_GHASH_ADD	%zmm3, %r12, 128, STK_HP_S+128(%rbp), STK_HX_S+128(%rbp)
+	OPEN_R_GHASH_ADD	%zmm4, %r12, 192, STK_HP_S+192(%rbp), STK_HX_S+192(%rbp)
+	OPEN_R_GHASH_ADD	%zmm5, %r12, 256, STK_HP_S+256(%rbp), STK_HX_S+256(%rbp)
+	OPEN_R_GHASH_ADD	%zmm6, %r12, 320, STK_HP_S+320(%rbp), STK_HX_S+320(%rbp)
+	OPEN_R_GHASH_ADD	%zmm7, %r12, 384, STK_HP_S+384(%rbp), STK_HX_S+384(%rbp)
+	OPEN_R_GHASH_ADD	%zmm8, %r12, 448, STK_HP_S+448(%rbp), STK_HX_S+448(%rbp)
+	AES8_OPEN_ROUND		%zmm9
+	AES8_OPEN_LAST		%zmm10
+	AES8_OPEN_EMIT
+
+	/* Chunk B (512 B): H^32..H^1_s + single shifted-H reduction interleaved across rounds 9..10! */
+	prefetcht0	512(%r12)
+	AES8_OPEN_R0
+	OPEN_R_GHASH_ADD	%zmm1, %r12, 0,   STK_HP_S+512(%rbp), STK_HX_S+512(%rbp)
+	OPEN_R_GHASH_ADD	%zmm2, %r12, 64,  STK_HP_S+576(%rbp), STK_HX_S+576(%rbp)
+	OPEN_R_GHASH_ADD	%zmm3, %r12, 128, STK_HP_S+640(%rbp), STK_HX_S+640(%rbp)
+	OPEN_R_GHASH_ADD	%zmm4, %r12, 192, STK_HP_S+704(%rbp), STK_HX_S+704(%rbp)
+	OPEN_R_GHASH_ADD	%zmm5, %r12, 256, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
+	OPEN_R_GHASH_ADD	%zmm6, %r12, 320, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
+	OPEN_R_GHASH_ADD	%zmm7, %r12, 384, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
+	OPEN_R_GHASH_ADD	%zmm8, %r12, 448, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
+	vextracti64x4		$1, %zmm19, %ymm29
+	vpxord			%ymm19, %ymm29, %ymm19
+	vextracti64x4		$1, %zmm21, %ymm29
+	vpxord			%ymm21, %ymm29, %ymm21
+	vextracti64x4		$1, %zmm20, %ymm29
+	vpxord			%ymm20, %ymm29, %ymm20
+	AES8_OPEN_ROUND		%zmm9
+	vextracti32x4		$1, %ymm19, %xmm29
+	vpxord			%xmm19, %xmm29, %xmm19
+	vextracti32x4		$1, %ymm21, %xmm29
+	vpxord			%xmm21, %xmm29, %xmm21
+	vextracti32x4		$1, %ymm20, %xmm29
+	vpxord			%xmm20, %xmm29, %xmm20
+	vpternlogd		$0x96, %xmm21, %xmm19, %xmm20
+	vpslldq			$8, %xmm20, %xmm29
+	vpsrldq			$8, %xmm20, %xmm30
+	vpxord			%xmm29, %xmm19, %xmm19
+	vpxord			%xmm30, %xmm21, %xmm21
+	AES8_OPEN_LAST		%zmm10
+	vmovdqa32		.Lgcm_poly(%rip), %xmm30
+	vpclmulqdq		$0x10, %xmm30, %xmm19, %xmm29
+	vpshufd			$0x4e, %xmm19, %xmm19
+	vpxord			%xmm29, %xmm19, %xmm19
+	vpclmulqdq		$0x10, %xmm30, %xmm19, %xmm29
+	vpshufd			$0x4e, %xmm19, %xmm19
+	vpternlogd		$0x96, %xmm29, %xmm21, %xmm19
+	AES8_OPEN_EMIT
+	jmp		.Los_1024_loop
+
+.Los_1024_done:
+	vmovdqa32	%xmm19, %xmm15
+	testq		%r14, %r14
+	jz		.Los_1024_finish_zero
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm_ord(%rip), %zmm25
+	jmp		.Los_start256
+
+.Los_1024_finish_zero:
+	vmovdqa32	.Lgcm_bswap(%rip), %xmm24
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	movl		$1, %r10d
+	AES1_CTR	%r10d
+	vpxord		%xmm15, %xmm30, %xmm30
+	ret
+
+.Los_start256:
 	LOAD_CTR	%r15d
 	cmpq		$256, %r14
 	jb		.Los_tail
@@ -1040,7 +1763,7 @@
 .type hw_gcm_vaes512_seal_asm, @function
 hw_gcm_vaes512_seal_asm:
 	GCM_ENTER
-	movq		STK_SIZE+56(%rsp), %r13	/* out */
+	movq		56(%rax), %r13			/* out */
 	movq		%r8, %r12		/* in */
 	movq		%r9, %r14		/* len */
 	movq		%rdx, %rbx		/* aad */
@@ -1080,7 +1803,7 @@ hw_gcm_vaes512_seal_asm:
 .type hw_gcm_vaes512_open_asm, @function
 hw_gcm_vaes512_open_asm:
 	GCM_ENTER
-	movq		STK_SIZE+56(%rsp), %r13	/* out */
+	movq		56(%rax), %r13			/* out */
 	movq		%r8, %r12		/* in */
 	movq		%r9, %r14		/* len */
 	movq		%rdx, %rbx		/* aad */
@@ -1140,8 +1863,8 @@ hw_gcm_vaes512_open_asm:
 .type hw_gcm_vaes512_seal_pieces_asm, @function
 hw_gcm_vaes512_seal_pieces_asm:
 	GCM_ENTER
-	movq		STK_SIZE+56(%rsp), %r12	/* pieces */
-	movq		STK_SIZE+64(%rsp), %r15	/* npieces */
+	movq		56(%rax), %r12			/* pieces */
+	movq		64(%rax), %r15			/* npieces */
 	movq		%rdx, STK_AAD(%rbp)
 	movq		%rcx, STK_AAD_LEN(%rbp)
 	movq		%r8, STK_ORIG_OUT(%rbp)
@@ -1350,6 +2073,10 @@ hw_gcm_vaes512_seal_pieces_asm:
 .Lgcm_poly:
 	.quad 0, 0xc200000000000000
 
+.p2align 4
+.Lgcm_poly_r:
+	.quad 1, 0xc200000000000000
+
 .p2align 6
 .Lgcm_bswap:
 	.rept 4
@@ -1388,6 +2115,30 @@ hw_gcm_vaes512_seal_pieces_asm:
 .Lgcm_step16:
 	.rept 4
 	.long 0, 0, 0, 16
+	.endr
+
+.p2align 6
+.Lgcm_step20:
+	.rept 4
+	.long 0, 0, 0, 20
+	.endr
+
+.p2align 6
+.Lgcm_step24:
+	.rept 4
+	.long 0, 0, 0, 24
+	.endr
+
+.p2align 6
+.Lgcm_step28:
+	.rept 4
+	.long 0, 0, 0, 28
+	.endr
+
+.p2align 6
+.Lgcm_step32:
+	.rept 4
+	.long 0, 0, 0, 32
 	.endr
 
 #endif

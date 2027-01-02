@@ -8,7 +8,10 @@
  *   - TLS 1.2: 0xc02f, 0xc030, 0xc02b, 0xc02c, 0xcca8 (ECDHE-X25519), 0x009d, 0x009c (RSA PKCS#1 v1.5)
  * Always requires hw_tls_set_pin() (fail-closed SHA-256 leaf certificate pinning).
  */
+#include "hw_wasm_inflate.h"
 #include "hw_wasm_mem.h"
+#include "hw_wasm_sig.h"
+#include "hw_wasm_x509.h"
 
 // ===========================================================================
 // 1. X25519 (RFC 7748, constant-time 10x26/25-bit limbs, zero imports)
@@ -500,6 +503,15 @@ static int rsa_modexp_be(rsa_scratch *sc, const uint8_t *msg, uint32_t nlen, con
 #define TLS_APP_CAP      20480u
 #define TLS_TH_CAP       24576u
 #define TLS_HS_CAP       20480u
+#define TLS_CERT_BUF_CAP 16384u
+#define TLS_CERT_MAX_CNT 8u
+#define TLS_MAX_TICKETS  4u
+#define TLS_TICKET_MAX   1024u
+
+#define TLS_GRP_X25519        0x001du
+#define TLS_GRP_SECP256R1     0x0017u
+#define TLS_GRP_SECP384R1     0x0018u
+#define TLS_GRP_X25519MLKEM   0x11ecu
 
 enum {
 	TS_WAIT_SH = 1,
@@ -519,21 +531,70 @@ enum {
 
 typedef struct {
 	int used;
-	int state;
-	int alpn; // 0=none, 1=http/1.1, 2=h2
-	int is_tls12;
-	int tls12_ems;
+	char host[256];
+	uint32_t host_len;
 	uint16_t cipher;
 	int has_pin;
 	uint8_t pin_sha256[32];
+	int has_spki_pin;
+	uint8_t spki_pin_sha256[32];
+	uint8_t psk[48];
+	uint32_t psk_len;
+	uint32_t age_add;
+	uint32_t lifetime;
+	uint64_t issued_ms;
+	uint8_t ticket[TLS_TICKET_MAX];
+	uint32_t ticket_len;
+} hw_tls_ticket;
+
+typedef struct {
+	int used;
+	int state;
+	int alpn; // 0=none, 1=http/1.1, 2=h2
+	uint32_t alpn_flags;
+	int is_tls12;
+	int tls12_ems;
+	int hrr_seen;
+	int psk_offered;
+	int psk_accepted;
+	int is_resumed;
+	uint16_t cipher;
+	uint16_t group;
+	uint16_t psk_cipher;
+	int psk_has_pin;
+	uint8_t psk_pin_sha256[32];
+	int psk_has_spki_pin;
+	uint8_t psk_spki_pin_sha256[32];
+	uint8_t psk_val[48];
+	uint32_t psk_val_len;
+	int has_pin;
+	uint8_t pin_sha256[32];
+	int has_spki_pin;
+	uint8_t spki_pin_sha256[32];
+	char host[256];
+	uint32_t host_len;
+	uint8_t sid[32];
+	uint8_t grease_r[8];
+	uint8_t perm_r[16];
 	uint8_t priv[32];
 	uint8_t client_pub[32];
+	uint8_t p256_priv[32];
+	uint8_t p256_pub[65];
+	int has_p256;
+	uint8_t p384_priv[48];
+	uint8_t p384_pub[97];
+	int has_p384;
+	uint8_t mlkem_ek[1184];
+	uint8_t mlkem_dk[2400];
+	int has_mlkem;
 	uint8_t client_random[32];
 	uint8_t server_random[32];
 	uint8_t pms[48];
 	uint32_t pms_len;
+	uint8_t early_secret[48];
 	uint8_t hs_secret[48];
 	uint8_t master_secret[48];
+	uint8_t resumption_secret[48];
 	uint8_t s_hs_secret[48];
 	uint8_t c_hs_secret[48];
 	uint8_t s_app_secret[48];
@@ -551,6 +612,12 @@ typedef struct {
 	uint8_t rsa_n[RSA_MAX_BYTES];
 	uint8_t rsa_e[RSA_MAX_BYTES];
 	rsa_scratch rsa_sc;
+	uint8_t cert_buf[TLS_CERT_BUF_CAP];
+	uint32_t cert_offs[TLS_CERT_MAX_CNT];
+	uint32_t cert_lens[TLS_CERT_MAX_CNT];
+	uint32_t cert_count;
+	hw_sig_pubkey leaf_pk;
+	int has_leaf_pk;
 	uint32_t rx_len, tx_off, tx_len, app_off, app_len, hs_len, th_len;
 	uint8_t rx[TLS_RX_CAP];
 	uint8_t tx[TLS_TX_CAP];
@@ -563,6 +630,13 @@ typedef struct {
 } hw_tls_sess;
 
 static hw_tls_sess *g_tls[TLS_MAX_SESSIONS];
+static hw_tls_ticket g_tickets[TLS_MAX_TICKETS];
+static uint64_t g_now_ms = 0;
+
+static const uint8_t HRR_RANDOM[32] = {
+    0xcfu, 0x21u, 0xadu, 0x74u, 0xe5u, 0x9au, 0x61u, 0x11u, 0xbeu, 0x1du, 0x8cu, 0x02u, 0x1eu, 0x65u, 0xb8u, 0x91u,
+    0xc2u, 0xa2u, 0x11u, 0x16u, 0x7au, 0xbbu, 0x8cu, 0x5eu, 0x07u, 0x9eu, 0x09u, 0xe2u, 0xc8u, 0xa8u, 0x33u, 0x9cu,
+};
 
 static inline int tls_is_sha384(uint16_t c) {
 	return c == 0x1302u || c == 0x009du || c == 0xc030u || c == 0xc02cu;
@@ -610,12 +684,85 @@ void hw_wasm_tls_reset_pool(void) {
 	for (uint32_t i = 0; i < TLS_MAX_SESSIONS; i++) {
 		if (g_tls[i]) {
 			hw_wasm_wipe(g_tls[i]->priv, sizeof(g_tls[i]->priv));
+			hw_wasm_wipe(g_tls[i]->p256_priv, sizeof(g_tls[i]->p256_priv));
+			hw_wasm_wipe(g_tls[i]->p384_priv, sizeof(g_tls[i]->p384_priv));
+			hw_wasm_wipe(g_tls[i]->mlkem_dk, sizeof(g_tls[i]->mlkem_dk));
 			hw_wasm_wipe(g_tls[i]->pms, sizeof(g_tls[i]->pms));
 			hw_wasm_wipe(g_tls[i]->rd_key, sizeof(g_tls[i]->rd_key));
 			hw_wasm_wipe(g_tls[i]->wr_key, sizeof(g_tls[i]->wr_key));
 			g_tls[i] = NULL;
 		}
 	}
+	hw_wasm_wipe(g_tickets, sizeof(g_tickets));
+}
+
+static hw_tls_ticket *tls_find_ticket(const char *host, uint32_t host_len) {
+	if (host_len == 0) return NULL;
+	for (uint32_t i = 0; i < TLS_MAX_TICKETS; i++) {
+		hw_tls_ticket *t = &g_tickets[i];
+		if (!t->used || t->host_len != host_len) continue;
+		if (!hw_wasm_ct_equal((const uint8_t *)t->host, (const uint8_t *)host, host_len)) continue;
+		if (g_now_ms > 0 && t->issued_ms > 0) {
+			uint64_t age_ms = (g_now_ms >= t->issued_ms) ? (g_now_ms - t->issued_ms) : 0;
+			if (age_ms > (uint64_t)t->lifetime * 1000ull) {
+				hw_wasm_wipe(t, sizeof(*t));
+				continue;
+			}
+		}
+		return t;
+	}
+	return NULL;
+}
+
+static int tls_ensure_group_key(hw_tls_sess *s, uint16_t group) {
+	static const uint8_t x25519_base[32] = {9};
+	if (group == TLS_GRP_X25519) {
+		return 0; // always generated before first ClientHello
+	}
+	if (group == TLS_GRP_SECP256R1) {
+		if (!s->has_p256) {
+			for (int tries = 0; tries < 8; tries++) {
+				rng_bytes(s->p256_priv, 32u);
+				if (hw_wasm_p256_public_raw(s->p256_priv, s->p256_pub) == 0) {
+					s->has_p256 = 1;
+					return 0;
+				}
+			}
+			return -1;
+		}
+		return 0;
+	}
+	if (group == TLS_GRP_SECP384R1) {
+		if (!s->has_p384) {
+			for (int tries = 0; tries < 8; tries++) {
+				rng_bytes(s->p384_priv, 48u);
+				if (hw_wasm_p384_public_raw(s->p384_priv, s->p384_pub) == 0) {
+					s->has_p384 = 1;
+					return 0;
+				}
+			}
+			return -1;
+		}
+		return 0;
+	}
+	if (group == TLS_GRP_X25519MLKEM) {
+		if (!s->has_mlkem) {
+			uint8_t d[32], z[32];
+			rng_bytes(d, 32u);
+			rng_bytes(z, 32u);
+			hw_wasm_mlkem768_keygen_raw(d, z, s->mlkem_ek, s->mlkem_dk);
+			hw_wasm_wipe(d, sizeof(d));
+			hw_wasm_wipe(z, sizeof(z));
+			// Make sure X25519 share exists too.
+			if (s->priv[0] == 0 && s->priv[1] == 0 && s->priv[31] == 0) {
+				rng_bytes(s->priv, 32u);
+				if (x25519_raw(s->client_pub, s->priv, x25519_base) != 0) return -1;
+			}
+			s->has_mlkem = 1;
+		}
+		return 0;
+	}
+	return -1;
 }
 
 static void tls_set_err(hw_tls_sess *s, const char *msg) {
@@ -715,103 +862,301 @@ static inline void ext_put_hdr(uint8_t *p, uint32_t *off, uint16_t type, uint16_
 	ext_put_u16(p, off, len);
 }
 
-// Chrome-shaped TLS 1.3 + TLS 1.2 ClientHello (RFC 8446 + RFC 5246 + RFC 8701 GREASE).
-static int tls_send_client_hello(hw_tls_sess *s, const uint8_t *host, uint32_t host_len, uint32_t alpn_flags) {
+// Chrome 131+-shaped TLS 1.3 + TLS 1.2 ClientHello (RFC 8446, RFC 8701 GREASE, X25519MLKEM768,
+// compress_certificate, ALPS, extension permutation, padding, and PSK resumption).
+static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include_both_hybrid, int is_hrr_retry) {
 	static const uint8_t base[32] = {9};
-	uint8_t sid[32], grease_r[5];
-	rng_bytes(s->priv, 32u);
-	rng_bytes(s->client_random, 32u);
-	rng_bytes(sid, 32u);
-	rng_bytes(grease_r, sizeof(grease_r));
-	if (x25519_raw(s->client_pub, s->priv, base) != 0) {
-		tls_set_err(s, "x25519 keygen failed");
-		return -1;
+	if (!is_hrr_retry) {
+		rng_bytes(s->priv, 32u);
+		rng_bytes(s->client_random, 32u);
+		rng_bytes(s->sid, 32u);
+		rng_bytes(s->grease_r, sizeof(s->grease_r));
+		rng_bytes(s->perm_r, sizeof(s->perm_r));
+		if (x25519_raw(s->client_pub, s->priv, base) != 0) {
+			tls_set_err(s, "x25519 keygen failed");
+			return -1;
+		}
+		if (include_both_hybrid) {
+			if (tls_ensure_group_key(s, TLS_GRP_X25519MLKEM) != 0) {
+				tls_set_err(s, "mlkem768 keygen failed");
+				return -1;
+			}
+		}
+	} else {
+		if (tls_ensure_group_key(s, ks_group) != 0) {
+			tls_set_err(s, "HRR keygen failed");
+			return -1;
+		}
 	}
-	uint16_t g_cs = grease_val(grease_r[0]);
-	uint16_t g_grp = grease_val(grease_r[1]);
-	uint16_t g_ext1 = grease_val(grease_r[2]);
-	uint16_t g_ext2 = grease_val((uint8_t)(grease_r[2] ^ 0x40u)); // distinct from g_ext1 per RFC 8701
-	uint16_t g_ver = grease_val(grease_r[3]);
-	uint8_t ext[768];
-	uint32_t ext_len = 0;
+	uint16_t g_cs = grease_val(s->grease_r[0]);
+	uint16_t g_grp = grease_val(s->grease_r[1]);
+	uint16_t g_ext1 = grease_val(s->grease_r[2]);
+	uint16_t g_ext2 = grease_val((uint8_t)(s->grease_r[2] ^ 0x40u));
+	uint16_t g_ver = grease_val(s->grease_r[3]);
+	// On HRR retry, keep the exact same extension order (RFC 8446 4.1.2).
 
-	// 1. GREASE extension 1 (empty)
-	ext_put_hdr(ext, &ext_len, g_ext1, 0u);
-	// 2. SNI (0x0000)
-	if (host_len > 0 && host_len <= 253u) {
-		ext_put_hdr(ext, &ext_len, 0x0000u, (uint16_t)(host_len + 5u));
-		ext_put_u16(ext, &ext_len, (uint16_t)(host_len + 3u));
-		ext[ext_len++] = 0x00;
-		ext_put_u16(ext, &ext_len, (uint16_t)host_len);
-		__builtin_memcpy(ext + ext_len, host, host_len);
-		ext_len += host_len;
+	// Build individual non-fixed extensions so they can be permuted (Chrome 110+ / 131+).
+	typedef struct {
+		uint16_t type;
+		uint16_t len;
+		uint8_t data[1400];
+	} ch_ext;
+	static ch_ext exts[16];
+	uint32_t next = 0;
+
+	// Helper: start extension
+	// 0. SNI (0x0000)
+	if (s->host_len > 0 && s->host_len <= 253u) {
+		ch_ext *e = &exts[next++];
+		e->type = 0x0000u;
+		uint32_t o = 0;
+		ext_put_u16(e->data, &o, (uint16_t)(s->host_len + 3u));
+		e->data[o++] = 0x00;
+		ext_put_u16(e->data, &o, (uint16_t)s->host_len);
+		__builtin_memcpy(e->data + o, s->host, s->host_len);
+		o += s->host_len;
+		e->len = (uint16_t)o;
 	}
-	// 3. extended_master_secret (0x0017) & 4. renegotiation_info (0xff01)
-	ext_put_hdr(ext, &ext_len, 0x0017u, 0u);
-	static const uint8_t ext_ri[] = {0xff, 0x01, 0x00, 0x01, 0x00};
-	__builtin_memcpy(ext + ext_len, ext_ri, sizeof(ext_ri));
-	ext_len += sizeof(ext_ri);
-	// 5. supported_groups (0x000a): GREASE, x25519, secp256r1 (so OpenSSL accepts P-256 ECDSA certs in TLS 1.2)
-	ext_put_hdr(ext, &ext_len, 0x000au, 8u);
-	ext_put_u16(ext, &ext_len, 6u);
-	ext_put_u16(ext, &ext_len, g_grp);
-	ext_put_u16(ext, &ext_len, 0x001du);
-	ext_put_u16(ext, &ext_len, 0x0017u);
-	// 6. ec_point_formats (0x000b) & 7. session_ticket (0x0023)
-	static const uint8_t ext_ecpf[] = {0x00, 0x0b, 0x00, 0x02, 0x01, 0x00};
-	__builtin_memcpy(ext + ext_len, ext_ecpf, sizeof(ext_ecpf));
-	ext_len += sizeof(ext_ecpf);
-	ext_put_hdr(ext, &ext_len, 0x0023u, 0u);
-	// 8. ALPN (0x0010): bit0=h2, bit1=http/1.1
-	uint32_t alpn_list_len = ((alpn_flags & 1u) ? 3u : 0u) + ((alpn_flags & 2u) ? 9u : 0u);
+	// 1. extended_master_secret (0x0017)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x0017u;
+		e->len = 0u;
+	}
+	// 2. renegotiation_info (0xff01)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0xff01u;
+		e->data[0] = 0x00u;
+		e->len = 1u;
+	}
+	// 3. supported_groups (0x000a): GREASE, X25519MLKEM768, x25519, secp256r1, secp384r1
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x000au;
+		uint32_t o = 0;
+		ext_put_u16(e->data, &o, 10u);
+		ext_put_u16(e->data, &o, g_grp);
+		ext_put_u16(e->data, &o, TLS_GRP_X25519MLKEM);
+		ext_put_u16(e->data, &o, TLS_GRP_X25519);
+		ext_put_u16(e->data, &o, TLS_GRP_SECP256R1);
+		ext_put_u16(e->data, &o, TLS_GRP_SECP384R1);
+		e->len = (uint16_t)o;
+	}
+	// 4. ec_point_formats (0x000b)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x000bu;
+		e->data[0] = 1u;
+		e->data[1] = 0u;
+		e->len = 2u;
+	}
+	// 5. session_ticket (0x0023)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x0023u;
+		e->len = 0u;
+	}
+	// 6. ALPN (0x0010)
+	uint32_t alpn_list_len = ((s->alpn_flags & 1u) ? 3u : 0u) + ((s->alpn_flags & 2u) ? 9u : 0u);
 	if (alpn_list_len > 0) {
-		ext_put_hdr(ext, &ext_len, 0x0010u, (uint16_t)(alpn_list_len + 2u));
-		ext_put_u16(ext, &ext_len, (uint16_t)alpn_list_len);
-		if (alpn_flags & 1u) {
-			ext[ext_len++] = 2u;
-			ext[ext_len++] = 'h';
-			ext[ext_len++] = '2';
+		ch_ext *e = &exts[next++];
+		e->type = 0x0010u;
+		uint32_t o = 0;
+		ext_put_u16(e->data, &o, (uint16_t)alpn_list_len);
+		if (s->alpn_flags & 1u) {
+			e->data[o++] = 2u;
+			e->data[o++] = 'h';
+			e->data[o++] = '2';
 		}
-		if (alpn_flags & 2u) {
+		if (s->alpn_flags & 2u) {
 			static const uint8_t h1[] = {8u, 'h', 't', 't', 'p', '/', '1', '.', '1'};
-			__builtin_memcpy(ext + ext_len, h1, sizeof(h1));
-			ext_len += sizeof(h1);
+			__builtin_memcpy(e->data + o, h1, sizeof(h1));
+			o += sizeof(h1);
+		}
+		e->len = (uint16_t)o;
+	}
+	// 7. status_request (0x0005, OCSP)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x0005u;
+		static const uint8_t d[] = {0x01, 0x00, 0x00, 0x00, 0x00};
+		__builtin_memcpy(e->data, d, sizeof(d));
+		e->len = (uint16_t)sizeof(d);
+	}
+	// 8. signature_algorithms (0x000d)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x000du;
+		static const uint8_t d[] = {0x00, 0x12, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01, 0x05, 0x03,
+		                            0x08, 0x05, 0x05, 0x01, 0x08, 0x06, 0x06, 0x01, 0x08, 0x07};
+		__builtin_memcpy(e->data, d, sizeof(d));
+		e->len = (uint16_t)sizeof(d);
+	}
+	// 9. signed_certificate_timestamp (0x0012)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x0012u;
+		e->len = 0u;
+	}
+	// 10. key_share (0x0033): omit GREASE entry on HRR retry so CH2 strictly matches the server's chosen group.
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x0033u;
+		uint32_t o = 2u; // placeholder for client_shares length
+		if (!is_hrr_retry) {
+			ext_put_u16(e->data, &o, g_grp);
+			ext_put_u16(e->data, &o, 1u);
+			e->data[o++] = 0x00u;
+		}
+		if (!is_hrr_retry && include_both_hybrid && s->has_mlkem) {
+			// Chrome 131+ sends X25519MLKEM768 (1216 B = ek(1184) || x25519_pub(32)) + X25519 (32 B).
+			ext_put_u16(e->data, &o, TLS_GRP_X25519MLKEM);
+			ext_put_u16(e->data, &o, 1216u);
+			__builtin_memcpy(e->data + o, s->mlkem_ek, 1184u);
+			o += 1184u;
+			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			o += 32u;
+			ext_put_u16(e->data, &o, TLS_GRP_X25519);
+			ext_put_u16(e->data, &o, 32u);
+			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			o += 32u;
+		} else if (ks_group == TLS_GRP_X25519MLKEM && s->has_mlkem) {
+			ext_put_u16(e->data, &o, TLS_GRP_X25519MLKEM);
+			ext_put_u16(e->data, &o, 1216u);
+			__builtin_memcpy(e->data + o, s->mlkem_ek, 1184u);
+			o += 1184u;
+			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			o += 32u;
+		} else if (ks_group == TLS_GRP_SECP256R1 && s->has_p256) {
+			ext_put_u16(e->data, &o, TLS_GRP_SECP256R1);
+			ext_put_u16(e->data, &o, 65u);
+			__builtin_memcpy(e->data + o, s->p256_pub, 65u);
+			o += 65u;
+		} else if (ks_group == TLS_GRP_SECP384R1 && s->has_p384) {
+			ext_put_u16(e->data, &o, TLS_GRP_SECP384R1);
+			ext_put_u16(e->data, &o, 97u);
+			__builtin_memcpy(e->data + o, s->p384_pub, 97u);
+			o += 97u;
+		} else {
+			ext_put_u16(e->data, &o, TLS_GRP_X25519);
+			ext_put_u16(e->data, &o, 32u);
+			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			o += 32u;
+		}
+		uint32_t list_len = o - 2u;
+		e->data[0] = (uint8_t)(list_len >> 8);
+		e->data[1] = (uint8_t)list_len;
+		e->len = (uint16_t)o;
+	}
+	// 11. psk_key_exchange_modes (0x002d): psk_dhe_ke (1)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x002du;
+		e->data[0] = 1u;
+		e->data[1] = 1u;
+		e->len = 2u;
+	}
+	// 12. supported_versions (0x002b): GREASE, TLS 1.3 (0x0304), TLS 1.2 (0x0303)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x002bu;
+		e->data[0] = 6u;
+		uint32_t o = 1u;
+		ext_put_u16(e->data, &o, g_ver);
+		ext_put_u16(e->data, &o, 0x0304u);
+		ext_put_u16(e->data, &o, 0x0303u);
+		e->len = (uint16_t)o;
+	}
+	// 13. compress_certificate (0x001b, RFC 8879): brotli (0x0002), zlib (0x0001)
+	{
+		ch_ext *e = &exts[next++];
+		e->type = 0x001bu;
+		static const uint8_t d[] = {0x04, 0x00, 0x02, 0x00, 0x01};
+		__builtin_memcpy(e->data, d, sizeof(d));
+		e->len = (uint16_t)sizeof(d);
+	}
+	// 14. ALPS (0x44cd, new Chrome 131+ codepoint) when ALPN includes h2
+	if (s->alpn_flags & 1u) {
+		ch_ext *e = &exts[next++];
+		e->type = 0x44cdu;
+		static const uint8_t d[] = {0x00, 0x03, 0x02, 'h', '2'};
+		__builtin_memcpy(e->data, d, sizeof(d));
+		e->len = (uint16_t)sizeof(d);
+	}
+
+	// Fisher-Yates permutation using perm_r (matching Chrome's extension shuffling; GREASE stays first & last,
+	// pre_shared_key (0x0029) MUST stay last per RFC 8446 section 4.2.11).
+	uint32_t order[16];
+	for (uint32_t i = 0; i < next; i++) order[i] = i;
+	for (uint32_t i = next; i > 1u; i--) {
+		uint32_t j = (uint32_t)s->perm_r[(i - 1u) & 15u] % i;
+		uint32_t tmp = order[i - 1u];
+		order[i - 1u] = order[j];
+		order[j] = tmp;
+	}
+
+	static uint8_t ext[2560];
+	uint32_t ext_len = 0;
+	// In RFC 8446 section 4.6.1, NewSessionTicket arrives post-handshake on the same connection.
+	// Leading GREASE extension
+	ext_put_hdr(ext, &ext_len, g_ext1, 0u);
+	for (uint32_t i = 0; i < next; i++) {
+		const ch_ext *e = &exts[order[i]];
+		ext_put_hdr(ext, &ext_len, e->type, e->len);
+		if (e->len) {
+			__builtin_memcpy(ext + ext_len, e->data, e->len);
+			ext_len += e->len;
 		}
 	}
-	// 9. status_request (0x0005, OCSP)
-	static const uint8_t ext_ocsp[] = {0x00, 0x05, 0x00, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00};
-	__builtin_memcpy(ext + ext_len, ext_ocsp, sizeof(ext_ocsp));
-	ext_len += sizeof(ext_ocsp);
-	// 10. signature_algorithms (0x000d)
-	static const uint8_t ext_sa[] = {0x00, 0x0d, 0x00, 0x12, 0x00, 0x10, 0x04, 0x03, 0x08, 0x04, 0x04,
-	                                 0x01, 0x05, 0x03, 0x08, 0x05, 0x05, 0x01, 0x08, 0x06, 0x06, 0x01};
-	__builtin_memcpy(ext + ext_len, ext_sa, sizeof(ext_sa));
-	ext_len += sizeof(ext_sa);
-	// 11. signed_certificate_timestamp (0x0012)
-	ext_put_hdr(ext, &ext_len, 0x0012u, 0u);
-	// 12. key_share (0x0033): GREASE (1 B dummy) + x25519 (32 B real share)
-	ext_put_hdr(ext, &ext_len, 0x0033u, 43u);
-	ext_put_u16(ext, &ext_len, 41u);
-	ext_put_u16(ext, &ext_len, g_grp);
-	ext_put_u16(ext, &ext_len, 1u);
-	ext[ext_len++] = 0x00;
-	ext_put_u16(ext, &ext_len, 0x001du);
-	ext_put_u16(ext, &ext_len, 32u);
-	__builtin_memcpy(ext + ext_len, s->client_pub, 32u);
-	ext_len += 32u;
-	// 13. psk_key_exchange_modes (0x002d): psk_dhe_ke (1)
-	static const uint8_t ext_psk[] = {0x00, 0x2d, 0x00, 0x02, 0x01, 0x01};
-	__builtin_memcpy(ext + ext_len, ext_psk, sizeof(ext_psk));
-	ext_len += sizeof(ext_psk);
-	// 14. supported_versions (0x002b): GREASE, TLS 1.3 (0x0304), TLS 1.2 (0x0303)
-	ext_put_hdr(ext, &ext_len, 0x002bu, 7u);
-	ext[ext_len++] = 6u;
-	ext_put_u16(ext, &ext_len, g_ver);
-	ext_put_u16(ext, &ext_len, 0x0304u);
-	ext_put_u16(ext, &ext_len, 0x0303u);
-	// 15. GREASE extension 2 (1-byte payload)
+	// Trailing GREASE extension (1 byte)
 	ext_put_hdr(ext, &ext_len, g_ext2, 1u);
-	ext[ext_len++] = 0x00;
+	ext[ext_len++] = 0x00u;
+
+	// Check for a cached TLS 1.3 NewSessionTicket matching this host (PSK resumption).
+	hw_tls_ticket *tk = (!is_hrr_retry) ? tls_find_ticket(s->host, s->host_len) : NULL;
+	uint32_t psk_binder_pos = 0;
+	uint32_t psk_hlen = 0;
+	if (tk && tk->ticket_len > 0 && tk->ticket_len <= TLS_TICKET_MAX) {
+		psk_hlen = (uint32_t)tls_hash_len(tk->cipher);
+		uint32_t id_entry_len = 2u + tk->ticket_len + 4u;
+		uint32_t binder_entry_len = 1u + psk_hlen;
+		uint32_t psk_ext_len = 2u + id_entry_len + 2u + binder_entry_len;
+		if (ext_len + 4u + psk_ext_len <= sizeof(ext)) {
+			uint32_t obf_age = tk->age_add;
+			if (g_now_ms > 0 && tk->issued_ms > 0 && g_now_ms >= tk->issued_ms) {
+				obf_age = (uint32_t)((g_now_ms - tk->issued_ms) + (uint64_t)tk->age_add);
+			}
+			ext_put_hdr(ext, &ext_len, 0x0029u, (uint16_t)psk_ext_len);
+			ext_put_u16(ext, &ext_len, (uint16_t)id_entry_len);
+			ext_put_u16(ext, &ext_len, (uint16_t)tk->ticket_len);
+			__builtin_memcpy(ext + ext_len, tk->ticket, tk->ticket_len);
+			ext_len += tk->ticket_len;
+			hw_wasm_put_be32(ext + ext_len, obf_age);
+			ext_len += 4u;
+			ext_put_u16(ext, &ext_len, (uint16_t)binder_entry_len);
+			ext[ext_len++] = (uint8_t)psk_hlen;
+			psk_binder_pos = ext_len; // offset within ext
+			hw_wasm_zero(ext + ext_len, psk_hlen);
+			ext_len += psk_hlen;
+			s->psk_offered = 1;
+			s->psk_cipher = tk->cipher;
+			s->psk_has_pin = tk->has_pin;
+			__builtin_memcpy(s->psk_pin_sha256, tk->pin_sha256, 32u);
+			s->psk_has_spki_pin = tk->has_spki_pin;
+			__builtin_memcpy(s->psk_spki_pin_sha256, tk->spki_pin_sha256, 32u);
+			s->psk_val_len = tk->psk_len;
+			__builtin_memcpy(s->psk_val, tk->psk, tk->psk_len);
+		}
+	} else if (!is_hrr_retry) {
+		// Include padding (0x0015) before end so ClientHello is Chrome-sized (no PSK in this message).
+		// Keep total ClientHello >= 512 bytes when padding is needed (X25519MLKEM768 is already ~1750 B).
+		if (ext_len + 4u + 16u <= sizeof(ext)) {
+			ext_put_hdr(ext, &ext_len, 0x0015u, 16u);
+			hw_wasm_zero(ext + ext_len, 16u);
+			ext_len += 16u;
+		}
+	}
 
 	// Cipher suites: GREASE, TLS 1.3 (0x1303, 0x1301, 0x1302), TLS 1.2 (ECDHE + RSA GCM/ChaCha)
 	static const uint16_t suites[] = {
@@ -819,7 +1164,7 @@ static int tls_send_client_hello(hw_tls_sess *s, const uint8_t *host, uint32_t h
 	    0xc02bu, 0xc02fu, 0xc02cu, 0xc030u, 0xcca8u, 0x009cu, 0x009du,
 	};
 	uint32_t cs_len = (uint32_t)(2u + sizeof(suites));
-	uint8_t msg[1024];
+	static uint8_t msg[3072];
 	uint32_t body = 2u + 32u + 1u + 32u + 2u + cs_len + 2u + 2u + ext_len;
 	uint32_t pos = 0;
 	msg[pos++] = 0x01; // ClientHello
@@ -830,8 +1175,8 @@ static int tls_send_client_hello(hw_tls_sess *s, const uint8_t *host, uint32_t h
 	msg[pos++] = 0x03;
 	__builtin_memcpy(msg + pos, s->client_random, 32u);
 	pos += 32u;
-	msg[pos++] = 32u; // legacy_session_id (middlebox compatibility)
-	__builtin_memcpy(msg + pos, sid, 32u);
+	msg[pos++] = 32u;
+	__builtin_memcpy(msg + pos, s->sid, 32u);
 	pos += 32u;
 	ext_put_u16(msg, &pos, (uint16_t)cs_len);
 	ext_put_u16(msg, &pos, g_cs);
@@ -839,26 +1184,141 @@ static int tls_send_client_hello(hw_tls_sess *s, const uint8_t *host, uint32_t h
 	msg[pos++] = 0x01;
 	msg[pos++] = 0x00;
 	ext_put_u16(msg, &pos, (uint16_t)ext_len);
+	uint32_t ext_start = pos;
 	__builtin_memcpy(msg + pos, ext, ext_len);
 	pos += ext_len;
+
+	// Fill RFC 8446 section 4.2.11.2 PSK binder if offering a ticket.
+	if (s->psk_offered && psk_binder_pos > 0) {
+		uint32_t trunc_len = ext_start + psk_binder_pos - 3u; // exclude binders length(2) + binder_len(1) + binder
+		uint8_t zero48[48] = {0}, binder_key[48], fin_key[48], th_hash[48], empty_hash[48];
+		tls_hmac_raw(s->psk_cipher, zero48, psk_hlen, s->psk_val, s->psk_val_len, s->early_secret);
+		tls_hash_raw(s->psk_cipher, zero48, 0u, empty_hash);
+		(void)tls13_hkdf_expand(s->psk_cipher, s->early_secret, "res binder", 10u, empty_hash, psk_hlen, binder_key,
+		                        psk_hlen);
+		(void)tls13_hkdf_expand(s->psk_cipher, binder_key, "finished", 8u, NULL, 0u, fin_key, psk_hlen);
+		if (s->th_len + trunc_len <= TLS_TH_CAP) {
+			uint8_t tmp_th_hash[48];
+			// Hash existing transcript (if HRR) + truncated ClientHello.
+			if (s->th_len == 0) {
+				tls_hash_raw(s->psk_cipher, msg, trunc_len, tmp_th_hash);
+			} else {
+				__builtin_memcpy(s->th + s->th_len, msg, trunc_len);
+				tls_hash_raw(s->psk_cipher, s->th, s->th_len + trunc_len, tmp_th_hash);
+			}
+			__builtin_memcpy(th_hash, tmp_th_hash, psk_hlen);
+		} else {
+			tls_hash_raw(s->psk_cipher, msg, trunc_len, th_hash);
+		}
+		tls_hmac_raw(s->psk_cipher, fin_key, psk_hlen, th_hash, psk_hlen, msg + ext_start + psk_binder_pos);
+		hw_wasm_wipe(binder_key, sizeof(binder_key));
+		hw_wasm_wipe(fin_key, sizeof(fin_key));
+	}
+
 	if (tls_th_append(s, msg, pos) != 0) return -1;
 	return tls_send_record(s, 0x16u, msg, pos);
 }
 
-static int tls_check_leaf_pin(hw_tls_sess *s, const uint8_t *cert, uint32_t cert_len) {
-	// Fail closed (#3591): reject any unpinned peer certificate until full X.509 chain and
-	// signature verification are implemented.
-	if (!s->has_pin) {
-		tls_set_err(s, "cert pin required (unpinned X.509 verification unsupported)");
+static int tls_send_client_hello(hw_tls_sess *s, const uint8_t *host, uint32_t host_len, uint32_t alpn_flags) {
+	if (host_len > sizeof(s->host) - 1u) {
+		tls_set_err(s, "host too long");
 		return -1;
 	}
-	uint8_t digest[32];
-	hw_wasm_sha256_raw(cert, cert_len, digest);
-	if (!hw_wasm_ct_equal(digest, s->pin_sha256, 32u)) {
-		tls_set_err(s, "cert pin mismatch");
+	if (host_len) __builtin_memcpy(s->host, host, host_len);
+	s->host[host_len] = '\0';
+	s->host_len = host_len;
+	s->alpn_flags = alpn_flags;
+	return tls_build_client_hello(s, TLS_GRP_X25519MLKEM, 1, 0);
+}
+
+static int tls_verify_cert_chain(hw_tls_sess *s, const uint8_t *const *certs, const size_t *lens, size_t count) {
+	if (count == 0 || lens[0] == 0) {
+		tls_set_err(s, "empty certificate chain");
 		return -1;
+	}
+	// If leaf cert SHA-256 pin is set, enforce it.
+	if (s->has_pin) {
+		uint8_t digest[32];
+		hw_wasm_sha256_raw(certs[0], (uint32_t)lens[0], digest);
+		if (!hw_wasm_ct_equal(digest, s->pin_sha256, 32u)) {
+			tls_set_err(s, "cert pin mismatch");
+			return -1;
+		}
+	}
+	// If SPKI SHA-256 pin is set, enforce it.
+	if (s->has_spki_pin) {
+		uint8_t spki_dig[32];
+		if (hw_x509_spki_sha256(certs[0], lens[0], spki_dig) != HW_X509_OK ||
+		    !hw_wasm_ct_equal(spki_dig, s->spki_pin_sha256, 32u)) {
+			tls_set_err(s, "spki pin mismatch");
+			return -1;
+		}
+	}
+	// Always parse leaf SPKI so TLS 1.3 CertificateVerify can be checked.
+	hw_x509_cert leaf;
+	if (hw_x509_parse(certs[0], lens[0], &leaf) == HW_X509_OK) {
+		s->leaf_pk = leaf.pubkey;
+		s->has_leaf_pk = 1;
+	}
+	// When neither leaf pin nor SPKI pin is set, require full WebPKI chain validation (fail closed!).
+	if (!s->has_pin && !s->has_spki_pin) {
+		if (g_now_ms == 0) {
+			tls_set_err(s, "current time unset (call hw_tls_set_now_ms)");
+			return -1;
+		}
+		hw_sig_pubkey pk;
+		int rc = hw_x509_verify_chain(certs, lens, count, s->host, s->host_len, g_now_ms, &pk);
+		if (rc != HW_X509_OK) {
+			tls_set_err(s, hw_x509_strerror(rc));
+			return -1;
+		}
+		s->leaf_pk = pk;
+		s->has_leaf_pk = 1;
 	}
 	return 0;
+}
+
+static int tls_save_and_verify_cert_list(hw_tls_sess *s, const uint8_t *list, uint32_t list_len, int has_ext) {
+	const uint8_t *ptrs[TLS_CERT_MAX_CNT];
+	size_t lens[TLS_CERT_MAX_CNT];
+	uint32_t count = 0, pos = 0, buf_used = 0;
+	while (pos < list_len) {
+		if (pos + 3u > list_len) {
+			tls_set_err(s, "truncated cert entry");
+			return -1;
+		}
+		uint32_t clen = ((uint32_t)list[pos] << 16) | ((uint32_t)list[pos + 1u] << 8) | list[pos + 2u];
+		pos += 3u;
+		if (clen == 0 || pos + clen > list_len) {
+			tls_set_err(s, "bad cert entry len");
+			return -1;
+		}
+		if (count < TLS_CERT_MAX_CNT && clen <= TLS_CERT_BUF_CAP - buf_used) {
+			__builtin_memcpy(s->cert_buf + buf_used, list + pos, clen);
+			s->cert_offs[count] = buf_used;
+			s->cert_lens[count] = clen;
+			ptrs[count] = s->cert_buf + buf_used;
+			lens[count] = clen;
+			buf_used += clen;
+			count++;
+		}
+		pos += clen;
+		if (has_ext) {
+			if (pos + 2u > list_len) {
+				tls_set_err(s, "bad cert ext len");
+				return -1;
+			}
+			uint32_t elen = ((uint32_t)list[pos] << 8) | list[pos + 1u];
+			pos += 2u;
+			if (pos + elen > list_len) {
+				tls_set_err(s, "truncated cert ext");
+				return -1;
+			}
+			pos += elen;
+		}
+	}
+	s->cert_count = count;
+	return tls_verify_cert_chain(s, ptrs, lens, count);
 }
 
 static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
@@ -883,8 +1343,10 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 		tls_set_err(s, "bad compression");
 		return -1;
 	}
-	int got_v13 = 0, got_v12 = 0, got_ks = 0;
-	uint8_t peer_pub[32];
+	int got_v13 = 0, got_v12 = 0, got_ks = 0, got_hrr_group = 0, got_psk = 0;
+	uint16_t ks_group = 0, hrr_group = 0, psk_idx = 0;
+	uint32_t peer_pub_len = 0;
+	const uint8_t *peer_pub = NULL;
 	if (pos + 2u <= body_len) {
 		uint32_t ext_len = ((uint32_t)b[pos] << 8) | b[pos + 1u];
 		pos += 2u;
@@ -905,10 +1367,21 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 				uint16_t sv = (uint16_t)(((uint16_t)b[pos] << 8) | b[pos + 1u]);
 				if (sv == 0x0304u) got_v13 = 1;
 				if (sv == 0x0303u) got_v12 = 1;
-			} else if (et == 0x0033u && el == 36u && b[pos] == 0x00 && b[pos + 1u] == 0x1d && b[pos + 2u] == 0x00 &&
-			           b[pos + 3u] == 0x20) {
-				__builtin_memcpy(peer_pub, b + pos + 4u, 32u);
-				got_ks = 1;
+			} else if (et == 0x0033u && el == 2u) {
+				hrr_group = (uint16_t)(((uint16_t)b[pos] << 8) | b[pos + 1u]);
+				got_hrr_group = 1;
+			} else if (et == 0x0033u && el >= 4u) {
+				uint16_t g = (uint16_t)(((uint16_t)b[pos] << 8) | b[pos + 1u]);
+				uint32_t kl = ((uint32_t)b[pos + 2u] << 8) | b[pos + 3u];
+				if (4u + kl == el) {
+					ks_group = g;
+					peer_pub = b + pos + 4u;
+					peer_pub_len = kl;
+					got_ks = 1;
+				}
+			} else if (et == 0x0029u && el == 2u) {
+				psk_idx = (uint16_t)(((uint16_t)b[pos] << 8) | b[pos + 1u]);
+				got_psk = 1;
 			} else if (et == 0x0017u && el == 0u) {
 				s->tls12_ems = 1;
 			} else if (et == 0x0010u && el >= 4u) {
@@ -922,27 +1395,125 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 			pos += el;
 		}
 	}
+	// RFC 8446 section 4.1.4: HelloRetryRequest detection.
+	if (got_v13 && hw_wasm_ct_equal(s->server_random, HRR_RANDOM, 32u)) {
+		if (s->hrr_seen) {
+			tls_set_err(s, "multiple HRRs");
+			return -1;
+		}
+		if (cipher != 0x1303u && cipher != 0x1301u && cipher != 0x1302u) {
+			tls_set_err(s, "unsupported HRR cipher");
+			return -1;
+		}
+		if (!got_hrr_group && !got_ks) {
+			tls_set_err(s, "HRR missing group");
+			return -1;
+		}
+		uint16_t target_grp = got_hrr_group ? hrr_group : TLS_GRP_X25519;
+		if (target_grp != TLS_GRP_X25519 && target_grp != TLS_GRP_SECP256R1 && target_grp != TLS_GRP_SECP384R1 &&
+		    target_grp != TLS_GRP_X25519MLKEM) {
+			tls_set_err(s, "unsupported HRR group");
+			return -1;
+		}
+		s->hrr_seen = 1;
+		s->cipher = cipher;
+		// Replace transcript with synthetic message_hash(254) || 0x0000HL || Hash(CH1) || HRR.
+		size_t hlen = tls_hash_len(cipher);
+		uint8_t ch1_hash[48];
+		tls_hash_raw(cipher, s->th, s->th_len, ch1_hash);
+		s->th_len = 0;
+		uint8_t mh[4] = {0xfeu, 0x00u, 0x00u, (uint8_t)hlen};
+		if (tls_th_append(s, mh, 4u) != 0) return -1;
+		if (tls_th_append(s, ch1_hash, (uint32_t)hlen) != 0) return -1;
+		if (tls_th_append(s, msg, 4u + body_len) != 0) return -1;
+		s->psk_offered = 0;
+		// Send RFC 8446 middlebox-compatibility CCS before CH2.
+		static const uint8_t ccs[1] = {0x01u};
+		if (tls_send_record(s, 0x14u, ccs, 1u) != 0) return -1;
+		return tls_build_client_hello(s, target_grp, 0, 1);
+	}
 	if (got_v13) {
 		if (cipher != 0x1303u && cipher != 0x1301u && cipher != 0x1302u) {
 			tls_set_err(s, "unsupported cipher");
 			return -1;
 		}
 		if (!got_ks) {
-			tls_set_err(s, "SH missing x25519 share");
+			tls_set_err(s, "SH missing key_share");
 			return -1;
 		}
-		uint8_t shared[32], zero48[48] = {0}, early[48], derived[48], empty_hash[48], th_hash[48];
+		uint8_t shared[64], zero48[48] = {0}, derived[48], empty_hash[48], th_hash[48];
+		size_t shared_len = 0;
 		size_t hlen = tls_hash_len(cipher);
-		if (x25519_raw(shared, s->priv, peer_pub) != 0) {
-			tls_set_err(s, "bad x25519 peer share");
+		if (ks_group == TLS_GRP_X25519 && peer_pub_len == 32u) {
+			if (x25519_raw(shared, s->priv, peer_pub) != 0) {
+				tls_set_err(s, "bad x25519 peer share");
+				return -1;
+			}
+			shared_len = 32u;
+		} else if (ks_group == TLS_GRP_SECP256R1 && s->has_p256 && peer_pub_len == 65u) {
+			if (hw_wasm_p256_ecdh_raw(s->p256_priv, peer_pub, shared) != 0) {
+				tls_set_err(s, "bad p256 peer share");
+				return -1;
+			}
+			shared_len = 32u;
+		} else if (ks_group == TLS_GRP_SECP384R1 && s->has_p384 && peer_pub_len == 97u) {
+			if (hw_wasm_p384_ecdh_raw(s->p384_priv, peer_pub, shared) != 0) {
+				tls_set_err(s, "bad p384 peer share");
+				return -1;
+			}
+			shared_len = 48u;
+		} else if (ks_group == TLS_GRP_X25519MLKEM && s->has_mlkem && peer_pub_len == 1120u) {
+			// Server share is mlkem_ct(1088) || x25519_pub(32); shared secret is mlkem_ss(32) || x25519_ss(32).
+			hw_wasm_mlkem768_decaps_raw(s->mlkem_dk, peer_pub, shared);
+			if (x25519_raw(shared + 32u, s->priv, peer_pub + 1088u) != 0) {
+				hw_wasm_wipe(shared, sizeof(shared));
+				tls_set_err(s, "bad x25519mlkem peer share");
+				return -1;
+			}
+			shared_len = 64u;
+		} else {
+			tls_set_err(s, "unsupported SH key_share group");
 			return -1;
 		}
-		hw_wasm_wipe(s->priv, 32u);
-		tls_hmac_raw(cipher, zero48, hlen, zero48, hlen, early);
+		s->group = ks_group;
+		hw_wasm_wipe(s->priv, sizeof(s->priv));
+		hw_wasm_wipe(s->p256_priv, sizeof(s->p256_priv));
+		hw_wasm_wipe(s->p384_priv, sizeof(s->p384_priv));
+		hw_wasm_wipe(s->mlkem_dk, sizeof(s->mlkem_dk));
+
+		if (got_psk && psk_idx == 0u && s->psk_offered && s->psk_cipher == cipher) {
+			// Enforce original trust policy (cert pin, SPKI pin, and now_ms != 0 when unpinned) before resuming.
+			if (s->has_pin != s->psk_has_pin ||
+			    (s->has_pin && !hw_wasm_ct_equal(s->pin_sha256, s->psk_pin_sha256, 32u))) {
+				hw_wasm_wipe(shared, sizeof(shared));
+				hw_wasm_wipe(s->psk_val, sizeof(s->psk_val));
+				tls_set_err(s, "cert pin mismatch");
+				return -1;
+			}
+			if (s->has_spki_pin != s->psk_has_spki_pin ||
+			    (s->has_spki_pin && !hw_wasm_ct_equal(s->spki_pin_sha256, s->psk_spki_pin_sha256, 32u))) {
+				hw_wasm_wipe(shared, sizeof(shared));
+				hw_wasm_wipe(s->psk_val, sizeof(s->psk_val));
+				tls_set_err(s, "spki pin mismatch");
+				return -1;
+			}
+			if (!s->has_pin && !s->has_spki_pin && g_now_ms == 0) {
+				hw_wasm_wipe(shared, sizeof(shared));
+				hw_wasm_wipe(s->psk_val, sizeof(s->psk_val));
+				tls_set_err(s, "current time unset (call hw_tls_set_now_ms)");
+				return -1;
+			}
+			s->psk_accepted = 1;
+			s->is_resumed = 1;
+			tls_hmac_raw(cipher, zero48, hlen, s->psk_val, s->psk_val_len, s->early_secret);
+		} else {
+			tls_hmac_raw(cipher, zero48, hlen, zero48, hlen, s->early_secret);
+		}
+		hw_wasm_wipe(s->psk_val, sizeof(s->psk_val));
 		tls_hash_raw(cipher, zero48, 0u, empty_hash);
-		(void)tls13_hkdf_expand(cipher, early, "derived", 7u, empty_hash, hlen, derived, hlen);
-		tls_hmac_raw(cipher, derived, hlen, shared, 32u, s->hs_secret);
-		hw_wasm_wipe(shared, 32u);
+		(void)tls13_hkdf_expand(cipher, s->early_secret, "derived", 7u, empty_hash, hlen, derived, hlen);
+		tls_hmac_raw(cipher, derived, hlen, shared, shared_len, s->hs_secret);
+		hw_wasm_wipe(shared, sizeof(shared));
 		if (tls_th_append(s, msg, 4u + body_len) != 0) return -1;
 		tls_hash_raw(cipher, s->th, s->th_len, th_hash);
 		(void)tls13_hkdf_expand(cipher, s->hs_secret, "c hs traffic", 12u, th_hash, hlen, s->c_hs_secret, hlen);
@@ -995,11 +1566,97 @@ static int tls_handle_ee(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 		pos += el;
 	}
 	if (tls_th_append(s, msg, 4u + body_len) != 0) return -1;
-	s->state = TS_WAIT_CERT_OR_CR;
+	if (s->is_resumed) {
+		// PSK resumption skips Certificate and CertificateVerify; go straight to Finished.
+		s->state = TS_WAIT_FIN;
+	} else {
+		s->state = TS_WAIT_CERT_OR_CR;
+	}
 	return 0;
 }
 
-static int tls_handle_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
+static int tls_handle_nst(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
+	// RFC 8446 section 4.6.1: NewSessionTicket
+	const uint8_t *b = msg + 4;
+	if (body_len < 13u || s->host_len == 0) return 0;
+	uint32_t lifetime = hw_wasm_be32(b);
+	uint32_t age_add = hw_wasm_be32(b + 4u);
+	uint32_t nonce_len = b[8u];
+	uint32_t pos = 9u + nonce_len;
+	if (pos + 2u > body_len) return 0;
+	uint32_t tlen = ((uint32_t)b[pos] << 8) | b[pos + 1u];
+	pos += 2u;
+	if (tlen == 0 || tlen > TLS_TICKET_MAX || pos + tlen + 2u > body_len) return 0;
+	const uint8_t *tbytes = b + pos;
+	// Pick a slot (replace existing ticket for same host or slot 0 round-robin).
+	hw_tls_ticket *dst = &g_tickets[0];
+	for (uint32_t i = 0; i < TLS_MAX_TICKETS; i++) {
+		if (!g_tickets[i].used ||
+		    (g_tickets[i].host_len == s->host_len &&
+		     hw_wasm_ct_equal((const uint8_t *)g_tickets[i].host, (const uint8_t *)s->host, s->host_len))) {
+			dst = &g_tickets[i];
+			break;
+		}
+	}
+	size_t hlen = tls_hash_len(s->cipher);
+	hw_wasm_zero(dst, sizeof(*dst));
+	dst->used = 1;
+	__builtin_memcpy(dst->host, s->host, s->host_len);
+	dst->host_len = s->host_len;
+	dst->cipher = s->cipher;
+	dst->has_pin = s->has_pin;
+	__builtin_memcpy(dst->pin_sha256, s->pin_sha256, 32u);
+	dst->has_spki_pin = s->has_spki_pin;
+	__builtin_memcpy(dst->spki_pin_sha256, s->spki_pin_sha256, 32u);
+	dst->lifetime = lifetime;
+	dst->age_add = age_add;
+	dst->issued_ms = g_now_ms;
+	__builtin_memcpy(dst->ticket, tbytes, tlen);
+	dst->ticket_len = tlen;
+	dst->psk_len = (uint32_t)hlen;
+	(void)tls13_hkdf_expand(s->cipher, s->resumption_secret, "resumption", 10u, b + 9u, nonce_len, dst->psk, hlen);
+	return 0;
+}
+
+static int tls_ratchet_secret(uint16_t cipher, uint8_t secret[48], uint8_t key[32], uint8_t iv[12], uint64_t *seq) {
+	size_t hlen = tls_hash_len(cipher);
+	uint8_t next[48];
+	if (tls13_hkdf_expand(cipher, secret, "traffic upd", 11u, NULL, 0u, next, hlen) != 0) return -1;
+	__builtin_memcpy(secret, next, hlen);
+	hw_wasm_wipe(next, sizeof(next));
+	tls_derive_traffic(cipher, secret, key, iv);
+	*seq = 0;
+	return 0;
+}
+
+static int tls_handle_key_update(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
+	if (body_len != 1u || s->is_tls12 || s->state != TS_ESTABLISHED) {
+		tls_set_err(s, "bad KeyUpdate");
+		return -1;
+	}
+	uint8_t req = msg[4u];
+	if (req != 0u && req != 1u) {
+		tls_set_err(s, "bad KeyUpdate request");
+		return -1;
+	}
+	if (tls_ratchet_secret(s->cipher, s->s_app_secret, s->rd_key, s->rd_iv, &s->rd_seq) != 0) {
+		tls_set_err(s, "KeyUpdate rd ratchet failed");
+		return -1;
+	}
+	if (req == 1u) {
+		uint8_t reply[5] = {0x18u, 0x00u, 0x00u, 0x01u, 0x00u};
+		if (tls_send_record(s, 0x16u, reply, 5u) != 0) return -1;
+		if (tls_ratchet_secret(s->cipher, s->c_app_secret, s->wr_key, s->wr_iv, &s->wr_seq) != 0) {
+			tls_set_err(s, "KeyUpdate wr ratchet failed");
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static uint8_t g_comp_cert_buf[HW_INFLATE_MAX_OUT + 4u];
+
+static int tls_handle_cert_ex(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len, int append_th) {
 	const uint8_t *b = msg + 4;
 	if (body_len < 4u) {
 		tls_set_err(s, "short Certificate");
@@ -1017,15 +1674,76 @@ static int tls_handle_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len
 		tls_set_err(s, "bad Certificate list");
 		return -1;
 	}
-	uint32_t cert_len = ((uint32_t)b[pos] << 16) | ((uint32_t)b[pos + 1u] << 8) | b[pos + 2u];
-	pos += 3u;
-	if (cert_len == 0 || pos + cert_len > body_len) {
-		tls_set_err(s, "bad leaf cert");
+	if (tls_save_and_verify_cert_list(s, b + pos, list_len, 1) != 0) return -1;
+	if (append_th && tls_th_append(s, msg, 4u + body_len) != 0) return -1;
+	s->state = TS_WAIT_CV;
+	return 0;
+}
+
+static int tls_handle_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
+	return tls_handle_cert_ex(s, msg, body_len, 1);
+}
+
+static int tls_handle_comp_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
+	// RFC 8879 section 4: alg(u16) || uncompressed_length(u24) || compressed_certificate_message(u24 len + data)
+	if (body_len < 8u) {
+		tls_set_err(s, "short CompressedCertificate");
 		return -1;
 	}
-	if (tls_check_leaf_pin(s, b + pos, cert_len) != 0) return -1;
+	const uint8_t *b = msg + 4;
+	uint16_t alg = (uint16_t)(((uint16_t)b[0] << 8) | b[1]);
+	uint32_t uncomp_len = ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 8) | b[4];
+	uint32_t comp_len = ((uint32_t)b[5] << 16) | ((uint32_t)b[6] << 8) | b[7];
+	if (8u + comp_len != body_len || comp_len == 0u) {
+		tls_set_err(s, "bad CompressedCertificate len");
+		return -1;
+	}
+	if (uncomp_len == 0u || uncomp_len > HW_INFLATE_MAX_OUT) {
+		tls_set_err(s, "CompressedCertificate oversize");
+		return -1;
+	}
+	uint32_t got = 0;
+	int rc = hw_cert_decompress(alg, b + 8u, comp_len, uncomp_len, g_comp_cert_buf + 4u, HW_INFLATE_MAX_OUT, &got);
+	if (rc != HW_INFLATE_OK || got != uncomp_len) {
+		tls_set_err(s, rc == HW_INFLATE_ERR_ALG ? "unsupported cert compression" : "CompressedCertificate inflate failed");
+		return -1;
+	}
+	g_comp_cert_buf[0] = 0x0bu;
+	g_comp_cert_buf[1] = (uint8_t)(uncomp_len >> 16);
+	g_comp_cert_buf[2] = (uint8_t)(uncomp_len >> 8);
+	g_comp_cert_buf[3] = (uint8_t)uncomp_len;
+	// Verify decompressed Certificate body, but update transcript with the RAW 0x19 message (RFC 8879 section 4).
+	if (tls_handle_cert_ex(s, g_comp_cert_buf, uncomp_len, 0) != 0) return -1;
 	if (tls_th_append(s, msg, 4u + body_len) != 0) return -1;
-	s->state = TS_WAIT_CV;
+	return 0;
+}
+
+static int tls_handle_cv(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
+	if (body_len < 4u) {
+		tls_set_err(s, "short CertificateVerify");
+		return -1;
+	}
+	const uint8_t *b = msg + 4u;
+	uint16_t scheme = (uint16_t)(((uint16_t)b[0] << 8) | b[1]);
+	uint32_t sig_len = ((uint32_t)b[2] << 8) | b[3];
+	if (4u + sig_len != body_len) {
+		tls_set_err(s, "bad CertificateVerify len");
+		return -1;
+	}
+	if (!s->has_leaf_pk) {
+		tls_set_err(s, "missing leaf public key");
+		return -1;
+	}
+	uint8_t th_hash[48];
+	size_t hlen = tls_hash_len(s->cipher);
+	tls_hash_raw(s->cipher, s->th, s->th_len, th_hash);
+	int rc = hw_sig_verify_tls13_cv(scheme, &s->leaf_pk, th_hash, hlen, b + 4u, sig_len);
+	if (rc != HW_SIG_OK) {
+		tls_set_err(s, "CertificateVerify failed");
+		return -1;
+	}
+	if (tls_th_append(s, msg, 4u + body_len) != 0) return -1;
+	s->state = TS_WAIT_FIN;
 	return 0;
 }
 
@@ -1040,14 +1758,11 @@ static int tls12_handle_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_l
 		tls_set_err(s, "bad TLS1.2 Certificate list");
 		return -1;
 	}
-	uint32_t cert_len = ((uint32_t)b[3] << 16) | ((uint32_t)b[4] << 8) | b[5];
-	if (cert_len == 0u || 6u + cert_len > body_len) {
-		tls_set_err(s, "bad TLS1.2 leaf cert");
-		return -1;
-	}
-	if (tls_check_leaf_pin(s, b + 6u, cert_len) != 0) return -1;
+	if (tls_save_and_verify_cert_list(s, b + 3u, list_len, 0) != 0) return -1;
 	if (tls12_is_rsa_kx(s->cipher)) {
-		if (x509_extract_rsa_pub(b + 6u, cert_len, s->rsa_n, &s->rsa_n_len, s->rsa_e, &s->rsa_e_len) != 0) {
+		if (s->cert_count == 0 ||
+		    x509_extract_rsa_pub(s->cert_buf + s->cert_offs[0], s->cert_lens[0], s->rsa_n, &s->rsa_n_len, s->rsa_e,
+		                         &s->rsa_e_len) != 0) {
 			tls_set_err(s, "RSA SPKI parse failed");
 			return -1;
 		}
@@ -1061,6 +1776,30 @@ static int tls12_handle_ske(hw_tls_sess *s, const uint8_t *msg, uint32_t body_le
 	const uint8_t *b = msg + 4;
 	if (body_len < 36u || b[0] != 0x03u || b[1] != 0x00u || b[2] != 0x1du || b[3] != 32u) {
 		tls_set_err(s, "unsupported TLS1.2 SKE curve");
+		return -1;
+	}
+	// Verify server signature over client_random || server_random || ServerECDHParams (RFC 5246 7.4.3).
+	if (body_len >= 40u) {
+		uint16_t scheme = (uint16_t)(((uint16_t)b[36u] << 8) | b[37u]);
+		uint32_t sig_len = ((uint32_t)b[38u] << 8) | b[39u];
+		if (40u + sig_len != body_len) {
+			tls_set_err(s, "bad TLS1.2 SKE sig len");
+			return -1;
+		}
+		if (!s->has_leaf_pk) {
+			tls_set_err(s, "missing leaf public key");
+			return -1;
+		}
+		uint8_t sbuf[100];
+		__builtin_memcpy(sbuf, s->client_random, 32u);
+		__builtin_memcpy(sbuf + 32u, s->server_random, 32u);
+		__builtin_memcpy(sbuf + 64u, b, 36u);
+		if (hw_sig_verify_scheme(scheme, &s->leaf_pk, sbuf, 100u, b + 40u, sig_len) != HW_SIG_OK) {
+			tls_set_err(s, "TLS1.2 SKE signature failed");
+			return -1;
+		}
+	} else {
+		tls_set_err(s, "missing TLS1.2 SKE signature");
 		return -1;
 	}
 	if (x25519_raw(s->pms, s->priv, b + 4u) != 0) {
@@ -1234,10 +1973,18 @@ static int tls_handle_finished(hw_tls_sess *s, const uint8_t *msg, uint32_t body
 	tls_hmac_raw(s->cipher, c_fin_key, hlen, th_hash, hlen, cfin + 4u);
 	hw_wasm_wipe(c_fin_key, sizeof(c_fin_key));
 	if (tls_send_record(s, 0x16u, cfin, (uint32_t)(4u + hlen)) != 0) return -1;
+	// Compute resumption_master_secret using transcript including client Finished (RFC 8446 section 7.1).
+	if (tls_th_append(s, cfin, (uint32_t)(4u + hlen)) == 0) {
+		uint8_t res_th[48];
+		tls_hash_raw(s->cipher, s->th, s->th_len, res_th);
+		(void)tls13_hkdf_expand(s->cipher, s->master_secret, "res master", 10u, res_th, hlen, s->resumption_secret,
+		                        hlen);
+	}
 	tls_derive_traffic(s->cipher, s->s_app_secret, s->rd_key, s->rd_iv);
 	tls_derive_traffic(s->cipher, s->c_app_secret, s->wr_key, s->wr_iv);
 	s->rd_seq = 0;
 	s->wr_seq = 0;
+	hw_wasm_wipe(s->early_secret, sizeof(s->early_secret));
 	hw_wasm_wipe(s->hs_secret, sizeof(s->hs_secret));
 	hw_wasm_wipe(s->c_hs_secret, sizeof(s->c_hs_secret));
 	hw_wasm_wipe(s->s_hs_secret, sizeof(s->s_hs_secret));
@@ -1267,9 +2014,10 @@ static int tls_process_hs(hw_tls_sess *s, const uint8_t *data, uint32_t len) {
 			rc = tls_th_append(s, msg, 4u + blen);
 		} else if (s->state == TS_WAIT_CERT_OR_CR && ht == 0x0bu) {
 			rc = tls_handle_cert(s, msg, blen);
+		} else if (s->state == TS_WAIT_CERT_OR_CR && ht == 0x19u) {
+			rc = tls_handle_comp_cert(s, msg, blen);
 		} else if (s->state == TS_WAIT_CV && ht == 0x0fu) {
-			rc = tls_th_append(s, msg, 4u + blen);
-			if (rc == 0) s->state = TS_WAIT_FIN;
+			rc = tls_handle_cv(s, msg, blen);
 		} else if (s->state == TS_WAIT_FIN && ht == 0x14u) {
 			rc = tls_handle_finished(s, msg, blen);
 		} else if (s->state == TS12_WAIT_CERT && ht == 0x0bu) {
@@ -1285,7 +2033,9 @@ static int tls_process_hs(hw_tls_sess *s, const uint8_t *data, uint32_t len) {
 		} else if (s->state == TS12_WAIT_FIN && ht == 0x14u) {
 			rc = tls12_handle_finished(s, msg, blen);
 		} else if (s->state == TS_ESTABLISHED && ht == 0x04u) {
-			rc = 0; // Ignore post-handshake NewSessionTicket
+			rc = tls_handle_nst(s, msg, blen);
+		} else if (s->state == TS_ESTABLISHED && ht == 0x18u) {
+			rc = tls_handle_key_update(s, msg, blen);
 		} else {
 			tls_set_err(s, "unexpected handshake msg");
 			return -1;
@@ -1336,6 +2086,53 @@ int32_t hw_tls_set_pin(uint32_t id, uint32_t pin32_ptr) {
 	__builtin_memcpy(s->pin_sha256, (const uint8_t *)(uintptr_t)pin32_ptr, 32u);
 	s->has_pin = 1;
 	return 0;
+}
+
+HW_WASM_EXPORT("hw_tls_set_spki_pin")
+int32_t hw_tls_set_spki_pin(uint32_t id, uint32_t pin32_ptr) {
+	hw_tls_sess *s = tls_get(id);
+	if (!s || !hw_wasm_in_bounds(pin32_ptr, 32u)) return -1;
+	__builtin_memcpy(s->spki_pin_sha256, (const uint8_t *)(uintptr_t)pin32_ptr, 32u);
+	s->has_spki_pin = 1;
+	return 0;
+}
+
+HW_WASM_EXPORT("hw_tls_set_now_ms")
+int32_t hw_tls_set_now_ms(double now_ms) {
+	if (now_ms == 0.0) {
+		g_now_ms = 0;
+		return 0;
+	}
+	if (!(now_ms > 0.0) || now_ms > 9007199254740991.0) return -1;
+	g_now_ms = (uint64_t)now_ms;
+	return 0;
+}
+
+HW_WASM_EXPORT("hw_tls_is_resumed")
+int32_t hw_tls_is_resumed(uint32_t id) {
+	hw_tls_sess *s = tls_get(id);
+	return s ? s->is_resumed : -1;
+}
+
+HW_WASM_EXPORT("hw_tls_key_update")
+int32_t hw_tls_key_update(uint32_t id, uint32_t request_update) {
+	hw_tls_sess *s = tls_get(id);
+	if (!s || s->is_tls12 || s->state != TS_ESTABLISHED) return -1;
+	uint8_t msg[5] = {0x18u, 0x00u, 0x00u, 0x01u, (uint8_t)(request_update ? 1u : 0u)};
+	if (tls_send_record(s, 0x16u, msg, 5u) != 0) return -1;
+	return tls_ratchet_secret(s->cipher, s->c_app_secret, s->wr_key, s->wr_iv, &s->wr_seq);
+}
+
+HW_WASM_EXPORT("hw_tls_cipher")
+int32_t hw_tls_cipher(uint32_t id) {
+	hw_tls_sess *s = tls_get(id);
+	return s ? (int32_t)s->cipher : -1;
+}
+
+HW_WASM_EXPORT("hw_tls_group")
+int32_t hw_tls_group(uint32_t id) {
+	hw_tls_sess *s = tls_get(id);
+	return s ? (int32_t)s->group : -1;
 }
 
 HW_WASM_EXPORT("hw_tls_last_error")
@@ -1399,7 +2196,15 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 			if (rtype == 0x16u) {
 				if (tls_process_hs(s, rec + 5u, rlen) != 0) return -1;
 			} else if (rtype == 0x15u) {
-				tls_set_err(s, "server alert");
+				if (rlen >= 2u) {
+					static const char hex[] = "0123456789abcdef";
+					char abuf[20] = "server alert 0x00";
+					abuf[15] = hex[rec[6u] >> 4];
+					abuf[16] = hex[rec[6u] & 0xfu];
+					tls_set_err(s, abuf);
+				} else {
+					tls_set_err(s, "server alert");
+				}
 				return -1;
 			} else {
 				tls_set_err(s, "bad plaintext record");
@@ -1525,9 +2330,15 @@ void hw_tls_free(uint32_t id) {
 	hw_tls_sess *s = tls_get(id);
 	if (!s) return;
 	hw_wasm_wipe(s->priv, sizeof(s->priv));
+	hw_wasm_wipe(s->p256_priv, sizeof(s->p256_priv));
+	hw_wasm_wipe(s->p384_priv, sizeof(s->p384_priv));
+	hw_wasm_wipe(s->mlkem_dk, sizeof(s->mlkem_dk));
+	hw_wasm_wipe(s->psk_val, sizeof(s->psk_val));
 	hw_wasm_wipe(s->pms, sizeof(s->pms));
+	hw_wasm_wipe(s->early_secret, sizeof(s->early_secret));
 	hw_wasm_wipe(s->hs_secret, sizeof(s->hs_secret));
 	hw_wasm_wipe(s->master_secret, sizeof(s->master_secret));
+	hw_wasm_wipe(s->resumption_secret, sizeof(s->resumption_secret));
 	hw_wasm_wipe(s->s_hs_secret, sizeof(s->s_hs_secret));
 	hw_wasm_wipe(s->c_hs_secret, sizeof(s->c_hs_secret));
 	hw_wasm_wipe(s->s_app_secret, sizeof(s->s_app_secret));

@@ -350,13 +350,15 @@ static void session_output(wt_session *s, uint64_t now_us) {
 	// Microseconds: BBR's rate samples are only as good as the clock they are timed with (quic.h).
 	int first = 1;
 	for (;;) {
-		hw_sys_dgram *d = tx_slot(ww);
-		if (!d) return; // the socket is full; wt_writable comes back for it
+		if (ww->tx_tail - ww->tx_head == HW_SYS_BATCH_MAX) tx_flush(ww);
+		if (ww->blocked || ww->tx_tail - ww->tx_head == HW_SYS_BATCH_MAX) return;
+		hw_sys_dgram *d = &ww->txd[ww->tx_tail & (HW_SYS_BATCH_MAX - 1)];
 		size_t n = hw_quic_output_us(s->q, d->buf, HW_QUIC_MAX_DGRAM, &d->addr, &d->addr_len, now_us);
 		if (n == 0) return;
-		tx_commit(ww, n, NULL, 0);
+		d->len = n;
 		d->alone = hw_quic_output_alone(s->q);
 		d->run_start = first;
+		ww->tx_tail++;
 		first = 0;
 	}
 }
@@ -1762,6 +1764,18 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 }
 
 static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now_us) {
+	// Fast path for 1-RTT short-header packets: match the 64-bit DCID directly without
+	// zeroing hw_quic_header and parsing the header twice. Unknown DCIDs fall through below.
+	if (d->len >= 1 + HW_QUIC_CID_LEN && (d->buf[0] & 0xc0) == 0x40) {
+		uint64_t k = cid64_load(d->buf + 1);
+		wt_session *s = (ww->last_session && k == ww->last_cid) ? ww->last_session : cid64_get(&ww->cid64, k);
+		if (s) {
+			ww->last_cid = k;
+			ww->last_session = s;
+			session_input(s, d, now_us);
+			return;
+		}
+	}
 	hw_server *srv = ww->w->server;
 	hw_quic_header h;
 	if (hw_quic_parse_header(d->buf, d->len, &h) != 0) {
@@ -1838,10 +1852,6 @@ static void wt_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 	if (events & HW_EV_WRITE) wt_writable(ww);
 	if (events & (HW_EV_READ | HW_EV_ERROR | HW_EV_HUP)) {
 		for (int round = 0; round < WT_RX_ROUNDS; round++) {
-			for (size_t i = 0; i < ww->rx_slots; i++) {
-				ww->rxd[i].buf = ww->rx + i * ww->rx_cap;
-				ww->rxd[i].cap = ww->rx_cap;
-			}
 			int n = hw_sys_recv_batch(fd, ww->rxd, ww->rx_slots);
 			if (n < 0) {
 				if (errno == EAGAIN || errno == EWOULDBLOCK) break;
@@ -1853,13 +1863,21 @@ static void wt_io_cb(hw_loop *loop, int fd, unsigned events, void *ud) {
 			for (int i = 0; i < n; i++) {
 				// A coalesced read is datagrams of one sender back to back, each taken on its own.
 				hw_sys_dgram *d = &ww->rxd[i];
+				size_t total = d->len;
+				if (!total) continue;
+				size_t seg = d->segment;
+				if (!seg || seg >= total) {
+					datagram_in(ww, d, now_us);
+					continue;
+				}
 				uint8_t *base = d->buf;
-				size_t total = d->len, seg = d->segment ? d->segment : d->len;
 				for (size_t off = 0; off < total; off += seg) {
+					size_t rem = total - off;
 					d->buf = base + off;
-					d->len = HW_MIN(seg, total - off);
+					d->len = seg < rem ? seg : rem;
 					datagram_in(ww, d, now_us);
 				}
+				d->buf = base;
 			}
 			settle_dirty(ww, now_us);
 			if ((size_t)n < ww->rx_slots) break;
@@ -2787,6 +2805,10 @@ static int wt_worker_open(wt_worker *ww, int fd) {
 	ww->tx = malloc((size_t)HW_SYS_BATCH_MAX * HW_QUIC_MAX_DGRAM);
 	ww->pkt = malloc(HW_WT_SCRATCH_LEN);
 	if (!ww->rx || !ww->tx || !ww->pkt) return -1;
+	for (size_t i = 0; i < ww->rx_slots; i++) {
+		ww->rxd[i].buf = ww->rx + i * ww->rx_cap;
+		ww->rxd[i].cap = ww->rx_cap;
+	}
 	for (size_t i = 0; i < HW_SYS_BATCH_MAX; i++) ww->txd[i].buf = ww->tx + i * HW_QUIC_MAX_DGRAM;
 	if (hw_loop_add_fd(ww->w->loop, fd, HW_EV_READ, wt_io_cb, ww) != 0) return -1;
 	ww->fd = fd;

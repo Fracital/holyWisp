@@ -289,6 +289,181 @@ static void poly1305_block(poly1305_ctx *st, const uint8_t m[16], int final) {
 	st->h[4] = h4;
 }
 
+static void poly1305_fe_mul(uint32_t out[5], const uint32_t a[5], const uint32_t b[5]) {
+	uint32_t b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4];
+	uint32_t s1 = b1 * 5u, s2 = b2 * 5u, s3 = b3 * 5u, s4 = b4 * 5u;
+	uint64_t d0 = (uint64_t)a[0] * b0 + (uint64_t)a[1] * s4 + (uint64_t)a[2] * s3 + (uint64_t)a[3] * s2 +
+	              (uint64_t)a[4] * s1;
+	uint64_t d1 = (uint64_t)a[0] * b1 + (uint64_t)a[1] * b0 + (uint64_t)a[2] * s4 + (uint64_t)a[3] * s3 +
+	              (uint64_t)a[4] * s2;
+	uint64_t d2 = (uint64_t)a[0] * b2 + (uint64_t)a[1] * b1 + (uint64_t)a[2] * b0 + (uint64_t)a[3] * s4 +
+	              (uint64_t)a[4] * s3;
+	uint64_t d3 = (uint64_t)a[0] * b3 + (uint64_t)a[1] * b2 + (uint64_t)a[2] * b1 + (uint64_t)a[3] * b0 +
+	              (uint64_t)a[4] * s4;
+	uint64_t d4 = (uint64_t)a[0] * b4 + (uint64_t)a[1] * b3 + (uint64_t)a[2] * b2 + (uint64_t)a[3] * b1 +
+	              (uint64_t)a[4] * b0;
+	uint32_t c;
+	c = (uint32_t)(d0 >> 26);
+	out[0] = (uint32_t)d0 & 0x3ffffffu;
+	d1 += c;
+	c = (uint32_t)(d1 >> 26);
+	out[1] = (uint32_t)d1 & 0x3ffffffu;
+	d2 += c;
+	c = (uint32_t)(d2 >> 26);
+	out[2] = (uint32_t)d2 & 0x3ffffffu;
+	d3 += c;
+	c = (uint32_t)(d3 >> 26);
+	out[3] = (uint32_t)d3 & 0x3ffffffu;
+	d4 += c;
+	c = (uint32_t)(d4 >> 26);
+	out[4] = (uint32_t)d4 & 0x3ffffffu;
+	out[0] += c * 5u;
+	c = out[0] >> 26;
+	out[0] &= 0x3ffffffu;
+	out[1] += c;
+	c = out[1] >> 26;
+	out[1] &= 0x3ffffffu;
+	out[2] += c;
+}
+
+typedef struct {
+	v128_t R[5]; // lanes: [r4, r3, r2, r1]
+	v128_t S[4]; // lanes: [5*r4, 5*r3, 5*r2, 5*r1] for limbs 1..4
+} poly1305_x4_keys;
+
+static inline void poly1305_x4_prep(const uint32_t r[5], poly1305_x4_keys *k) {
+	uint32_t r2[5], r3[5], r4[5];
+	poly1305_fe_mul(r2, r, r);
+	poly1305_fe_mul(r3, r2, r);
+	poly1305_fe_mul(r4, r2, r2);
+	for (int i = 0; i < 5; i++) {
+		k->R[i] = wasm_i32x4_make((int32_t)r4[i], (int32_t)r3[i], (int32_t)r2[i], (int32_t)r[i]);
+	}
+	for (int i = 1; i < 5; i++) {
+		k->S[i - 1] = wasm_i32x4_make((int32_t)(r4[i] * 5u), (int32_t)(r3[i] * 5u), (int32_t)(r2[i] * 5u),
+		                              (int32_t)(r[i] * 5u));
+	}
+}
+
+static inline uint64_t poly1305_hsum_u64x2(v128_t v) {
+	return (uint64_t)wasm_i64x2_extract_lane(v, 0) + (uint64_t)wasm_i64x2_extract_lane(v, 1);
+}
+
+static inline v128_t poly1305_dot2(v128_t a, v128_t b, v128_t acc) {
+	acc = wasm_i64x2_add(acc, wasm_u64x2_extmul_low_u32x4(a, b));
+	return wasm_i64x2_add(acc, wasm_u64x2_extmul_high_u32x4(a, b));
+}
+
+// Absorbs 4 consecutive 16-byte blocks (c0..c3) in parallel using r^4, r^3, r^2, r^1.
+static __attribute__((noinline)) void poly1305_x4_absorb(uint32_t h[5], const poly1305_x4_keys *k, v128_t c0, v128_t c1,
+                                                         v128_t c2, v128_t c3) {
+	v128_t t0 = wasm_i32x4_shuffle(c0, c1, 0, 4, 1, 5);
+	v128_t t1 = wasm_i32x4_shuffle(c0, c1, 2, 6, 3, 7);
+	v128_t t2 = wasm_i32x4_shuffle(c2, c3, 0, 4, 1, 5);
+	v128_t t3 = wasm_i32x4_shuffle(c2, c3, 2, 6, 3, 7);
+	v128_t W0 = wasm_i32x4_shuffle(t0, t2, 0, 1, 4, 5);
+	v128_t W1 = wasm_i32x4_shuffle(t0, t2, 2, 3, 6, 7);
+	v128_t W2 = wasm_i32x4_shuffle(t1, t3, 0, 1, 4, 5);
+	v128_t W3 = wasm_i32x4_shuffle(t1, t3, 2, 3, 6, 7);
+
+	v128_t mask26 = wasm_i32x4_splat(0x3ffffff);
+	v128_t hibit = wasm_i32x4_splat(1 << 24);
+	v128_t L0 = wasm_v128_and(W0, mask26);
+	v128_t L1 = wasm_v128_and(wasm_v128_or(wasm_u32x4_shr(W0, 26), wasm_i32x4_shl(W1, 6)), mask26);
+	v128_t L2 = wasm_v128_and(wasm_v128_or(wasm_u32x4_shr(W1, 20), wasm_i32x4_shl(W2, 12)), mask26);
+	v128_t L3 = wasm_v128_and(wasm_v128_or(wasm_u32x4_shr(W2, 14), wasm_i32x4_shl(W3, 18)), mask26);
+	v128_t L4 = wasm_v128_or(wasm_u32x4_shr(W3, 8), hibit);
+
+	L0 = wasm_i32x4_replace_lane(L0, 0, wasm_i32x4_extract_lane(L0, 0) + (int32_t)h[0]);
+	L1 = wasm_i32x4_replace_lane(L1, 0, wasm_i32x4_extract_lane(L1, 0) + (int32_t)h[1]);
+	L2 = wasm_i32x4_replace_lane(L2, 0, wasm_i32x4_extract_lane(L2, 0) + (int32_t)h[2]);
+	L3 = wasm_i32x4_replace_lane(L3, 0, wasm_i32x4_extract_lane(L3, 0) + (int32_t)h[3]);
+	L4 = wasm_i32x4_replace_lane(L4, 0, wasm_i32x4_extract_lane(L4, 0) + (int32_t)h[4]);
+
+	v128_t z = wasm_i64x2_splat(0);
+	v128_t vd0 = poly1305_dot2(L4, k->S[0],
+	                           poly1305_dot2(L3, k->S[1],
+	                                         poly1305_dot2(L2, k->S[2],
+	                                                       poly1305_dot2(L1, k->S[3], poly1305_dot2(L0, k->R[0], z)))));
+	v128_t vd1 = poly1305_dot2(L4, k->S[1],
+	                           poly1305_dot2(L3, k->S[2],
+	                                         poly1305_dot2(L2, k->S[3],
+	                                                       poly1305_dot2(L1, k->R[0], poly1305_dot2(L0, k->R[1], z)))));
+	v128_t vd2 = poly1305_dot2(L4, k->S[2],
+	                           poly1305_dot2(L3, k->S[3],
+	                                         poly1305_dot2(L2, k->R[0],
+	                                                       poly1305_dot2(L1, k->R[1], poly1305_dot2(L0, k->R[2], z)))));
+	v128_t vd3 = poly1305_dot2(L4, k->S[3],
+	                           poly1305_dot2(L3, k->R[0],
+	                                         poly1305_dot2(L2, k->R[1],
+	                                                       poly1305_dot2(L1, k->R[2], poly1305_dot2(L0, k->R[3], z)))));
+	v128_t vd4 = poly1305_dot2(L4, k->R[0],
+	                           poly1305_dot2(L3, k->R[1],
+	                                         poly1305_dot2(L2, k->R[2],
+	                                                       poly1305_dot2(L1, k->R[3], poly1305_dot2(L0, k->R[4], z)))));
+
+	uint64_t d0 = poly1305_hsum_u64x2(vd0);
+	uint64_t d1 = poly1305_hsum_u64x2(vd1);
+	uint64_t d2 = poly1305_hsum_u64x2(vd2);
+	uint64_t d3 = poly1305_hsum_u64x2(vd3);
+	uint64_t d4 = poly1305_hsum_u64x2(vd4);
+
+	uint32_t c;
+	c = (uint32_t)(d0 >> 26);
+	h[0] = (uint32_t)d0 & 0x3ffffffu;
+	d1 += c;
+	c = (uint32_t)(d1 >> 26);
+	h[1] = (uint32_t)d1 & 0x3ffffffu;
+	d2 += c;
+	c = (uint32_t)(d2 >> 26);
+	h[2] = (uint32_t)d2 & 0x3ffffffu;
+	d3 += c;
+	c = (uint32_t)(d3 >> 26);
+	h[3] = (uint32_t)d3 & 0x3ffffffu;
+	d4 += c;
+	c = (uint32_t)(d4 >> 26);
+	h[4] = (uint32_t)d4 & 0x3ffffffu;
+	h[0] += c * 5u;
+	c = h[0] >> 26;
+	h[0] &= 0x3ffffffu;
+	h[1] += c;
+	c = h[1] >> 26;
+	h[1] &= 0x3ffffffu;
+	h[2] += c;
+}
+
+static void poly1305_update_fast(poly1305_ctx *st, const poly1305_x4_keys *pk, const uint8_t *m, size_t len) {
+	if (st->left) {
+		size_t want = 16u - st->left;
+		if (want > len) want = len;
+		__builtin_memcpy(st->buf + st->left, m, want);
+		st->left += want;
+		m += want;
+		len -= want;
+		if (st->left == 16u) {
+			poly1305_block(st, st->buf, 0);
+			st->left = 0;
+		}
+	}
+	if (len >= 64u) {
+		while (len >= 64u) {
+			poly1305_x4_absorb(st->h, pk, wasm_v128_load(m), wasm_v128_load(m + 16), wasm_v128_load(m + 32),
+			                   wasm_v128_load(m + 48));
+			m += 64;
+			len -= 64;
+		}
+	}
+	while (len >= 16u) {
+		poly1305_block(st, m, 0);
+		m += 16;
+		len -= 16;
+	}
+	if (len) {
+		__builtin_memcpy(st->buf, m, len);
+		st->left = len;
+	}
+}
+
 static void poly1305_update(poly1305_ctx *st, const uint8_t *m, size_t len) {
 	if (st->left) {
 		size_t want = 16u - st->left;
@@ -300,6 +475,16 @@ static void poly1305_update(poly1305_ctx *st, const uint8_t *m, size_t len) {
 		if (st->left == 16u) {
 			poly1305_block(st, st->buf, 0);
 			st->left = 0;
+		}
+	}
+	if (len >= 256u) {
+		poly1305_x4_keys pk;
+		poly1305_x4_prep(st->r, &pk);
+		while (len >= 64u) {
+			poly1305_x4_absorb(st->h, &pk, wasm_v128_load(m), wasm_v128_load(m + 16), wasm_v128_load(m + 32),
+			                   wasm_v128_load(m + 48));
+			m += 64;
+			len -= 64;
 		}
 	}
 	while (len >= 16u) {
@@ -389,6 +574,151 @@ static void poly1305_finish(poly1305_ctx *st, uint8_t tag[16]) {
 	hw_wasm_put_le32(tag + 12, h3);
 }
 
+static inline int hw_ranges_overlap(const uint8_t *a, uint32_t alen, const uint8_t *b, uint32_t blen) {
+	if (alen == 0u || blen == 0u) return 0;
+	uintptr_t a0 = (uintptr_t)a, b0 = (uintptr_t)b;
+	return a0 < b0 + blen && b0 < a0 + alen;
+}
+
+// Single-pass fused 4-block SIMD128 ChaCha20 + 4-way SIMD128 Poly1305.
+// Caller ensures `out` is either disjoint from `in` or exact in-place (`out == in`),
+// and does not overlap `key`, `nonce`, or `aad` (for `open`, `expected_tag` is copied first).
+static int chacha20_poly1305_fused(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, uint32_t aad_len,
+                                   const uint8_t *in, uint32_t len, uint8_t *out, int is_open, uint8_t tag_out[16]) {
+	if (len > 0 && (((len - 1u) >> 6) > (0xffffffffu - 1u))) return -1;
+	uint32_t s[16];
+	uint8_t otk[64];
+	chacha20_init_state(s, key, 0u, nonce);
+	chacha20_core_block(s, otk);
+	poly1305_ctx st;
+	poly1305_init(&st, otk);
+	poly1305_x4_keys pk;
+	poly1305_x4_prep(st.r, &pk);
+	poly1305_update_fast(&st, &pk, aad, aad_len);
+	poly1305_pad16(&st, aad_len);
+
+	s[12] = 1u;
+	v128_t c_inc = wasm_i32x4_make(0, 1, 2, 3);
+	v128_t s0 = wasm_i32x4_splat((int32_t)s[0]);
+	v128_t s1 = wasm_i32x4_splat((int32_t)s[1]);
+	v128_t s2 = wasm_i32x4_splat((int32_t)s[2]);
+	v128_t s3 = wasm_i32x4_splat((int32_t)s[3]);
+	v128_t s4 = wasm_i32x4_splat((int32_t)s[4]);
+	v128_t s5 = wasm_i32x4_splat((int32_t)s[5]);
+	v128_t s6 = wasm_i32x4_splat((int32_t)s[6]);
+	v128_t s7 = wasm_i32x4_splat((int32_t)s[7]);
+	v128_t s8 = wasm_i32x4_splat((int32_t)s[8]);
+	v128_t s9 = wasm_i32x4_splat((int32_t)s[9]);
+	v128_t s10 = wasm_i32x4_splat((int32_t)s[10]);
+	v128_t s11 = wasm_i32x4_splat((int32_t)s[11]);
+	v128_t s13 = wasm_i32x4_splat((int32_t)s[13]);
+	v128_t s14 = wasm_i32x4_splat((int32_t)s[14]);
+	v128_t s15 = wasm_i32x4_splat((int32_t)s[15]);
+
+	uint32_t pos = 0;
+	while (len - pos >= 256u) {
+		v128_t vx0 = s0, vx1 = s1, vx2 = s2, vx3 = s3;
+		v128_t vx4 = s4, vx5 = s5, vx6 = s6, vx7 = s7;
+		v128_t vx8 = s8, vx9 = s9, vx10 = s10, vx11 = s11;
+		v128_t vc12 = wasm_i32x4_add(wasm_i32x4_splat((int32_t)s[12]), c_inc);
+		v128_t vx12 = vc12;
+		v128_t vx13 = s13, vx14 = s14, vx15 = s15;
+		for (int i = 0; i < 10; i++) {
+			QR_V128(vx0, vx4, vx8, vx12);
+			QR_V128(vx1, vx5, vx9, vx13);
+			QR_V128(vx2, vx6, vx10, vx14);
+			QR_V128(vx3, vx7, vx11, vx15);
+			QR_V128(vx0, vx5, vx10, vx15);
+			QR_V128(vx1, vx6, vx11, vx12);
+			QR_V128(vx2, vx7, vx8, vx13);
+			QR_V128(vx3, vx4, vx9, vx14);
+		}
+		if (is_open) {
+			// Authenticate the ciphertext blocks in registers BEFORE storing plaintext.
+			for (int j = 0; j < 4; j++) {
+				const uint8_t *cp = in + pos + (uint32_t)j * 64u;
+				poly1305_x4_absorb(st.h, &pk, wasm_v128_load(cp + 0), wasm_v128_load(cp + 16), wasm_v128_load(cp + 32),
+				                   wasm_v128_load(cp + 48));
+			}
+
+			vx0 = wasm_i32x4_add(vx0, s0);
+			vx1 = wasm_i32x4_add(vx1, s1);
+			vx2 = wasm_i32x4_add(vx2, s2);
+			vx3 = wasm_i32x4_add(vx3, s3);
+			chacha_transpose_xor4(vx0, vx1, vx2, vx3, in + pos, out + pos, 0);
+			vx4 = wasm_i32x4_add(vx4, s4);
+			vx5 = wasm_i32x4_add(vx5, s5);
+			vx6 = wasm_i32x4_add(vx6, s6);
+			vx7 = wasm_i32x4_add(vx7, s7);
+			chacha_transpose_xor4(vx4, vx5, vx6, vx7, in + pos, out + pos, 16);
+			vx8 = wasm_i32x4_add(vx8, s8);
+			vx9 = wasm_i32x4_add(vx9, s9);
+			vx10 = wasm_i32x4_add(vx10, s10);
+			vx11 = wasm_i32x4_add(vx11, s11);
+			chacha_transpose_xor4(vx8, vx9, vx10, vx11, in + pos, out + pos, 32);
+			vx12 = wasm_i32x4_add(vx12, vc12);
+			vx13 = wasm_i32x4_add(vx13, s13);
+			vx14 = wasm_i32x4_add(vx14, s14);
+			vx15 = wasm_i32x4_add(vx15, s15);
+			chacha_transpose_xor4(vx12, vx13, vx14, vx15, in + pos, out + pos, 48);
+		} else {
+			vx0 = wasm_i32x4_add(vx0, s0);
+			vx1 = wasm_i32x4_add(vx1, s1);
+			vx2 = wasm_i32x4_add(vx2, s2);
+			vx3 = wasm_i32x4_add(vx3, s3);
+			chacha_transpose_xor4(vx0, vx1, vx2, vx3, in + pos, out + pos, 0);
+			vx4 = wasm_i32x4_add(vx4, s4);
+			vx5 = wasm_i32x4_add(vx5, s5);
+			vx6 = wasm_i32x4_add(vx6, s6);
+			vx7 = wasm_i32x4_add(vx7, s7);
+			chacha_transpose_xor4(vx4, vx5, vx6, vx7, in + pos, out + pos, 16);
+			vx8 = wasm_i32x4_add(vx8, s8);
+			vx9 = wasm_i32x4_add(vx9, s9);
+			vx10 = wasm_i32x4_add(vx10, s10);
+			vx11 = wasm_i32x4_add(vx11, s11);
+			chacha_transpose_xor4(vx8, vx9, vx10, vx11, in + pos, out + pos, 32);
+			vx12 = wasm_i32x4_add(vx12, vc12);
+			vx13 = wasm_i32x4_add(vx13, s13);
+			vx14 = wasm_i32x4_add(vx14, s14);
+			vx15 = wasm_i32x4_add(vx15, s15);
+			chacha_transpose_xor4(vx12, vx13, vx14, vx15, in + pos, out + pos, 48);
+
+			// Feed freshly written ciphertext (L1-hot) directly into 4-way SIMD128 Poly1305.
+			for (int j = 0; j < 4; j++) {
+				const uint8_t *cp = out + pos + (uint32_t)j * 64u;
+				poly1305_x4_absorb(st.h, &pk, wasm_v128_load(cp + 0), wasm_v128_load(cp + 16), wasm_v128_load(cp + 32),
+				                   wasm_v128_load(cp + 48));
+			}
+		}
+		s[12] += 4u;
+		pos += 256u;
+	}
+	uint8_t ks[64];
+	while (pos < len) {
+		chacha20_core_block(s, ks);
+		uint32_t n = len - pos;
+		if (n > 64u) n = 64u;
+		if (is_open) poly1305_update_fast(&st, &pk, in + pos, n);
+		uint32_t i = 0;
+		for (; i + 16u <= n; i += 16u) {
+			wasm_v128_store(out + pos + i, wasm_v128_xor(wasm_v128_load(in + pos + i), wasm_v128_load(ks + i)));
+		}
+		for (; i < n; i++) out[pos + i] = (uint8_t)(in[pos + i] ^ ks[i]);
+		if (!is_open) poly1305_update_fast(&st, &pk, out + pos, n);
+		s[12]++;
+		pos += n;
+	}
+	poly1305_pad16(&st, len);
+	uint8_t lens[16];
+	hw_wasm_put_le32(lens, aad_len);
+	hw_wasm_put_le32(lens + 4, 0);
+	hw_wasm_put_le32(lens + 8, len);
+	hw_wasm_put_le32(lens + 12, 0);
+	poly1305_update_fast(&st, &pk, lens, 16);
+	poly1305_finish(&st, tag_out);
+	return 0;
+}
+
 static void chacha20_poly1305_tag(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, uint32_t aad_len,
                                   const uint8_t *ct, uint32_t ct_len, uint8_t tag[16]) {
 	uint32_t s[16];
@@ -431,12 +761,42 @@ int32_t chacha20_poly1305_seal(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aa
 	    !hw_wasm_ensure_range(tag_out_ptr, 16u)) {
 		return -1;
 	}
-	const uint8_t *key = (const uint8_t *)(uintptr_t)key_ptr;
-	const uint8_t *nonce = (const uint8_t *)(uintptr_t)nonce_ptr;
+	uint8_t key_buf[32], nonce_buf[12], tag_buf[16];
+	__builtin_memcpy(key_buf, (const uint8_t *)(uintptr_t)key_ptr, 32u);
+	__builtin_memcpy(nonce_buf, (const uint8_t *)(uintptr_t)nonce_ptr, 12u);
+	const uint8_t *aad = (const uint8_t *)(uintptr_t)aad_ptr;
+	const uint8_t *pt = (const uint8_t *)(uintptr_t)pt_ptr;
 	uint8_t *ct = (uint8_t *)(uintptr_t)ct_out_ptr;
-	if (chacha20_xor_raw(key, 1u, nonce, (const uint8_t *)(uintptr_t)pt_ptr, pt_len, ct) != 0) return -1;
-	chacha20_poly1305_tag(key, nonce, (const uint8_t *)(uintptr_t)aad_ptr, aad_len, ct, pt_len,
-	                      (uint8_t *)(uintptr_t)tag_out_ptr);
+	if ((ct == pt || !hw_ranges_overlap(ct, pt_len, pt, pt_len)) && !hw_ranges_overlap(ct, pt_len, aad, aad_len)) {
+		if (chacha20_poly1305_fused(key_buf, nonce_buf, aad, aad_len, pt, pt_len, ct, 0, tag_buf) != 0) return -1;
+		__builtin_memcpy((uint8_t *)(uintptr_t)tag_out_ptr, tag_buf, 16u);
+		return 0;
+	}
+	if (hw_ranges_overlap(ct, pt_len, aad, aad_len)) {
+		uint32_t s[16];
+		uint8_t otk[64];
+		chacha20_init_state(s, key_buf, 0u, nonce_buf);
+		chacha20_core_block(s, otk);
+		poly1305_ctx st;
+		poly1305_init(&st, otk);
+		poly1305_update(&st, aad, aad_len);
+		poly1305_pad16(&st, aad_len);
+		if (chacha20_xor_raw(key_buf, 1u, nonce_buf, pt, pt_len, ct) != 0) return -1;
+		poly1305_update(&st, ct, pt_len);
+		poly1305_pad16(&st, pt_len);
+		uint8_t lens[16];
+		hw_wasm_put_le32(lens, aad_len);
+		hw_wasm_put_le32(lens + 4, 0);
+		hw_wasm_put_le32(lens + 8, pt_len);
+		hw_wasm_put_le32(lens + 12, 0);
+		poly1305_update(&st, lens, 16);
+		poly1305_finish(&st, tag_buf);
+		__builtin_memcpy((uint8_t *)(uintptr_t)tag_out_ptr, tag_buf, 16u);
+		return 0;
+	}
+	if (chacha20_xor_raw(key_buf, 1u, nonce_buf, pt, pt_len, ct) != 0) return -1;
+	chacha20_poly1305_tag(key_buf, nonce_buf, aad, aad_len, ct, pt_len, tag_buf);
+	__builtin_memcpy((uint8_t *)(uintptr_t)tag_out_ptr, tag_buf, 16u);
 	return 0;
 }
 
@@ -448,17 +808,30 @@ int32_t chacha20_poly1305_open(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aa
 	    !hw_wasm_ensure_range(pt_out_ptr, ct_len)) {
 		return -1;
 	}
-	const uint8_t *key = (const uint8_t *)(uintptr_t)key_ptr;
-	const uint8_t *nonce = (const uint8_t *)(uintptr_t)nonce_ptr;
+	uint8_t key_buf[32], nonce_buf[12], tag_buf[16], calc[16];
+	__builtin_memcpy(key_buf, (const uint8_t *)(uintptr_t)key_ptr, 32u);
+	__builtin_memcpy(nonce_buf, (const uint8_t *)(uintptr_t)nonce_ptr, 12u);
+	__builtin_memcpy(tag_buf, (const uint8_t *)(uintptr_t)tag_ptr, 16u);
+	const uint8_t *aad = (const uint8_t *)(uintptr_t)aad_ptr;
 	const uint8_t *ct = (const uint8_t *)(uintptr_t)ct_ptr;
 	uint8_t *pt = (uint8_t *)(uintptr_t)pt_out_ptr;
-	uint8_t calc[16];
-	chacha20_poly1305_tag(key, nonce, (const uint8_t *)(uintptr_t)aad_ptr, aad_len, ct, ct_len, calc);
-	if (!hw_wasm_ct_equal(calc, (const uint8_t *)(uintptr_t)tag_ptr, 16u)) {
+	if ((pt == ct || !hw_ranges_overlap(pt, ct_len, ct, ct_len)) && !hw_ranges_overlap(pt, ct_len, aad, aad_len)) {
+		if (chacha20_poly1305_fused(key_buf, nonce_buf, aad, aad_len, ct, ct_len, pt, 1, calc) != 0) {
+			hw_wasm_zero(pt, ct_len);
+			return -1;
+		}
+		if (!hw_wasm_ct_equal(calc, tag_buf, 16u)) {
+			hw_wasm_zero(pt, ct_len);
+			return -1;
+		}
+		return 0;
+	}
+	chacha20_poly1305_tag(key_buf, nonce_buf, aad, aad_len, ct, ct_len, calc);
+	if (!hw_wasm_ct_equal(calc, tag_buf, 16u)) {
 		hw_wasm_zero(pt, ct_len);
 		return -1;
 	}
-	return chacha20_xor_raw(key, 1u, nonce, ct, ct_len, pt);
+	return chacha20_xor_raw(key_buf, 1u, nonce_buf, ct, ct_len, pt);
 }
 
 // ===========================================================================
@@ -1422,6 +1795,10 @@ static void sha512_compress(uint64_t h[8], const uint8_t block[128]) {
 	h[7] += hh;
 }
 
+#ifdef __clang__
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
+
 static void sha384_init(sha384_ctx *s) {
 	s->h[0] = 0xcbbb9d5dc1059ed8ull;
 	s->h[1] = 0x629a292a367cd507ull;
@@ -1670,6 +2047,10 @@ static int32_t strip_tls13_inner(uint8_t *pt, uint32_t len, uint32_t out_ct_ptr,
 	res[3] = suite;
 	return (int32_t)actual;
 }
+
+#ifdef __clang__
+#pragma clang attribute pop
+#endif
 
 HW_WASM_EXPORT("tls13_make_nonce")
 int32_t tls13_make_nonce(uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi, uint32_t nonce_out_ptr) {
@@ -2109,3 +2490,877 @@ int32_t hw_wasm_tls12_open_raw(uint16_t cipher, const uint8_t *key, const uint8_
 	if (out_consumed) *out_consumed = 5u + plen;
 	return (int32_t)ct_len;
 }
+
+// ===========================================================================
+// 7. Keccak-f[1600], SHA3-256, SHA3-512, SHAKE128, SHAKE256 (FIPS 202)
+// ===========================================================================
+
+#ifdef __clang__
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
+
+static inline uint64_t rotl64(uint64_t x, unsigned n) {
+	return (x << n) | (x >> (64u - n));
+}
+
+static __attribute__((minsize, noinline)) void keccak_f1600(uint64_t st[25]) {
+	static const uint64_t rc[24] = {
+	    0x0000000000000001ull, 0x0000000000008082ull, 0x800000000000808aull, 0x8000000080008000ull,
+	    0x000000000000808bull, 0x0000000080000001ull, 0x8000000080008081ull, 0x8000000000008009ull,
+	    0x000000000000008aull, 0x0000000000000088ull, 0x0000000080008009ull, 0x000000008000000aull,
+	    0x000000008000808bull, 0x800000000000008bull, 0x8000000000008089ull, 0x8000000000008003ull,
+	    0x8000000000008002ull, 0x8000000000000080ull, 0x000000000000800aull, 0x800000008000000aull,
+	    0x8000000080008081ull, 0x8000000000008080ull, 0x0000000080000001ull, 0x8000000080008008ull,
+	};
+	static const uint8_t rotc[24] = {1,  3,  6,  10, 15, 21, 28, 36, 45, 55, 2,  14,
+	                                 27, 41, 56, 8,  25, 43, 62, 18, 39, 61, 20, 44};
+	static const uint8_t piln[24] = {10, 7,  11, 17, 18, 3, 5,  16, 8,  21, 24, 4,
+	                                 15, 23, 19, 13, 12, 2, 20, 14, 22, 9,  6,  1};
+	for (int round = 0; round < 24; round++) {
+		uint64_t bc[5];
+		for (int i = 0; i < 5; i++) {
+			bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+		}
+		for (int i = 0; i < 5; i++) {
+			uint64_t t = bc[(i + 4) % 5] ^ rotl64(bc[(i + 1) % 5], 1u);
+			for (int j = 0; j < 25; j += 5) st[j + i] ^= t;
+		}
+		uint64_t t = st[1];
+		for (int i = 0; i < 24; i++) {
+			int j = piln[i];
+			bc[0] = st[j];
+			st[j] = rotl64(t, rotc[i]);
+			t = bc[0];
+		}
+		for (int j = 0; j < 25; j += 5) {
+			for (int i = 0; i < 5; i++) bc[i] = st[j + i];
+			for (int i = 0; i < 5; i++) st[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
+		}
+		st[0] ^= rc[round];
+	}
+}
+
+typedef struct {
+	uint64_t st[25];
+	uint32_t rate;
+	uint32_t pos;
+} keccak_ctx;
+
+static void keccak_init(keccak_ctx *c, uint32_t rate) {
+	hw_wasm_zero(c, sizeof(*c));
+	c->rate = rate;
+}
+
+static void keccak_absorb(keccak_ctx *c, const uint8_t *in, size_t len) {
+	uint8_t *b = (uint8_t *)c->st;
+	for (size_t i = 0; i < len; i++) {
+		b[c->pos++] ^= in[i];
+		if (c->pos == c->rate) {
+			keccak_f1600(c->st);
+			c->pos = 0;
+		}
+	}
+}
+
+static void keccak_finalize(keccak_ctx *c, uint8_t ds) {
+	uint8_t *b = (uint8_t *)c->st;
+	b[c->pos] ^= ds;
+	b[c->rate - 1u] ^= 0x80u;
+	keccak_f1600(c->st);
+	c->pos = 0;
+}
+
+static void keccak_squeeze(keccak_ctx *c, uint8_t *out, size_t len) {
+	uint8_t *b = (uint8_t *)c->st;
+	for (size_t i = 0; i < len; i++) {
+		if (c->pos == c->rate) {
+			keccak_f1600(c->st);
+			c->pos = 0;
+		}
+		out[i] = b[c->pos++];
+	}
+}
+
+static void keccak_oneshot(uint32_t rate, uint8_t ds, const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+	keccak_ctx c;
+	keccak_init(&c, rate);
+	keccak_absorb(&c, in, in_len);
+	keccak_finalize(&c, ds);
+	keccak_squeeze(&c, out, out_len);
+	hw_wasm_wipe(&c, sizeof(c));
+}
+
+void hw_wasm_sha3_256_raw(const uint8_t *in, size_t in_len, uint8_t out[32]) {
+	keccak_oneshot(136u, 0x06u, in, in_len, out, 32u);
+}
+
+void hw_wasm_sha3_512_raw(const uint8_t *in, size_t in_len, uint8_t out[64]) {
+	keccak_oneshot(72u, 0x06u, in, in_len, out, 64u);
+}
+
+void hw_wasm_shake128_raw(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+	keccak_oneshot(168u, 0x1fu, in, in_len, out, out_len);
+}
+
+void hw_wasm_shake256_raw(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+	keccak_oneshot(136u, 0x1fu, in, in_len, out, out_len);
+}
+
+HW_WASM_EXPORT("sha3_256_hash")
+int32_t sha3_256_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr) {
+	if (!hw_wasm_in_bounds(in_ptr, in_len) || !hw_wasm_ensure_range(out_ptr, 32u)) return -1;
+	hw_wasm_sha3_256_raw((const uint8_t *)(uintptr_t)in_ptr, in_len, (uint8_t *)(uintptr_t)out_ptr);
+	return 0;
+}
+
+HW_WASM_EXPORT("sha3_512_hash")
+int32_t sha3_512_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr) {
+	if (!hw_wasm_in_bounds(in_ptr, in_len) || !hw_wasm_ensure_range(out_ptr, 64u)) return -1;
+	hw_wasm_sha3_512_raw((const uint8_t *)(uintptr_t)in_ptr, in_len, (uint8_t *)(uintptr_t)out_ptr);
+	return 0;
+}
+
+HW_WASM_EXPORT("shake128_xof")
+int32_t shake128_xof(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr, uint32_t out_len) {
+	if (!hw_wasm_in_bounds(in_ptr, in_len) || !hw_wasm_ensure_range(out_ptr, out_len)) return -1;
+	hw_wasm_shake128_raw((const uint8_t *)(uintptr_t)in_ptr, in_len, (uint8_t *)(uintptr_t)out_ptr, out_len);
+	return 0;
+}
+
+HW_WASM_EXPORT("shake256_xof")
+int32_t shake256_xof(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr, uint32_t out_len) {
+	if (!hw_wasm_in_bounds(in_ptr, in_len) || !hw_wasm_ensure_range(out_ptr, out_len)) return -1;
+	hw_wasm_shake256_raw((const uint8_t *)(uintptr_t)in_ptr, in_len, (uint8_t *)(uintptr_t)out_ptr, out_len);
+	return 0;
+}
+
+// ===========================================================================
+// 8. FIPS 203 ML-KEM-768 (k=3, n=256, q=3329, eta1=eta2=2, du=10, dv=4)
+// ===========================================================================
+
+#define MLKEM_Q    3329
+#define MLKEM_QINV (-3327)
+#define MLKEM_K    3
+
+static const int16_t MLKEM_ZETAS[128] = {
+    -1044, -758,  -359,  -1517, 1493,  1422,  287,   202,   -171,  622,   1577,  182,   962,   -1202, -1474, 1468,
+    573,   -1325, 264,   383,   -829,  1458,  -1602, -130,  -681,  1017,  732,   608,   -1542, 411,   -205,  -1571,
+    1223,  652,   -552,  1015,  -1293, 1491,  -282,  -1544, 516,   -8,    -320,  -666,  -1618, -1162, 126,   1469,
+    -853,  -90,   -271,  830,   107,   -1421, -247,  -951,  -398,  961,   -1508, -725,  448,   -1065, 677,   -1275,
+    -1103, 430,   555,   843,   -1251, 871,   1550,  105,   422,   587,   177,   -235,  -291,  -460,  1574,  1653,
+    -246,  778,   1159,  -147,  -777,  1483,  -602,  1119,  -1590, 644,   -872,  349,   418,   329,   -156,  -75,
+    817,   1097,  603,   610,   1322,  -1285, -1465, 384,   -1215, -136,  1218,  -1335, -874,  220,   -1187, -1659,
+    -1185, -1530, -1278, 794,   -1510, -854,  -870,  478,   -108,  -308,  996,   991,   958,   -1460, 1522,  1628,
+};
+
+typedef struct {
+	int16_t c[256];
+} mlkem_poly;
+
+static inline int16_t mlkem_mont_red(int32_t a) {
+	int16_t t = (int16_t)((int16_t)a * MLKEM_QINV);
+	return (int16_t)((a - (int32_t)t * MLKEM_Q) >> 16);
+}
+
+static inline int16_t mlkem_barrett_red(int16_t a) {
+	const int32_t v = ((1 << 26) + MLKEM_Q / 2) / MLKEM_Q;
+	int16_t t = (int16_t)((v * a + (1 << 25)) >> 26);
+	return (int16_t)(a - t * MLKEM_Q);
+}
+
+static inline int16_t mlkem_fqmul(int16_t a, int16_t b) {
+	return mlkem_mont_red((int32_t)a * b);
+}
+
+static inline int16_t mlkem_csubq(int16_t a) {
+	a = (int16_t)(a - MLKEM_Q);
+	a = (int16_t)(a + ((a >> 15) & MLKEM_Q));
+	return a;
+}
+
+static void mlkem_poly_reduce(mlkem_poly *r) {
+	for (int i = 0; i < 256; i++) r->c[i] = mlkem_barrett_red(r->c[i]);
+}
+
+static void mlkem_poly_add(mlkem_poly *r, const mlkem_poly *a, const mlkem_poly *b) {
+	for (int i = 0; i < 256; i++) r->c[i] = (int16_t)(a->c[i] + b->c[i]);
+}
+
+static void mlkem_poly_sub(mlkem_poly *r, const mlkem_poly *a, const mlkem_poly *b) {
+	for (int i = 0; i < 256; i++) r->c[i] = (int16_t)(a->c[i] - b->c[i]);
+}
+
+static __attribute__((minsize, noinline)) void mlkem_ntt(mlkem_poly *r) {
+	int k = 1;
+	for (int len = 128; len >= 2; len >>= 1) {
+		for (int start = 0; start < 256; start += 2 * len) {
+			int16_t zeta = MLKEM_ZETAS[k++];
+			for (int j = start; j < start + len; j++) {
+				int16_t t = mlkem_fqmul(zeta, r->c[j + len]);
+				r->c[j + len] = (int16_t)(r->c[j] - t);
+				r->c[j] = (int16_t)(r->c[j] + t);
+			}
+		}
+	}
+	mlkem_poly_reduce(r);
+}
+
+static __attribute__((minsize, noinline)) void mlkem_invntt(mlkem_poly *r) {
+	int k = 127;
+	for (int len = 2; len <= 128; len <<= 1) {
+		for (int start = 0; start < 256; start += 2 * len) {
+			int16_t zeta = MLKEM_ZETAS[k--];
+			for (int j = start; j < start + len; j++) {
+				int16_t t = r->c[j];
+				r->c[j] = mlkem_barrett_red((int16_t)(t + r->c[j + len]));
+				r->c[j + len] = mlkem_fqmul(zeta, (int16_t)(r->c[j + len] - t));
+			}
+		}
+	}
+	for (int i = 0; i < 256; i++) r->c[i] = mlkem_fqmul(r->c[i], 1441);
+}
+
+static __attribute__((minsize, noinline)) void mlkem_basemul_acc(mlkem_poly *r, const mlkem_poly *a, const mlkem_poly *b,
+                                                                 int acc) {
+	for (int i = 0; i < 64; i++) {
+		int idx = 4 * i;
+		int16_t z = MLKEM_ZETAS[64 + i];
+		int16_t a0 = a->c[idx], a1 = a->c[idx + 1], b0 = b->c[idx], b1 = b->c[idx + 1];
+		int16_t r0 = (int16_t)(mlkem_fqmul(mlkem_fqmul(a1, b1), z) + mlkem_fqmul(a0, b0));
+		int16_t r1 = (int16_t)(mlkem_fqmul(a0, b1) + mlkem_fqmul(a1, b0));
+		int16_t a2 = a->c[idx + 2], a3 = a->c[idx + 3], b2 = b->c[idx + 2], b3 = b->c[idx + 3];
+		int16_t r2 = (int16_t)(mlkem_fqmul(mlkem_fqmul(a3, b3), (int16_t)-z) + mlkem_fqmul(a2, b2));
+		int16_t r3 = (int16_t)(mlkem_fqmul(a2, b3) + mlkem_fqmul(a3, b2));
+		if (acc) {
+			r->c[idx] = (int16_t)(r->c[idx] + r0);
+			r->c[idx + 1] = (int16_t)(r->c[idx + 1] + r1);
+			r->c[idx + 2] = (int16_t)(r->c[idx + 2] + r2);
+			r->c[idx + 3] = (int16_t)(r->c[idx + 3] + r3);
+		} else {
+			r->c[idx] = r0;
+			r->c[idx + 1] = r1;
+			r->c[idx + 2] = r2;
+			r->c[idx + 3] = r3;
+		}
+	}
+}
+
+static void mlkem_tomont(mlkem_poly *r) {
+	for (int i = 0; i < 256; i++) r->c[i] = mlkem_mont_red((int32_t)r->c[i] * 1353);
+}
+
+static void mlkem_sample_ntt(mlkem_poly *a, const uint8_t rho[32], uint8_t i, uint8_t j) {
+	uint8_t seed[34];
+	__builtin_memcpy(seed, rho, 32u);
+	seed[32] = i;
+	seed[33] = j;
+	keccak_ctx c;
+	keccak_init(&c, 168u);
+	keccak_absorb(&c, seed, 34u);
+	keccak_finalize(&c, 0x1fu);
+	int ctr = 0;
+	while (ctr < 256) {
+		uint8_t buf[3];
+		keccak_squeeze(&c, buf, 3u);
+		uint16_t d1 = (uint16_t)((uint16_t)buf[0] | (((uint16_t)buf[1] & 0x0fu) << 8));
+		uint16_t d2 = (uint16_t)(((uint16_t)buf[1] >> 4) | ((uint16_t)buf[2] << 4));
+		if (d1 < MLKEM_Q) a->c[ctr++] = (int16_t)d1;
+		if (ctr < 256 && d2 < MLKEM_Q) a->c[ctr++] = (int16_t)d2;
+	}
+	hw_wasm_wipe(&c, sizeof(c));
+}
+
+static void mlkem_sample_cbd2(mlkem_poly *r, const uint8_t sigma[32], uint8_t nonce) {
+	uint8_t seed[33], buf[128];
+	__builtin_memcpy(seed, sigma, 32u);
+	seed[32] = nonce;
+	hw_wasm_shake256_raw(seed, 33u, buf, 128u);
+	for (int i = 0; i < 32; i++) {
+		uint32_t t = hw_wasm_le32(buf + 4 * i);
+		uint32_t d = t & 0x55555555u;
+		d += (t >> 1) & 0x55555555u;
+		for (int j = 0; j < 8; j++) {
+			int16_t a = (int16_t)((d >> (4 * j)) & 3u);
+			int16_t b = (int16_t)((d >> (4 * j + 2)) & 3u);
+			r->c[8 * i + j] = (int16_t)(a - b);
+		}
+	}
+	hw_wasm_wipe(seed, sizeof(seed));
+	hw_wasm_wipe(buf, sizeof(buf));
+}
+
+static uint16_t mlkem_to_canon(int16_t x) {
+	x = mlkem_barrett_red(x);
+	x = (int16_t)(x + ((x >> 15) & MLKEM_Q));
+	x = mlkem_csubq(x);
+	return (uint16_t)x;
+}
+
+static void mlkem_encode12(uint8_t out[384], const mlkem_poly *a) {
+	for (int i = 0; i < 128; i++) {
+		uint16_t t0 = mlkem_to_canon(a->c[2 * i]);
+		uint16_t t1 = mlkem_to_canon(a->c[2 * i + 1]);
+		out[3 * i] = (uint8_t)t0;
+		out[3 * i + 1] = (uint8_t)((t0 >> 8) | (t1 << 4));
+		out[3 * i + 2] = (uint8_t)(t1 >> 4);
+	}
+}
+
+static void mlkem_decode12(mlkem_poly *r, const uint8_t in[384]) {
+	for (int i = 0; i < 128; i++) {
+		r->c[2 * i] = (int16_t)((uint16_t)in[3 * i] | (((uint16_t)in[3 * i + 1] & 0x0fu) << 8));
+		r->c[2 * i + 1] = (int16_t)(((uint16_t)in[3 * i + 1] >> 4) | ((uint16_t)in[3 * i + 2] << 4));
+	}
+}
+
+static uint32_t mlkem_compress(int16_t x, unsigned d) {
+	uint32_t u = mlkem_to_canon(x);
+	return (((u << d) + 1664u) / 3329u) & ((1u << d) - 1u);
+}
+
+static int16_t mlkem_decompress(uint32_t y, unsigned d) {
+	return (int16_t)((y * 3329u + (1u << (d - 1u))) >> d);
+}
+
+static void mlkem_poly_compress_10(uint8_t out[320], const mlkem_poly *a) {
+	for (int i = 0; i < 64; i++) {
+		uint32_t t0 = mlkem_compress(a->c[4 * i], 10u);
+		uint32_t t1 = mlkem_compress(a->c[4 * i + 1], 10u);
+		uint32_t t2 = mlkem_compress(a->c[4 * i + 2], 10u);
+		uint32_t t3 = mlkem_compress(a->c[4 * i + 3], 10u);
+		out[5 * i] = (uint8_t)t0;
+		out[5 * i + 1] = (uint8_t)((t0 >> 8) | (t1 << 2));
+		out[5 * i + 2] = (uint8_t)((t1 >> 6) | (t2 << 4));
+		out[5 * i + 3] = (uint8_t)((t2 >> 4) | (t3 << 6));
+		out[5 * i + 4] = (uint8_t)(t3 >> 2);
+	}
+}
+
+static void mlkem_poly_decompress_10(mlkem_poly *r, const uint8_t in[320]) {
+	for (int i = 0; i < 64; i++) {
+		uint32_t b0 = in[5 * i], b1 = in[5 * i + 1], b2 = in[5 * i + 2], b3 = in[5 * i + 3], b4 = in[5 * i + 4];
+		r->c[4 * i] = mlkem_decompress((b0 | (b1 << 8)) & 0x3ffu, 10u);
+		r->c[4 * i + 1] = mlkem_decompress(((b1 >> 2) | (b2 << 6)) & 0x3ffu, 10u);
+		r->c[4 * i + 2] = mlkem_decompress(((b2 >> 4) | (b3 << 4)) & 0x3ffu, 10u);
+		r->c[4 * i + 3] = mlkem_decompress(((b3 >> 6) | (b4 << 2)) & 0x3ffu, 10u);
+	}
+}
+
+static void mlkem_poly_compress_4(uint8_t out[128], const mlkem_poly *a) {
+	for (int i = 0; i < 128; i++) {
+		uint32_t t0 = mlkem_compress(a->c[2 * i], 4u);
+		uint32_t t1 = mlkem_compress(a->c[2 * i + 1], 4u);
+		out[i] = (uint8_t)(t0 | (t1 << 4));
+	}
+}
+
+static void mlkem_poly_decompress_4(mlkem_poly *r, const uint8_t in[128]) {
+	for (int i = 0; i < 128; i++) {
+		r->c[2 * i] = mlkem_decompress(in[i] & 0x0fu, 4u);
+		r->c[2 * i + 1] = mlkem_decompress(in[i] >> 4, 4u);
+	}
+}
+
+static void mlkem_poly_tomsg(uint8_t msg[32], const mlkem_poly *a) {
+	hw_wasm_zero(msg, 32u);
+	for (int i = 0; i < 256; i++) {
+		uint32_t t = mlkem_compress(a->c[i], 1u);
+		msg[i >> 3] |= (uint8_t)(t << (i & 7));
+	}
+}
+
+static void mlkem_poly_frommsg(mlkem_poly *r, const uint8_t msg[32]) {
+	for (int i = 0; i < 256; i++) {
+		uint32_t bit = (uint32_t)((msg[i >> 3] >> (i & 7)) & 1u);
+		r->c[i] = (int16_t)(bit * 1665u); // round(q/2) = 1665
+	}
+}
+
+static __attribute__((minsize, noinline)) void mlkem_kpke_encrypt(const uint8_t ek[1184], const uint8_t m[32],
+                                                                  const uint8_t coins[32], uint8_t ct[1088]) {
+	static mlkem_poly t[MLKEM_K], y[MLKEM_K], u[MLKEM_K], a, e, v, mpoly;
+	const uint8_t *rho = ek + 1152u;
+	for (int i = 0; i < MLKEM_K; i++) {
+		mlkem_decode12(&t[i], ek + 384 * i);
+		mlkem_sample_cbd2(&y[i], coins, (uint8_t)i);
+		mlkem_ntt(&y[i]);
+	}
+	for (int i = 0; i < MLKEM_K; i++) {
+		for (int j = 0; j < MLKEM_K; j++) {
+			mlkem_sample_ntt(&a, rho, (uint8_t)i, (uint8_t)j); // A^T[i][j] = SampleNTT(rho, i, j)
+			mlkem_basemul_acc(&u[i], &a, &y[j], j > 0);
+		}
+		mlkem_invntt(&u[i]);
+		mlkem_sample_cbd2(&e, coins, (uint8_t)(MLKEM_K + i));
+		mlkem_poly_add(&u[i], &u[i], &e);
+		mlkem_poly_reduce(&u[i]);
+		mlkem_poly_compress_10(ct + 320 * i, &u[i]);
+	}
+	for (int j = 0; j < MLKEM_K; j++) {
+		mlkem_basemul_acc(&v, &t[j], &y[j], j > 0);
+	}
+	mlkem_invntt(&v);
+	mlkem_sample_cbd2(&e, coins, (uint8_t)(2 * MLKEM_K));
+	mlkem_poly_frommsg(&mpoly, m);
+	mlkem_poly_add(&v, &v, &e);
+	mlkem_poly_add(&v, &v, &mpoly);
+	mlkem_poly_reduce(&v);
+	mlkem_poly_compress_4(ct + 960u, &v);
+	hw_wasm_wipe(y, sizeof(y));
+	hw_wasm_wipe(&e, sizeof(e));
+	hw_wasm_wipe(&v, sizeof(v));
+	hw_wasm_wipe(&mpoly, sizeof(mpoly));
+}
+
+void hw_wasm_mlkem768_keygen_raw(const uint8_t d[32], const uint8_t z[32], uint8_t ek[1184], uint8_t dk[2400]) {
+	uint8_t dk_in[33], buf[64];
+	__builtin_memcpy(dk_in, d, 32u);
+	dk_in[32] = (uint8_t)MLKEM_K;
+	hw_wasm_sha3_512_raw(dk_in, 33u, buf);
+	const uint8_t *rho = buf;
+	const uint8_t *sigma = buf + 32u;
+	static mlkem_poly s[MLKEM_K], a, t, e;
+	for (int i = 0; i < MLKEM_K; i++) {
+		mlkem_sample_cbd2(&s[i], sigma, (uint8_t)i);
+		mlkem_ntt(&s[i]);
+		mlkem_encode12(dk + 384 * i, &s[i]);
+	}
+	for (int i = 0; i < MLKEM_K; i++) {
+		for (int j = 0; j < MLKEM_K; j++) {
+			mlkem_sample_ntt(&a, rho, (uint8_t)j, (uint8_t)i); // A[i][j] = SampleNTT(rho, j, i)
+			mlkem_basemul_acc(&t, &a, &s[j], j > 0);
+		}
+		mlkem_tomont(&t);
+		mlkem_sample_cbd2(&e, sigma, (uint8_t)(MLKEM_K + i));
+		mlkem_ntt(&e);
+		mlkem_poly_add(&t, &t, &e);
+		mlkem_poly_reduce(&t);
+		mlkem_encode12(ek + 384 * i, &t);
+	}
+	__builtin_memcpy(ek + 1152u, rho, 32u);
+	__builtin_memcpy(dk + 1152u, ek, 1184u);
+	hw_wasm_sha3_256_raw(ek, 1184u, dk + 2336u);
+	__builtin_memcpy(dk + 2368u, z, 32u);
+	hw_wasm_wipe(dk_in, sizeof(dk_in));
+	hw_wasm_wipe(buf, sizeof(buf));
+	hw_wasm_wipe(s, sizeof(s));
+	hw_wasm_wipe(&e, sizeof(e));
+}
+
+void hw_wasm_mlkem768_decaps_raw(const uint8_t dk[2400], const uint8_t ct[1088], uint8_t ss[32]) {
+	const uint8_t *dk_pke = dk;
+	const uint8_t *ek = dk + 1152u;
+	const uint8_t *h_ek = dk + 2336u;
+	const uint8_t *z = dk + 2368u;
+	static mlkem_poly s, u, acc, v;
+	for (int i = 0; i < MLKEM_K; i++) {
+		mlkem_decode12(&s, dk_pke + 384 * i);
+		mlkem_poly_decompress_10(&u, ct + 320 * i);
+		mlkem_ntt(&u);
+		mlkem_basemul_acc(&acc, &s, &u, i > 0);
+	}
+	mlkem_invntt(&acc);
+	mlkem_poly_decompress_4(&v, ct + 960u);
+	mlkem_poly_sub(&v, &v, &acc);
+	mlkem_poly_reduce(&v);
+	static uint8_t ct2[1088], j_in[32 + 1088];
+	uint8_t mh[64], kr[64], kbar[32];
+	mlkem_poly_tomsg(mh, &v);
+	__builtin_memcpy(mh + 32u, h_ek, 32u);
+	hw_wasm_sha3_512_raw(mh, 64u, kr);
+	__builtin_memcpy(j_in, z, 32u);
+	__builtin_memcpy(j_in + 32u, ct, 1088u);
+	hw_wasm_shake256_raw(j_in, sizeof(j_in), kbar, 32u);
+	mlkem_kpke_encrypt(ek, mh, kr + 32u, ct2);
+	uint8_t fail = (uint8_t)(hw_wasm_ct_equal(ct, ct2, 1088u) ? 0u : 0xffu);
+	for (int i = 0; i < 32; i++) ss[i] = (uint8_t)((kr[i] & ~fail) | (kbar[i] & fail));
+	hw_wasm_wipe(&s, sizeof(s));
+	hw_wasm_wipe(&acc, sizeof(acc));
+	hw_wasm_wipe(&v, sizeof(v));
+	hw_wasm_wipe(mh, sizeof(mh));
+	hw_wasm_wipe(kr, sizeof(kr));
+	hw_wasm_wipe(kbar, sizeof(kbar));
+}
+
+HW_WASM_EXPORT("mlkem768_keygen")
+int32_t mlkem768_keygen(uint32_t d_ptr, uint32_t z_ptr, uint32_t ek_out_ptr, uint32_t dk_out_ptr) {
+	if (!hw_wasm_in_bounds(d_ptr, 32u) || !hw_wasm_in_bounds(z_ptr, 32u) || !hw_wasm_ensure_range(ek_out_ptr, 1184u) ||
+	    !hw_wasm_ensure_range(dk_out_ptr, 2400u)) {
+		return -1;
+	}
+	hw_wasm_mlkem768_keygen_raw((const uint8_t *)(uintptr_t)d_ptr, (const uint8_t *)(uintptr_t)z_ptr,
+	                            (uint8_t *)(uintptr_t)ek_out_ptr, (uint8_t *)(uintptr_t)dk_out_ptr);
+	return 0;
+}
+
+HW_WASM_EXPORT("mlkem768_decaps")
+int32_t mlkem768_decaps(uint32_t dk_ptr, uint32_t ct_ptr, uint32_t ss_out_ptr) {
+	if (!hw_wasm_in_bounds(dk_ptr, 2400u) || !hw_wasm_in_bounds(ct_ptr, 1088u) ||
+	    !hw_wasm_ensure_range(ss_out_ptr, 32u)) {
+		return -1;
+	}
+	hw_wasm_mlkem768_decaps_raw((const uint8_t *)(uintptr_t)dk_ptr, (const uint8_t *)(uintptr_t)ct_ptr,
+	                            (uint8_t *)(uintptr_t)ss_out_ptr);
+	return 0;
+}
+
+// ===========================================================================
+// 9. NIST P-256 (secp256r1) & P-384 (secp384r1) ECDHE (RCB15 complete, a=-3)
+// ===========================================================================
+
+#define EC_MAX_LIMBS 12u
+
+typedef struct {
+	uint32_t limbs;
+	uint32_t nbytes;
+	uint32_t p[EC_MAX_LIMBS];
+	uint32_t n[EC_MAX_LIMBS];
+	uint32_t rr[EC_MAX_LIMBS];
+	uint32_t one[EC_MAX_LIMBS];
+	uint32_t b[EC_MAX_LIMBS];
+	uint32_t b3[EC_MAX_LIMBS];
+	uint32_t gx[EC_MAX_LIMBS];
+	uint32_t gy[EC_MAX_LIMBS];
+	uint32_t pm2[EC_MAX_LIMBS];
+} ec_curve;
+
+static const ec_curve EC_P256 = {
+    8u,
+    32u,
+    {0xffffffffu, 0xffffffffu, 0xffffffffu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u, 0xffffffffu},
+    {0xfc632551u, 0xf3b9cac2u, 0xa7179e84u, 0xbce6faadu, 0xffffffffu, 0xffffffffu, 0x00000000u, 0xffffffffu},
+    {0x00000003u, 0x00000000u, 0xffffffffu, 0xfffffffbu, 0xfffffffeu, 0xffffffffu, 0xfffffffdu, 0x00000004u},
+    {0x00000001u, 0x00000000u, 0x00000000u, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xfffffffeu, 0x00000000u},
+    {0x29c4bddfu, 0xd89cdf62u, 0x78843090u, 0xacf005cdu, 0xf7212ed6u, 0xe5a220abu, 0x04874834u, 0xdc30061du},
+    {0x7d4e399fu, 0x89d69e26u, 0x698c91b2u, 0x06d01166u, 0xe5638c84u, 0xb0e66203u, 0x0d95d89cu, 0x94901259u},
+    {0x18a9143cu, 0x79e730d4u, 0x5fedb601u, 0x75ba95fcu, 0x77622510u, 0x79fb732bu, 0xa53755c6u, 0x18905f76u},
+    {0xce95560au, 0xddf25357u, 0xba19e45cu, 0x8b4ab8e4u, 0xdd21f325u, 0xd2e88688u, 0x25885d85u, 0x8571ff18u},
+    {0xfffffffdu, 0xffffffffu, 0xffffffffu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u, 0xffffffffu},
+};
+
+static const ec_curve EC_P384 = {
+    12u,
+    48u,
+    {0xffffffffu, 0x00000000u, 0x00000000u, 0xffffffffu, 0xfffffffeu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+     0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu},
+    {0xccc52973u, 0xecec196au, 0x48b0a77au, 0x581a0db2u, 0xf4372ddfu, 0xc7634d81u, 0xffffffffu, 0xffffffffu,
+     0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu},
+    {0x00000001u, 0xfffffffeu, 0x00000000u, 0x00000002u, 0x00000000u, 0xfffffffeu, 0x00000000u, 0x00000002u,
+     0x00000001u, 0x00000000u, 0x00000000u, 0x00000000u},
+    {0x00000001u, 0xffffffffu, 0xffffffffu, 0x00000000u, 0x00000001u, 0x00000000u, 0x00000000u, 0x00000000u,
+     0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
+    {0x9d412dccu, 0x08118871u, 0x7a4c32ecu, 0xf729add8u, 0x1920022eu, 0x77f2209bu, 0x94938ae2u, 0xe3374beeu,
+     0x1f022094u, 0xb62b21f4u, 0x604fbff9u, 0xcd08114bu},
+    {0xd7c38966u, 0x18349952u, 0x6ee498c4u, 0xe57d098bu, 0x4b60068eu, 0x67d661d1u, 0xbdbaa0a7u, 0xa9a5e3cbu,
+     0x5d0661beu, 0x228165dcu, 0x20ef3fedu, 0x671833e2u},
+    {0x49c0b528u, 0x3dd07566u, 0xa0d6ce38u, 0x20e378e2u, 0x541b4d6eu, 0x879c3afcu, 0x59a30effu, 0x64548684u,
+     0x614ede2bu, 0x812ff723u, 0x299e1513u, 0x4d3aadc2u},
+    {0x4b03a4feu, 0x23043dadu, 0x7bb4a9acu, 0xa1bfa8bfu, 0x2e83b050u, 0x8bade756u, 0x68f4ffd9u, 0xc6c35219u,
+     0x3969a840u, 0xdd800226u, 0x5a15c5e9u, 0x2b78abc2u},
+    {0xfffffffdu, 0x00000000u, 0x00000000u, 0xffffffffu, 0xfffffffeu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+     0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu},
+};
+
+static int ec_is_zero(const uint32_t *a, uint32_t L) {
+	uint32_t acc = 0;
+	for (uint32_t i = 0; i < L; i++) acc |= a[i];
+	return acc == 0;
+}
+
+static int ec_gte(const uint32_t *a, const uint32_t *b, uint32_t L) {
+	for (uint32_t i = L; i > 0; i--) {
+		if (a[i - 1u] != b[i - 1u]) return a[i - 1u] > b[i - 1u];
+	}
+	return 1;
+}
+
+static void ec_from_be(uint32_t *out, uint32_t L, const uint8_t *be, uint32_t len) {
+	hw_wasm_zero(out, L * sizeof(uint32_t));
+	for (uint32_t i = 0; i < len; i++) {
+		out[i >> 2] |= (uint32_t)be[len - 1u - i] << ((i & 3u) << 3);
+	}
+}
+
+static void ec_to_be(const uint32_t *in, uint8_t *be, uint32_t len) {
+	for (uint32_t i = 0; i < len; i++) {
+		be[len - 1u - i] = (uint8_t)(in[i >> 2] >> ((i & 3u) << 3));
+	}
+}
+
+static void ec_cselect(uint32_t *r, const uint32_t *a, const uint32_t *b, uint32_t cond, uint32_t L) {
+	uint32_t mask = 0u - (cond & 1u);
+	for (uint32_t i = 0; i < L; i++) r[i] = (a[i] & ~mask) | (b[i] & mask);
+}
+
+static __attribute__((minsize, noinline)) void ec_fadd(uint32_t *r, const uint32_t *a, const uint32_t *b,
+                                                       const ec_curve *cv) {
+	uint32_t L = cv->limbs, tmp[EC_MAX_LIMBS];
+	uint64_t carry = 0;
+	for (uint32_t i = 0; i < L; i++) {
+		uint64_t s = (uint64_t)a[i] + b[i] + carry;
+		r[i] = (uint32_t)s;
+		carry = s >> 32;
+	}
+	uint64_t br = 0;
+	for (uint32_t i = 0; i < L; i++) {
+		uint64_t d = (uint64_t)r[i] - cv->p[i] - br;
+		tmp[i] = (uint32_t)d;
+		br = (d >> 63) & 1ull;
+	}
+	uint32_t take = (uint32_t)(carry | (1ull - br));
+	ec_cselect(r, r, tmp, take, L);
+}
+
+static __attribute__((minsize, noinline)) void ec_fsub(uint32_t *r, const uint32_t *a, const uint32_t *b,
+                                                       const ec_curve *cv) {
+	uint32_t L = cv->limbs, tmp[EC_MAX_LIMBS];
+	uint64_t br = 0;
+	for (uint32_t i = 0; i < L; i++) {
+		uint64_t d = (uint64_t)a[i] - b[i] - br;
+		r[i] = (uint32_t)d;
+		br = (d >> 63) & 1ull;
+	}
+	uint64_t carry = 0;
+	for (uint32_t i = 0; i < L; i++) {
+		uint64_t s = (uint64_t)r[i] + cv->p[i] + carry;
+		tmp[i] = (uint32_t)s;
+		carry = s >> 32;
+	}
+	ec_cselect(r, r, tmp, (uint32_t)br, L);
+}
+
+// CIOS Montgomery multiplication mod p (both P-256 and P-384 have n0inv = 1 since p[0] = 0xffffffff).
+static __attribute__((minsize, noinline)) void ec_fmul(uint32_t *r, const uint32_t *a, const uint32_t *b,
+                                                       const ec_curve *cv) {
+	uint32_t L = cv->limbs, t[EC_MAX_LIMBS + 2u] = {0}, sub[EC_MAX_LIMBS];
+	for (uint32_t i = 0; i < L; i++) {
+		uint64_t c = 0, ai = a[i];
+		for (uint32_t j = 0; j < L; j++) {
+			uint64_t u = (uint64_t)t[j] + ai * b[j] + c;
+			t[j] = (uint32_t)u;
+			c = u >> 32;
+		}
+		uint64_t s = (uint64_t)t[L] + c;
+		t[L] = (uint32_t)s;
+		t[L + 1u] = (uint32_t)(s >> 32);
+
+		uint32_t m = t[0]; // * n0inv (== 1)
+		uint64_t u0 = (uint64_t)t[0] + (uint64_t)m * cv->p[0];
+		c = u0 >> 32;
+		for (uint32_t j = 1; j < L; j++) {
+			uint64_t u = (uint64_t)t[j] + (uint64_t)m * cv->p[j] + c;
+			t[j - 1u] = (uint32_t)u;
+			c = u >> 32;
+		}
+		s = (uint64_t)t[L] + c;
+		t[L - 1u] = (uint32_t)s;
+		t[L] = t[L + 1u] + (uint32_t)(s >> 32);
+	}
+	uint64_t br = 0;
+	for (uint32_t i = 0; i < L; i++) {
+		uint64_t d = (uint64_t)t[i] - cv->p[i] - br;
+		sub[i] = (uint32_t)d;
+		br = (d >> 63) & 1ull;
+	}
+	uint32_t take = (uint32_t)(t[L] | (1ull - br));
+	ec_cselect(r, t, sub, take, L);
+}
+
+static void ec_finv(uint32_t *r, const uint32_t *a, const ec_curve *cv) {
+	uint32_t L = cv->limbs, acc[EC_MAX_LIMBS], base[EC_MAX_LIMBS];
+	__builtin_memcpy(acc, cv->one, L * sizeof(uint32_t));
+	__builtin_memcpy(base, a, L * sizeof(uint32_t));
+	for (uint32_t i = L; i > 0; i--) {
+		uint32_t w = cv->pm2[i - 1u];
+		for (int b = 31; b >= 0; b--) {
+			ec_fmul(acc, acc, acc, cv);
+			uint32_t prod[EC_MAX_LIMBS];
+			ec_fmul(prod, acc, base, cv);
+			ec_cselect(acc, acc, prod, (w >> b) & 1u, L);
+		}
+	}
+	__builtin_memcpy(r, acc, L * sizeof(uint32_t));
+}
+
+typedef struct {
+	uint32_t x[EC_MAX_LIMBS];
+	uint32_t y[EC_MAX_LIMBS];
+	uint32_t z[EC_MAX_LIMBS];
+} ec_pt;
+
+// Renes-Costello-Batina (2015) Algorithm 4: complete projective addition for a = -3 curves.
+static __attribute__((minsize, noinline)) void ec_add_rcb(ec_pt *r, const ec_pt *p, const ec_pt *q,
+                                                          const ec_curve *cv) {
+	uint32_t L = cv->limbs;
+	uint32_t t0[EC_MAX_LIMBS], t1[EC_MAX_LIMBS], t2[EC_MAX_LIMBS], t3[EC_MAX_LIMBS], t4[EC_MAX_LIMBS], t5[EC_MAX_LIMBS];
+	uint32_t x3[EC_MAX_LIMBS], y3[EC_MAX_LIMBS], z3[EC_MAX_LIMBS];
+	ec_fmul(t0, p->x, q->x, cv);
+	ec_fmul(t1, p->y, q->y, cv);
+	ec_fmul(t2, p->z, q->z, cv);
+	ec_fadd(t3, p->x, p->y, cv);
+	ec_fadd(t4, q->x, q->y, cv);
+	ec_fmul(t3, t3, t4, cv);
+	ec_fadd(t4, t0, t1, cv);
+	ec_fsub(t3, t3, t4, cv);
+	ec_fadd(t4, p->y, p->z, cv);
+	ec_fadd(t5, q->y, q->z, cv);
+	ec_fmul(t4, t4, t5, cv);
+	ec_fadd(t5, t1, t2, cv);
+	ec_fsub(t4, t4, t5, cv);
+	ec_fadd(x3, p->x, p->z, cv);
+	ec_fadd(y3, q->x, q->z, cv);
+	ec_fmul(x3, x3, y3, cv);
+	ec_fadd(y3, t0, t2, cv);
+	ec_fsub(y3, x3, y3, cv);
+	ec_fmul(z3, cv->b, t2, cv);
+	ec_fsub(x3, y3, z3, cv);
+	ec_fadd(z3, x3, x3, cv);
+	ec_fadd(x3, x3, z3, cv);
+	ec_fsub(z3, t1, x3, cv);
+	ec_fadd(x3, t1, x3, cv);
+	ec_fmul(y3, cv->b, y3, cv);
+	ec_fadd(t1, t2, t2, cv);
+	ec_fadd(t2, t1, t2, cv);
+	ec_fsub(y3, y3, t2, cv);
+	ec_fsub(y3, y3, t0, cv);
+	ec_fadd(t1, y3, y3, cv);
+	ec_fadd(y3, t1, y3, cv);
+	ec_fadd(t1, t0, t0, cv);
+	ec_fadd(t0, t1, t0, cv);
+	ec_fsub(t0, t0, t2, cv);
+	ec_fmul(t1, t4, y3, cv);
+	ec_fmul(t2, t0, y3, cv);
+	ec_fmul(y3, x3, z3, cv);
+	ec_fadd(y3, y3, t2, cv);
+	ec_fmul(x3, t3, x3, cv);
+	ec_fsub(x3, x3, t1, cv);
+	ec_fmul(z3, t4, z3, cv);
+	ec_fmul(t1, t3, t0, cv);
+	ec_fadd(z3, z3, t1, cv);
+	__builtin_memcpy(r->x, x3, L * sizeof(uint32_t));
+	__builtin_memcpy(r->y, y3, L * sizeof(uint32_t));
+	__builtin_memcpy(r->z, z3, L * sizeof(uint32_t));
+}
+
+static void ec_pt_cselect(ec_pt *r, const ec_pt *a, const ec_pt *b, uint32_t cond, uint32_t L) {
+	ec_cselect(r->x, a->x, b->x, cond, L);
+	ec_cselect(r->y, a->y, b->y, cond, L);
+	ec_cselect(r->z, a->z, b->z, cond, L);
+}
+
+static int ec_scalar_mul(const ec_curve *cv, const uint32_t *d, const uint32_t *px, const uint32_t *py, uint32_t *ox,
+                         uint32_t *oy) {
+	uint32_t L = cv->limbs;
+	if (ec_is_zero(d, L) || ec_gte(d, cv->n, L)) return -1;
+	ec_pt acc, base, sum;
+	hw_wasm_zero(&acc, sizeof(acc));
+	__builtin_memcpy(acc.y, cv->one, L * sizeof(uint32_t));
+	__builtin_memcpy(base.x, px, L * sizeof(uint32_t));
+	__builtin_memcpy(base.y, py, L * sizeof(uint32_t));
+	__builtin_memcpy(base.z, cv->one, L * sizeof(uint32_t));
+	for (uint32_t i = L; i > 0; i--) {
+		uint32_t w = d[i - 1u];
+		for (int b = 31; b >= 0; b--) {
+			ec_add_rcb(&acc, &acc, &acc, cv);
+			ec_add_rcb(&sum, &acc, &base, cv);
+			ec_pt_cselect(&acc, &acc, &sum, (w >> b) & 1u, L);
+		}
+	}
+	if (ec_is_zero(acc.z, L)) return -1;
+	uint32_t zinv[EC_MAX_LIMBS], rx[EC_MAX_LIMBS], ry[EC_MAX_LIMBS];
+	ec_finv(zinv, acc.z, cv);
+	ec_fmul(rx, acc.x, zinv, cv);
+	ec_fmul(ry, acc.y, zinv, cv);
+	uint32_t one_raw[EC_MAX_LIMBS] = {1u};
+	ec_fmul(ox, rx, one_raw, cv);
+	if (oy) ec_fmul(oy, ry, one_raw, cv);
+	hw_wasm_wipe(&acc, sizeof(acc));
+	hw_wasm_wipe(&sum, sizeof(sum));
+	return 0;
+}
+
+static int ec_public_raw(const ec_curve *cv, const uint8_t *d_be, uint8_t *pub) {
+	uint32_t L = cv->limbs, nb = cv->nbytes;
+	uint32_t d[EC_MAX_LIMBS], ox[EC_MAX_LIMBS], oy[EC_MAX_LIMBS];
+	ec_from_be(d, L, d_be, nb);
+	int rc = ec_scalar_mul(cv, d, cv->gx, cv->gy, ox, oy);
+	hw_wasm_wipe(d, sizeof(d));
+	if (rc != 0) return -1;
+	pub[0] = 0x04u;
+	ec_to_be(ox, pub + 1u, nb);
+	ec_to_be(oy, pub + 1u + nb, nb);
+	return 0;
+}
+
+static int ec_ecdh_raw(const ec_curve *cv, const uint8_t *d_be, const uint8_t *peer, uint8_t *out_x) {
+	uint32_t L = cv->limbs, nb = cv->nbytes;
+	if (peer[0] != 0x04u) return -1;
+	uint32_t d[EC_MAX_LIMBS], px[EC_MAX_LIMBS], py[EC_MAX_LIMBS];
+	uint32_t mx[EC_MAX_LIMBS], my[EC_MAX_LIMBS], lhs[EC_MAX_LIMBS], rhs[EC_MAX_LIMBS], t[EC_MAX_LIMBS];
+	ec_from_be(d, L, d_be, nb);
+	ec_from_be(px, L, peer + 1u, nb);
+	ec_from_be(py, L, peer + 1u + nb, nb);
+	if (ec_gte(px, cv->p, L) || ec_gte(py, cv->p, L)) return -1;
+	ec_fmul(mx, px, cv->rr, cv);
+	ec_fmul(my, py, cv->rr, cv);
+	// Validate y^2 == x^3 - 3x + b (mod p)
+	ec_fmul(lhs, my, my, cv);
+	ec_fmul(rhs, mx, mx, cv);
+	ec_fmul(rhs, rhs, mx, cv);
+	ec_fadd(t, mx, mx, cv);
+	ec_fadd(t, t, mx, cv);
+	ec_fsub(rhs, rhs, t, cv);
+	ec_fadd(rhs, rhs, cv->b, cv);
+	if (!hw_wasm_ct_equal((const uint8_t *)lhs, (const uint8_t *)rhs, L * sizeof(uint32_t))) return -1;
+	uint32_t ox[EC_MAX_LIMBS];
+	int rc = ec_scalar_mul(cv, d, mx, my, ox, NULL);
+	hw_wasm_wipe(d, sizeof(d));
+	if (rc != 0) return -1;
+	ec_to_be(ox, out_x, nb);
+	hw_wasm_wipe(ox, sizeof(ox));
+	return 0;
+}
+
+int hw_wasm_p256_public_raw(const uint8_t d[32], uint8_t pub[65]) {
+	return ec_public_raw(&EC_P256, d, pub);
+}
+
+int hw_wasm_p256_ecdh_raw(const uint8_t d[32], const uint8_t peer[65], uint8_t out_x[32]) {
+	return ec_ecdh_raw(&EC_P256, d, peer, out_x);
+}
+
+int hw_wasm_p384_public_raw(const uint8_t d[48], uint8_t pub[97]) {
+	return ec_public_raw(&EC_P384, d, pub);
+}
+
+int hw_wasm_p384_ecdh_raw(const uint8_t d[48], const uint8_t peer[97], uint8_t out_x[48]) {
+	return ec_ecdh_raw(&EC_P384, d, peer, out_x);
+}
+
+HW_WASM_EXPORT("p256_ecdh")
+int32_t p256_ecdh(uint32_t out_ptr, uint32_t scalar_ptr, uint32_t peer_ptr, uint32_t peer_len) {
+	if (!hw_wasm_in_bounds(scalar_ptr, 32u)) return -1;
+	if (peer_len == 0u) {
+		if (!hw_wasm_ensure_range(out_ptr, 65u)) return -1;
+		return hw_wasm_p256_public_raw((const uint8_t *)(uintptr_t)scalar_ptr, (uint8_t *)(uintptr_t)out_ptr);
+	}
+	if (peer_len != 65u || !hw_wasm_in_bounds(peer_ptr, 65u) || !hw_wasm_ensure_range(out_ptr, 32u)) return -1;
+	return hw_wasm_p256_ecdh_raw((const uint8_t *)(uintptr_t)scalar_ptr, (const uint8_t *)(uintptr_t)peer_ptr,
+	                             (uint8_t *)(uintptr_t)out_ptr);
+}
+
+HW_WASM_EXPORT("p384_ecdh")
+int32_t p384_ecdh(uint32_t out_ptr, uint32_t scalar_ptr, uint32_t peer_ptr, uint32_t peer_len) {
+	if (!hw_wasm_in_bounds(scalar_ptr, 48u)) return -1;
+	if (peer_len == 0u) {
+		if (!hw_wasm_ensure_range(out_ptr, 97u)) return -1;
+		return hw_wasm_p384_public_raw((const uint8_t *)(uintptr_t)scalar_ptr, (uint8_t *)(uintptr_t)out_ptr);
+	}
+	if (peer_len != 97u || !hw_wasm_in_bounds(peer_ptr, 97u) || !hw_wasm_ensure_range(out_ptr, 48u)) return -1;
+	return hw_wasm_p384_ecdh_raw((const uint8_t *)(uintptr_t)scalar_ptr, (const uint8_t *)(uintptr_t)peer_ptr,
+	                             (uint8_t *)(uintptr_t)out_ptr);
+}
+
+#ifdef __clang__
+#pragma clang attribute pop
+#endif

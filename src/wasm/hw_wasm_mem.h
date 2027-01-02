@@ -227,19 +227,45 @@ int32_t x25519_scalarmult(uint32_t out_ptr, uint32_t scalar_ptr, uint32_t point_
 int32_t hw_tls_seed(uint32_t seed_ptr, uint32_t seed_len);
 uint32_t hw_tls_new(uint32_t host_ptr, uint32_t host_len, uint32_t alpn_flags, uint32_t ech_ptr, uint32_t ech_len);
 int32_t hw_tls_set_pin(uint32_t id, uint32_t pin32_ptr);
+int32_t hw_tls_set_spki_pin(uint32_t id, uint32_t pin32_ptr);
+int32_t hw_tls_set_now_ms(double now_ms);
 int32_t hw_tls_last_error(uint32_t id, uint32_t out_ptr, uint32_t out_cap);
 int32_t hw_tls_pull_net(uint32_t id, uint32_t out_ptr, uint32_t out_cap);
 int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len);
 int32_t hw_tls_is_handshaking(uint32_t id);
+int32_t hw_tls_is_resumed(uint32_t id);
+int32_t hw_tls_key_update(uint32_t id, uint32_t request_update);
+int32_t hw_tls_cipher(uint32_t id);
+int32_t hw_tls_group(uint32_t id);
 int32_t hw_tls_alpn(uint32_t id);
 int32_t hw_tls_read_app(uint32_t id, uint32_t out_ptr, uint32_t out_cap);
 int32_t hw_tls_write_app(uint32_t id, uint32_t in_ptr, uint32_t in_len);
 void hw_tls_close(uint32_t id);
 void hw_tls_free(uint32_t id);
 
+// Wave 5: SHA3/SHAKE, FIPS 203 ML-KEM-768, P-256 & P-384 ECDHE exports (0 imports).
+int32_t sha3_256_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);
+int32_t sha3_512_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);
+int32_t shake128_xof(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr, uint32_t out_len);
+int32_t shake256_xof(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr, uint32_t out_len);
+int32_t mlkem768_keygen(uint32_t d_ptr, uint32_t z_ptr, uint32_t ek_out_ptr, uint32_t dk_out_ptr);
+int32_t mlkem768_decaps(uint32_t dk_ptr, uint32_t ct_ptr, uint32_t ss_out_ptr);
+int32_t p256_ecdh(uint32_t out_ptr, uint32_t scalar_ptr, uint32_t peer_ptr, uint32_t peer_len);
+int32_t p384_ecdh(uint32_t out_ptr, uint32_t scalar_ptr, uint32_t peer_ptr, uint32_t peer_len);
+
 // Internal helpers shared between hw_wasm_crypto.c and hw_wasm_tls.c (not exported).
 void hw_wasm_wipe(void *p, size_t n);
 void hw_wasm_tls_reset_pool(void);
+void hw_wasm_sha3_256_raw(const uint8_t *in, size_t in_len, uint8_t out[32]);
+void hw_wasm_sha3_512_raw(const uint8_t *in, size_t in_len, uint8_t out[64]);
+void hw_wasm_shake128_raw(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len);
+void hw_wasm_shake256_raw(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len);
+void hw_wasm_mlkem768_keygen_raw(const uint8_t d[32], const uint8_t z[32], uint8_t ek[1184], uint8_t dk[2400]);
+void hw_wasm_mlkem768_decaps_raw(const uint8_t dk[2400], const uint8_t ct[1088], uint8_t ss[32]);
+int hw_wasm_p256_public_raw(const uint8_t d[32], uint8_t pub[65]);
+int hw_wasm_p256_ecdh_raw(const uint8_t d[32], const uint8_t peer[65], uint8_t out_x[32]);
+int hw_wasm_p384_public_raw(const uint8_t d[48], uint8_t pub[97]);
+int hw_wasm_p384_ecdh_raw(const uint8_t d[48], const uint8_t peer[97], uint8_t out_x[48]);
 int hw_wasm_chacha20_raw(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], const uint8_t *in,
                          uint32_t len, uint8_t *out);
 void hw_wasm_sha256_raw(const uint8_t *in, uint32_t len, uint8_t out[32]);

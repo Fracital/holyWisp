@@ -16,39 +16,63 @@
 // ---------------------------------------------------------------------------------- framing
 
 int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
-	// Fast path for the hot client binary frame (FIN=1, RSV=0, opcode=2, masked=1, len <= 65535).
-	if (len >= 6 && data[0] == 0x82 && (data[1] & 0x80) != 0) {
-		uint8_t code = data[1] & 0x7F;
+	if (len < 2) return HW_ERR_AGAIN;
+	uint8_t b0 = data[0];
+	uint8_t b1 = data[1];
+	// Fast path for FIN=1, RSV=0, opcode=BINARY (both masked client frames and unmasked server frames).
+	if (b0 == 0x82) {
+		uint8_t masked = b1 & 0x80;
+		uint8_t code = b1 & 0x7F;
+		size_t mlen = masked ? 4 : 0;
 		if (code <= 125) {
+			size_t hlen = 2 + mlen;
+			if (len < hlen) return HW_ERR_AGAIN;
 			f->fin = 1;
 			f->rsv = 0;
 			f->opcode = HW_WS_BINARY;
-			f->masked = 1;
+			f->masked = masked != 0;
 			f->payload_len = code;
-			memcpy(f->mask, data + 2, 4);
-			f->header_len = 6;
-			return 6;
+			if (masked) memcpy(f->mask, data + 2, 4);
+			f->header_len = hlen;
+			return (int)hlen;
 		}
 		if (code == 126) {
-			if (len < 8) return HW_ERR_AGAIN;
-			uint64_t plen = (uint64_t)data[2] << 8 | data[3];
+			size_t hlen = 4 + mlen;
+			if (len < hlen) return HW_ERR_AGAIN;
+			uint16_t be16;
+			memcpy(&be16, data + 2, 2);
+			uint64_t plen = __builtin_bswap16(be16);
 			if (plen < 126) return HW_ERR_PROTOCOL;
 			f->fin = 1;
 			f->rsv = 0;
 			f->opcode = HW_WS_BINARY;
-			f->masked = 1;
+			f->masked = masked != 0;
 			f->payload_len = plen;
-			memcpy(f->mask, data + 4, 4);
-			f->header_len = 8;
-			return 8;
+			if (masked) memcpy(f->mask, data + 4, 4);
+			f->header_len = hlen;
+			return (int)hlen;
 		}
+		size_t hlen = 10 + mlen;
+		if (len < hlen) return HW_ERR_AGAIN;
+		if (data[2] & 0x80) return HW_ERR_PROTOCOL;
+		uint64_t be64;
+		memcpy(&be64, data + 2, 8);
+		uint64_t plen = __builtin_bswap64(be64);
+		if (plen < 65536) return HW_ERR_PROTOCOL;
+		f->fin = 1;
+		f->rsv = 0;
+		f->opcode = HW_WS_BINARY;
+		f->masked = masked != 0;
+		f->payload_len = plen;
+		if (masked) memcpy(f->mask, data + 10, 4);
+		f->header_len = hlen;
+		return (int)hlen;
 	}
-	if (len < 2) return HW_ERR_AGAIN;
-	f->fin = (data[0] & 0x80) != 0;
-	f->rsv = (data[0] >> 4) & 0x7;
-	f->opcode = data[0] & 0x0F;
-	f->masked = (data[1] & 0x80) != 0;
-	uint8_t code = data[1] & 0x7F;
+	f->fin = (b0 & 0x80) != 0;
+	f->rsv = (b0 >> 4) & 0x7;
+	f->opcode = b0 & 0x0F;
+	f->masked = (b1 & 0x80) != 0;
+	uint8_t code = b1 & 0x7F;
 	size_t hlen = 2;
 	if (code == 126) hlen += 2;
 	if (code == 127) hlen += 8;
@@ -59,7 +83,9 @@ int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
 	if (code <= 125) {
 		f->payload_len = code;
 	} else if (code == 126) {
-		f->payload_len = (uint64_t)data[2] << 8 | data[3];
+		uint16_t be16;
+		memcpy(&be16, data + 2, 2);
+		f->payload_len = __builtin_bswap16(be16);
 		if (f->payload_len < 126) return HW_ERR_PROTOCOL; // not minimally encoded
 	} else {
 		if (data[2] & 0x80) return HW_ERR_PROTOCOL;
@@ -68,10 +94,9 @@ int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
 		f->payload_len = __builtin_bswap64(be);
 		if (f->payload_len < 65536) return HW_ERR_PROTOCOL;
 	}
-	int control = f->opcode >= 0x8;
-	if (control && (!f->fin || f->payload_len > 125)) return HW_ERR_PROTOCOL;
-	if (f->opcode > 0x2 && f->opcode < 0x8) return HW_ERR_PROTOCOL;
-	if (f->opcode > 0xA) return HW_ERR_PROTOCOL;
+	// Valid RFC 6455 opcodes: 0..2 (data) and 8..10 (control).
+	if (!((0x0707u >> f->opcode) & 1u)) return HW_ERR_PROTOCOL;
+	if (f->opcode >= 0x8 && (!f->fin || f->payload_len > 125)) return HW_ERR_PROTOCOL;
 	if (f->masked) memcpy(f->mask, data + hlen - 4, 4);
 	f->header_len = hlen;
 	return (int)hlen;
@@ -79,11 +104,19 @@ int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
 
 // Build a 32-bit mask key already rotated by (offset & 3), eliminating the scalar alignment prologue.
 static inline uint32_t mask_rot32(const uint8_t mask[4], size_t offset) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	uint32_t m32;
+	memcpy(&m32, mask, 4);
+	unsigned sh = (unsigned)(offset & 3u) * 8u;
+	if (sh) m32 = (m32 >> sh) | (m32 << (32u - sh));
+	return m32;
+#else
 	size_t r = offset & 3u;
 	uint8_t b[4] = {mask[r], mask[(r + 1u) & 3u], mask[(r + 2u) & 3u], mask[(r + 3u) & 3u]};
 	uint32_t m32;
 	memcpy(&m32, b, 4);
 	return m32;
+#endif
 }
 
 // Branchless / loop-free 0..15 byte tail cascade (safe for both dst == src and dst != src).
@@ -349,26 +382,27 @@ size_t hw_ws_header_len(uint64_t payload_len, int masked) {
 size_t hw_ws_write_header(uint8_t out[HW_WS_MAX_HEADER], int fin, uint8_t opcode, uint64_t payload_len,
                           const uint8_t *mask) {
 	out[0] = (uint8_t)((fin ? 0x80 : 0) | (opcode & 0x0F));
-	size_t n = 2;
+	uint8_t mbit = mask ? 0x80 : 0;
+	size_t n;
 	if (payload_len <= 125) {
-		out[1] = (uint8_t)payload_len;
+		out[1] = (uint8_t)(mbit | (uint8_t)payload_len);
+		if (!mask) return 2;
+		n = 2;
 	} else if (payload_len <= 65535) {
-		out[1] = 126;
-		out[2] = (uint8_t)(payload_len >> 8);
-		out[3] = (uint8_t)payload_len;
+		out[1] = (uint8_t)(mbit | 126);
+		uint16_t be16 = __builtin_bswap16((uint16_t)payload_len);
+		memcpy(out + 2, &be16, 2);
+		if (!mask) return 4;
 		n = 4;
 	} else {
-		out[1] = 127;
+		out[1] = (uint8_t)(mbit | 127);
 		uint64_t be = __builtin_bswap64(payload_len);
 		memcpy(out + 2, &be, 8);
+		if (!mask) return 10;
 		n = 10;
 	}
-	if (mask) {
-		out[1] |= 0x80;
-		memcpy(out + n, mask, 4);
-		n += 4;
-	}
-	return n;
+	memcpy(out + n, mask, 4);
+	return n + 4;
 }
 
 void hw_ws_accept_key(const char *key, char out[HW_WS_ACCEPT_LEN + 1]) {

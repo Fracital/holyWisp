@@ -293,45 +293,51 @@ void hw_loop_defer_fd(hw_loop *loop, int fd, unsigned events) {
 
 // ---------------------------------------------------------------------------------- timers
 
-static void heap_swap(hw_loop *loop, size_t a, size_t b) {
-	hw_timer *t = loop->timers[a];
-	loop->timers[a] = loop->timers[b];
-	loop->timers[b] = t;
-	loop->timers[a]->index = a;
-	loop->timers[b]->index = b;
-}
-
-static void heap_up(hw_loop *loop, size_t i) {
+static void heap_sift_up(hw_loop *loop, size_t i, hw_timer *t) {
+	hw_timer **timers = loop->timers;
+	uint64_t when = t->when;
 	while (i > 0) {
-		size_t parent = (i - 1) / 2;
-		if (loop->timers[parent]->when <= loop->timers[i]->when) break;
-		heap_swap(loop, parent, i);
+		size_t parent = (i - 1) >> 1;
+		hw_timer *pt = timers[parent];
+		if (pt->when <= when) break;
+		timers[i] = pt;
+		pt->index = i;
 		i = parent;
 	}
+	timers[i] = t;
+	t->index = i;
 }
 
-static void heap_down(hw_loop *loop, size_t i) {
-	for (;;) {
-		size_t l = 2 * i + 1;
+static void heap_sift_down(hw_loop *loop, size_t i, hw_timer *t) {
+	hw_timer **timers = loop->timers;
+	size_t n = loop->ntimers;
+	uint64_t when = t->when;
+	size_t half = n >> 1;
+	while (i < half) {
+		size_t l = (i << 1) + 1;
+		hw_timer *child = timers[l];
 		size_t r = l + 1;
-		size_t m = i;
-		if (l < loop->ntimers && loop->timers[l]->when < loop->timers[m]->when) m = l;
-		if (r < loop->ntimers && loop->timers[r]->when < loop->timers[m]->when) m = r;
-		if (m == i) return;
-		heap_swap(loop, i, m);
-		i = m;
+		if (r < n && timers[r]->when < child->when) {
+			l = r;
+			child = timers[r];
+		}
+		if (when <= child->when) break;
+		timers[i] = child;
+		child->index = i;
+		i = l;
 	}
+	timers[i] = t;
+	t->index = i;
 }
 
 static void heap_remove(hw_loop *loop, size_t i) {
-	size_t last = loop->ntimers - 1;
-	if (i != last) {
-		heap_swap(loop, i, last);
-	}
-	loop->ntimers--;
-	if (i < loop->ntimers) {
-		heap_up(loop, i);
-		heap_down(loop, i);
+	size_t last = --loop->ntimers;
+	if (i == last) return;
+	hw_timer *t = loop->timers[last];
+	if (i > 0 && t->when < loop->timers[(i - 1) >> 1]->when) {
+		heap_sift_up(loop, i, t);
+	} else {
+		heap_sift_down(loop, i, t);
 	}
 }
 
@@ -372,8 +378,7 @@ static hw_timer *timer_add(hw_loop *loop, uint64_t when, uint64_t repeat, int ms
 	t->ud = ud;
 	t->index = loop->ntimers;
 	t->pool_next = NULL;
-	loop->timers[loop->ntimers++] = t;
-	heap_up(loop, t->index);
+	heap_sift_up(loop, loop->ntimers++, t);
 	return t;
 }
 
@@ -406,7 +411,7 @@ static int timers_run(hw_loop *loop) {
 		void *ud = t->ud;
 		if (t->repeat) {
 			t->when = t->ms ? (now / 1000 + t->repeat) * 1000 : now + t->repeat;
-			heap_down(loop, 0);
+			heap_sift_down(loop, 0, t);
 		} else {
 			heap_remove(loop, 0);
 			timer_recycle(loop, t);
@@ -532,11 +537,13 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	loop->iterations++;
 	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_relaxed);
 	if (tasks_pending(loop) && tasks_run(loop) > 0 && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
-	int64_t timeout_us = timeout_ms < 0 ? -1 : (int64_t)timeout_ms * 1000;
-	int64_t next = timers_next_us(loop);
-	if (next >= 0 && (timeout_us < 0 || next < timeout_us)) timeout_us = next;
+	int64_t timeout_us;
 	if (tasks_pending(loop) || loop->ndefer > 0 || atomic_load_explicit(&loop->stop, memory_order_relaxed)) {
 		timeout_us = 0;
+	} else {
+		timeout_us = timeout_ms < 0 ? -1 : (int64_t)timeout_ms * 1000;
+		int64_t next = timers_next_us(loop);
+		if (next >= 0 && (timeout_us < 0 || next < timeout_us)) timeout_us = next;
 	}
 	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_relaxed);
 
@@ -550,7 +557,7 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 		if (timeout_us > 0 && start + (uint64_t)timeout_us < until) until = start + (uint64_t)timeout_us;
 		do {
 			n = hw_poller_wait(loop->poller, events, LOOP_MAX_EVENTS, 0);
-		} while (n == 0 && (now = hw_now_us()) < until && !atomic_load(&loop->stop));
+		} while (n == 0 && (now = hw_now_us()) < until && !atomic_load_explicit(&loop->stop, memory_order_relaxed));
 		if (timeout_us > 0) {
 			uint64_t end = start + (uint64_t)timeout_us;
 			timeout_us = now >= end ? 0 : (int64_t)(end - now);
@@ -562,11 +569,11 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 		if (errno == EINTR) return 0;
 		return -1;
 	}
-	loop->was_busy = n > 0 || loop->ndefer > 0;
-	loop->now_us = hw_now_us();
+	int nd = loop->ndefer;
+	loop->was_busy = n > 0 || nd > 0;
+	if (n > 0 || nd > 0 || loop->ntimers > 0) loop->now_us = hw_now_us();
 	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_relaxed);
 	hw_poll_event *deferred = loop->deferred;
-	int nd = loop->ndefer;
 	if (nd > 0) {
 		memcpy(deferred, loop->defer_events, (size_t)nd * sizeof(*deferred));
 		loop->ndefer = 0;
@@ -577,21 +584,21 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	}
 	for (int i = 0; i < n; i++) {
 		int fd = events[i].fd;
-		if (fd < 0 || fd >= loop->fd_cap) continue;
+		if (HW_UNLIKELY(fd < 0 || fd >= loop->fd_cap)) continue;
 		fd_watch *w = &loop->fds[fd];
-		if (!w->active || w->gen != events[i].gen || !w->cb) continue;
+		if (HW_UNLIKELY(!w->active || w->gen != events[i].gen || !w->cb)) continue;
 		w->cb(loop, fd, events[i].events, w->ud);
 	}
 	for (int i = 0; i < nd; i++) {
 		int fd = deferred[i].fd;
-		if (fd < 0 || fd >= loop->fd_cap) continue;
+		if (HW_UNLIKELY(fd < 0 || fd >= loop->fd_cap)) continue;
 		fd_watch *w = &loop->fds[fd];
-		if (!w->active || w->gen != deferred[i].gen || !w->cb || !deferred[i].events) continue;
+		if (HW_UNLIKELY(!w->active || w->gen != deferred[i].gen || !w->cb || !deferred[i].events)) continue;
 		w->cb(loop, fd, deferred[i].events, w->ud);
 	}
 	// Flush deferred connection writes BEFORE housekeeping timers (beat_cb, sweep_cb) so low-latency
 	// replies never wait behind timer work; flush again after timers in case a timer queued writes.
-	if (loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
+	if ((n > 0 || nd > 0) && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
 	if (timers_run(loop) > 0 && loop->batch_cb) loop->batch_cb(loop, loop->batch_ud);
 	atomic_store_explicit(&loop->in_dispatch, 0, memory_order_relaxed);
 	return 0;

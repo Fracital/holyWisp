@@ -1,4 +1,5 @@
 #include "holywisp/base64.h"
+#include "holywisp/mlkem768.h"
 #include "holywisp/sha1.h"
 #include "holywisp/ws.h"
 
@@ -63,9 +64,76 @@ static void test_ws_accept_key(void) {
 	CHECK_STR(out, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
 }
 
+static void test_mlkem768(void) {
+	// FIPS 202 empty-string vectors for SHA3-256 and SHA3-512.
+	uint8_t d32[32], d64[64];
+	char hexbuf[129];
+	hw_mlkem768_sha3_256((const uint8_t *)"", 0, d32);
+	hex(d32, 32, hexbuf);
+	CHECK_STR(hexbuf, "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
+	hw_mlkem768_sha3_512((const uint8_t *)"", 0, d64);
+	hex(d64, 64, hexbuf);
+	CHECK_STR(hexbuf, "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a6"
+	                  "15b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26");
+
+	// Deterministic round-trip + AVX2 vs portable C11 bit-exact match.
+	uint8_t d[32], z[32], m[32];
+	for (int i = 0; i < 32; i++) {
+		d[i] = (uint8_t)(i + 1);
+		z[i] = (uint8_t)(i + 0x41);
+		m[i] = (uint8_t)(i + 0x81);
+	}
+	uint8_t ek[HW_MLKEM768_EK_LEN], dk[HW_MLKEM768_DK_LEN], ct[HW_MLKEM768_CT_LEN];
+	uint8_t ek_p[HW_MLKEM768_EK_LEN], dk_p[HW_MLKEM768_DK_LEN], ct_p[HW_MLKEM768_CT_LEN];
+	uint8_t ss_e[32], ss_ep[32], ss_d[32], ss_dp[32];
+
+	hw_mlkem768_force_portable(0);
+	hw_mlkem768_keygen_derand(ek, dk, d, z);
+	CHECK_EQ(hw_mlkem768_encaps_derand(ct, ss_e, ek, m), 0);
+	CHECK_EQ(hw_mlkem768_decaps(ss_d, ct, dk), 0);
+	CHECK(memcmp(ss_e, ss_d, 32) == 0, "ML-KEM-768 round-trip mismatch");
+
+	hw_mlkem768_force_portable(1);
+	hw_mlkem768_keygen_derand(ek_p, dk_p, d, z);
+	CHECK_EQ(hw_mlkem768_encaps_derand(ct_p, ss_ep, ek_p, m), 0);
+	CHECK_EQ(hw_mlkem768_decaps(ss_dp, ct, dk), 0);
+	hw_mlkem768_force_portable(0);
+
+	CHECK(memcmp(ek, ek_p, sizeof ek) == 0, "AVX2 vs portable ek mismatch");
+	CHECK(memcmp(dk, dk_p, sizeof dk) == 0, "AVX2 vs portable dk mismatch");
+	CHECK(memcmp(ct, ct_p, sizeof ct) == 0, "AVX2 vs portable ct mismatch");
+	CHECK(memcmp(ss_e, ss_ep, 32) == 0, "AVX2 vs portable encaps ss mismatch");
+	CHECK(memcmp(ss_d, ss_dp, 32) == 0, "AVX2 vs portable decaps ss mismatch");
+
+	// Randomized keygen/encaps/decaps round-trip.
+	uint8_t rek[HW_MLKEM768_EK_LEN], rdk[HW_MLKEM768_DK_LEN], rct[HW_MLKEM768_CT_LEN], rss1[32], rss2[32];
+	CHECK_EQ(hw_mlkem768_keygen(rek, rdk), 0);
+	CHECK_EQ(hw_mlkem768_encaps(rct, rss1, rek), 0);
+	CHECK_EQ(hw_mlkem768_decaps(rss2, rct, rdk), 0);
+	CHECK(memcmp(rss1, rss2, 32) == 0, "randomized ML-KEM-768 round-trip mismatch");
+
+	// Encapsulation key modulus check (coeff >= 3329 rejected).
+	ek_p[0] = 0xff;
+	ek_p[1] = 0x0f;
+	CHECK_EQ(hw_mlkem768_encaps_derand(ct_p, ss_ep, ek_p, m), -1);
+
+	// Decapsulation key H(ek) check (tampered hash rejected).
+	dk_p[2336] ^= 1;
+	CHECK_EQ(hw_mlkem768_decaps(ss_dp, ct, dk_p), -1);
+
+	// Implicit rejection on tampered ciphertext: returns 0 with deterministic different key.
+	ct[0] ^= 0x01;
+	uint8_t rej1[32], rej2[32];
+	CHECK_EQ(hw_mlkem768_decaps(rej1, ct, dk), 0);
+	CHECK_EQ(hw_mlkem768_decaps(rej2, ct, dk), 0);
+	CHECK(memcmp(rej1, rej2, 32) == 0, "implicit reject not deterministic");
+	CHECK(memcmp(rej1, ss_e, 32) != 0, "implicit reject returned real ss");
+}
+
 int main(void) {
 	RUN(test_sha1_vectors);
 	RUN(test_base64);
 	RUN(test_ws_accept_key);
+	RUN(test_mlkem768);
 	return 0;
 }

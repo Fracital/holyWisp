@@ -113,10 +113,9 @@ int hw_poller_set(int poller, int fd, int fresh, unsigned old, unsigned events, 
 	// A peer's half-close is reported as readable, because reading is how it is noticed, and so
 	// only while reading is wanted: the condition never clears, and an fd whose reads are paused
 	// would otherwise wake the loop for as long as the pause lasts.
-	ev.events = 0;
-	if (events & HW_EV_READ) ev.events |= EPOLLIN | EPOLLRDHUP;
-	if (events & HW_EV_WRITE) ev.events |= EPOLLOUT;
-	if (events & HW_EV_EDGE) ev.events |= EPOLLET;
+	uint32_t ev_bits = ((events & HW_EV_READ) ? (EPOLLIN | EPOLLRDHUP) : 0u) | ((events & HW_EV_WRITE) ? EPOLLOUT : 0u) |
+	                   ((events & HW_EV_EDGE) ? EPOLLET : 0u);
+	ev.events = ev_bits;
 	ev.data.u64 = (uint64_t)fd << 32 | gen;
 #ifdef HW_RAW_SYSCALL
 	return ep_ret(ep_raw4(SYS_epoll_ctl, poller, fresh ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, fd, (long)&ev));
@@ -163,15 +162,19 @@ static int poller_epoll_wait(int poller, struct epoll_event *events, int max, in
 int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) {
 	struct epoll_event events[EPOLL_BATCH];
 	int n = poller_epoll_wait(poller, events, max < EPOLL_BATCH ? max : EPOLL_BATCH, timeout_us);
-	for (int i = 0; i < n; i++) {
-		// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign) -- filled by epoll_pwait2/epoll_wait syscall
-		uint32_t e = events[i].events;
-		// Branchless bit-pack: EPOLLIN(0)->READ(0), EPOLLOUT(2)->WRITE(1), EPOLLERR(3)->ERROR(2),
-		// EPOLLHUP(4)->HUP(3), EPOLLRDHUP(13)->READ|RDHUP.
-		unsigned ev = (e & 1u) | ((e & 0x1cu) >> 1) | (((e >> 13) & 1u) * (HW_EV_READ | HW_EV_RDHUP));
-		out[i].fd = (int)(events[i].data.u64 >> 32);
-		out[i].gen = (uint32_t)events[i].data.u64;
-		out[i].events = ev;
+	if (n == 0) return 0;
+	if (n > 0) {
+		for (int i = 0; i < n; i++) {
+			// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign) -- filled by epoll_pwait2/epoll_wait syscall
+			uint32_t e = events[i].events;
+			uint64_t u = events[i].data.u64;
+			// Branchless bit-pack: EPOLLIN(0)->READ(0), EPOLLOUT(2)->WRITE(1), EPOLLERR(3)->ERROR(2),
+			// EPOLLHUP(4)->HUP(3), EPOLLRDHUP(13)->READ|RDHUP.
+			unsigned ev = (e & 1u) | ((e & 0x1cu) >> 1) | (((e >> 13) & 1u) * (HW_EV_READ | HW_EV_RDHUP));
+			out[i].fd = (int)(u >> 32);
+			out[i].gen = (uint32_t)u;
+			out[i].events = ev;
+		}
 	}
 	return n;
 }

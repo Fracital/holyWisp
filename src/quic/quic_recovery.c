@@ -170,7 +170,6 @@ void hw_qc_rs_on_acked(hw_qc_cc *c, const hw_qc_sent *s, uint64_t now) {
 	if (!c->rs.has || s->delivered >= c->rs.prior_delivered) {
 		c->rs.has = 1;
 		c->rs.prior_delivered = s->delivered;
-		c->rs.prior_time = s->delivered_time;
 		c->rs.is_app_limited = s->rs_app_limited;
 		c->rs.send_elapsed = s->time > s->first_sent_time ? s->time - s->first_sent_time : 0;
 		c->rs.ack_elapsed = now > s->delivered_time ? now - s->delivered_time : 0;
@@ -571,8 +570,9 @@ static void bbr2_probe_inflight_hi_upward(hw_qc_cc *c) {
 	if (!bbr2_cwnd_limited(c) || c->cwnd < c->b.inflight_hi) return;
 	c->b.probe_up_acks += c->rs.acked;
 	if (c->b.probe_up_acks >= c->b.probe_up_cnt) {
-		uint64_t delta = c->b.probe_up_acks / c->b.probe_up_cnt;
-		c->b.probe_up_acks -= delta * c->b.probe_up_cnt;
+		uint64_t cnt = c->b.probe_up_cnt;
+		uint64_t delta = c->b.probe_up_acks < cnt * 2 ? 1 : c->b.probe_up_acks / cnt;
+		c->b.probe_up_acks -= delta * cnt;
 		c->b.inflight_hi += delta * c->mds;
 	}
 	if (c->b.round_start) bbr2_raise_slope(c);
@@ -601,11 +601,18 @@ static void bbr2_adapt_upper_bounds(hw_qc_cc *c) {
 }
 
 static int bbr2_time_to_probe(hw_qc_cc *c, uint64_t now) {
-	uint64_t reno = HW_MIN(bbr2_target_inflight(c) / c->mds, (uint64_t)BBR2_RENO_ROUNDS_MAX);
-	reno = HW_MIN(reno, c->b.probe_rounds_max);
-	if (now - c->b.cycle_stamp <= c->b.probe_wait && c->b.rounds_since_probe < reno) return 0;
-	bbr2_start_refill(c);
-	return 1;
+	if (now - c->b.cycle_stamp > c->b.probe_wait || c->b.rounds_since_probe >= BBR2_RENO_ROUNDS_MAX ||
+	    c->b.rounds_since_probe >= c->b.probe_rounds_max) {
+		bbr2_start_refill(c);
+		return 1;
+	}
+	uint64_t target = bbr2_target_inflight(c);
+	// rounds_since_probe < 63 here, so (rounds + 1) * mds cannot overflow for real MTUs.
+	if ((c->b.rounds_since_probe + 1) * c->mds > target) {
+		bbr2_start_refill(c);
+		return 1;
+	}
+	return 0;
 }
 
 static void bbr2_update_cycle(hw_qc_cc *c, uint64_t rate, uint64_t now) {
@@ -869,7 +876,10 @@ static void bbr2_bound_cwnd(hw_qc_cc *c) {
 void hw_qc_cc_on_ack_done(hw_qc_cc *c, uint64_t rtt_us, uint64_t now) {
 	if (c->app_limited && c->delivered > c->app_limited) c->app_limited = 0;
 	if (!c->bbr) {
-		memset(&c->rs, 0, sizeof(c->rs));
+		c->rs.has = 0;
+		c->rs.is_app_limited = 0;
+		c->rs.acked = 0;
+		c->rs.lost = 0;
 		return;
 	}
 	// The sample: bytes delivered over the longer of its send and ack intervals. One shorter
@@ -932,7 +942,10 @@ void hw_qc_cc_on_ack_done(hw_qc_cc *c, uint64_t rtt_us, uint64_t now) {
 	} else if (c->b.mode == HW_QC_BBR_PROBE_RTT && c->cwnd > bbr_min_cwnd(c)) {
 		c->cwnd = bbr_min_cwnd(c);
 	}
-	memset(&c->rs, 0, sizeof(c->rs));
+	c->rs.has = 0;
+	c->rs.is_app_limited = 0;
+	c->rs.acked = 0;
+	c->rs.lost = 0;
 }
 
 // ---- Pacer (section 7.7) -------------------------------------------------------------------
@@ -980,8 +993,8 @@ static uint64_t pacer_tick(const hw_qc_cc *c) {
 	return HW_MAX(c->tick_us, c->late_avg + 2 * c->late_var);
 }
 
-static uint64_t pacer_burst(const hw_qc_cc *c, const hw_qc_rtt *r, uint64_t rate) {
-	uint64_t burst = rate * 2 * pacer_tick(c) / 1000000;
+static uint64_t pacer_burst(const hw_qc_cc *c, const hw_qc_rtt *r, uint64_t rate, uint64_t tick) {
+	uint64_t burst = rate * 2 * tick / 1000000;
 	if (!pacer_fine(c) || !r->has_sample) {
 		burst = HW_MAX(burst, 10 * c->mds);
 	} else {
@@ -1007,7 +1020,8 @@ void hw_qc_pacer_on_late(hw_qc_cc *c, uint64_t late_us) {
 
 uint64_t hw_qc_pacer_next(hw_qc_cc *c, const hw_qc_rtt *r, uint64_t now) {
 	uint64_t rate = pacer_rate(c, r);
-	uint64_t burst = pacer_burst(c, r, rate);
+	uint64_t tick = pacer_tick(c);
+	uint64_t burst = pacer_burst(c, r, rate, tick);
 	if (now > c->last_refill) {
 		uint64_t add = (now - c->last_refill) * rate / 1000000;
 		if (add) {
@@ -1022,7 +1036,7 @@ uint64_t hw_qc_pacer_next(hw_qc_cc *c, const hw_qc_rtt *r, uint64_t now) {
 	uint64_t want = c->mds;
 	if (pacer_fine(c) && r->has_sample) {
 		// A tick short of full: a wakeup that is a tick late finds the bucket full, never past it.
-		uint64_t late = rate * pacer_tick(c) / 1000000;
+		uint64_t late = rate * tick / 1000000;
 		want = burst > late + c->mds ? burst - late : c->mds;
 	}
 	uint64_t wait = (want - c->tokens) * 1000000 / (rate ? rate : 1) + 1;
@@ -1113,14 +1127,25 @@ void hw_qc_ring_add_packet(hw_qc_ring *r, const hw_qc_sent *s) {
 }
 
 void hw_qc_ring_trim(hw_qc_ring *r, uint64_t keep_since) {
-	while (r->base < r->next) {
-		hw_qc_sent *s = &r->pk[r->base & (r->pcap - 1)];
-		int resolved = (s->flags & HW_QC_SENT_ACKED) || ((s->flags & HW_QC_SENT_LOST) && s->time < keep_since);
-		// A packet nothing waits for (ACK-only, not in flight) may be forgotten once the ring
-		// is long: the peer never has to acknowledge those.
-		if (!resolved && !(s->flags & HW_QC_SENT_IN_FLIGHT) && r->next - r->base > HW_QC_SENT_RING_MAX) resolved = 1;
-		if (!resolved) break;
-		r->base++;
-		r->ftail = r->base < r->next ? r->pk[r->base & (r->pcap - 1)].frame0 : r->fhead;
+	uint64_t base = r->base, next = r->next;
+	if (base >= next) return;
+	const hw_qc_sent *pk = r->pk;
+	size_t mask = r->pcap - 1;
+	while (base < next) {
+		const hw_qc_sent *s = &pk[base & mask];
+		uint8_t flags = s->flags;
+		if (!(flags & HW_QC_SENT_ACKED)) {
+			// A packet nothing waits for (ACK-only, not in flight) may be forgotten once the ring
+			// is long: the peer never has to acknowledge those.
+			if (!((flags & HW_QC_SENT_LOST) && s->time < keep_since) &&
+			    ((flags & HW_QC_SENT_IN_FLIGHT) || next - base <= HW_QC_SENT_RING_MAX)) {
+				break;
+			}
+		}
+		base++;
+	}
+	if (base != r->base) {
+		r->base = base;
+		r->ftail = base < next ? pk[base & mask].frame0 : r->fhead;
 	}
 }
