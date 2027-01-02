@@ -97,11 +97,13 @@ static int join_args_quoted_buf(int argc, char **argv, int start, hw_buf *out) {
 			if (hw_buf_append_u8(out, ' ') != 0) return -1;
 		}
 		if (hw_buf_append_u8(out, '\'') != 0) return -1;
-		for (const char *p = argv[i]; *p; p++) {
+		for (const char *p = argv[i]; *p;) {
+			const char *run = p;
+			while (*p && *p != '\'') p++;
+			if (p > run && hw_buf_append(out, run, (size_t)(p - run)) != 0) return -1;
 			if (*p == '\'') {
 				if (hw_buf_append(out, "'\\''", 4) != 0) return -1;
-			} else {
-				if (hw_buf_append_u8(out, (uint8_t)*p) != 0) return -1;
+				p++;
 			}
 		}
 		if (hw_buf_append_u8(out, '\'') != 0) return -1;
