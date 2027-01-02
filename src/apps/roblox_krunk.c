@@ -167,11 +167,26 @@ typedef struct roblox_krunk_state {
 
 // ---- Helpers ----------------------------------------------------------------------------------
 
+static inline void rk_inc(_Atomic uint64_t *p) {
+	atomic_fetch_add_explicit(p, 1, memory_order_relaxed);
+}
+
+static inline uint64_t rk_load(const _Atomic uint64_t *p) {
+	return atomic_load_explicit(p, memory_order_relaxed);
+}
+
 static void add_hdr(hw_app_http_resp *resp, const char *line) {
-	if (!resp || !line || strchr(line, '\r') || strchr(line, '\n')) return;
-	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
+	if (!resp || !line || resp->extra_header_count >= HW_APP_MAX_HEADERS) return;
+	size_t len = 0;
+	while (line[len] != '\0') {
+		char c = line[len];
+		if (c == '\r' || c == '\n') return;
+		len++;
 	}
+	if (len >= HW_APP_MAX_HDR_LINE) len = HW_APP_MAX_HDR_LINE - 1;
+	char *dst = resp->extra_headers[resp->extra_header_count++];
+	memcpy(dst, line, len);
+	dst[len] = '\0';
 }
 
 static void add_security_headers(hw_app_http_resp *resp, int is_html) {
@@ -184,9 +199,26 @@ static void add_security_headers(hw_app_http_resp *resp, int is_html) {
 }
 
 static void json_escape(const char *in, char *out, size_t cap) {
+	if (!out || cap == 0) return;
 	size_t o = 0;
-	for (const char *p = in ? in : ""; *p && o + 2 < cap; p++) {
-		unsigned char c = (unsigned char)*p;
+	const char *p = in ? in : "";
+	while (*p && o + 1 < cap) {
+		const char *run = p;
+		while (*p) {
+			unsigned char c = (unsigned char)*p;
+			if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run) {
+			size_t rlen = (size_t)(p - run);
+			size_t avail = cap - 1 - o;
+			if (rlen > avail) rlen = avail;
+			memcpy(out + o, run, rlen);
+			o += rlen;
+			if (o + 1 >= cap) break;
+		}
+		if (!*p || o + 2 >= cap) break;
+		unsigned char c = (unsigned char)*p++;
 		if (c == '"' || c == '\\') {
 			out[o++] = '\\';
 			out[o++] = (char)c;
@@ -199,8 +231,6 @@ static void json_escape(const char *in, char *out, size_t cap) {
 		} else if (c == '\t') {
 			out[o++] = '\\';
 			out[o++] = 't';
-		} else if (c >= 0x20 && c != 0x7f) {
-			out[o++] = (char)c;
 		}
 	}
 	out[o] = '\0';
@@ -272,9 +302,12 @@ static int host_matches_frontend(const char *req_host, const char *configured) {
 
 static int contains_ci(const char *hay, const char *needle) {
 	if (!hay || !needle || !*needle) return 0;
-	size_t nlen = strlen(needle);
+	int n0 = tolower((unsigned char)needle[0]);
+	size_t rest_len = strlen(needle + 1);
 	for (const char *p = hay; *p; p++) {
-		if (strncasecmp(p, needle, nlen) == 0) return 1;
+		if (tolower((unsigned char)*p) == n0 && (rest_len == 0 || strncasecmp(p + 1, needle + 1, rest_len) == 0)) {
+			return 1;
+		}
 	}
 	return 0;
 }
@@ -411,6 +444,24 @@ static void format_rule_target(const roblox_krunk_state *st, const hw_roblox_kru
 	snprintf(out, cap, "%s%s", base, rule->relay_suffix);
 }
 
+static int rk_buf_append(uint8_t **buf, size_t *len, size_t *cap, const uint8_t *src, size_t slen) {
+	if (slen == 0) return 0;
+	if (slen > HW_ROBLOX_KRUNK_MAX_REWRITE_BODY - *len) return -1;
+	size_t need = *len + slen;
+	if (need > *cap) {
+		size_t ncap = *cap * 2;
+		if (ncap < need) ncap = need;
+		if (ncap > HW_ROBLOX_KRUNK_MAX_REWRITE_BODY) ncap = HW_ROBLOX_KRUNK_MAX_REWRITE_BODY;
+		uint8_t *nb = realloc(*buf, ncap);
+		if (!nb) return -1;
+		*buf = nb;
+		*cap = ncap;
+	}
+	memcpy(*buf + *len, src, slen);
+	*len = need;
+	return 0;
+}
+
 // Rewrite upstream krunk.io / rev.iq URLs in `in` into a newly allocated buffer (capped at
 // HW_ROBLOX_KRUNK_MAX_REWRITE_BODY). Returns 0 on success, -1 on overflow or allocation failure.
 static int rewrite_text_body(const roblox_krunk_state *st, const uint8_t *in, size_t in_len, uint8_t **out_buf,
@@ -431,6 +482,7 @@ static int rewrite_text_body(const roblox_krunk_state *st, const uint8_t *in, si
 
 	size_t o = 0;
 	size_t i = 0;
+	size_t run_start = 0;
 	size_t reps = 0;
 	while (i < in_len) {
 		int matched = -1;
@@ -446,33 +498,26 @@ static int rewrite_text_body(const roblox_krunk_state *st, const uint8_t *in, si
 			}
 		}
 
-		const uint8_t *src = (matched >= 0) ? (const uint8_t *)targets[matched] : (in + i);
-		size_t slen = (matched >= 0) ? target_lens[matched] : 1;
-
-		if (o + slen > HW_ROBLOX_KRUNK_MAX_REWRITE_BODY) {
-			free(buf);
-			return -1;
-		}
-		if (o + slen > cap) {
-			size_t ncap = cap * 2;
-			if (ncap < o + slen) ncap = o + slen;
-			if (ncap > HW_ROBLOX_KRUNK_MAX_REWRITE_BODY) ncap = HW_ROBLOX_KRUNK_MAX_REWRITE_BODY;
-			uint8_t *nb = realloc(buf, ncap);
-			if (!nb) {
+		if (matched >= 0) {
+			if (i > run_start && rk_buf_append(&buf, &o, &cap, in + run_start, i - run_start) != 0) {
 				free(buf);
 				return -1;
 			}
-			buf = nb;
-			cap = ncap;
-		}
-		memcpy(buf + o, src, slen);
-		o += slen;
-		if (matched >= 0) {
+			if (rk_buf_append(&buf, &o, &cap, (const uint8_t *)targets[matched], target_lens[matched]) != 0) {
+				free(buf);
+				return -1;
+			}
 			i += prefix_lens[matched];
+			run_start = i;
 			reps++;
 		} else {
 			i++;
 		}
+	}
+
+	if (in_len > run_start && rk_buf_append(&buf, &o, &cap, in + run_start, in_len - run_start) != 0) {
+		free(buf);
+		return -1;
 	}
 
 	*out_buf = buf;
@@ -574,7 +619,7 @@ static int serve_krunk_file(roblox_krunk_state *st, const char *rel_path, const 
 
 		if (etag_matches(req_hdr(req, "If-None-Match"), etag)) {
 			close(fd);
-			atomic_fetch_add(&st->not_modified, 1);
+			rk_inc(&st->not_modified);
 			resp->status = 304;
 			add_security_headers(resp, is_html);
 			add_hdr(resp, etag_hdr);
@@ -587,7 +632,7 @@ static int serve_krunk_file(roblox_krunk_state *st, const char *rel_path, const 
 		int rrc = read_fd_bounded(fd, HW_ROBLOX_KRUNK_MAX_REWRITE_BODY, &raw, &raw_len);
 		if (rrc != 0) {
 			close(fd);
-			atomic_fetch_add(&st->errors, 1);
+			rk_inc(&st->errors);
 			add_security_headers(resp, 0);
 			hw_app_http_resp_set_json(resp, rrc == -2 ? 413 : 502,
 			                          rrc == -2 ? "{\"ok\":false,\"error\":\"text asset exceeds rewrite cap\"}\n"
@@ -602,7 +647,7 @@ static int serve_krunk_file(roblox_krunk_state *st, const char *rel_path, const 
 		free(raw);
 		if (wrc != 0) {
 			close(fd);
-			atomic_fetch_add(&st->errors, 1);
+			rk_inc(&st->errors);
 			add_security_headers(resp, 0);
 			hw_app_http_resp_set_json(resp, 502, "{\"ok\":false,\"error\":\"rewritten body exceeds size limit\"}\n");
 			return 1;
@@ -617,9 +662,9 @@ static int serve_krunk_file(roblox_krunk_state *st, const char *rel_path, const 
 			char rwh[64];
 			snprintf(rwh, sizeof(rwh), "X-Krunk-Rewritten: %zu", reps);
 			add_hdr(resp, rwh);
-			atomic_fetch_add(&st->rewritten_hits, 1);
+			rk_inc(&st->rewritten_hits);
 		} else {
-			atomic_fetch_add(&st->static_hits, 1);
+			rk_inc(&st->static_hits);
 		}
 		if (strcmp(req->method, "HEAD") == 0) {
 			resp->file_fd = fd;
@@ -681,7 +726,7 @@ static int serve_krunk_file(roblox_krunk_state *st, const char *rel_path, const 
 
 	if (etag_matches(req_hdr(req, "If-None-Match"), etag)) {
 		close(fd);
-		atomic_fetch_add(&st->not_modified, 1);
+		rk_inc(&st->not_modified);
 		resp->status = 304;
 		add_security_headers(resp, 0);
 		add_hdr(resp, etag_hdr);
@@ -701,7 +746,7 @@ static int serve_krunk_file(roblox_krunk_state *st, const char *rel_path, const 
 		snprintf(ce, sizeof(ce), "Content-Encoding: %s", chosen_enc);
 		add_hdr(resp, ce);
 	}
-	atomic_fetch_add(&st->static_hits, 1);
+	rk_inc(&st->static_hits);
 	resp->file_fd = fd;
 	resp->file_size = (uint64_t)fst.st_size;
 	return 1;
@@ -769,7 +814,7 @@ static size_t rk_curl_header_cb(char *ptr, size_t size, size_t nmemb, void *ud) 
 
 static int proxy_reviq_request(roblox_krunk_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
 	if (!rk_curl_ready()) {
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 503,
 		                          "{\"ok\":false,\"error\":\"libcurl runtime unavailable for reviq proxy\"}\n");
@@ -779,7 +824,7 @@ static int proxy_reviq_request(roblox_krunk_state *st, const hw_app_http_req *re
 	char url[512];
 	int un = snprintf(url, sizeof(url), "https://js.rev.iq/%s", st->reviq_host);
 	if (un <= 0 || (size_t)un >= sizeof(url)) {
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"invalid reviq_host\"}\n");
 		return 1;
@@ -787,7 +832,7 @@ static int proxy_reviq_request(roblox_krunk_state *st, const hw_app_http_req *re
 
 	rk_curl *easy = g_rk_curl.easy_init();
 	if (!easy) {
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 503, "{\"ok\":false,\"error\":\"failed to allocate curl handle\"}\n");
 		return 1;
@@ -821,7 +866,7 @@ static int proxy_reviq_request(roblox_krunk_state *st, const hw_app_http_req *re
 		g_rk_curl.easy_setopt(easy, RK_CURLOPT_NOBODY, 1L);
 	}
 
-	atomic_fetch_add(&st->reviq_proxied, 1);
+	rk_inc(&st->reviq_proxied);
 	int cres = g_rk_curl.easy_perform(easy);
 	long up_status = 0;
 	if (cres == RK_CURLE_OK) {
@@ -832,14 +877,14 @@ static int proxy_reviq_request(roblox_krunk_state *st, const hw_app_http_req *re
 
 	if (acc.overflow) {
 		free(acc.buf);
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 502, "{\"ok\":false,\"error\":\"reviq response exceeded 4 MiB cap\"}\n");
 		return 1;
 	}
 	if (cres != RK_CURLE_OK) {
 		free(acc.buf);
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		int code = (cres == RK_CURLE_OPERATION_TIMEDOUT) ? 504 : 502;
 		hw_app_http_resp_set_json(resp, code, "{\"ok\":false,\"error\":\"reviq upstream request failed\"}\n");
@@ -1003,10 +1048,10 @@ static int serve_health_json(const roblox_krunk_state *st, hw_app_http_resp *res
 	         "{\"ok\":true,\"app\":\"roblox_krunk\",\"engine\":\"holywisp-c11\",\"uptime\":%lld,"
 	         "\"requests\":%llu,\"static_hits\":%llu,\"rewritten_hits\":%llu,\"not_modified\":%llu,"
 	         "\"errors\":%llu,\"rules\":%zu,\"client_ready\":%s}\n",
-	         (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests),
-	         (unsigned long long)atomic_load(&st->static_hits), (unsigned long long)atomic_load(&st->rewritten_hits),
-	         (unsigned long long)atomic_load(&st->not_modified), (unsigned long long)atomic_load(&st->errors),
-	         RK_RULE_COUNT, client_dir_ready(st->client_dir) ? "true" : "false");
+	         (long long)(up > 0 ? up : 0), (unsigned long long)rk_load(&st->requests),
+	         (unsigned long long)rk_load(&st->static_hits), (unsigned long long)rk_load(&st->rewritten_hits),
+	         (unsigned long long)rk_load(&st->not_modified), (unsigned long long)rk_load(&st->errors), RK_RULE_COUNT,
+	         client_dir_ready(st->client_dir) ? "true" : "false");
 	hw_app_http_resp_set_json(resp, 200, json);
 	return 1;
 }
@@ -1019,11 +1064,17 @@ static int is_root_krunk_asset(const char *path) {
 	    strcmp(path, "/sw.js") == 0) {
 		return 1;
 	}
-	static const char *const dirs[] = {
-	    "/js/", "/css/", "/img/", "/i18n/", "/libs/", "/textures/", "/windows/", "/scares/", "/strike/", "/vendor/",
+#define RK_DIR(s) {s, sizeof(s) - 1}
+	static const struct {
+		const char *prefix;
+		size_t len;
+	} dirs[] = {
+	    RK_DIR("/js/"),      RK_DIR("/css/"),    RK_DIR("/img/"),     RK_DIR("/i18n/"),   RK_DIR("/libs/"),
+	    RK_DIR("/textures/"), RK_DIR("/windows/"), RK_DIR("/scares/"), RK_DIR("/strike/"), RK_DIR("/vendor/"),
 	};
+#undef RK_DIR
 	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
-		if (strncmp(path, dirs[i], strlen(dirs[i])) == 0) return 1;
+		if (strncmp(path, dirs[i].prefix, dirs[i].len) == 0) return 1;
 	}
 	return 0;
 }
@@ -1081,8 +1132,8 @@ static int roblox_krunk_on_http(void *state, const hw_app_http_req *req, hw_app_
 	if (!is_config && !is_health && !is_reviq && !under_prefix && !root_asset) return 0;
 
 	if (st->enforce_host && st->frontend_host[0] && !host_matches_frontend(req->host, st->frontend_host)) {
-		atomic_fetch_add(&st->requests, 1);
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->requests);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 403, "{\"ok\":false,\"error\":\"host does not match configured frontend\"}\n");
 		return 1;
@@ -1092,32 +1143,32 @@ static int roblox_krunk_on_http(void *state, const hw_app_http_req *req, hw_app_
 	if (origin && origin[0] &&
 	    ((strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) || st->enforce_host) &&
 	    !hw_rcc_same_origin(origin, req->host)) {
-		atomic_fetch_add(&st->requests, 1);
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->requests);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 403, "{\"ok\":false,\"error\":\"cross-origin request rejected\"}\n");
 		return 1;
 	}
 
 	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
-		atomic_fetch_add(&st->requests, 1);
+		rk_inc(&st->requests);
 		add_security_headers(resp, 0);
 		resp->status = 405;
 		return 1;
 	}
 
 	if (is_config) {
-		atomic_fetch_add(&st->requests, 1);
+		rk_inc(&st->requests);
 		return serve_config_json(st, resp);
 	}
 
 	if (is_health) {
-		atomic_fetch_add(&st->requests, 1);
+		rk_inc(&st->requests);
 		return serve_health_json(st, resp);
 	}
 
 	if (is_reviq) {
-		atomic_fetch_add(&st->requests, 1);
+		rk_inc(&st->requests);
 		return proxy_reviq_request(st, req, resp);
 	}
 
@@ -1125,12 +1176,12 @@ static int roblox_krunk_on_http(void *state, const hw_app_http_req *req, hw_app_
 		const char *rel = path + 1;
 		int rc = serve_krunk_file(st, rel, req, resp, 0);
 		if (rc == 1) {
-			atomic_fetch_add(&st->requests, 1);
+			rk_inc(&st->requests);
 			return 1;
 		}
 		if (rc < 0) {
-			atomic_fetch_add(&st->requests, 1);
-			atomic_fetch_add(&st->errors, 1);
+			rk_inc(&st->requests);
+			rk_inc(&st->errors);
 			add_security_headers(resp, 0);
 			hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid krunk asset path\"}\n");
 			return 1;
@@ -1139,13 +1190,13 @@ static int roblox_krunk_on_http(void *state, const hw_app_http_req *req, hw_app_
 	}
 
 	// Under `<private_url>` (default `/krunk`): serve file if present, else SPA fallback to `index.html`.
-	atomic_fetch_add(&st->requests, 1);
+	rk_inc(&st->requests);
 	const char *rel = path + st->private_url_len;
 	while (*rel == '/') rel++;
 	if (*rel == '\0' || strcmp(rel, "index.html") == 0) {
 		int rc = serve_krunk_file(st, "index.html", req, resp, 1);
 		if (rc == 1) return 1;
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 503, "{\"ok\":false,\"error\":\"krunk client index.html unavailable\"}\n");
 		return 1;
@@ -1154,7 +1205,7 @@ static int roblox_krunk_on_http(void *state, const hw_app_http_req *req, hw_app_
 	int rc = serve_krunk_file(st, rel, req, resp, 0);
 	if (rc == 1) return 1;
 	if (rc < 0) {
-		atomic_fetch_add(&st->errors, 1);
+		rk_inc(&st->errors);
 		add_security_headers(resp, 0);
 		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid krunk asset path\"}\n");
 		return 1;
@@ -1163,13 +1214,14 @@ static int roblox_krunk_on_http(void *state, const hw_app_http_req *req, hw_app_
 	if (strcmp(rel, "assets/version.txt") == 0) {
 		static const char K_FALLBACK_VERSION[] = "holywisp-local\n";
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+		static const char K_TXT_CT[] = "text/plain; charset=utf-8";
+		memcpy(resp->content_type, K_TXT_CT, sizeof(K_TXT_CT));
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		if (strcmp(req->method, "HEAD") != 0) {
 			(void)hw_app_http_resp_set_body(resp, K_FALLBACK_VERSION, sizeof(K_FALLBACK_VERSION) - 1);
 		}
-		atomic_fetch_add(&st->static_hits, 1);
+		rk_inc(&st->static_hits);
 		return 1;
 	}
 
