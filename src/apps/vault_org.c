@@ -70,12 +70,14 @@ static int query_get_param_ci(const char *query, const char *key, char *out, siz
 	if (!query || !key || !out || out_cap == 0) return -1;
 	size_t klen = strlen(key);
 	const char *p = query;
+	unsigned char k0 = (unsigned char)tolower((unsigned char)key[0]);
 	while (*p) {
 		if (*p == '?') p++;
 		const char *eq = strchr(p, '=');
 		const char *amp = strchr(p, '&');
 		const char *end = amp ? amp : p + strlen(p);
-		if (eq && eq < end && (size_t)(eq - p) == klen && strncasecmp(p, key, klen) == 0) {
+		if (eq && eq < end && (size_t)(eq - p) == klen && (klen == 0 || (unsigned char)tolower((unsigned char)*p) == k0) &&
+		    strncasecmp(p, key, klen) == 0) {
 			const char *v = eq + 1;
 			size_t o = 0;
 			while (v < end && o + 1 < out_cap) {

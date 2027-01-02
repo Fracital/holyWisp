@@ -5735,50 +5735,125 @@ fail:
 	return -1;
 }
 
+// Parse a 1-2 digit non-negative ASCII integer; returns -1 for non-numeric or longer strings.
+static int parse_small_u8(const char *s) {
+	unsigned char c0 = (unsigned char)s[0];
+	if (c0 < '0' || c0 > '9') return -1;
+	int v = c0 - '0';
+	if (s[1] == '\0') return v;
+	unsigned char c1 = (unsigned char)s[1];
+	if (c1 < '0' || c1 > '9' || s[2] != '\0') return -1;
+	return v * 10 + (c1 - '0');
+}
+
 // Map Roblox Catalog v1 numeric or named Category / Subcategory to an asset_type filter clause.
 static int append_v1_category_clause(hw_buf *sql_buf, const char *cat, const char *subcat, const char **params,
                                      int *nparams) {
-	if (subcat && subcat[0] && strcasecmp(subcat, "all") != 0 && strcmp(subcat, "0") != 0 && strcmp(subcat, "1") != 0) {
-		if (strcmp(subcat, "9") == 0 || strcasecmp(subcat, "hats") == 0 || strcasecmp(subcat, "hat") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type = 'hat'");
+	if (subcat && subcat[0]) {
+		int sc_num = parse_small_u8(subcat);
+		if (sc_num == 0 || sc_num == 1) {
+			goto check_cat;
 		}
-		if (strcmp(subcat, "10") == 0 || strcasecmp(subcat, "faces") == 0 || strcasecmp(subcat, "face") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type = 'face'");
-		}
-		if (strcmp(subcat, "12") == 0 || strcmp(subcat, "56") == 0 || strcasecmp(subcat, "shirts") == 0 ||
-		    strcasecmp(subcat, "classicshirts") == 0 || strcasecmp(subcat, "shirt") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('shirt', 'classic_shirt')");
-		}
-		if (strcmp(subcat, "13") == 0 || strcmp(subcat, "55") == 0 || strcasecmp(subcat, "tshirts") == 0 ||
-		    strcasecmp(subcat, "classictshirts") == 0 || strcasecmp(subcat, "tshirt") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('tshirt', 't-shirt', 'classic_tshirt')");
-		}
-		if (strcmp(subcat, "14") == 0 || strcmp(subcat, "57") == 0 || strcasecmp(subcat, "pants") == 0 ||
-		    strcasecmp(subcat, "classicpants") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('pants', 'classic_pants')");
-		}
-		if (strcmp(subcat, "15") == 0 || strcmp(subcat, "66") == 0 || strcasecmp(subcat, "heads") == 0 ||
-		    strcasecmp(subcat, "dynamicheads") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type = 'head'");
-		}
-		if (strcmp(subcat, "5") == 0 || strcasecmp(subcat, "gear") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type = 'gear'");
-		}
-		if (strcmp(subcat, "37") == 0 || strcasecmp(subcat, "bundles") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('bundle', 'package')");
-		}
-		if (strcmp(subcat, "38") == 0 || strcmp(subcat, "39") == 0 || strcasecmp(subcat, "avataranimations") == 0 ||
-		    strcasecmp(subcat, "emoteanimations") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('animation', 'emote')");
-		}
-		if (strcmp(subcat, "19") == 0 || strcmp(subcat, "20") == 0 || strcmp(subcat, "21") == 0 ||
-		    strcmp(subcat, "22") == 0 || strcmp(subcat, "23") == 0 || strcmp(subcat, "24") == 0 ||
-		    strcmp(subcat, "25") == 0 || strcmp(subcat, "26") == 0 || strcasecmp(subcat, "accessories") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('accessory', 'hat')");
-		}
-		if (strcmp(subcat, "3") == 0 || strcasecmp(subcat, "clothing") == 0) {
-			return buf_puts(sql_buf,
-			                " AND e.asset_type IN ('shirt', 'pants', 'tshirt', 'hat', 'accessory', 'face', 'clothing')");
+		if (sc_num >= 0) {
+			switch (sc_num) {
+			case 3:
+				return buf_puts(sql_buf,
+				                " AND e.asset_type IN ('shirt', 'pants', 'tshirt', 'hat', 'accessory', 'face', 'clothing')");
+			case 5:
+				return buf_puts(sql_buf, " AND e.asset_type = 'gear'");
+			case 9:
+				return buf_puts(sql_buf, " AND e.asset_type = 'hat'");
+			case 10:
+				return buf_puts(sql_buf, " AND e.asset_type = 'face'");
+			case 12:
+			case 56:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('shirt', 'classic_shirt')");
+			case 13:
+			case 55:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('tshirt', 't-shirt', 'classic_tshirt')");
+			case 14:
+			case 57:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('pants', 'classic_pants')");
+			case 15:
+			case 66:
+				return buf_puts(sql_buf, " AND e.asset_type = 'head'");
+			case 19:
+			case 20:
+			case 21:
+			case 22:
+			case 23:
+			case 24:
+			case 25:
+			case 26:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('accessory', 'hat')");
+			case 37:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('bundle', 'package')");
+			case 38:
+			case 39:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('animation', 'emote')");
+			default:
+				break;
+			}
+		} else {
+			unsigned char c0 = (unsigned char)tolower((unsigned char)subcat[0]);
+			switch (c0) {
+			case 'a':
+				if (strcasecmp(subcat, "all") == 0) goto check_cat;
+				if (strcasecmp(subcat, "avataranimations") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('animation', 'emote')");
+				if (strcasecmp(subcat, "accessories") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('accessory', 'hat')");
+				break;
+			case 'b':
+				if (strcasecmp(subcat, "bundles") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('bundle', 'package')");
+				break;
+			case 'c':
+				if (strcasecmp(subcat, "classicshirts") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('shirt', 'classic_shirt')");
+				if (strcasecmp(subcat, "classictshirts") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('tshirt', 't-shirt', 'classic_tshirt')");
+				if (strcasecmp(subcat, "classicpants") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('pants', 'classic_pants')");
+				if (strcasecmp(subcat, "clothing") == 0)
+					return buf_puts(
+					    sql_buf,
+					    " AND e.asset_type IN ('shirt', 'pants', 'tshirt', 'hat', 'accessory', 'face', 'clothing')");
+				break;
+			case 'd':
+				if (strcasecmp(subcat, "dynamicheads") == 0) return buf_puts(sql_buf, " AND e.asset_type = 'head'");
+				break;
+			case 'e':
+				if (strcasecmp(subcat, "emoteanimations") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('animation', 'emote')");
+				break;
+			case 'f':
+				if (strcasecmp(subcat, "faces") == 0 || strcasecmp(subcat, "face") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type = 'face'");
+				break;
+			case 'g':
+				if (strcasecmp(subcat, "gear") == 0) return buf_puts(sql_buf, " AND e.asset_type = 'gear'");
+				break;
+			case 'h':
+				if (strcasecmp(subcat, "hats") == 0 || strcasecmp(subcat, "hat") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type = 'hat'");
+				if (strcasecmp(subcat, "heads") == 0) return buf_puts(sql_buf, " AND e.asset_type = 'head'");
+				break;
+			case 'p':
+				if (strcasecmp(subcat, "pants") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('pants', 'classic_pants')");
+				break;
+			case 's':
+				if (strcasecmp(subcat, "shirts") == 0 || strcasecmp(subcat, "shirt") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('shirt', 'classic_shirt')");
+				break;
+			case 't':
+				if (strcasecmp(subcat, "tshirts") == 0 || strcasecmp(subcat, "tshirt") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('tshirt', 't-shirt', 'classic_tshirt')");
+				break;
+			default:
+				break;
+			}
 		}
 		if (valid_tag(subcat)) {
 			char ph[48];
@@ -5789,25 +5864,58 @@ static int append_v1_category_clause(hw_buf *sql_buf, const char *cat, const cha
 		}
 		return 0;
 	}
-	if (cat && cat[0] && strcasecmp(cat, "all") != 0 && strcmp(cat, "0") != 0 && strcmp(cat, "1") != 0 &&
-	    strcmp(cat, "13") != 0 && strcmp(cat, "16") != 0) {
-		if (strcmp(cat, "3") == 0 || strcmp(cat, "18") == 0 || strcasecmp(cat, "clothing") == 0 ||
-		    strcasecmp(cat, "classicclothing") == 0) {
-			return buf_puts(sql_buf,
-			                " AND e.asset_type IN ('shirt', 'pants', 'tshirt', 'hat', 'accessory', 'face', 'clothing')");
-		}
-		if (strcmp(cat, "11") == 0 || strcasecmp(cat, "accessories") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('hat', 'accessory')");
-		}
-		if (strcmp(cat, "4") == 0 || strcmp(cat, "17") == 0 || strcasecmp(cat, "bodyparts") == 0 ||
-		    strcasecmp(cat, "heads") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('head', 'face', 'bundle', 'package')");
-		}
-		if (strcmp(cat, "5") == 0 || strcasecmp(cat, "gear") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type = 'gear'");
-		}
-		if (strcmp(cat, "12") == 0 || strcasecmp(cat, "avataranimations") == 0) {
-			return buf_puts(sql_buf, " AND e.asset_type IN ('animation', 'emote')");
+check_cat:
+	if (cat && cat[0]) {
+		int c_num = parse_small_u8(cat);
+		if (c_num == 0 || c_num == 1 || c_num == 13 || c_num == 16) return 0;
+		if (c_num >= 0) {
+			switch (c_num) {
+			case 3:
+			case 18:
+				return buf_puts(sql_buf,
+				                " AND e.asset_type IN ('shirt', 'pants', 'tshirt', 'hat', 'accessory', 'face', 'clothing')");
+			case 4:
+			case 17:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('head', 'face', 'bundle', 'package')");
+			case 5:
+				return buf_puts(sql_buf, " AND e.asset_type = 'gear'");
+			case 11:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('hat', 'accessory')");
+			case 12:
+				return buf_puts(sql_buf, " AND e.asset_type IN ('animation', 'emote')");
+			default:
+				break;
+			}
+		} else {
+			unsigned char c0 = (unsigned char)tolower((unsigned char)cat[0]);
+			switch (c0) {
+			case 'a':
+				if (strcasecmp(cat, "all") == 0) return 0;
+				if (strcasecmp(cat, "accessories") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('hat', 'accessory')");
+				if (strcasecmp(cat, "avataranimations") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('animation', 'emote')");
+				break;
+			case 'b':
+				if (strcasecmp(cat, "bodyparts") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('head', 'face', 'bundle', 'package')");
+				break;
+			case 'c':
+				if (strcasecmp(cat, "clothing") == 0 || strcasecmp(cat, "classicclothing") == 0)
+					return buf_puts(
+					    sql_buf,
+					    " AND e.asset_type IN ('shirt', 'pants', 'tshirt', 'hat', 'accessory', 'face', 'clothing')");
+				break;
+			case 'g':
+				if (strcasecmp(cat, "gear") == 0) return buf_puts(sql_buf, " AND e.asset_type = 'gear'");
+				break;
+			case 'h':
+				if (strcasecmp(cat, "heads") == 0)
+					return buf_puts(sql_buf, " AND e.asset_type IN ('head', 'face', 'bundle', 'package')");
+				break;
+			default:
+				break;
+			}
 		}
 		if (valid_tag(cat)) {
 			char ph[48];

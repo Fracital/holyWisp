@@ -198,10 +198,12 @@ static void wa_strip_trailing_slash(char *s) {
 
 static void wa_origin_to_rp_id(const char *origin, char rp_id[256]) {
 	const char *p = origin ? origin : "";
-	if (strncasecmp(p, "https://", 8) == 0) {
-		p += 8;
-	} else if (strncasecmp(p, "http://", 7) == 0) {
-		p += 7;
+	if (*p == 'h' || *p == 'H') {
+		if (strncasecmp(p, "https://", 8) == 0) {
+			p += 8;
+		} else if (strncasecmp(p, "http://", 7) == 0) {
+			p += 7;
+		}
 	}
 	size_t len = 0;
 	if (*p == '[') {
@@ -216,7 +218,8 @@ static void wa_origin_to_rp_id(const char *origin, char rp_id[256]) {
 	}
 	rp_id[len] = '\0';
 	if (rp_id[0] == '\0') {
-		snprintf(rp_id, 256, "localhost");
+		static const char dflt[] = "localhost";
+		memcpy(rp_id, dflt, sizeof(dflt));
 	}
 }
 
