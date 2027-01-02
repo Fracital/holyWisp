@@ -365,6 +365,11 @@ int vault_db_init_schema(vault_state *st, char *err, size_t err_cap) {
 
 // ---- Timestamps -------------------------------------------------------------------------------
 
+static void write_dec2(char *dst, unsigned v) {
+	dst[0] = (char)('0' + (v / 10u));
+	dst[1] = (char)('0' + (v % 10u));
+}
+
 void vault_now_sqlite(char out[32]) {
 	struct timespec ts;
 	if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
@@ -380,7 +385,23 @@ void vault_now_sqlite(char out[32]) {
 	unsigned min = (unsigned)(tm_utc.tm_min % 100);
 	unsigned sec = (unsigned)(tm_utc.tm_sec % 100);
 	unsigned usec = (unsigned)((ts.tv_nsec >= 0 ? ts.tv_nsec / 1000L : 0L) % 1000000L);
-	snprintf(out, 32, "%04u-%02u-%02u %02u:%02u:%02u.%06u", year, mon, mday, hour, min, sec, usec);
+	write_dec2(out + 0, year / 100u);
+	write_dec2(out + 2, year % 100u);
+	out[4] = '-';
+	write_dec2(out + 5, mon);
+	out[7] = '-';
+	write_dec2(out + 8, mday);
+	out[10] = ' ';
+	write_dec2(out + 11, hour);
+	out[13] = ':';
+	write_dec2(out + 14, min);
+	out[16] = ':';
+	write_dec2(out + 17, sec);
+	out[19] = '.';
+	write_dec2(out + 20, usec / 10000u);
+	write_dec2(out + 22, (usec / 100u) % 100u);
+	write_dec2(out + 24, usec % 100u);
+	out[26] = '\0';
 }
 
 void vault_sqlite_to_iso8601(const char *sqlite_ts, char out[40]) {
@@ -514,8 +535,14 @@ void vault_uuid_v4(char out[37]) {
 	}
 	b[6] = (uint8_t)((b[6] & 0x0fu) | 0x40u);
 	b[8] = (uint8_t)((b[8] & 0x3fu) | 0x80u);
-	snprintf(out, 37, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3],
-	         b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+	static const char hex[] = "0123456789abcdef";
+	size_t j = 0;
+	for (size_t i = 0; i < 16; i++) {
+		if (i == 4 || i == 6 || i == 8 || i == 10) out[j++] = '-';
+		out[j++] = hex[b[i] >> 4];
+		out[j++] = hex[b[i] & 0x0fu];
+	}
+	out[36] = '\0';
 }
 
 size_t vault_b64url_encode(const uint8_t *in, size_t in_len, char *out, size_t out_cap) {
@@ -549,14 +576,17 @@ size_t vault_b64url_encode(const uint8_t *in, size_t in_len, char *out, size_t o
 	return j;
 }
 
-static int b64url_val(unsigned char c) {
-	if (c >= 'A' && c <= 'Z') return c - 'A';
-	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-	if (c >= '0' && c <= '9') return c - '0' + 52;
-	if (c == '-' || c == '+') return 62;
-	if (c == '_' || c == '/') return 63;
-	return -1;
-}
+static const int8_t VAULT_B64URL_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, 62, -1, 63, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+    -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, -1, -1, -1, -1, 63, -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+    45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 int vault_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len) {
 	if (!in || !out) return -1;
@@ -570,27 +600,27 @@ int vault_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_
 
 	size_t j = 0;
 	for (size_t i = 0; i < full * 4; i += 4) {
-		int v0 = b64url_val((unsigned char)in[i]);
-		int v1 = b64url_val((unsigned char)in[i + 1]);
-		int v2 = b64url_val((unsigned char)in[i + 2]);
-		int v3 = b64url_val((unsigned char)in[i + 3]);
-		if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return -1;
+		int v0 = VAULT_B64URL_VAL[(unsigned char)in[i]];
+		int v1 = VAULT_B64URL_VAL[(unsigned char)in[i + 1]];
+		int v2 = VAULT_B64URL_VAL[(unsigned char)in[i + 2]];
+		int v3 = VAULT_B64URL_VAL[(unsigned char)in[i + 3]];
+		if ((v0 | v1 | v2 | v3) < 0) return -1;
 		uint32_t v = ((uint32_t)v0 << 18) | ((uint32_t)v1 << 12) | ((uint32_t)v2 << 6) | (uint32_t)v3;
 		out[j++] = (uint8_t)((v >> 16) & 0xffu);
 		out[j++] = (uint8_t)((v >> 8) & 0xffu);
 		out[j++] = (uint8_t)(v & 0xffu);
 	}
 	if (rem == 2) {
-		int v0 = b64url_val((unsigned char)in[full * 4]);
-		int v1 = b64url_val((unsigned char)in[full * 4 + 1]);
-		if (v0 < 0 || v1 < 0) return -1;
+		int v0 = VAULT_B64URL_VAL[(unsigned char)in[full * 4]];
+		int v1 = VAULT_B64URL_VAL[(unsigned char)in[full * 4 + 1]];
+		if ((v0 | v1) < 0) return -1;
 		uint32_t v = ((uint32_t)v0 << 18) | ((uint32_t)v1 << 12);
 		out[j++] = (uint8_t)((v >> 16) & 0xffu);
 	} else if (rem == 3) {
-		int v0 = b64url_val((unsigned char)in[full * 4]);
-		int v1 = b64url_val((unsigned char)in[full * 4 + 1]);
-		int v2 = b64url_val((unsigned char)in[full * 4 + 2]);
-		if (v0 < 0 || v1 < 0 || v2 < 0) return -1;
+		int v0 = VAULT_B64URL_VAL[(unsigned char)in[full * 4]];
+		int v1 = VAULT_B64URL_VAL[(unsigned char)in[full * 4 + 1]];
+		int v2 = VAULT_B64URL_VAL[(unsigned char)in[full * 4 + 2]];
+		if ((v0 | v1 | v2) < 0) return -1;
 		uint32_t v = ((uint32_t)v0 << 18) | ((uint32_t)v1 << 12) | ((uint32_t)v2 << 6);
 		out[j++] = (uint8_t)((v >> 16) & 0xffu);
 		out[j++] = (uint8_t)((v >> 8) & 0xffu);
@@ -608,41 +638,63 @@ static int buf_puts(hw_buf *b, const char *s) {
 int vault_json_str(hw_buf *b, const char *s) {
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		const unsigned char *p = (const unsigned char *)s;
+		const unsigned char *start = p;
+		for (; *p; p++) {
 			unsigned char c = *p;
+			const char *esc = NULL;
+			size_t elen = 0;
+			char ubuf[7];
 			switch (c) {
 			case '"':
-				if (hw_buf_append(b, "\\\"", 2) != 0) return -1;
+				esc = "\\\"";
+				elen = 2;
 				break;
 			case '\\':
-				if (hw_buf_append(b, "\\\\", 2) != 0) return -1;
+				esc = "\\\\";
+				elen = 2;
 				break;
 			case '\b':
-				if (hw_buf_append(b, "\\b", 2) != 0) return -1;
+				esc = "\\b";
+				elen = 2;
 				break;
 			case '\f':
-				if (hw_buf_append(b, "\\f", 2) != 0) return -1;
+				esc = "\\f";
+				elen = 2;
 				break;
 			case '\n':
-				if (hw_buf_append(b, "\\n", 2) != 0) return -1;
+				esc = "\\n";
+				elen = 2;
 				break;
 			case '\r':
-				if (hw_buf_append(b, "\\r", 2) != 0) return -1;
+				esc = "\\r";
+				elen = 2;
 				break;
 			case '\t':
-				if (hw_buf_append(b, "\\t", 2) != 0) return -1;
+				esc = "\\t";
+				elen = 2;
 				break;
 			default:
 				if (c < 0x20u) {
-					char esc[7];
-					snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
-					if (hw_buf_append(b, esc, 6) != 0) return -1;
-				} else {
-					if (hw_buf_append_u8(b, c) != 0) return -1;
+					static const char hex[] = "0123456789abcdef";
+					ubuf[0] = '\\';
+					ubuf[1] = 'u';
+					ubuf[2] = '0';
+					ubuf[3] = '0';
+					ubuf[4] = hex[c >> 4];
+					ubuf[5] = hex[c & 0x0fu];
+					esc = ubuf;
+					elen = 6;
 				}
 				break;
 			}
+			if (esc) {
+				if (p > start && hw_buf_append(b, start, (size_t)(p - start)) != 0) return -1;
+				if (hw_buf_append(b, esc, elen) != 0) return -1;
+				start = p + 1;
+			}
 		}
+		if (p > start && hw_buf_append(b, start, (size_t)(p - start)) != 0) return -1;
 	}
 	return hw_buf_append_u8(b, '"');
 }
@@ -670,9 +722,23 @@ int vault_json_kv_int(hw_buf *b, const char *k, int64_t v, int comma) {
 	if (comma && hw_buf_append_u8(b, ',') != 0) return -1;
 	if (vault_json_str(b, k) != 0) return -1;
 	char num[32];
-	int n = snprintf(num, sizeof(num), ":%" PRId64, v);
-	if (n < 0) return -1;
-	return hw_buf_append(b, num, (size_t)n);
+	size_t pos = 0;
+	num[pos++] = ':';
+	uint64_t uv;
+	if (v < 0) {
+		num[pos++] = '-';
+		uv = (uint64_t)(-(v + 1)) + 1u;
+	} else {
+		uv = (uint64_t)v;
+	}
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (uv % 10u));
+		uv /= 10u;
+	} while (uv != 0);
+	for (size_t i = 0; i < n; i++) num[pos++] = tmp[n - 1u - i];
+	return hw_buf_append(b, num, pos);
 }
 
 int vault_json_kv_bool(hw_buf *b, const char *k, int v, int comma) {
@@ -836,21 +902,25 @@ int vault_json_append_camel(hw_buf *b, const char *raw_json) {
 
 // ---- JSON field extractors --------------------------------------------------------------------
 
-static int hex_val(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
+static const int8_t VAULT_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static int parse_u16_hex(const char *p, uint32_t *out) {
-	uint32_t v = 0;
-	for (int i = 0; i < 4; i++) {
-		int h = hex_val(p[i]);
-		if (h < 0) return -1;
-		v = (v << 4) | (uint32_t)h;
-	}
-	*out = v;
+	int h0 = VAULT_HEX_VAL[(unsigned char)p[0]];
+	int h1 = VAULT_HEX_VAL[(unsigned char)p[1]];
+	int h2 = VAULT_HEX_VAL[(unsigned char)p[2]];
+	int h3 = VAULT_HEX_VAL[(unsigned char)p[3]];
+	if ((h0 | h1 | h2 | h3) < 0) return -1;
+	*out = ((uint32_t)h0 << 12) | ((uint32_t)h1 << 8) | ((uint32_t)h2 << 4) | (uint32_t)h3;
 	return 0;
 }
 
@@ -936,8 +1006,12 @@ static int json_unescape_str_len(const char *s, size_t len, char *out, size_t ou
 				return -1;
 			}
 		} else {
-			if (j + 1 >= out_cap) return -1;
-			out[j++] = s[i++];
+			size_t run = i;
+			while (i < end && s[i] != '\\') i++;
+			size_t rlen = i - run;
+			if (j + rlen >= out_cap) return -1;
+			memcpy(out + j, s + run, rlen);
+			j += rlen;
 		}
 	}
 	out[j] = '\0';

@@ -169,80 +169,93 @@ static int b64url_encode(const uint8_t *src, size_t src_len, char *out, size_t o
 }
 #endif
 
-static int json_escape(const char *src, char *out, size_t cap) {
+static int json_escape_impl(const char *src, char *out, size_t cap, int trunc) {
 	if (!out || cap == 0) return -1;
 	if (!src) {
 		out[0] = '\0';
 		return 0;
 	}
+	static const char hex[] = "0123456789abcdef";
 	size_t o = 0;
-	for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+	const unsigned char *p = (const unsigned char *)src;
+	const unsigned char *start = p;
+	for (; *p; p++) {
+		unsigned char c = *p;
 		const char *rep = NULL;
-		char hex[8];
-		if (*p == '"') {
+		size_t rl = 0;
+		char ubuf[7];
+		if (c == '"') {
 			rep = "\\\"";
-		} else if (*p == '\\') {
+			rl = 2;
+		} else if (c == '\\') {
 			rep = "\\\\";
-		} else if (*p == '\n') {
+			rl = 2;
+		} else if (c == '\n') {
 			rep = "\\n";
-		} else if (*p == '\r') {
+			rl = 2;
+		} else if (c == '\r') {
 			rep = "\\r";
-		} else if (*p == '\t') {
+			rl = 2;
+		} else if (c == '\t') {
 			rep = "\\t";
-		} else if (*p < 0x20) {
-			snprintf(hex, sizeof(hex), "\\u%04x", *p);
-			rep = hex;
+			rl = 2;
+		} else if (c < 0x20) {
+			ubuf[0] = '\\';
+			ubuf[1] = 'u';
+			ubuf[2] = '0';
+			ubuf[3] = '0';
+			ubuf[4] = hex[c >> 4];
+			ubuf[5] = hex[c & 0x0f];
+			rep = ubuf;
+			rl = 6;
 		}
 		if (rep) {
-			size_t rl = strlen(rep);
-			if (o + rl >= cap) return -1;
+			size_t run = (size_t)(p - start);
+			if (run > 0) {
+				if (o + run >= cap) {
+					if (!trunc) return -1;
+					size_t take = cap - 1 - o;
+					if (take > 0) {
+						memcpy(out + o, start, take);
+						o += take;
+					}
+					out[o] = '\0';
+					return (int)o;
+				}
+				memcpy(out + o, start, run);
+				o += run;
+			}
+			if (o + rl >= cap) {
+				if (!trunc) return -1;
+				out[o] = '\0';
+				return (int)o;
+			}
 			memcpy(out + o, rep, rl);
 			o += rl;
-		} else {
-			if (o + 1 >= cap) return -1;
-			out[o++] = (char)*p;
+			start = p + 1;
+		}
+	}
+	size_t tail = (size_t)(p - start);
+	if (tail > 0) {
+		if (o + tail >= cap) {
+			if (!trunc) return -1;
+			tail = cap - 1 - o;
+		}
+		if (tail > 0) {
+			memcpy(out + o, start, tail);
+			o += tail;
 		}
 	}
 	out[o] = '\0';
 	return (int)o;
 }
 
+static int json_escape(const char *src, char *out, size_t cap) {
+	return json_escape_impl(src, out, cap, 0);
+}
+
 static int json_escape_trunc(const char *src, char *out, size_t cap) {
-	if (!out || cap == 0) return -1;
-	if (!src) {
-		out[0] = '\0';
-		return 0;
-	}
-	size_t o = 0;
-	for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
-		const char *rep = NULL;
-		char hex[8];
-		if (*p == '"') {
-			rep = "\\\"";
-		} else if (*p == '\\') {
-			rep = "\\\\";
-		} else if (*p == '\n') {
-			rep = "\\n";
-		} else if (*p == '\r') {
-			rep = "\\r";
-		} else if (*p == '\t') {
-			rep = "\\t";
-		} else if (*p < 0x20) {
-			snprintf(hex, sizeof(hex), "\\u%04x", *p);
-			rep = hex;
-		}
-		if (rep) {
-			size_t rl = strlen(rep);
-			if (o + rl >= cap) break;
-			memcpy(out + o, rep, rl);
-			o += rl;
-		} else {
-			if (o + 1 >= cap) break;
-			out[o++] = (char)*p;
-		}
-	}
-	out[o] = '\0';
-	return (int)o;
+	return json_escape_impl(src, out, cap, 1);
 }
 
 static int html_escape(const char *src, char *out, size_t cap) {
@@ -252,28 +265,52 @@ static int html_escape(const char *src, char *out, size_t cap) {
 		return 0;
 	}
 	size_t o = 0;
-	for (const char *p = src; *p; p++) {
+	const char *p = src;
+	const char *start = p;
+	for (; *p; p++) {
 		const char *rep = NULL;
-		if (*p == '&') {
+		size_t rl = 0;
+		switch (*p) {
+		case '&':
 			rep = "&amp;";
-		} else if (*p == '<') {
+			rl = 5;
+			break;
+		case '<':
 			rep = "&lt;";
-		} else if (*p == '>') {
+			rl = 4;
+			break;
+		case '>':
 			rep = "&gt;";
-		} else if (*p == '"') {
+			rl = 4;
+			break;
+		case '"':
 			rep = "&quot;";
-		} else if (*p == '\'') {
+			rl = 6;
+			break;
+		case '\'':
 			rep = "&#39;";
+			rl = 5;
+			break;
+		default:
+			break;
 		}
 		if (rep) {
-			size_t rl = strlen(rep);
-			if (o + rl >= cap) return -1;
+			size_t run = (size_t)(p - start);
+			if (o + run + rl >= cap) return -1;
+			if (run > 0) {
+				memcpy(out + o, start, run);
+				o += run;
+			}
 			memcpy(out + o, rep, rl);
 			o += rl;
-		} else {
-			if (o + 1 >= cap) return -1;
-			out[o++] = *p;
+			start = p + 1;
 		}
+	}
+	size_t tail = (size_t)(p - start);
+	if (o + tail >= cap) return -1;
+	if (tail > 0) {
+		memcpy(out + o, start, tail);
+		o += tail;
 	}
 	out[o] = '\0';
 	return (int)o;
@@ -281,9 +318,14 @@ static int html_escape(const char *src, char *out, size_t cap) {
 
 static const char *json_find_value(const char *json, const char *key) {
 	if (!json || !key || !key[0]) return NULL;
+	size_t klen = strlen(key);
+	if (klen + 3 > 160) return NULL;
 	char pat[160];
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
-	size_t plen = strlen(pat);
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[klen + 1] = '"';
+	pat[klen + 2] = '\0';
+	size_t plen = klen + 2;
 	const char *p = json;
 	while ((p = strstr(p, pat)) != NULL) {
 		const char *after = p + plen;
@@ -390,11 +432,16 @@ static void redact_substr(char *buf, const char *needle) {
 }
 
 static void redact_gh_prefixes(char *buf) {
-	static const char *const prefixes[] = {"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", NULL};
-	for (int i = 0; prefixes[i]; i++) {
-		size_t plen = strlen(prefixes[i]);
+	static const struct {
+		const char *s;
+		size_t len;
+	} prefixes[] = {
+	    {"ghp_", 4}, {"gho_", 4}, {"ghu_", 4}, {"ghs_", 4}, {"ghr_", 4}, {"github_pat_", 11},
+	};
+	for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+		size_t plen = prefixes[i].len;
 		char *p = buf;
-		while ((p = strstr(p, prefixes[i])) != NULL) {
+		while ((p = strstr(p, prefixes[i].s)) != NULL) {
 			char *e = p + plen;
 			while (isalnum((unsigned char)*e) || *e == '_') e++;
 			size_t span = (size_t)(e - p);
@@ -858,11 +905,14 @@ int hw_ci_ghapp_verify_webhook(const hw_ci_ghapp_cfg *cfg, const char *sig_heade
 	uint8_t digest[HW_SHA256_LEN];
 	hw_hmac_sha256((const uint8_t *)cfg->webhook_secret, strlen(cfg->webhook_secret), body ? body : "", body_len,
 	               digest);
+	static const char hex[] = "0123456789abcdef";
 	char expected[7 + HW_SHA256_LEN * 2 + 1];
 	memcpy(expected, "sha256=", 7);
 	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
-		snprintf(expected + 7 + i * 2, 3, "%02x", digest[i]);
+		expected[7 + i * 2] = hex[digest[i] >> 4];
+		expected[7 + i * 2 + 1] = hex[digest[i] & 0x0f];
 	}
+	expected[7 + HW_SHA256_LEN * 2] = '\0';
 	return ct_equal(expected, sig_header);
 }
 

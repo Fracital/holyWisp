@@ -113,7 +113,7 @@ static int flt_curl_ready(void) {
 static size_t flt_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
 	hw_buf *b = (hw_buf *)ud;
 	size_t n = size * nmemb;
-	if (hw_buf_avail(b) + n > HW_FILTER_MAX_BODY) return 0;
+	if (n > HW_FILTER_MAX_BODY || hw_buf_avail(b) > HW_FILTER_MAX_BODY - n) return 0;
 	if (hw_buf_append(b, ptr, n) != 0) return 0;
 	return n;
 }
@@ -143,25 +143,48 @@ static void buf_printf(hw_buf *b, const char *fmt, ...) {
 }
 
 static void buf_json_str(hw_buf *b, const char *s) {
-	buf_puts(b, "\"");
-	for (const char *p = s ? s : ""; *p; p++) {
+	static const char hex[] = "0123456789abcdef";
+	(void)hw_buf_append_u8(b, '"');
+	const char *p = s ? s : "";
+	const char *start = p;
+	for (; *p; p++) {
 		unsigned char c = (unsigned char)*p;
-		if (c == '"' || c == '\\') {
-			char esc[2] = {'\\', (char)c};
-			(void)hw_buf_append(b, esc, 2);
+		const char *esc = NULL;
+		size_t elen = 0;
+		char ubuf[7];
+		if (c == '"') {
+			esc = "\\\"";
+			elen = 2;
+		} else if (c == '\\') {
+			esc = "\\\\";
+			elen = 2;
 		} else if (c == '\n') {
-			buf_puts(b, "\\n");
+			esc = "\\n";
+			elen = 2;
 		} else if (c == '\r') {
-			buf_puts(b, "\\r");
+			esc = "\\r";
+			elen = 2;
 		} else if (c == '\t') {
-			buf_puts(b, "\\t");
+			esc = "\\t";
+			elen = 2;
 		} else if (c < 0x20) {
-			buf_printf(b, "\\u%04x", (unsigned)c);
-		} else {
-			(void)hw_buf_append_u8(b, c);
+			ubuf[0] = '\\';
+			ubuf[1] = 'u';
+			ubuf[2] = '0';
+			ubuf[3] = '0';
+			ubuf[4] = hex[c >> 4];
+			ubuf[5] = hex[c & 0x0f];
+			esc = ubuf;
+			elen = 6;
+		}
+		if (esc) {
+			if (p > start) (void)hw_buf_append(b, start, (size_t)(p - start));
+			(void)hw_buf_append(b, esc, elen);
+			start = p + 1;
 		}
 	}
-	buf_puts(b, "\"");
+	if (p > start) (void)hw_buf_append(b, start, (size_t)(p - start));
+	(void)hw_buf_append_u8(b, '"');
 }
 
 static const char *j_ws(const char *p) {
@@ -171,9 +194,14 @@ static const char *j_ws(const char *p) {
 
 static const char *j_find_key(const char *json, const char *key) {
 	if (!json || !key) return NULL;
+	size_t klen = strlen(key);
+	if (klen + 3 > 128) return NULL;
 	char needle[128];
-	int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
-	if (n <= 0 || (size_t)n >= sizeof(needle)) return NULL;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	needle[klen + 1] = '"';
+	needle[klen + 2] = '\0';
+	size_t n = klen + 2;
 	const char *p = json;
 	while ((p = strstr(p, needle)) != NULL) {
 		const char *after = j_ws(p + n);
