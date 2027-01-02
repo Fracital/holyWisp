@@ -145,15 +145,36 @@ int hw_npm_tree_hash(const hw_npm_tree_entry *entries, size_t count, uint8_t out
 		char hex[HW_CAS_HEX_LEN];
 		hw_cas_hex_sha512(e->sha512, hex);
 		char meta[192];
-		int n = snprintf(meta, sizeof(meta), "%o%c%llu%c%s\n", (unsigned int)(e->mode & 0777U), '\0',
-		                 (unsigned long long)e->size, '\0', hex);
-		if (n < 0 || (size_t)n >= sizeof(meta)) {
+		size_t pos = 0;
+		unsigned int mode = (unsigned int)(e->mode & 0777U);
+		char otmp[8];
+		int on = 0;
+		do {
+			otmp[on++] = (char)('0' + (mode & 7U));
+			mode >>= 3;
+		} while (mode != 0);
+		while (on > 0) meta[pos++] = otmp[--on];
+		meta[pos++] = '\0';
+		uint64_t sz = (uint64_t)e->size;
+		char stmp[24];
+		int sn = 0;
+		do {
+			stmp[sn++] = (char)('0' + (sz % 10U));
+			sz /= 10U;
+		} while (sz != 0);
+		while (sn > 0) meta[pos++] = stmp[--sn];
+		meta[pos++] = '\0';
+		size_t hlen = strlen(hex);
+		if (pos + hlen + 1u > sizeof(meta)) {
 			free(ptrs);
 			return -1;
 		}
+		memcpy(meta + pos, hex, hlen);
+		pos += hlen;
+		meta[pos++] = '\n';
 		hw_sha512_update(&ctx, e->path, strlen(e->path));
 		hw_sha512_update(&ctx, "", 1);
-		hw_sha512_update(&ctx, meta, (size_t)n);
+		hw_sha512_update(&ctx, meta, pos);
 	}
 	hw_sha512_final(&ctx, out);
 	free(ptrs);

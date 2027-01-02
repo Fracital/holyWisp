@@ -116,8 +116,24 @@ int hw_cas_path(const char *root, const uint8_t sha512[HW_SHA512_LEN], char *out
 	while (rlen > 1 && root[rlen - 1] == '/') {
 		rlen--;
 	}
-	int wrote = snprintf(out, out_cap, "%.*s/sha512/%.2s/%.2s/%s.tgz", (int)rlen, root, hex, hex + 2, hex);
-	if (wrote < 0 || (size_t)wrote >= out_cap) return -1;
+	size_t hlen = strlen(hex);
+	size_t need = rlen + 1u + 6u + 1u + 2u + 1u + 2u + 1u + hlen + 4u;
+	if (need >= out_cap) return -1;
+	char *d = out;
+	memcpy(d, root, rlen);
+	d += rlen;
+	memcpy(d, "/sha512/", 8);
+	d += 8;
+	d[0] = hex[0];
+	d[1] = hex[1];
+	d[2] = '/';
+	d[3] = hex[2];
+	d[4] = hex[3];
+	d[5] = '/';
+	d += 6;
+	memcpy(d, hex, hlen);
+	d += hlen;
+	memcpy(d, ".tgz", 5);
 	return 0;
 }
 
@@ -136,20 +152,25 @@ static int ensure_cas_dirs(const char *root, const char hex[HW_CAS_HEX_LEN], cha
 		rlen--;
 	}
 	char p[1024];
-	int w = snprintf(p, sizeof(p), "%.*s", (int)rlen, root);
-	if (w < 0 || (size_t)w >= sizeof(p)) return -1;
+	if (rlen + 14u >= sizeof(p) || rlen + 14u >= dir_cap) return -1;
+	memcpy(p, root, rlen);
+	p[rlen] = '\0';
 	if (ensure_dir(p) != 0) return -1;
 
-	w = snprintf(p, sizeof(p), "%.*s/sha512", (int)rlen, root);
-	if (w < 0 || (size_t)w >= sizeof(p)) return -1;
+	memcpy(p + rlen, "/sha512", 8);
 	if (ensure_dir(p) != 0) return -1;
 
-	w = snprintf(p, sizeof(p), "%.*s/sha512/%.2s", (int)rlen, root, hex);
-	if (w < 0 || (size_t)w >= sizeof(p)) return -1;
+	p[rlen + 7] = '/';
+	p[rlen + 8] = hex[0];
+	p[rlen + 9] = hex[1];
+	p[rlen + 10] = '\0';
 	if (ensure_dir(p) != 0) return -1;
 
-	w = snprintf(dir_out, dir_cap, "%.*s/sha512/%.2s/%.2s", (int)rlen, root, hex, hex + 2);
-	if (w < 0 || (size_t)w >= dir_cap) return -1;
+	p[rlen + 10] = '/';
+	p[rlen + 11] = hex[2];
+	p[rlen + 12] = hex[3];
+	p[rlen + 13] = '\0';
+	memcpy(dir_out, p, rlen + 14u);
 	if (ensure_dir(dir_out) != 0) return -1;
 	return 0;
 }
@@ -178,13 +199,21 @@ int hw_cas_write_atomic(const char *root, const uint8_t sha512[HW_SHA512_LEN], c
 	char dir[1024];
 	if (ensure_cas_dirs(root, hex, dir, sizeof(dir)) != 0) return -1;
 
+	size_t dlen = strlen(dir);
+	size_t hlen = strlen(hex);
 	char final_path[1200];
-	int w = snprintf(final_path, sizeof(final_path), "%s/%s.tgz", dir, hex);
-	if (w < 0 || (size_t)w >= sizeof(final_path)) return -1;
+	if (dlen + 1u + hlen + 4u >= sizeof(final_path)) return -1;
+	memcpy(final_path, dir, dlen);
+	final_path[dlen] = '/';
+	memcpy(final_path + dlen + 1u, hex, hlen);
+	memcpy(final_path + dlen + 1u + hlen, ".tgz", 5);
 
 	char tmp_path[1200];
-	w = snprintf(tmp_path, sizeof(tmp_path), "%s/.tmp-%s-XXXXXX", dir, hex);
-	if (w < 0 || (size_t)w >= sizeof(tmp_path)) return -1;
+	if (dlen + 6u + hlen + 7u >= sizeof(tmp_path)) return -1;
+	memcpy(tmp_path, dir, dlen);
+	memcpy(tmp_path + dlen, "/.tmp-", 6);
+	memcpy(tmp_path + dlen + 6u, hex, hlen);
+	memcpy(tmp_path + dlen + 6u + hlen, "-XXXXXX", 8);
 
 	int fd = mkstemp(tmp_path);
 	if (fd < 0) return -1;
