@@ -3934,11 +3934,35 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	CC_H4_STORE	C5_TMP,     0, 1, 2, 3
 	CC_H4_STORE	C5_TMP+256, 8, 9, 10, 11
 	jmp		.Lc5s_tail_xor
+.macro COPY_ZMM_FWD lbl_pfx
+\lbl_pfx\()_64:
+	cmpq		$64, %rcx
+	jb		\lbl_pfx\()_rem
+	vmovdqu64	(%rsi), %zmm0
+	vmovdqu64	%zmm0, (%rdi)
+	addq		$64, %rsi
+	addq		$64, %rdi
+	subq		$64, %rcx
+	jmp		\lbl_pfx\()_64
+\lbl_pfx\()_rem:
+	testq		%rcx, %rcx
+	jz		\lbl_pfx\()_done
+	movq		$-1, %rax
+	movl		%ecx, %edx
+	movl		$64, %ecx
+	subl		%edx, %ecx
+	shrq		%cl, %rax
+	kmovq		%rax, %k1
+	vmovdqu8	(%rsi), %zmm0{%k1}{z}
+	vmovdqu8	%zmm0, (%rdi){%k1}
+\lbl_pfx\()_done:
+.endm
+
 .Lc5s_tail_v16:
 	leaq		C5_TMP(%rbp), %rdi
 	movq		%r12, %rsi
 	movq		%r14, %rcx
-	rep		movsb
+	COPY_ZMM_FWD	.Lc5s_tv16_in
 	leaq		C5_ST(%rbp), %rdi
 	CC_LOAD_ST512	%rdi
 	movl		$10, %ecx
@@ -3954,7 +3978,7 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	movq		%r13, %rdi
 	leaq		C5_TMP(%rbp), %rsi
 	movq		%r14, %rcx
-	rep		movsb
+	COPY_ZMM_FWD	.Lc5s_tv16_out
 	popq		%rax
 	addq		%r14, %rax
 	jmp		.Lc5s_mac_tail
@@ -5138,8 +5162,10 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	/* Tag verified: copy 960 B head and decrypt tail (<1024 B) */
 	movq		C5_OUT(%rbp), %rdi
 	leaq		C5_TMP+64(%rbp), %rsi
-	movl		$960, %ecx
-	rep		movsb
+	.irp off, 0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896
+	vmovdqu64	\off(%rsi), %zmm0
+	vmovdqu64	%zmm0, \off(%rdi)
+	.endr
 	jmp		.Lc5o_tail
 
 .Lc5o_verify_first:
@@ -5208,7 +5234,7 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	movq		C5_OUT(%rbp), %rdi
 	leaq		C5_TMP+64(%rbp), %rsi
 	movq		%r15, %rcx
-	rep		movsb
+	COPY_ZMM_FWD	.Lc5o_h_cp
 
 .Lc5o_rest:
 	movq		C5_LEN(%rbp), %r14
@@ -5267,7 +5293,7 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	leaq		C5_TMP(%rbp), %rdi
 	movq		%r12, %rsi
 	movq		%r14, %rcx
-	rep		movsb
+	COPY_ZMM_FWD	.Lc5o_tv16_in
 	leaq		C5_ST(%rbp), %rdi
 	CC_LOAD_ST512	%rdi
 	movl		$10, %ecx
@@ -5283,7 +5309,7 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	movq		%r13, %rdi
 	leaq		C5_TMP(%rbp), %rsi
 	movq		%r14, %rcx
-	rep		movsb
+	COPY_ZMM_FWD	.Lc5o_tv16_out
 
 .Lc5o_ok:
 	call		.Lc5_wipe
