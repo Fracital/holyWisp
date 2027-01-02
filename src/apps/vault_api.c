@@ -77,12 +77,17 @@ static int query_has_true(const char *query, const char *key) {
 	return 0;
 }
 
-static int hex_val_api(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
+static const int8_t VAULT_API_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static int query_get_param_api(const char *query, const char *key, char *out, size_t out_cap) {
 	if (!query || !key || !out || out_cap == 0) return -1;
@@ -98,9 +103,9 @@ static int query_get_param_api(const char *query, const char *key, char *out, si
 			size_t o = 0;
 			while (v < end && o + 1 < out_cap) {
 				if (*v == '%' && v + 2 < end) {
-					int hi = hex_val_api(v[1]);
-					int lo = hex_val_api(v[2]);
-					if (hi >= 0 && lo >= 0) {
+					int hi = VAULT_API_HEX_VAL[(unsigned char)v[1]];
+					int lo = VAULT_API_HEX_VAL[(unsigned char)v[2]];
+					if ((hi | lo) >= 0) {
 						out[o++] = (char)((hi << 4) | lo);
 						v += 3;
 						continue;
@@ -153,10 +158,13 @@ static int ensure_dir(const char *path) {
 
 static const uint8_t *find_bytes(const uint8_t *hay, size_t hay_len, const uint8_t *needle, size_t needle_len) {
 	if (!hay || !needle || needle_len == 0 || hay_len < needle_len) return NULL;
-	for (size_t i = 0; i + needle_len <= hay_len; i++) {
-		if (hay[i] == needle[0] && memcmp(hay + i, needle, needle_len) == 0) {
-			return hay + i;
-		}
+	const uint8_t *p = hay;
+	const uint8_t *limit = hay + (hay_len - needle_len) + 1;
+	while (p < limit) {
+		const uint8_t *hit = memchr(p, needle[0], (size_t)(limit - p));
+		if (!hit) return NULL;
+		if (needle_len == 1 || memcmp(hit + 1, needle + 1, needle_len - 1) == 0) return hit;
+		p = hit + 1;
 	}
 	return NULL;
 }
@@ -211,9 +219,11 @@ static int parse_upload_body(const hw_app_http_req *req, const uint8_t **data_ou
 	if (blen == 0) return -1;
 
 	char delim[132];
-	int dlen_i = snprintf(delim, sizeof(delim), "--%s", boundary);
-	if (dlen_i <= 2 || (size_t)dlen_i >= sizeof(delim)) return -1;
-	size_t dlen = (size_t)dlen_i;
+	if (blen + 3 > sizeof(delim)) return -1;
+	delim[0] = '-';
+	delim[1] = '-';
+	memcpy(delim + 2, boundary, blen + 1);
+	size_t dlen = blen + 2;
 
 	const uint8_t *cur = req->body;
 	const uint8_t *end = req->body + req->body_len;
@@ -407,16 +417,8 @@ static int uuid_to_access_id(const char *uuid, char out[32]) {
 	int hi = -1;
 	for (const char *p = uuid; *p && ri < 16; p++) {
 		if (*p == '-') continue;
-		int v;
-		if (*p >= '0' && *p <= '9') {
-			v = *p - '0';
-		} else if (*p >= 'a' && *p <= 'f') {
-			v = *p - 'a' + 10;
-		} else if (*p >= 'A' && *p <= 'F') {
-			v = *p - 'A' + 10;
-		} else {
-			return -1;
-		}
+		int v = VAULT_API_HEX_VAL[(unsigned char)*p];
+		if (v < 0) return -1;
 		if (hi < 0) {
 			hi = v;
 		} else {
@@ -436,9 +438,14 @@ static int access_id_to_uuid(const char *access_id, char out[37]) {
 	if (vault_b64url_decode(access_id, strlen(access_id), raw, sizeof(raw), &raw_len) != 0 || raw_len != 16) {
 		return -1;
 	}
-	snprintf(out, 37, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", raw[0], raw[1], raw[2],
-	         raw[3], raw[4], raw[5], raw[6], raw[7], raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14],
-	         raw[15]);
+	static const char hex[] = "0123456789abcdef";
+	size_t j = 0;
+	for (size_t i = 0; i < 16; i++) {
+		if (i == 4 || i == 6 || i == 8 || i == 10) out[j++] = '-';
+		out[j++] = hex[raw[i] >> 4];
+		out[j++] = hex[raw[i] & 0x0fu];
+	}
+	out[36] = '\0';
 	return 0;
 }
 
