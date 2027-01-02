@@ -63,11 +63,27 @@ int hw_ops_buf_append_str(hw_buf *b, const char *s) {
 	return hw_buf_append(b, s, strlen(s));
 }
 
+static const signed char CFG_HEX_VAL[256] = {
+    ['0'] = 0,  ['1'] = 1,  ['2'] = 2,  ['3'] = 3,  ['4'] = 4,  ['5'] = 5,  ['6'] = 6,  ['7'] = 7,  ['8'] = 8,
+    ['9'] = 9,  ['A'] = 10, ['B'] = 11, ['C'] = 12, ['D'] = 13, ['E'] = 14, ['F'] = 15, ['a'] = 10, ['b'] = 11,
+    ['c'] = 12, ['d'] = 13, ['e'] = 14, ['f'] = 15,
+};
+
 int hw_ops_buf_append_json_str(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (!b) return -1;
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
-	for (const char *p = s ? s : ""; *p; p++) {
-		unsigned char c = (unsigned char)*p;
+	const char *p = s ? s : "";
+	while (*p) {
+		const char *run = p;
+		while (*p) {
+			unsigned char c = (unsigned char)*p;
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = (unsigned char)*p++;
 		switch (c) {
 		case '"':
 			if (hw_buf_append(b, "\\\"", 2) != 0) return -1;
@@ -90,15 +106,11 @@ int hw_ops_buf_append_json_str(hw_buf *b, const char *s) {
 		case '\f':
 			if (hw_buf_append(b, "\\f", 2) != 0) return -1;
 			break;
-		default:
-			if (c < 0x20) {
-				char esc[8];
-				snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
-				if (hw_buf_append(b, esc, 6) != 0) return -1;
-			} else {
-				if (hw_buf_append_u8(b, c) != 0) return -1;
-			}
+		default: {
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			if (hw_buf_append(b, esc, 6) != 0) return -1;
 			break;
+		}
 		}
 	}
 	return hw_buf_append_u8(b, '"');
@@ -148,16 +160,19 @@ static const char *skip_ws(const char *p) {
 }
 
 static int hex_val(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
+	unsigned char u = (unsigned char)c;
+	if (u == '0') return 0;
+	int v = CFG_HEX_VAL[u];
+	return v ? v : -1;
 }
 
 static const char *parse_json_string(const char *p, hw_buf *out) {
 	if (!p || *p != '"') return NULL;
 	p++;
 	while (*p && *p != '"') {
+		const char *run = p;
+		while (*p && *p != '"' && *p != '\\') p++;
+		if (p > run && hw_buf_append(out, run, (size_t)(p - run)) != 0) return NULL;
 		if (*p == '\\') {
 			p++;
 			if (!*p) return NULL;
@@ -197,12 +212,12 @@ static const char *parse_json_string(const char *p, hw_buf *out) {
 				if (v < 0x80) {
 					hw_buf_append_u8(out, (uint8_t)v);
 				} else if (v < 0x800) {
-					hw_buf_append_u8(out, (uint8_t)(0xC0 | (v >> 6)));
-					hw_buf_append_u8(out, (uint8_t)(0x80 | (v & 0x3F)));
+					uint8_t u8[2] = {(uint8_t)(0xC0 | (v >> 6)), (uint8_t)(0x80 | (v & 0x3F))};
+					hw_buf_append(out, u8, 2);
 				} else {
-					hw_buf_append_u8(out, (uint8_t)(0xE0 | (v >> 12)));
-					hw_buf_append_u8(out, (uint8_t)(0x80 | ((v >> 6) & 0x3F)));
-					hw_buf_append_u8(out, (uint8_t)(0x80 | (v & 0x3F)));
+					uint8_t u8[3] = {(uint8_t)(0xE0 | (v >> 12)), (uint8_t)(0x80 | ((v >> 6) & 0x3F)),
+					                 (uint8_t)(0x80 | (v & 0x3F))};
+					hw_buf_append(out, u8, 3);
 				}
 				break;
 			}
@@ -212,7 +227,7 @@ static const char *parse_json_string(const char *p, hw_buf *out) {
 			}
 			p++;
 		} else {
-			hw_buf_append_u8(out, (uint8_t)*p++);
+			break;
 		}
 	}
 	if (*p != '"') return NULL;
@@ -274,8 +289,9 @@ static const char *find_json_key(const char *json, const char *key) {
 	const char *p = skip_ws(json);
 	if (*p != '{') return NULL;
 	p++;
+	size_t target_len = strlen(key);
 	hw_buf kbuf;
-	hw_buf_init(&kbuf);
+	int used_heap = 0;
 	while (*p) {
 		p = skip_ws(p);
 		if (*p == '}') break;
@@ -283,21 +299,44 @@ static const char *find_json_key(const char *json, const char *key) {
 			p++;
 			continue;
 		}
-		hw_buf_clear(&kbuf);
+		if (*p != '"') break;
+		// Fast stack match for unescaped keys.
+		const char *ks = p + 1;
+		const char *ke = ks;
+		while (*ke && *ke != '"' && *ke != '\\') ke++;
+		if (*ke == '"') {
+			size_t klen = (size_t)(ke - ks);
+			p = skip_ws(ke + 1);
+			if (*p != ':') break;
+			p = skip_ws(p + 1);
+			if (klen == target_len && memcmp(ks, key, klen) == 0) {
+				if (used_heap) hw_buf_free(&kbuf);
+				return p;
+			}
+			p = skip_json_value(p);
+			if (!p) break;
+			continue;
+		}
+		if (!used_heap) {
+			hw_buf_init(&kbuf);
+			used_heap = 1;
+		} else {
+			hw_buf_clear(&kbuf);
+		}
 		p = parse_json_string(p, &kbuf);
 		if (!p) break;
 		p = skip_ws(p);
 		if (*p != ':') break;
 		p = skip_ws(p + 1);
 		size_t klen = hw_buf_avail(&kbuf);
-		if (klen == strlen(key) && memcmp(hw_buf_head(&kbuf), key, klen) == 0) {
+		if (klen == target_len && memcmp(hw_buf_head(&kbuf), key, klen) == 0) {
 			hw_buf_free(&kbuf);
 			return p;
 		}
 		p = skip_json_value(p);
 		if (!p) break;
 	}
-	hw_buf_free(&kbuf);
+	if (used_heap) hw_buf_free(&kbuf);
 	return NULL;
 }
 
@@ -347,11 +386,14 @@ int hw_ops_json_get_int(const char *json, const char *key, int default_val) {
 int hw_ops_sh_quote(const char *s, hw_buf *out) {
 	if (!out) return -1;
 	if (hw_buf_append_u8(out, '\'') != 0) return -1;
-	for (const char *p = s ? s : ""; *p; p++) {
+	const char *p = s ? s : "";
+	while (*p) {
+		const char *run = p;
+		while (*p && *p != '\'') p++;
+		if (p > run && hw_buf_append(out, run, (size_t)(p - run)) != 0) return -1;
 		if (*p == '\'') {
 			if (hw_buf_append(out, "'\\''", 4) != 0) return -1;
-		} else {
-			if (hw_buf_append_u8(out, (uint8_t)*p) != 0) return -1;
+			p++;
 		}
 	}
 	return hw_buf_append_u8(out, '\'');

@@ -116,41 +116,54 @@ static int buf_putc(hw_buf *b, char c) {
 }
 
 static int buf_json_str(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (buf_putc(b, '"') != 0) return -1;
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			if (*p == '"') {
-				if (buf_puts(b, "\\\"") != 0) return -1;
-			} else if (*p == '\\') {
-				if (buf_puts(b, "\\\\") != 0) return -1;
-			} else if (*p == '\b') {
-				if (buf_puts(b, "\\b") != 0) return -1;
-			} else if (*p == '\f') {
-				if (buf_puts(b, "\\f") != 0) return -1;
-			} else if (*p == '\n') {
-				if (buf_puts(b, "\\n") != 0) return -1;
-			} else if (*p == '\r') {
-				if (buf_puts(b, "\\r") != 0) return -1;
-			} else if (*p == '\t') {
-				if (buf_puts(b, "\\t") != 0) return -1;
-			} else if (*p < 0x20u || *p == 0x7fu) {
-				char esc[8];
-				snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
-				if (buf_puts(b, esc) != 0) return -1;
-			} else if (*p == 0xE2u && p[1] == 0x80u && (p[2] == 0xA8u || p[2] == 0xA9u)) {
-				if (buf_puts(b, p[2] == 0xA8u ? "\\u2028" : "\\u2029") != 0) return -1;
-				p += 2;
-			} else {
-				if (buf_putc(b, (char)*p) != 0) return -1;
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p) {
+				unsigned char c = *p;
+				if (c < 0x20u || c == 0x7fu || c == '"' || c == '\\' ||
+				    (c == 0xE2u && p[1] == 0x80u && (p[2] == 0xA8u || p[2] == 0xA9u))) {
+					break;
+				}
+				p++;
 			}
+			if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+			if (!*p) break;
+			unsigned char c = *p;
+			if (c == '"') {
+				if (hw_buf_append(b, "\\\"", 2) != 0) return -1;
+			} else if (c == '\\') {
+				if (hw_buf_append(b, "\\\\", 2) != 0) return -1;
+			} else if (c == '\b') {
+				if (hw_buf_append(b, "\\b", 2) != 0) return -1;
+			} else if (c == '\f') {
+				if (hw_buf_append(b, "\\f", 2) != 0) return -1;
+			} else if (c == '\n') {
+				if (hw_buf_append(b, "\\n", 2) != 0) return -1;
+			} else if (c == '\r') {
+				if (hw_buf_append(b, "\\r", 2) != 0) return -1;
+			} else if (c == '\t') {
+				if (hw_buf_append(b, "\\t", 2) != 0) return -1;
+			} else if (c < 0x20u || c == 0x7fu) {
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+				if (hw_buf_append(b, esc, 6) != 0) return -1;
+			} else {
+				if (hw_buf_append(b, p[2] == 0xA8u ? "\\u2028" : "\\u2029", 6) != 0) return -1;
+				p += 2;
+			}
+			p++;
 		}
 	}
 	return buf_putc(b, '"');
 }
 
 static int resp_json_buf(hw_app_http_resp *resp, int status, const hw_buf *b) {
+	static const char K_JSON_CT[] = "application/json; charset=utf-8";
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, K_JSON_CT, sizeof(K_JSON_CT));
 	if (hw_buf_avail(b) > 0) {
 		if (hw_app_http_resp_set_body(resp, hw_buf_head(b), hw_buf_avail(b)) != 0) return -1;
 	} else {
@@ -167,8 +180,9 @@ static int add_cache_control(hw_app_http_resp *resp, const char *val) {
 }
 
 static int resp_send_json(hw_app_http_resp *resp, int status, const hw_buf *b, int is_head) {
+	static const char K_JSON_CT[] = "application/json; charset=utf-8";
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, K_JSON_CT, sizeof(K_JSON_CT));
 	if (is_head) {
 		size_t blen = hw_buf_avail(b);
 		resp->head_content_length = (uint64_t)(blen > 0 ? blen : 2u);

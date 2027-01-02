@@ -1745,23 +1745,26 @@ static int path_has_extension(const char *clean_path) {
 // assets that the browser expects decompressed via Content-Encoding with the inner MIME type.
 // Keep raw JS-decoded vibeOS .vds.br/.vpack.br/.vext.br/.aot.br/.dll.br/.json.br assets untouched.
 static int unity_precompressed_type(const char *path, const char **mime_out, const char **enc_out) {
+#define UTYPE(suf, mime, enc) {suf, sizeof(suf) - 1, mime, enc}
 	static const struct {
 		const char *suffix;
+		size_t suffix_len;
 		const char *mime;
 		const char *enc;
 	} table[] = {
-	    {".js.br", "application/javascript; charset=utf-8", "br"},
-	    {".wasm.br", "application/wasm", "br"},
-	    {".data.br", "application/octet-stream", "br"},
-	    {".symbols.json.br", "application/octet-stream", "br"},
-	    {".js.gz", "application/javascript; charset=utf-8", "gzip"},
-	    {".wasm.gz", "application/wasm", "gzip"},
-	    {".data.gz", "application/octet-stream", "gzip"},
-	    {".symbols.json.gz", "application/octet-stream", "gzip"},
+	    UTYPE(".js.br", "application/javascript; charset=utf-8", "br"),
+	    UTYPE(".wasm.br", "application/wasm", "br"),
+	    UTYPE(".data.br", "application/octet-stream", "br"),
+	    UTYPE(".symbols.json.br", "application/octet-stream", "br"),
+	    UTYPE(".js.gz", "application/javascript; charset=utf-8", "gzip"),
+	    UTYPE(".wasm.gz", "application/wasm", "gzip"),
+	    UTYPE(".data.gz", "application/octet-stream", "gzip"),
+	    UTYPE(".symbols.json.gz", "application/octet-stream", "gzip"),
 	};
+#undef UTYPE
 	size_t len = strlen(path);
 	for (size_t i = 0; i < HW_ARRAY_LEN(table); i++) {
-		size_t slen = strlen(table[i].suffix);
+		size_t slen = table[i].suffix_len;
 		if (len > slen && strcasecmp(path + len - slen, table[i].suffix) == 0) {
 			*mime_out = table[i].mime;
 			*enc_out = table[i].enc;
@@ -2432,21 +2435,28 @@ int hw_site_expand_redirect(const char *tmpl, const char *host, const char *requ
 
 	const char *ruri = (request_uri && *request_uri) ? request_uri : "/";
 	const char *q = strchr(ruri, '?');
-	size_t uri_len = q ? (size_t)(q - ruri) : strlen(ruri);
+	size_t ruri_len = strlen(ruri);
+	size_t uri_len = q ? (size_t)(q - ruri) : ruri_len;
 	const char *args = q ? (q + 1) : "";
-	size_t args_len = strlen(args);
+	size_t args_len = q ? (ruri_len - uri_len - 1) : 0;
 	const char *is_args = args_len > 0 ? "?" : "";
+	size_t is_args_len = args_len > 0 ? 1 : 0;
 	const char *sch = (scheme && *scheme) ? scheme : "https";
+	size_t sch_len = strlen(sch);
 	if (strcasecmp(sch, "http") != 0 && strcasecmp(sch, "https") != 0) return -1;
 
 	size_t off = 0;
 	for (const char *p = tmpl; *p;) {
-		if (*p == '\r' || *p == '\n') return -1;
-		if (*p != '$') {
-			if (off + 1 >= out_cap) return -1;
-			out[off++] = *p++;
-			continue;
+		const char *run = p;
+		while (*p && *p != '$' && *p != '\r' && *p != '\n') p++;
+		if (p > run) {
+			size_t rlen = (size_t)(p - run);
+			if (off + rlen >= out_cap) return -1;
+			memcpy(out + off, run, rlen);
+			off += rlen;
 		}
+		if (!*p) break;
+		if (*p == '\r' || *p == '\n') return -1;
 		if (strncmp(p, "$http_host", 10) == 0 && !isalnum((unsigned char)p[10]) && p[10] != '_') {
 			if (append_clean(out, out_cap, &off, h, h_raw_len, 1) != 0) return -1;
 			p += 10;
@@ -2454,7 +2464,7 @@ int hw_site_expand_redirect(const char *tmpl, const char *host, const char *requ
 			if (append_clean(out, out_cap, &off, h, h_bare_len, 1) != 0) return -1;
 			p += 5;
 		} else if (strncmp(p, "$request_uri", 12) == 0 && !isalnum((unsigned char)p[12]) && p[12] != '_') {
-			if (append_clean(out, out_cap, &off, ruri, strlen(ruri), 0) != 0) return -1;
+			if (append_clean(out, out_cap, &off, ruri, ruri_len, 0) != 0) return -1;
 			p += 12;
 		} else if (strncmp(p, "$uri", 4) == 0 && !isalnum((unsigned char)p[4]) && p[4] != '_') {
 			if (append_clean(out, out_cap, &off, ruri, uri_len, 0) != 0) return -1;
@@ -2463,10 +2473,10 @@ int hw_site_expand_redirect(const char *tmpl, const char *host, const char *requ
 			if (append_clean(out, out_cap, &off, args, args_len, 0) != 0) return -1;
 			p += 5;
 		} else if (strncmp(p, "$is_args", 8) == 0 && !isalnum((unsigned char)p[8]) && p[8] != '_') {
-			if (append_clean(out, out_cap, &off, is_args, strlen(is_args), 0) != 0) return -1;
+			if (append_clean(out, out_cap, &off, is_args, is_args_len, 0) != 0) return -1;
 			p += 8;
 		} else if (strncmp(p, "$scheme", 7) == 0 && !isalnum((unsigned char)p[7]) && p[7] != '_') {
-			if (append_clean(out, out_cap, &off, sch, strlen(sch), 1) != 0) return -1;
+			if (append_clean(out, out_cap, &off, sch, sch_len, 1) != 0) return -1;
 			p += 7;
 		} else {
 			if (off + 1 >= out_cap) return -1;
