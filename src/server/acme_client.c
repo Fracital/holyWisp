@@ -122,33 +122,108 @@ struct hw_acme_client {
 	char instance_token[33];
 };
 
+// ---- Lookup tables ---------------------------------------------------------------------------
+
+static const char ACME_HEX_LOWER[] = "0123456789abcdef";
+
+static const uint8_t ACME_WS_LUT[256] = {
+	[' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1,
+};
+
+static const int8_t ACME_HEX_VAL_LUT[256] = {
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+};
+
+// RFC 1035/6066 domain char map: returns lowercase char for valid label char, 0 otherwise.
+static const uint8_t ACME_DOM_LUT[256] = {
+	['-'] = '-', ['.'] = '.',
+	['0'] = '0', ['1'] = '1', ['2'] = '2', ['3'] = '3', ['4'] = '4',
+	['5'] = '5', ['6'] = '6', ['7'] = '7', ['8'] = '8', ['9'] = '9',
+	['A'] = 'a', ['B'] = 'b', ['C'] = 'c', ['D'] = 'd', ['E'] = 'e',
+	['F'] = 'f', ['G'] = 'g', ['H'] = 'h', ['I'] = 'i', ['J'] = 'j',
+	['K'] = 'k', ['L'] = 'l', ['M'] = 'm', ['N'] = 'n', ['O'] = 'o',
+	['P'] = 'p', ['Q'] = 'q', ['R'] = 'r', ['S'] = 's', ['T'] = 't',
+	['U'] = 'u', ['V'] = 'v', ['W'] = 'w', ['X'] = 'x', ['Y'] = 'y', ['Z'] = 'z',
+	['a'] = 'a', ['b'] = 'b', ['c'] = 'c', ['d'] = 'd', ['e'] = 'e',
+	['f'] = 'f', ['g'] = 'g', ['h'] = 'h', ['i'] = 'i', ['j'] = 'j',
+	['k'] = 'k', ['l'] = 'l', ['m'] = 'm', ['n'] = 'n', ['o'] = 'o',
+	['p'] = 'p', ['q'] = 'q', ['r'] = 'r', ['s'] = 's', ['t'] = 't',
+	['u'] = 'u', ['v'] = 'v', ['w'] = 'w', ['x'] = 'x', ['y'] = 'y', ['z'] = 'z',
+};
+
+static const uint8_t *find_crlf_acme(const uint8_t *buf, size_t len) {
+	if (len < 2) return NULL;
+	const uint8_t *p = buf;
+	const uint8_t *end = buf + len - 1;
+	while (p < end) {
+		const uint8_t *cr = memchr(p, '\r', (size_t)(end - p));
+		if (!cr) return NULL;
+		if (cr[1] == '\n') return cr;
+		p = cr + 1;
+	}
+	return NULL;
+}
+
+static size_t find_hdr_end_acme(const uint8_t *buf, size_t len) {
+	if (len < 4) return 0;
+	const uint8_t *p = buf;
+	const uint8_t *end = buf + len - 3;
+	while (p < end) {
+		const uint8_t *cr = memchr(p, '\r', (size_t)(end - p));
+		if (!cr) return 0;
+		if (cr[1] == '\n' && cr[2] == '\r' && cr[3] == '\n') return (size_t)(cr - buf) + 4u;
+		p = cr + 1;
+	}
+	return 0;
+}
+
+static void acme_copy_str(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	size_t len = src ? strlen(src) : 0;
+	if (len >= cap) len = cap - 1;
+	if (len > 0) memcpy(dst, src, len);
+	dst[len] = '\0';
+}
+
 // ---- Base64url & JSON helpers ----------------------------------------------------------------
 
 static int b64url_encode(const uint8_t *in, size_t len, char *out, size_t cap) {
 	size_t std_cap = HW_BASE64_LEN(len);
-	char *tmp = malloc(std_cap);
+	char stack_tmp[256];
+	char *heap_tmp = NULL;
+	char *tmp = (std_cap <= sizeof(stack_tmp)) ? stack_tmp : (heap_tmp = malloc(std_cap));
 	if (!tmp) return -1;
 	size_t n = hw_base64_encode(in, len, tmp, std_cap);
 	if (n == 0 && len > 0) {
-		free(tmp);
+		free(heap_tmp);
 		return -1;
 	}
 	while (n > 0 && tmp[n - 1] == '=') n--;
 	if (n + 1 > cap) {
-		free(tmp);
+		free(heap_tmp);
 		return -1;
 	}
 	for (size_t i = 0; i < n; i++) {
-		if (tmp[i] == '+') {
-			out[i] = '-';
-		} else if (tmp[i] == '/') {
-			out[i] = '_';
-		} else {
-			out[i] = tmp[i];
-		}
+		char ch = tmp[i];
+		out[i] = (ch == '+') ? '-' : ((ch == '/') ? '_' : ch);
 	}
 	out[n] = '\0';
-	free(tmp);
+	free(heap_tmp);
 	return 0;
 }
 
@@ -157,32 +232,47 @@ static int buf_append_str(hw_buf *b, const char *s) {
 }
 
 static int buf_append_json_str(hw_buf *b, const char *s, size_t len) {
+	if (hw_buf_reserve(b, len + 2) != 0) return -1;
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
-	for (size_t i = 0; i < len; i++) {
-		unsigned char ch = (unsigned char)s[i];
-		if (ch == '"') {
+	size_t i = 0;
+	while (i < len) {
+		size_t run = i;
+		while (i < len) {
+			unsigned char ch = (unsigned char)s[i];
+			if (ch < 0x20 || ch == 0x7f || ch == '"' || ch == '\\') break;
+			i++;
+		}
+		if (i > run && hw_buf_append(b, s + run, i - run) != 0) return -1;
+		if (i >= len) break;
+		unsigned char ch = (unsigned char)s[i++];
+		switch (ch) {
+		case '"':
 			if (hw_buf_append(b, "\\\"", 2) != 0) return -1;
-		} else if (ch == '\\') {
+			break;
+		case '\\':
 			if (hw_buf_append(b, "\\\\", 2) != 0) return -1;
-		} else if (ch == '\n') {
+			break;
+		case '\n':
 			if (hw_buf_append(b, "\\n", 2) != 0) return -1;
-		} else if (ch == '\r') {
+			break;
+		case '\r':
 			if (hw_buf_append(b, "\\r", 2) != 0) return -1;
-		} else if (ch == '\t') {
+			break;
+		case '\t':
 			if (hw_buf_append(b, "\\t", 2) != 0) return -1;
-		} else if (ch < 0x20 || ch == 0x7f) {
-			char esc[8];
-			int n = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)ch);
-			if (n <= 0 || hw_buf_append(b, esc, (size_t)n) != 0) return -1;
-		} else {
-			if (hw_buf_append_u8(b, ch) != 0) return -1;
+			break;
+		default: {
+			char esc[6] = {'\\', 'u', '0', '0', ACME_HEX_LOWER[(ch >> 4) & 0xf], ACME_HEX_LOWER[ch & 0xf]};
+			if (hw_buf_append(b, esc, sizeof(esc)) != 0) return -1;
+			break;
+		}
 		}
 	}
 	return hw_buf_append_u8(b, '"');
 }
 
 static size_t json_skip_ws(const char *s, size_t len, size_t i) {
-	while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+	while (i < len && ACME_WS_LUT[(unsigned char)s[i]]) i++;
 	return i;
 }
 
@@ -222,79 +312,75 @@ static size_t json_skip_value(const char *s, size_t len, size_t i) {
 		}
 		return len;
 	}
-	while (i < len && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' &&
-	       s[i] != '\n') {
+	while (i < len && s[i] != ',' && s[i] != '}' && s[i] != ']' && !ACME_WS_LUT[(unsigned char)s[i]]) {
 		i++;
 	}
 	return i;
 }
 
-static int hex_digit_val(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
-
 static char *json_decode_string_at(const char *s, size_t len, size_t i, size_t *out_len) {
 	if (i >= len || s[i] != '"') return NULL;
 	i++;
-	hw_buf out;
-	hw_buf_init(&out);
+	size_t start = i;
+	// Single-alloc upper bound: JSON unescaping never expands length.
+	char *res = malloc(len - start + 1);
+	if (!res) return NULL;
+	size_t olen = 0;
 	while (i < len && s[i] != '"') {
 		if (s[i] == '\\') {
 			i++;
-			if (i >= len) {
-				hw_buf_free(&out);
-				return NULL;
-			}
+			if (i >= len) goto fail;
 			char esc = s[i++];
 			switch (esc) {
 			case '"':
 			case '\\':
 			case '/':
-				if (hw_buf_append_u8(&out, (uint8_t)esc) != 0) goto fail;
+				res[olen++] = esc;
 				break;
 			case 'b':
-				if (hw_buf_append_u8(&out, '\b') != 0) goto fail;
+				res[olen++] = '\b';
 				break;
 			case 'f':
-				if (hw_buf_append_u8(&out, '\f') != 0) goto fail;
+				res[olen++] = '\f';
 				break;
 			case 'n':
-				if (hw_buf_append_u8(&out, '\n') != 0) goto fail;
+				res[olen++] = '\n';
 				break;
 			case 'r':
-				if (hw_buf_append_u8(&out, '\r') != 0) goto fail;
+				res[olen++] = '\r';
 				break;
 			case 't':
-				if (hw_buf_append_u8(&out, '\t') != 0) goto fail;
+				res[olen++] = '\t';
 				break;
 			case 'u': {
 				if (i + 4 > len) goto fail;
-				int h0 = hex_digit_val(s[i]);
-				int h1 = hex_digit_val(s[i + 1]);
-				int h2 = hex_digit_val(s[i + 2]);
-				int h3 = hex_digit_val(s[i + 3]);
-				if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) goto fail;
-				unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+				int8_t h0 = ACME_HEX_VAL_LUT[(unsigned char)s[i]];
+				int8_t h1 = ACME_HEX_VAL_LUT[(unsigned char)s[i + 1]];
+				int8_t h2 = ACME_HEX_VAL_LUT[(unsigned char)s[i + 2]];
+				int8_t h3 = ACME_HEX_VAL_LUT[(unsigned char)s[i + 3]];
+				if ((h0 | h1 | h2 | h3) < 0) goto fail;
+				unsigned cp = (unsigned)(((int)h0 << 12) | ((int)h1 << 8) | ((int)h2 << 4) | (int)h3);
 				i += 4;
-				uint8_t ch = (cp < 0x80) ? (uint8_t)cp : (uint8_t)'?';
-				if (hw_buf_append_u8(&out, ch) != 0) goto fail;
+				res[olen++] = (cp < 0x80) ? (char)cp : '?';
 				break;
 			}
 			default:
 				goto fail;
 			}
 		} else {
-			if (hw_buf_append_u8(&out, (uint8_t)s[i++]) != 0) goto fail;
+			size_t run = i;
+			while (i < len && s[i] != '"' && s[i] != '\\') i++;
+			size_t rlen = i - run;
+			memcpy(res + olen, s + run, rlen);
+			olen += rlen;
 		}
 	}
-	if (i >= len || s[i] != '"' || hw_buf_append_u8(&out, 0) != 0) goto fail;
-	if (out_len) *out_len = hw_buf_avail(&out) - 1;
-	return (char *)out.data;
+	if (i >= len || s[i] != '"') goto fail;
+	res[olen] = '\0';
+	if (out_len) *out_len = olen;
+	return res;
 fail:
-	hw_buf_free(&out);
+	free(res);
 	return NULL;
 }
 
@@ -356,11 +442,11 @@ static int json_copy_top_string(const char *obj, size_t len, const char *key, ch
 int hw_acme_validate_domain(const char *domain, char out[256]) {
 	if (!domain || !*domain) return -1;
 
-	size_t n = strlen(domain);
-	// Reject leading/trailing whitespace or port/bracket/path characters before normalization.
-	for (size_t i = 0; i < n; i++) {
-		unsigned char ch = (unsigned char)domain[i];
-		if (ch <= 0x20 || ch >= 0x7f) return -1;
+	size_t n = 0;
+	while (domain[n] != '\0') {
+		unsigned char ch = (unsigned char)domain[n];
+		if (ch <= 0x20 || ch >= 0x7f || n >= 255) return -1;
+		n++;
 	}
 
 	// Allow at most one trailing DNS root dot.
@@ -374,27 +460,19 @@ int hw_acme_validate_domain(const char *domain, char out[256]) {
 	int last_label_all_digits = 1;
 
 	for (size_t i = 0; i < n; i++) {
-		unsigned char ch = (unsigned char)domain[i];
-		if (ch == '.') {
+		uint8_t mapped = ACME_DOM_LUT[(unsigned char)domain[i]];
+		if (!mapped) return -1;
+		if (mapped == '.') {
 			if (label_len == 0 || norm[i - 1] == '-') return -1;
 			norm[i] = '.';
 			label_len = 0;
 			label_count++;
 			last_label_all_digits = 1;
-		} else if (ch >= '0' && ch <= '9') {
-			if (++label_len > 63) return -1;
-			norm[i] = (char)ch;
-		} else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-			if (++label_len > 63) return -1;
-			norm[i] = (char)tolower(ch);
-			last_label_all_digits = 0;
-		} else if (ch == '-') {
-			if (label_len == 0) return -1;
-			if (++label_len > 63) return -1;
-			norm[i] = '-';
-			last_label_all_digits = 0;
 		} else {
-			return -1;
+			if (mapped == '-' && label_len == 0) return -1;
+			if (++label_len > 63) return -1;
+			norm[i] = (char)mapped;
+			if (mapped < '0' || mapped > '9') last_label_all_digits = 0;
 		}
 	}
 	if (label_len == 0 || norm[n - 1] == '-') return -1;
@@ -428,13 +506,17 @@ static int site_table_allows_domain(const hw_site_table *st, const char *norm) {
 }
 
 static int is_internal_hostname(const char *norm) {
-	static const char *const suffixes[] = {
-	    ".internal", ".local", ".localhost", ".lan", ".invalid", ".arpa", ".localdomain", ".test", ".example", ".corp",
+	static const struct {
+		const char *s;
+		size_t len;
+	} suffixes[] = {
+	    {".internal", 9}, {".local", 6}, {".localhost", 10}, {".lan", 4}, {".invalid", 8},
+	    {".arpa", 5}, {".localdomain", 12}, {".test", 5}, {".example", 8}, {".corp", 5},
 	};
 	size_t nlen = strlen(norm);
 	for (size_t i = 0; i < HW_ARRAY_LEN(suffixes); i++) {
-		size_t slen = strlen(suffixes[i]);
-		if (nlen > slen && strcmp(norm + nlen - slen, suffixes[i]) == 0) return 1;
+		size_t slen = suffixes[i].len;
+		if (nlen > slen && memcmp(norm + nlen - slen, suffixes[i].s, slen) == 0) return 1;
 	}
 	return 0;
 }
@@ -443,7 +525,7 @@ int hw_acme_domain_eligible(hw_acme_client *c, const char *domain, char norm_out
 	if (!c || !domain) return 0;
 	char norm[256];
 	if (hw_acme_validate_domain(domain, norm) != 0) return 0;
-	if (norm_out) snprintf(norm_out, 256, "%s", norm);
+	if (norm_out) memcpy(norm_out, norm, strlen(norm) + 1);
 	if (is_internal_hostname(norm)) return 0;
 	// Prevent recursive crawler probes like www.www.foo.int.eli.gift from burning ACME quota.
 	if (strncmp(norm, "www.www.", 8) == 0) return 0;
@@ -460,35 +542,38 @@ int hw_acme_domain_eligible(hw_acme_client *c, const char *domain, char norm_out
 
 	// 2. Redis linkroute:v1 hash check across rightmost parent suffixes (never bare TLD).
 	if (c->redis) {
+		size_t nlen = strlen(norm);
+		const char *cands[64];
+		size_t cand_lens[64];
 		int total_cands = 0;
-		for (const char *p = norm; p && *p;) {
-			const char *dot = strchr(p, '.');
-			if (!dot) break;
+		const char *cur = norm;
+		const char *end = norm + nlen;
+		while (cur < end && total_cands < 64) {
+			const char *dot = memchr(cur, '.', (size_t)(end - cur));
+			if (!dot) break; // stop before bare TLD
+			cands[total_cands] = cur;
+			cand_lens[total_cands] = (size_t)(end - cur);
 			total_cands++;
-			p = dot + 1;
+			cur = dot + 1;
 		}
 		const char *argv[12];
+		size_t alen[12];
 		argv[0] = "HMGET";
+		alen[0] = 5;
 		argv[1] = c->cfg.linkroute_key[0] ? c->cfg.linkroute_key : "linkroute:v1";
+		alen[1] = strlen(argv[1]);
 		int argc = 2;
-		const char *cur = norm;
-		int skip = total_cands > 8 ? (total_cands - 8) : 0;
-		while (skip > 0 && cur) {
-			const char *dot = strchr(cur, '.');
-			if (!dot) break;
-			cur = dot + 1;
-			skip--;
-		}
-		while (cur && *cur && argc < 10) {
-			const char *dot = strchr(cur, '.');
-			if (!dot) break; // stop before bare TLD
-			if (strcmp(cur, "__ready") != 0) argv[argc++] = cur;
-			cur = dot + 1;
+		int start = total_cands > 8 ? (total_cands - 8) : 0;
+		for (int i = start; i < total_cands && argc < 10; i++) {
+			if (cand_lens[i] == 7 && memcmp(cands[i], "__ready", 7) == 0) continue;
+			argv[argc] = cands[i];
+			alen[argc] = cand_lens[i];
+			argc++;
 		}
 		if (argc > 2) {
 			hw_resp_value rep;
 			memset(&rep, 0, sizeof(rep));
-			if (hw_redis_cmd(c->redis, argc, argv, NULL, &rep) == 0 && rep.type == HW_RESP_ARRAY) {
+			if (hw_redis_cmd(c->redis, argc, argv, alen, &rep) == 0 && rep.type == HW_RESP_ARRAY) {
 				int eligible = 0;
 				for (size_t i = 0; i < rep.count; i++) {
 					const hw_resp_value *v = &rep.elems[i];
@@ -628,6 +713,58 @@ static int acme_directory_is_loopback(const char *dir_url) {
 }
 
 static int dial_tcp_timeout(const char *host, const char *port, uint64_t deadline_ms, int require_public) {
+	// Fast path for literal IPv4/IPv6 addresses (skips getaddrinfo).
+	{
+		unsigned long pval = 0;
+		int pok = 1;
+		for (const char *pp = port; *pp; pp++) {
+			unsigned d = (unsigned)(*pp - '0');
+			if (d > 9u || pval > 65535u) {
+				pok = 0;
+				break;
+			}
+			pval = pval * 10u + d;
+		}
+		if (pok && pval > 0 && pval <= 65535u) {
+			struct sockaddr_in sa4;
+			memset(&sa4, 0, sizeof(sa4));
+			if (inet_pton(AF_INET, host, &sa4.sin_addr) == 1) {
+				sa4.sin_family = AF_INET;
+				sa4.sin_port = htons((uint16_t)pval);
+				if (require_public && hw_addr_classify((const struct sockaddr *)&sa4) != HW_ADDR_PUBLIC) return -1;
+				int s = hw_sys_socket(AF_INET, SOCK_STREAM, 0, 1);
+				if (s < 0) return -1;
+				int rc = connect(s, (const struct sockaddr *)&sa4, sizeof(sa4));
+				if (rc == 0) return s;
+				if (errno == EINPROGRESS && poll_wait_deadline(s, POLLOUT, deadline_ms) > 0) {
+					int soerr = 0;
+					socklen_t slen = sizeof(soerr);
+					if (getsockopt(s, SOL_SOCKET, SO_ERROR, &soerr, &slen) == 0 && soerr == 0) return s;
+				}
+				close(s);
+				return -1;
+			}
+			struct sockaddr_in6 sa6;
+			memset(&sa6, 0, sizeof(sa6));
+			if (inet_pton(AF_INET6, host, &sa6.sin6_addr) == 1) {
+				sa6.sin6_family = AF_INET6;
+				sa6.sin6_port = htons((uint16_t)pval);
+				if (require_public && hw_addr_classify((const struct sockaddr *)&sa6) != HW_ADDR_PUBLIC) return -1;
+				int s = hw_sys_socket(AF_INET6, SOCK_STREAM, 0, 1);
+				if (s < 0) return -1;
+				int rc = connect(s, (const struct sockaddr *)&sa6, sizeof(sa6));
+				if (rc == 0) return s;
+				if (errno == EINPROGRESS && poll_wait_deadline(s, POLLOUT, deadline_ms) > 0) {
+					int soerr = 0;
+					socklen_t slen = sizeof(soerr);
+					if (getsockopt(s, SOL_SOCKET, SO_ERROR, &soerr, &slen) == 0 && soerr == 0) return s;
+				}
+				close(s);
+				return -1;
+			}
+		}
+	}
+
 	struct addrinfo hints;
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_UNSPEC;
@@ -735,12 +872,7 @@ static int decode_chunked_body(int fd, SSL *ssl, hw_buf *raw, hw_buf *out, uint6
 		for (;;) {
 			const uint8_t *head = hw_buf_head(raw);
 			size_t avail = hw_buf_avail(raw);
-			for (size_t i = 0; i + 1 < avail; i++) {
-				if (head[i] == '\r' && head[i + 1] == '\n') {
-					crlf = head + i;
-					break;
-				}
-			}
+			crlf = find_crlf_acme(head, avail);
 			if (crlf) break;
 			if (avail > 4096) return -1;
 			uint8_t tmp[4096];
@@ -878,15 +1010,8 @@ static int acme_http_request(hw_acme_client *c, const char *method, const char *
 	for (;;) {
 		const uint8_t *h = hw_buf_head(&rx);
 		size_t avail = hw_buf_avail(&rx);
-		int found = 0;
-		for (size_t i = 0; i + 3 < avail; i++) {
-			if (h[i] == '\r' && h[i + 1] == '\n' && h[i + 2] == '\r' && h[i + 3] == '\n') {
-				hdr_end = i + 4;
-				found = 1;
-				break;
-			}
-		}
-		if (found) break;
+		hdr_end = find_hdr_end_acme(h, avail);
+		if (hdr_end > 0) break;
 		if (avail >= ACME_HTTP_MAX_HDR) {
 			hw_buf_free(&rx);
 			goto fail;
@@ -1013,7 +1138,7 @@ static int acme_http_request(hw_acme_client *c, const char *method, const char *
 	if (hw_buf_append_u8(&resp->body, 0) != 0) goto fail;
 	resp->body.len--; // keep NUL terminator without counting it in body length
 
-	if (resp->replay_nonce[0]) snprintf(c->nonce, sizeof(c->nonce), "%s", resp->replay_nonce);
+	if (resp->replay_nonce[0]) acme_copy_str(c->nonce, sizeof(c->nonce), resp->replay_nonce);
 
 	if (ssl) SSL_free(ssl);
 	close(fd);
@@ -1311,7 +1436,7 @@ static int acme_ensure_account_locked(hw_acme_client *c) {
 
 	int ok = 0;
 	if ((resp.status == 200 || resp.status == 201) && resp.location[0]) {
-		snprintf(c->account_url, sizeof(c->account_url), "%s", resp.location);
+		acme_copy_str(c->account_url, sizeof(c->account_url), resp.location);
 		ok = 1;
 	} else {
 		const char *ebody = resp.body.data ? (const char *)hw_buf_head(&resp.body) : "";
@@ -1447,13 +1572,24 @@ int hw_acme_client_challenge_get(hw_acme_client *c, const char *token, char *out
 static int format_cert_redis_key(const char *pat, const char *domain, char *out, size_t cap) {
 	const char *p = (pat && *pat) ? pat : "auto-ssl:%s:latest";
 	const char *pct = strstr(p, "%s");
-	int n;
+	size_t dlen = strlen(domain);
 	if (pct) {
-		n = snprintf(out, cap, "%.*s%s%s", (int)(pct - p), p, domain, pct + 2);
-	} else {
-		n = snprintf(out, cap, "%s%s", p, domain);
+		size_t pre = (size_t)(pct - p);
+		const char *suf = pct + 2;
+		size_t suf_len = strlen(suf);
+		if (pre + dlen + suf_len + 1 > cap) return -1;
+		if (pre > 0) memcpy(out, p, pre);
+		if (dlen > 0) memcpy(out + pre, domain, dlen);
+		if (suf_len > 0) memcpy(out + pre + dlen, suf, suf_len);
+		out[pre + dlen + suf_len] = '\0';
+		return 0;
 	}
-	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	size_t plen = strlen(p);
+	if (plen + dlen + 1 > cap) return -1;
+	if (plen > 0) memcpy(out, p, plen);
+	if (dlen > 0) memcpy(out + plen, domain, dlen);
+	out[plen + dlen] = '\0';
+	return 0;
 }
 
 // Check Redis for an existing certificate and extract its leaf notAfter timestamp.
@@ -1802,15 +1938,17 @@ static int acme_issue_order_locked(hw_acme_client *c, const char *domain, int64_
 // ---- Per-domain tracking table & worker queue ------------------------------------------------
 
 static acme_domain_state *find_domain_locked(hw_acme_client *c, const char *norm) {
+	char c0 = norm[0];
 	for (size_t i = 0; i < c->domain_count; i++) {
-		if (strcmp(c->domains[i].domain, norm) == 0) return &c->domains[i];
+		if (c->domains[i].domain[0] == c0 && strcmp(c->domains[i].domain, norm) == 0) return &c->domains[i];
 	}
 	return NULL;
 }
 
 static void remove_domain_locked(hw_acme_client *c, const char *norm) {
+	char c0 = norm[0];
 	for (size_t i = 0; i < c->domain_count; i++) {
-		if (strcmp(c->domains[i].domain, norm) == 0) {
+		if (c->domains[i].domain[0] == c0 && strcmp(c->domains[i].domain, norm) == 0) {
 			if (i + 1 < c->domain_count) c->domains[i] = c->domains[c->domain_count - 1];
 			c->domain_count--;
 			return;
@@ -1819,8 +1957,9 @@ static void remove_domain_locked(hw_acme_client *c, const char *norm) {
 }
 
 static int neg_cache_hit_locked(const hw_acme_client *c, const char *norm, uint64_t now) {
+	char c0 = norm[0];
 	for (size_t i = 0; i < c->neg_count; i++) {
-		if (strcmp(c->neg_cache[i].domain, norm) == 0) {
+		if (c->neg_cache[i].domain[0] == c0 && strcmp(c->neg_cache[i].domain, norm) == 0) {
 			return now < c->neg_cache[i].expires_at_ms ? 1 : 0;
 		}
 	}
@@ -1828,9 +1967,10 @@ static int neg_cache_hit_locked(const hw_acme_client *c, const char *norm, uint6
 }
 
 static void neg_cache_put_locked(hw_acme_client *c, const char *norm, uint64_t now) {
+	char c0 = norm[0];
 	size_t free_slot = ACME_NEG_CAP;
 	for (size_t i = 0; i < c->neg_count; i++) {
-		if (strcmp(c->neg_cache[i].domain, norm) == 0) {
+		if (c->neg_cache[i].domain[0] == c0 && strcmp(c->neg_cache[i].domain, norm) == 0) {
 			c->neg_cache[i].expires_at_ms = now + ACME_NEG_TTL_MS;
 			return;
 		}
@@ -1845,13 +1985,14 @@ static void neg_cache_put_locked(hw_acme_client *c, const char *norm, uint64_t n
 			c->neg_cursor = (c->neg_cursor + 1) % ACME_NEG_CAP;
 		}
 	}
-	snprintf(c->neg_cache[slot].domain, sizeof(c->neg_cache[slot].domain), "%s", norm);
+	acme_copy_str(c->neg_cache[slot].domain, sizeof(c->neg_cache[slot].domain), norm);
 	c->neg_cache[slot].expires_at_ms = now + ACME_NEG_TTL_MS;
 }
 
 static void neg_cache_del_locked(hw_acme_client *c, const char *norm) {
+	char c0 = norm[0];
 	for (size_t i = 0; i < c->neg_count; i++) {
-		if (strcmp(c->neg_cache[i].domain, norm) == 0) {
+		if (c->neg_cache[i].domain[0] == c0 && strcmp(c->neg_cache[i].domain, norm) == 0) {
 			if (i + 1 < c->neg_count) c->neg_cache[i] = c->neg_cache[c->neg_count - 1];
 			c->neg_count--;
 			return;
@@ -1860,9 +2001,10 @@ static void neg_cache_del_locked(hw_acme_client *c, const char *norm) {
 }
 
 static int queue_contains_locked(const hw_acme_client *c, const char *norm) {
+	char c0 = norm[0];
 	for (size_t i = 0; i < c->q_count; i++) {
 		size_t idx = (c->q_head + i) % ACME_QUEUE_CAP;
-		if (strcmp(c->queue[idx], norm) == 0) return 1;
+		if (c->queue[idx][0] == c0 && strcmp(c->queue[idx], norm) == 0) return 1;
 	}
 	return 0;
 }
@@ -2167,7 +2309,7 @@ int hw_acme_client_enqueue(hw_acme_client *c, const char *domain) {
 		return 0;
 	}
 
-	snprintf(c->queue[c->q_tail], sizeof(c->queue[c->q_tail]), "%s", norm);
+	acme_copy_str(c->queue[c->q_tail], sizeof(c->queue[c->q_tail]), norm);
 	c->q_tail = (c->q_tail + 1) % ACME_QUEUE_CAP;
 	c->q_count++;
 	if (d) d->queued = 1;
@@ -2244,7 +2386,7 @@ static void *acme_worker_main(void *arg) {
 		for (;;) {
 			if (c->stop) break;
 			if (c->q_count > 0) {
-				snprintf(domain, sizeof(domain), "%s", c->queue[c->q_head]);
+				acme_copy_str(domain, sizeof(domain), c->queue[c->q_head]);
 				c->q_head = (c->q_head + 1) % ACME_QUEUE_CAP;
 				c->q_count--;
 				acme_domain_state *d = find_domain_locked(c, domain);
@@ -2293,10 +2435,10 @@ static void *acme_worker_main(void *arg) {
 void hw_acme_config_defaults(hw_acme_config *cfg) {
 	if (!cfg) return;
 	memset(cfg, 0, sizeof(*cfg));
-	snprintf(cfg->directory_url, sizeof(cfg->directory_url), "%s", HW_ACME_DEFAULT_DIRECTORY);
-	snprintf(cfg->redis_cert_pattern, sizeof(cfg->redis_cert_pattern), "auto-ssl:%%s:latest");
-	snprintf(cfg->linkroute_key, sizeof(cfg->linkroute_key), "linkroute:v1");
-	snprintf(cfg->account_key_redis, sizeof(cfg->account_key_redis), "holywisp:acme:account_key");
+	acme_copy_str(cfg->directory_url, sizeof(cfg->directory_url), HW_ACME_DEFAULT_DIRECTORY);
+	memcpy(cfg->redis_cert_pattern, "auto-ssl:%s:latest", 19);
+	memcpy(cfg->linkroute_key, "linkroute:v1", 13);
+	memcpy(cfg->account_key_redis, "holywisp:acme:account_key", 26);
 	cfg->verify_tls = 1;
 	cfg->renew_before_s = (uint32_t)HW_ACME_RENEW_WINDOW_S;
 	cfg->renew_check_interval_s = HW_ACME_DEFAULT_RENEW_INTERVAL_S;
@@ -2359,10 +2501,9 @@ hw_acme_client *hw_acme_client_new(const hw_acme_config *cfg) {
 
 	uint8_t tok_raw[16];
 	if (hw_sys_random(tok_raw, sizeof(tok_raw)) != 0) RAND_bytes(tok_raw, (int)sizeof(tok_raw));
-	static const char hex[] = "0123456789abcdef";
 	for (size_t i = 0; i < sizeof(tok_raw); i++) {
-		c->instance_token[2 * i] = hex[tok_raw[i] >> 4];
-		c->instance_token[2 * i + 1] = hex[tok_raw[i] & 15];
+		c->instance_token[2 * i] = ACME_HEX_LOWER[tok_raw[i] >> 4];
+		c->instance_token[2 * i + 1] = ACME_HEX_LOWER[tok_raw[i] & 15];
 	}
 	c->instance_token[32] = '\0';
 
