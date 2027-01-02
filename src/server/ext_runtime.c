@@ -566,8 +566,12 @@ static const char *jstr(const jval *v) {
 static int ext_extract_host_len(const char *url, char *out, size_t cap, size_t *len_out) {
 	if (!url || !out || cap == 0) return -1;
 	const char *sep = NULL;
-	if (EXT_LOWER[(unsigned char)url[0]] == 'h' && EXT_LOWER[(unsigned char)url[1]] == 't' &&
-	    EXT_LOWER[(unsigned char)url[2]] == 't' && EXT_LOWER[(unsigned char)url[3]] == 'p') {
+	if (memcmp(url, "https://", 8) == 0) {
+		sep = url + 5;
+	} else if (memcmp(url, "http://", 7) == 0) {
+		sep = url + 4;
+	} else if (EXT_LOWER[(unsigned char)url[0]] == 'h' && EXT_LOWER[(unsigned char)url[1]] == 't' &&
+	           EXT_LOWER[(unsigned char)url[2]] == 't' && EXT_LOWER[(unsigned char)url[3]] == 'p') {
 		if (url[4] == ':' && url[5] == '/' && url[6] == '/')
 			sep = url + 4;
 		else if (EXT_LOWER[(unsigned char)url[4]] == 's' && url[5] == ':' && url[6] == '/' && url[7] == '/')
@@ -624,6 +628,9 @@ typedef struct dnr_hash_slot {
 typedef struct dnr_idx_entry {
 	uint32_t rule_idx;
 	uint32_t next; // 1-based index into entries[]
+	uint32_t resource_types_mask;
+	uint32_t excluded_resource_types_mask;
+	uint32_t request_methods_mask;
 	uint8_t is_pure_fast;
 } dnr_idx_entry;
 
@@ -957,6 +964,9 @@ static dnr_index *dnr_index_build(const hw_ext_compiled_rule *rules, size_t coun
 		}
 		idx->entries[ei].rule_idx = (uint32_t)i;
 		idx->entries[ei].next = idx->slots[pos].head;
+		idx->entries[ei].resource_types_mask = cr->spec.resource_types_mask;
+		idx->entries[ei].excluded_resource_types_mask = cr->spec.excluded_resource_types_mask;
+		idx->entries[ei].request_methods_mask = cr->spec.request_methods_mask;
 		idx->entries[ei].is_pure_fast = pure;
 		idx->slots[pos].head = (uint32_t)(ei + 1u);
 		ei++;
@@ -977,20 +987,14 @@ static inline void dnr_probe_slot(const dnr_index *idx, const hw_ext_compiled_ru
 			while (cur != 0) {
 				const dnr_idx_entry *e = &idx->entries[cur - 1u];
 				if (e->rule_idx >= *best_idx) return; // Chain is sorted ascending by rule_idx.
-				const hw_ext_compiled_rule *cr = &rules[e->rule_idx];
-				int hit;
-				if (e->is_pure_fast) {
-					const hw_ext_dnr_rule *r = &cr->spec;
-					hit = (r->resource_types_mask == 0 || (resource_type & r->resource_types_mask) != 0) &&
-					      (r->excluded_resource_types_mask == 0 ||
-					       (resource_type & r->excluded_resource_types_mask) == 0) &&
-					      (r->request_methods_mask == 0 || (method_mask & r->request_methods_mask) != 0);
-				} else {
-					hit = hw_ext_dnr_rule_matches_ex(cr, url, host, initiator_host, method_mask, resource_type);
-				}
-				if (hit) {
-					*best_idx = e->rule_idx;
-					return;
+				if ((e->resource_types_mask == 0 || (resource_type & e->resource_types_mask) != 0) &&
+				    (e->excluded_resource_types_mask == 0 || (resource_type & e->excluded_resource_types_mask) == 0) &&
+				    (e->request_methods_mask == 0 || (method_mask & e->request_methods_mask) != 0)) {
+					if (e->is_pure_fast || hw_ext_dnr_rule_matches_ex(&rules[e->rule_idx], url, host, initiator_host,
+					                                                  method_mask, resource_type)) {
+						*best_idx = e->rule_idx;
+						return;
+					}
 				}
 				cur = e->next;
 			}
