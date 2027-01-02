@@ -1130,17 +1130,19 @@ static void build_wrapped_remote_cmd(const hw_backup_conn *conn, const char *rem
 		char qhost[300];
 		hw_backup_shell_quote(HW_BACKUP_DEFAULT_HOST, qhost, sizeof(qhost));
 		buf_append_fmt(out, "ssh -o BatchMode=yes -o ConnectTimeout=10 %s ", qhost);
-		hw_buf quoted = {0};
-		buf_append_str(&quoted, "'");
-		for (const char *p = remote_cmd; *p; p++) {
-			if (*p == '\'')
-				buf_append_str(&quoted, "'\\''");
-			else
-				hw_buf_append(&quoted, p, 1);
+		buf_append_str(out, "'");
+		const char *p = remote_cmd;
+		while (*p) {
+			const char *sq = strchr(p, '\'');
+			if (!sq) {
+				hw_buf_append(out, p, strlen(p));
+				break;
+			}
+			if (sq > p) hw_buf_append(out, p, (size_t)(sq - p));
+			buf_append_str(out, "'\\''");
+			p = sq + 1;
 		}
-		buf_append_str(&quoted, "'");
-		hw_buf_append(out, quoted.data, quoted.len);
-		hw_buf_free(&quoted);
+		buf_append_str(out, "'");
 	} else {
 		buf_append_str(out, remote_cmd);
 	}
