@@ -422,7 +422,13 @@ void vault_sqlite_to_iso8601(const char *sqlite_ts, char out[40]) {
 				}
 			}
 		}
-		snprintf(out, 40, "%.10sT%.8s.%sZ", sqlite_ts, sqlite_ts + 11, frac);
+		memcpy(out, sqlite_ts, 10);
+		out[10] = 'T';
+		memcpy(out + 11, sqlite_ts + 11, 8);
+		out[19] = '.';
+		memcpy(out + 20, frac, 6);
+		out[26] = 'Z';
+		out[27] = '\0';
 		return;
 	}
 	snprintf(out, 40, "%s", sqlite_ts);

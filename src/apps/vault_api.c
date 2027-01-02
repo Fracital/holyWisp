@@ -172,8 +172,12 @@ static const uint8_t *find_bytes(const uint8_t *hay, size_t hay_len, const uint8
 static int hdr_contains_ci(const char *hdr, size_t hdr_len, const char *needle) {
 	size_t nlen = strlen(needle);
 	if (nlen == 0 || hdr_len < nlen) return 0;
+	unsigned char f0 = (unsigned char)needle[0];
+	unsigned char fl = (f0 >= 'A' && f0 <= 'Z') ? (unsigned char)(f0 + 32) : f0;
 	for (size_t i = 0; i + nlen <= hdr_len; i++) {
-		if (strncasecmp(hdr + i, needle, nlen) == 0) return 1;
+		unsigned char c = (unsigned char)hdr[i];
+		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+		if (c == fl && strncasecmp(hdr + i, needle, nlen) == 0) return 1;
 	}
 	return 0;
 }
@@ -196,7 +200,8 @@ static int parse_upload_body(const hw_app_http_req *req, const uint8_t **data_ou
 	const char *bpos = NULL;
 	size_t ct_len = strlen(ct);
 	for (size_t i = 0; i + 9 <= ct_len; i++) {
-		if (strncasecmp(ct + i, "boundary=", 9) == 0) {
+		unsigned char c = (unsigned char)ct[i];
+		if ((c == 'b' || c == 'B') && strncasecmp(ct + i, "boundary=", 9) == 0) {
 			bpos = ct + i + 9;
 			break;
 		}
@@ -339,7 +344,7 @@ static int read_binary_file_resp(const char *fpath, hw_app_http_resp *resp) {
 	close(fd);
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+	memcpy(resp->content_type, "application/octet-stream", 25);
 	int rc = 0;
 	if (off > 0) {
 		rc = hw_app_http_resp_set_body(resp, buf, off);
@@ -394,7 +399,17 @@ static int build_attachment_json(const vault_state *st, hw_buf *out, const char 
 		snprintf(url, sizeof(url), "/attachments/%s/%s", cid, aid);
 	}
 	char size_str[32];
-	snprintf(size_str, sizeof(size_str), "%" PRId64, file_size >= 0 ? file_size : 0);
+	{
+		uint64_t uv = (uint64_t)(file_size >= 0 ? file_size : 0);
+		char tmp[24];
+		size_t n = 0;
+		do {
+			tmp[n++] = (char)('0' + (uv % 10u));
+			uv /= 10u;
+		} while (uv != 0);
+		for (size_t i = 0; i < n; i++) size_str[i] = tmp[n - 1u - i];
+		size_str[n] = '\0';
+	}
 	char size_name[32];
 	format_size_name(file_size, size_name);
 
