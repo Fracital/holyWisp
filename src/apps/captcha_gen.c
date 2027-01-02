@@ -348,25 +348,27 @@ static uint8_t render_tile_into(const hw_captcha_gen *gen, uint64_t seed, hw_cap
 	int grad_denom = (grad_mode >= 2u ? (s_i * 2 - 2) : (s_i - 1));
 	if (grad_denom <= 0) grad_denom = 1;
 
+	// Precompute exact background gradient ramp (eliminates 3 integer divisions per pixel).
+	uint8_t bg_r_lut[HW_CAPTCHA_MAX_TILE_SIZE * 2];
+	uint8_t bg_g_lut[HW_CAPTCHA_MAX_TILE_SIZE * 2];
+	uint8_t bg_b_lut[HW_CAPTCHA_MAX_TILE_SIZE * 2];
+	for (int t = 0; t <= grad_denom; t++) {
+		bg_r_lut[t] = (uint8_t)(bg_r0 + ((bg_r1 - bg_r0) * t) / grad_denom);
+		bg_g_lut[t] = (uint8_t)(bg_g0 + ((bg_g1 - bg_g0) * t) / grad_denom);
+		bg_b_lut[t] = (uint8_t)(bg_b0 + ((bg_b1 - bg_b0) * t) / grad_denom);
+	}
+
 	// Single fused pixel loop: background gradient + clutter + shape + grain.
 	for (int y = 0; y < s_i; y++) {
 		uint8_t *row = dst + (size_t)y * stride_bytes;
 		int dy = y - cy;
 		int y_off = y - half_s;
+		int t_base = (grad_mode == 1u) ? y : (grad_mode == 2u) ? y : (grad_mode == 3u) ? (s_i - 1 - y) : 0;
 		for (int x = 0; x < s_i; x++) {
-			int t;
-			if (grad_mode == 0u) {
-				t = x;
-			} else if (grad_mode == 1u) {
-				t = y;
-			} else if (grad_mode == 2u) {
-				t = x + y;
-			} else {
-				t = x + (s_i - 1 - y);
-			}
-			int r = bg_r0 + ((bg_r1 - bg_r0) * t) / grad_denom;
-			int g = bg_g0 + ((bg_g1 - bg_g0) * t) / grad_denom;
-			int b = bg_b0 + ((bg_b1 - bg_b0) * t) / grad_denom;
+			int t = (grad_mode == 1u) ? t_base : (t_base + x);
+			int r = bg_r_lut[t];
+			int g = bg_g_lut[t];
+			int b = bg_b_lut[t];
 
 			// Faint background distractor line.
 			int x_off = x - half_s;
@@ -551,12 +553,12 @@ int hw_captcha_gen_challenge(const hw_captcha_gen *gen, uint64_t seed, hw_captch
 
 	// Fill gutter background with a neutral dark slate when gap > 0.
 	if (gap > 0u) {
-		for (size_t i = 0; i < need; i += 4u) {
-			out_challenge->rgba[i + 0u] = 28u;
-			out_challenge->rgba[i + 1u] = 30u;
-			out_challenge->rgba[i + 2u] = 36u;
-			out_challenge->rgba[i + 3u] = 255u;
-		}
+		uint32_t bg_px;
+		const uint8_t bg_bytes[4] = {28u, 30u, 36u, 255u};
+		memcpy(&bg_px, bg_bytes, sizeof(bg_px));
+		uint32_t *px = (uint32_t *)out_challenge->rgba;
+		size_t n_px = need / 4u;
+		for (size_t i = 0; i < n_px; i++) px[i] = bg_px;
 	}
 
 	uint64_t rng = splitmix64(seed ^ ((uint64_t)query_class << 32) ^ 0x243f6a8885a308d3ULL);
@@ -703,12 +705,25 @@ static inline void put_le16(uint8_t *p, uint16_t v) {
 	p[1] = (uint8_t)(v >> 8);
 }
 
+static uint32_t g_crc32_byte[256];
+static _Atomic int g_crc32_ready = 0;
+
+static void crc32_init_byte_table(void) {
+	if (atomic_load_explicit(&g_crc32_ready, memory_order_acquire)) return;
+	for (uint32_t i = 0; i < 256u; i++) {
+		uint32_t c = i;
+		c = (c >> 4) ^ CRC32_NIBBLE[c & 0x0Fu];
+		c = (c >> 4) ^ CRC32_NIBBLE[c & 0x0Fu];
+		g_crc32_byte[i] = c;
+	}
+	atomic_store_explicit(&g_crc32_ready, 1, memory_order_release);
+}
+
 static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
+	crc32_init_byte_table();
 	crc = ~crc;
 	for (size_t i = 0; i < len; i++) {
-		crc ^= data[i];
-		crc = (crc >> 4) ^ CRC32_NIBBLE[crc & 0x0Fu];
-		crc = (crc >> 4) ^ CRC32_NIBBLE[crc & 0x0Fu];
+		crc = (crc >> 8) ^ g_crc32_byte[(crc ^ data[i]) & 0xFFu];
 	}
 	return ~crc;
 }

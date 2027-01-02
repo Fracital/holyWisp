@@ -147,34 +147,39 @@ static int default_produce_tile(uint64_t seed, void *ctx, hw_captcha_tile *out) 
 	int cx = (int)(dim / 2) + (int)((st >> 40) % 5u) - 2;
 	int cy = (int)(dim / 2) + (int)((st >> 44) % 5u) - 2;
 	int rad = 4 + (int)((st >> 48) % 3u);
+	int rad2 = rad * rad;
+	int rad_in2 = (rad - 2) * (rad - 2);
 
 	for (int y = 0; y < (int)dim; y++) {
+		int dy = y - cy;
+		int dy2 = dy * dy;
+		int ady = abs(dy);
 		for (int x = 0; x < (int)dim; x++) {
 			int dx = x - cx;
-			int dy = y - cy;
-			int d2 = dx * dx + dy * dy;
+			int d2 = dx * dx + dy2;
+			int adx = abs(dx);
 			int hit = 0;
 			switch (class_id) {
 			case 0: // circle
-				hit = (d2 <= rad * rad);
+				hit = (d2 <= rad2);
 				break;
 			case 1: // ring
-				hit = (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2));
+				hit = (d2 <= rad2 && d2 >= rad_in2);
 				break;
 			case 2: // square
-				hit = (abs(dx) <= rad && abs(dy) <= rad);
+				hit = (adx <= rad && ady <= rad);
 				break;
 			case 3: // triangle
-				hit = (dy >= -rad && dy <= rad && abs(dx) <= (dy + rad) / 2);
+				hit = (dy >= -rad && dy <= rad && adx <= (dy + rad) / 2);
 				break;
 			case 4: // cross
-				hit = ((abs(dx) <= 1 && abs(dy) <= rad) || (abs(dy) <= 1 && abs(dx) <= rad));
+				hit = ((adx <= 1 && ady <= rad) || (ady <= 1 && adx <= rad));
 				break;
 			case 5: // arc
-				hit = (d2 <= rad * rad && d2 >= (rad - 2) * (rad - 2) && dy <= 0);
+				hit = (d2 <= rad2 && d2 >= rad_in2 && dy <= 0);
 				break;
 			case 6: // bar
-				hit = (abs(dy) <= 1 && abs(dx) <= rad);
+				hit = (ady <= 1 && adx <= rad);
 				break;
 			default: // dot
 				hit = (d2 <= 4);
@@ -193,11 +198,8 @@ static int default_produce_tile(uint64_t seed, void *ctx, hw_captcha_tile *out) 
 			if (b < 0) b = 0;
 			if (b > 255) b = 255;
 
-			size_t idx = ((size_t)y * (size_t)dim + (size_t)x) * 4u;
-			buf[idx + 0] = (uint8_t)r;
-			buf[idx + 1] = (uint8_t)g;
-			buf[idx + 2] = (uint8_t)b;
-			buf[idx + 3] = 255u;
+			uint8_t px[4] = {(uint8_t)r, (uint8_t)g, (uint8_t)b, 255u};
+			memcpy(buf + ((size_t)y * (size_t)dim + (size_t)x) * 4u, px, 4u);
 		}
 	}
 
