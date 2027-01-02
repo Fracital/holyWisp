@@ -13,6 +13,10 @@ typedef struct hw_ext_compiled_rule {
 	int has_fast_domain;
 	char fast_domain[HW_EXT_MAX_DOMAIN_LEN];
 	size_t fast_domain_len;
+	uint8_t request_domain_len[HW_EXT_MAX_RULE_DOMAINS];
+	uint8_t excluded_request_domain_len[HW_EXT_MAX_RULE_DOMAINS];
+	uint8_t initiator_domain_len[HW_EXT_MAX_RULE_DOMAINS];
+	uint8_t excluded_initiator_domain_len[HW_EXT_MAX_RULE_DOMAINS];
 	int has_url_re;
 	regex_t url_re;
 	int has_regex_re;

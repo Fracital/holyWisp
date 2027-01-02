@@ -224,23 +224,23 @@ static inline int host_matches_domain_lower_len(const char *host, size_t hl, con
 	return 1;
 }
 
-static int host_matches_domain_len(const char *host, size_t hl, const char *domain, size_t dl) {
-	if (!host || hl == 0 || !domain || dl == 0) return 0;
-	while (dl > 0 && domain[dl - 1] == '.') dl--;
-	if (dl == 0 || hl < dl) return 0;
-	if (hl > dl && host[hl - dl - 1] != '.') return 0;
-
-	const char *tail = host + (hl - dl);
-	for (size_t i = dl; i-- > 0;) {
-		if (HW_ASCII_LOWER[(unsigned char)tail[i]] != HW_ASCII_LOWER[(unsigned char)domain[i]]) return 0;
+static void normalize_domain_list(char list[HW_EXT_MAX_RULE_DOMAINS][HW_EXT_MAX_DOMAIN_LEN],
+                                  uint8_t lens[HW_EXT_MAX_RULE_DOMAINS], size_t count) {
+	for (size_t i = 0; i < count; i++) {
+		char *d = list[i];
+		size_t dl = strlen(d);
+		while (dl > 0 && d[dl - 1] == '.') dl--;
+		for (size_t j = 0; j < dl; j++) d[j] = (char)HW_ASCII_LOWER[(unsigned char)d[j]];
+		d[dl] = '\0';
+		lens[i] = (uint8_t)dl;
 	}
-	return 1;
 }
 
-static int domain_list_matches(const char list[HW_EXT_MAX_RULE_DOMAINS][HW_EXT_MAX_DOMAIN_LEN], size_t count,
-                               const char *host, size_t hl) {
+static inline int domain_list_matches(const char list[HW_EXT_MAX_RULE_DOMAINS][HW_EXT_MAX_DOMAIN_LEN],
+                                      const uint8_t lens[HW_EXT_MAX_RULE_DOMAINS], size_t count, const char *host,
+                                      size_t hl) {
 	for (size_t i = 0; i < count; i++) {
-		if (host_matches_domain_len(host, hl, list[i], strlen(list[i]))) return 1;
+		if (host_matches_domain_lower_len(host, hl, list[i], lens[i])) return 1;
 	}
 	return 0;
 }
@@ -338,6 +338,12 @@ int hw_ext_dnr_compile_rule(const hw_ext_dnr_rule *spec, hw_ext_compiled_rule *o
 	memset(out, 0, sizeof(*out));
 	out->spec = *spec;
 	if (out->spec.priority <= 0) out->spec.priority = 1;
+	normalize_domain_list(out->spec.request_domains, out->request_domain_len, out->spec.request_domain_count);
+	normalize_domain_list(out->spec.excluded_request_domains, out->excluded_request_domain_len,
+	                      out->spec.excluded_request_domain_count);
+	normalize_domain_list(out->spec.initiator_domains, out->initiator_domain_len, out->spec.initiator_domain_count);
+	normalize_domain_list(out->spec.excluded_initiator_domains, out->excluded_initiator_domain_len,
+	                      out->spec.excluded_initiator_domain_count);
 
 	if (spec->url_filter[0] != '\0') {
 		if (!spec->is_case_sensitive &&
@@ -419,7 +425,7 @@ int hw_ext_dnr_rule_matches_ex(const hw_ext_compiled_rule *cr, const char *url, 
 			hl = strlen(host);
 			have_hl = 1;
 		}
-		if (!domain_list_matches(r->request_domains, r->request_domain_count, host, hl)) {
+		if (!domain_list_matches(r->request_domains, cr->request_domain_len, r->request_domain_count, host, hl)) {
 			return 0;
 		}
 	}
@@ -428,21 +434,23 @@ int hw_ext_dnr_rule_matches_ex(const hw_ext_compiled_rule *cr, const char *url, 
 			hl = strlen(host);
 			have_hl = 1;
 		}
-		if (domain_list_matches(r->excluded_request_domains, r->excluded_request_domain_count, host, hl)) {
+		if (domain_list_matches(r->excluded_request_domains, cr->excluded_request_domain_len,
+		                        r->excluded_request_domain_count, host, hl)) {
 			return 0;
 		}
 	}
 	if (r->initiator_domain_count > 0) {
 		if (!initiator_host || !*initiator_host) return 0;
 		size_t il = strlen(initiator_host);
-		if (!domain_list_matches(r->initiator_domains, r->initiator_domain_count, initiator_host, il)) {
+		if (!domain_list_matches(r->initiator_domains, cr->initiator_domain_len, r->initiator_domain_count,
+		                         initiator_host, il)) {
 			return 0;
 		}
 	}
 	if (r->excluded_initiator_domain_count > 0 && initiator_host && *initiator_host) {
 		size_t il = strlen(initiator_host);
-		if (domain_list_matches(r->excluded_initiator_domains, r->excluded_initiator_domain_count, initiator_host,
-		                         il)) {
+		if (domain_list_matches(r->excluded_initiator_domains, cr->excluded_initiator_domain_len,
+		                        r->excluded_initiator_domain_count, initiator_host, il)) {
 			return 0;
 		}
 	}
