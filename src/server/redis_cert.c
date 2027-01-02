@@ -34,25 +34,151 @@
 #define ACME_LOCAL_MAX    64
 #define ACME_LOCAL_TTL_MS 60000u
 
-// ---- RESP2 / RESP3 wire codec ----------------------------------------------------------------
+// ---- Lookup tables & fast formatters -----------------------------------------------------------
 
-static int buf_append_printf_u64(hw_buf *out, char prefix, uint64_t val) {
-	char tmp[32];
-	int n = snprintf(tmp, sizeof(tmp), "%c%llu\r\n", prefix, (unsigned long long)val);
-	if (n <= 0 || (size_t)n >= sizeof(tmp)) return -1;
-	return hw_buf_append(out, tmp, (size_t)n);
+static const char DIGITS2[] =
+	"0001020304050607080910111213141516171819"
+	"2021222324252627282930313233343536373839"
+	"4041424344454647484950515253545556575859"
+	"6061626364656667686970717273747576777879"
+	"8081828384858687888990919293949596979899";
+
+static const uint8_t JSON_WS_LUT[256] = {
+	[' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1,
+};
+
+// RFC 1035/6066 DNS hostname character map: lowercase ASCII alnum, '-', '.' -> mapped char; else 0.
+static const uint8_t SNI_CHAR_LUT[256] = {
+	['-'] = '-', ['.'] = '.',
+	['0'] = '0', ['1'] = '1', ['2'] = '2', ['3'] = '3', ['4'] = '4',
+	['5'] = '5', ['6'] = '6', ['7'] = '7', ['8'] = '8', ['9'] = '9',
+	['A'] = 'a', ['B'] = 'b', ['C'] = 'c', ['D'] = 'd', ['E'] = 'e',
+	['F'] = 'f', ['G'] = 'g', ['H'] = 'h', ['I'] = 'i', ['J'] = 'j',
+	['K'] = 'k', ['L'] = 'l', ['M'] = 'm', ['N'] = 'n', ['O'] = 'o',
+	['P'] = 'p', ['Q'] = 'q', ['R'] = 'r', ['S'] = 's', ['T'] = 't',
+	['U'] = 'u', ['V'] = 'v', ['W'] = 'w', ['X'] = 'x', ['Y'] = 'y', ['Z'] = 'z',
+	['a'] = 'a', ['b'] = 'b', ['c'] = 'c', ['d'] = 'd', ['e'] = 'e',
+	['f'] = 'f', ['g'] = 'g', ['h'] = 'h', ['i'] = 'i', ['j'] = 'j',
+	['k'] = 'k', ['l'] = 'l', ['m'] = 'm', ['n'] = 'n', ['o'] = 'o',
+	['p'] = 'p', ['q'] = 'q', ['r'] = 'r', ['s'] = 's', ['t'] = 't',
+	['u'] = 'u', ['v'] = 'v', ['w'] = 'w', ['x'] = 'x', ['y'] = 'y', ['z'] = 'z',
+};
+
+// RFC 8555 Section 8.3 base64url ACME token characters.
+static const uint8_t ACME_TOK_LUT[256] = {
+	['-'] = 1, ['_'] = 1,
+	['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1,
+	['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1,
+	['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1,
+	['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+	['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1,
+	['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
+	['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1,
+	['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
+	['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
+static size_t fmt_u64_len(uint64_t val, char out[21]) {
+	char rev[20];
+	size_t n = 0;
+	while (val >= 100) {
+		unsigned idx = (unsigned)(val % 100) * 2u;
+		val /= 100;
+		rev[n++] = DIGITS2[idx + 1];
+		rev[n++] = DIGITS2[idx];
+	}
+	if (val >= 10) {
+		unsigned idx = (unsigned)val * 2u;
+		rev[n++] = DIGITS2[idx + 1];
+		rev[n++] = DIGITS2[idx];
+	} else {
+		rev[n++] = (char)('0' + val);
+	}
+	for (size_t i = 0; i < n; i++) out[i] = rev[n - 1 - i];
+	out[n] = '\0';
+	return n;
 }
+
+static uint8_t *write_resp_len_hdr(uint8_t *dst, char prefix, uint64_t val) {
+	*dst++ = (uint8_t)prefix;
+	char rev[20];
+	size_t n = 0;
+	while (val >= 100) {
+		unsigned idx = (unsigned)(val % 100) * 2u;
+		val /= 100;
+		rev[n++] = DIGITS2[idx + 1];
+		rev[n++] = DIGITS2[idx];
+	}
+	if (val >= 10) {
+		unsigned idx = (unsigned)val * 2u;
+		rev[n++] = DIGITS2[idx + 1];
+		rev[n++] = DIGITS2[idx];
+	} else {
+		rev[n++] = (char)('0' + val);
+	}
+	for (size_t i = 0; i < n; i++) *dst++ = (uint8_t)rev[n - 1 - i];
+	*dst++ = '\r';
+	*dst++ = '\n';
+	return dst;
+}
+
+// ---- RESP2 / RESP3 wire codec ----------------------------------------------------------------
 
 int hw_resp_encode_cmd(hw_buf *out, int argc, const char *const *argv, const size_t *argv_len) {
 	if (!out || argc <= 0 || !argv) return -1;
-	if (buf_append_printf_u64(out, '*', (uint64_t)argc) != 0) return -1;
-	for (int i = 0; i < argc; i++) {
-		if (!argv[i] && (!argv_len || argv_len[i] > 0)) return -1;
-		size_t alen = argv_len ? argv_len[i] : strlen(argv[i]);
-		if (buf_append_printf_u64(out, '$', (uint64_t)alen) != 0) return -1;
-		if (alen > 0 && hw_buf_append(out, argv[i], alen) != 0) return -1;
-		if (hw_buf_append(out, "\r\n", 2) != 0) return -1;
+	size_t count = (size_t)argc;
+	size_t lens_stack[16];
+	size_t *lens_heap = NULL;
+	const size_t *lens = argv_len;
+	if (!lens) {
+		size_t *tmp = (count <= 16) ? lens_stack : (lens_heap = malloc(count * sizeof(size_t)));
+		if (!tmp) return -1;
+		for (size_t i = 0; i < count; i++) {
+			if (!argv[i]) {
+				free(lens_heap);
+				return -1;
+			}
+			tmp[i] = strlen(argv[i]);
+		}
+		lens = tmp;
+	} else {
+		for (size_t i = 0; i < count; i++) {
+			if (!argv[i] && lens[i] > 0) return -1;
+		}
 	}
+
+	// Upper bound: *<20>\r\n + per arg ($<20>\r\n + alen + \r\n).
+	size_t total = 23;
+	for (size_t i = 0; i < count; i++) {
+		size_t alen = lens[i];
+		if (alen > SIZE_MAX - 25u || total > SIZE_MAX - (alen + 25u)) {
+			free(lens_heap);
+			return -1;
+		}
+		total += alen + 25u;
+	}
+	if (hw_buf_reserve(out, total) != 0) {
+		free(lens_heap);
+		return -1;
+	}
+
+	uint8_t *start = hw_buf_tail(out);
+	uint8_t *dst = write_resp_len_hdr(start, '*', (uint64_t)count);
+	for (size_t i = 0; i < count; i++) {
+		size_t alen = lens[i];
+		dst = write_resp_len_hdr(dst, '$', (uint64_t)alen);
+		if (alen > 0) {
+			memcpy(dst, argv[i], alen);
+			dst += alen;
+		}
+		*dst++ = '\r';
+		*dst++ = '\n';
+	}
+	hw_buf_commit(out, (size_t)(dst - start));
+	free(lens_heap);
 	return 0;
 }
 
@@ -68,11 +194,17 @@ void hw_resp_value_free(hw_resp_value *v) {
 }
 
 static int find_crlf(const uint8_t *buf, size_t len, size_t *pos_out) {
-	for (size_t i = 0; i + 1 < len; i++) {
-		if (buf[i] == '\r' && buf[i + 1] == '\n') {
-			*pos_out = i;
+	if (len < 2) return 0;
+	const uint8_t *p = buf;
+	const uint8_t *end = buf + len - 1;
+	while (p < end) {
+		const uint8_t *cr = memchr(p, '\r', (size_t)(end - p));
+		if (!cr) return 0;
+		if (cr[1] == '\n') {
+			*pos_out = (size_t)(cr - buf);
 			return 1;
 		}
+		p = cr + 1;
 	}
 	return 0;
 }
@@ -88,12 +220,21 @@ static int parse_i64_line(const uint8_t *buf, size_t line_len, int64_t *out) {
 		i = 1;
 	}
 	if (i >= line_len) return -1;
+	size_t digits = line_len - i;
 	uint64_t acc = 0;
-	for (; i < line_len; i++) {
-		if (buf[i] < '0' || buf[i] > '9') return -1;
-		uint64_t digit = (uint64_t)(buf[i] - '0');
-		if (acc > (UINT64_MAX - digit) / 10) return -1;
-		acc = acc * 10 + digit;
+	if (digits <= 18) {
+		for (; i < line_len; i++) {
+			unsigned d = (unsigned)(buf[i] - '0');
+			if (d > 9u) return -1;
+			acc = acc * 10u + d;
+		}
+	} else {
+		for (; i < line_len; i++) {
+			unsigned d = (unsigned)(buf[i] - '0');
+			if (d > 9u) return -1;
+			if (acc > (UINT64_MAX - d) / 10u) return -1;
+			acc = acc * 10u + d;
+		}
 	}
 	if (neg) {
 		if (acc > (uint64_t)INT64_MAX + 1u) return -1;
@@ -111,6 +252,21 @@ static int resp_parse_depth(const uint8_t *buf, size_t len, int depth, hw_resp_v
 
 	memset(out, 0, sizeof(*out));
 	uint8_t tag = buf[0];
+	if (tag == '_') {
+		if (len < 3) return 0;
+		if (buf[1] != '\r' || buf[2] != '\n') return -1;
+		out->type = HW_RESP_NULL;
+		*consumed = 3;
+		return 1;
+	}
+	if (tag == '#') {
+		if (len < 4) return 0;
+		if (buf[2] != '\r' || buf[3] != '\n' || (buf[1] != 't' && buf[1] != 'f')) return -1;
+		out->type = HW_RESP_BOOL;
+		out->integer = (buf[1] == 't') ? 1 : 0;
+		*consumed = 4;
+		return 1;
+	}
 	size_t crlf = 0;
 	if (!find_crlf(buf + 1, len - 1, &crlf)) return 0;
 	size_t line_start = 1;
@@ -136,19 +292,6 @@ static int resp_parse_depth(const uint8_t *buf, size_t len, int depth, hw_resp_v
 		*consumed = after_line;
 		return 1;
 	}
-	case '_': {
-		if (crlf != 0) return -1;
-		out->type = HW_RESP_NULL;
-		*consumed = after_line;
-		return 1;
-	}
-	case '#': {
-		if (crlf != 1 || (buf[line_start] != 't' && buf[line_start] != 'f')) return -1;
-		out->type = HW_RESP_BOOL;
-		out->integer = (buf[line_start] == 't') ? 1 : 0;
-		*consumed = after_line;
-		return 1;
-	}
 	case ',': {
 		if (crlf == 0 || crlf > 64) return -1;
 		out->type = HW_RESP_DOUBLE;
@@ -161,7 +304,9 @@ static int resp_parse_depth(const uint8_t *buf, size_t len, int depth, hw_resp_v
 		out->number = strtod(out->str, &end);
 		if (!end || *end != '\0') {
 			// Accept RESP3 inf / -inf / nan as strings even if strtod behaves differently.
-			if (strcmp(out->str, "inf") != 0 && strcmp(out->str, "-inf") != 0 && strcmp(out->str, "nan") != 0) {
+			int special = (crlf == 3 && (memcmp(out->str, "inf", 3) == 0 || memcmp(out->str, "nan", 3) == 0)) ||
+			              (crlf == 4 && memcmp(out->str, "-inf", 4) == 0);
+			if (!special) {
 				hw_resp_value_free(out);
 				return -1;
 			}
@@ -264,7 +409,7 @@ struct hw_redis {
 
 void hw_redis_config_defaults(hw_redis_config *cfg) {
 	memset(cfg, 0, sizeof(*cfg));
-	snprintf(cfg->host, sizeof(cfg->host), "127.0.0.1");
+	memcpy(cfg->host, "127.0.0.1", 10);
 	cfg->port = 6379;
 	cfg->connect_timeout_ms = 2000;
 	cfg->io_timeout_ms = 2000;
@@ -277,8 +422,9 @@ int hw_redis_parse_url(const char *url, hw_redis_config *cfg) {
 
 	if (strncmp(url, "unix://", 7) == 0 || strncmp(url, "redis+unix://", 13) == 0) {
 		const char *p = (url[0] == 'u') ? (url + 7) : (url + 13);
-		if (!*p || strlen(p) >= sizeof(cfg->unix_path)) return -1;
-		snprintf(cfg->unix_path, sizeof(cfg->unix_path), "%s", p);
+		size_t plen = strlen(p);
+		if (plen == 0 || plen >= sizeof(cfg->unix_path)) return -1;
+		memcpy(cfg->unix_path, p, plen + 1);
 		cfg->host[0] = '\0';
 		cfg->port = 0;
 		return 0;
@@ -287,10 +433,19 @@ int hw_redis_parse_url(const char *url, hw_redis_config *cfg) {
 	const char *p = url;
 	if (strncmp(p, "redis://", 8) == 0) p += 8;
 
-	// Optional user:pass@ or :pass@
-	const char *at = strchr(p, '@');
-	const char *slash = strchr(p, '/');
-	if (at && (!slash || at < slash)) {
+	// Single scan to locate authority boundary ('/') and optional credentials ('@').
+	const char *at = NULL;
+	const char *slash = NULL;
+	const char *s = p;
+	for (; *s; s++) {
+		if (*s == '/') {
+			slash = s;
+			break;
+		}
+		if (*s == '@') at = s;
+	}
+	const char *host_end = slash ? slash : s;
+	if (at) {
 		const char *colon = memchr(p, ':', (size_t)(at - p));
 		if (colon) {
 			size_t ulen = (size_t)(colon - p);
@@ -313,7 +468,6 @@ int hw_redis_parse_url(const char *url, hw_redis_config *cfg) {
 		p = at + 1;
 	}
 
-	const char *host_end = slash ? slash : (p + strlen(p));
 	const char *port_str = NULL;
 
 	if (*p == '[') {
@@ -342,8 +496,9 @@ int hw_redis_parse_url(const char *url, hw_redis_config *cfg) {
 		if (plen == 0 || plen > 5) return -1;
 		unsigned long port = 0;
 		for (size_t i = 0; i < plen; i++) {
-			if (port_str[i] < '0' || port_str[i] > '9') return -1;
-			port = port * 10 + (unsigned long)(port_str[i] - '0');
+			unsigned d = (unsigned)(port_str[i] - '0');
+			if (d > 9u) return -1;
+			port = port * 10u + d;
 		}
 		if (port == 0 || port > 65535) return -1;
 		cfg->port = (uint16_t)port;
@@ -352,9 +507,14 @@ int hw_redis_parse_url(const char *url, hw_redis_config *cfg) {
 	}
 
 	if (slash && slash[1]) {
-		char *end = NULL;
-		long db = strtol(slash + 1, &end, 10);
-		if (!end || *end != '\0' || db < 0 || db > 1024) return -1;
+		unsigned long db = 0;
+		const char *d = slash + 1;
+		for (; *d; d++) {
+			unsigned dig = (unsigned)(*d - '0');
+			if (dig > 9u) return -1;
+			db = db * 10u + dig;
+			if (db > 1024u) return -1;
+		}
 		cfg->db = (int)db;
 	}
 	cfg->unix_path[0] = '\0';
@@ -406,12 +566,13 @@ static int redis_dial_socket(const hw_redis_config *cfg) {
 #if defined(__linux__) || defined(__APPLE__)
 		struct sockaddr_un sun;
 		memset(&sun, 0, sizeof(sun));
-		if (strlen(cfg->unix_path) >= sizeof(sun.sun_path)) {
+		size_t ulen = strlen(cfg->unix_path);
+		if (ulen >= sizeof(sun.sun_path)) {
 			errno = ENAMETOOLONG;
 			return -1;
 		}
 		sun.sun_family = AF_UNIX;
-		memcpy(sun.sun_path, cfg->unix_path, strlen(cfg->unix_path) + 1);
+		memcpy(sun.sun_path, cfg->unix_path, ulen + 1);
 		int fd = hw_sys_socket(AF_UNIX, SOCK_STREAM, 0, 1);
 		if (fd < 0) return -1;
 		if (connect_nonblock_wait(fd, (const struct sockaddr *)&sun, sizeof(sun), timeout_ms) != 0) {
@@ -425,15 +586,47 @@ static int redis_dial_socket(const hw_redis_config *cfg) {
 #endif
 	}
 
-	char port_buf[16];
-	snprintf(port_buf, sizeof(port_buf), "%u", (unsigned)(cfg->port ? cfg->port : 6379));
+	uint16_t port = cfg->port ? cfg->port : 6379;
+	const char *host = cfg->host[0] ? cfg->host : "127.0.0.1";
+
+	// Fast path for literal IPv4/IPv6 addresses (skips getaddrinfo and port formatting).
+	{
+		struct sockaddr_in sa4;
+		memset(&sa4, 0, sizeof(sa4));
+		if (inet_pton(AF_INET, host, &sa4.sin_addr) == 1) {
+			sa4.sin_family = AF_INET;
+			sa4.sin_port = htons(port);
+			int s = hw_sys_socket(AF_INET, SOCK_STREAM, 0, 1);
+			if (s < 0) return -1;
+			int one = 1;
+			(void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+			if (connect_nonblock_wait(s, (const struct sockaddr *)&sa4, sizeof(sa4), timeout_ms) == 0) return s;
+			close(s);
+			return -1;
+		}
+		struct sockaddr_in6 sa6;
+		memset(&sa6, 0, sizeof(sa6));
+		if (inet_pton(AF_INET6, host, &sa6.sin6_addr) == 1) {
+			sa6.sin6_family = AF_INET6;
+			sa6.sin6_port = htons(port);
+			int s = hw_sys_socket(AF_INET6, SOCK_STREAM, 0, 1);
+			if (s < 0) return -1;
+			int one = 1;
+			(void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+			if (connect_nonblock_wait(s, (const struct sockaddr *)&sa6, sizeof(sa6), timeout_ms) == 0) return s;
+			close(s);
+			return -1;
+		}
+	}
+
+	char port_buf[21];
+	(void)fmt_u64_len((uint64_t)port, port_buf);
 	struct addrinfo hints;
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_family = AF_UNSPEC;
 
 	struct addrinfo *res = NULL;
-	const char *host = cfg->host[0] ? cfg->host : "127.0.0.1";
 	if (getaddrinfo(host, port_buf, &hints, &res) != 0 || !res) return -1;
 
 	int fd = -1;
@@ -553,10 +746,11 @@ static int redis_handshake(int fd, hw_buf *rx, const hw_redis_config *cfg) {
 	}
 
 	if (cfg->db > 0) {
-		char db_str[16];
-		snprintf(db_str, sizeof(db_str), "%d", cfg->db);
+		char db_str[21];
+		size_t db_len = fmt_u64_len((uint64_t)(unsigned)cfg->db, db_str);
 		const char *argv[2] = {"SELECT", db_str};
-		if (hw_resp_encode_cmd(&tx, 2, argv, NULL) != 0 ||
+		const size_t alen[2] = {6, db_len};
+		if (hw_resp_encode_cmd(&tx, 2, argv, alen) != 0 ||
 		    send_all_timeout(fd, hw_buf_head(&tx), hw_buf_avail(&tx), io_ms) != 0) {
 			hw_buf_free(&tx);
 			return -1;
@@ -731,14 +925,16 @@ int hw_redis_mget(hw_redis *r, const char *const *keys, size_t count, char **val
 	memset(vals_out, 0, count * sizeof(*vals_out));
 	memset(lens_out, 0, count * sizeof(*lens_out));
 
-	const char **argv = malloc((count + 1) * sizeof(*argv));
+	const char *argv_stack[16];
+	const char **argv_heap = NULL;
+	const char **argv = (count + 1 <= 16) ? argv_stack : (argv_heap = malloc((count + 1) * sizeof(*argv_heap)));
 	if (!argv) return -1;
 	argv[0] = "MGET";
 	for (size_t i = 0; i < count; i++) argv[i + 1] = keys[i];
 
 	hw_resp_value rep;
 	int rc = hw_redis_cmd(r, (int)(count + 1), argv, NULL, &rep);
-	free(argv);
+	free(argv_heap);
 	if (rc != 0) return -1;
 	if (rep.type != HW_RESP_ARRAY || rep.count != count) {
 		hw_resp_value_free(&rep);
@@ -768,11 +964,11 @@ int hw_redis_set(hw_redis *r, const char *key, const void *val, size_t len, uint
 	argv[2] = val ? (const char *)val : "";
 	alen[2] = len;
 	if (ttl_ms > 0) {
-		snprintf(ttl_str, sizeof(ttl_str), "%llu", (unsigned long long)ttl_ms);
+		size_t ttl_len = fmt_u64_len(ttl_ms, ttl_str);
 		argv[3] = "PX";
 		alen[3] = 2;
 		argv[4] = ttl_str;
-		alen[4] = strlen(ttl_str);
+		alen[4] = ttl_len;
 		argc = 5;
 	}
 	hw_resp_value rep;
@@ -794,11 +990,12 @@ int hw_redis_del(hw_redis *r, const char *key) {
 
 int hw_redis_lock_acquire(hw_redis *r, const char *key, const char *token, uint64_t ttl_ms) {
 	if (!r || !key || !token || !*token || ttl_ms == 0) return -1;
-	char ttl_str[32];
-	snprintf(ttl_str, sizeof(ttl_str), "%llu", (unsigned long long)ttl_ms);
+	char ttl_str[21];
+	size_t ttl_len = fmt_u64_len(ttl_ms, ttl_str);
 	const char *argv[6] = {"SET", key, token, "NX", "PX", ttl_str};
+	const size_t alen[6] = {3, strlen(key), strlen(token), 2, 2, ttl_len};
 	hw_resp_value rep;
-	if (hw_redis_cmd(r, 6, argv, NULL, &rep) != 0) return -1;
+	if (hw_redis_cmd(r, 6, argv, alen, &rep) != 0) return -1;
 	int ret = -1;
 	if (rep.type == HW_RESP_SIMPLE_STRING && rep.str && strcmp(rep.str, "OK") == 0) {
 		ret = 1;
@@ -815,9 +1012,12 @@ int hw_redis_lock_release(hw_redis *r, const char *key, const char *token) {
 	// Hold the client mutex across WATCH -> GET -> MULTI/DEL/EXEC so no other thread interleaves
 	// commands on the same Redis connection during the optimistic transaction.
 	pthread_mutex_lock(&r->mu);
+	size_t klen = strlen(key);
 	const char *watch_argv[2] = {"WATCH", key};
+	const size_t watch_alen[2] = {5, klen};
 	const char *get_argv[2] = {"GET", key};
-	hw_redis_cmd_spec step1[2] = {{2, watch_argv, NULL}, {2, get_argv, NULL}};
+	const size_t get_alen[2] = {3, klen};
+	hw_redis_cmd_spec step1[2] = {{2, watch_argv, watch_alen}, {2, get_argv, get_alen}};
 	hw_resp_value rep1[2];
 	if (redis_pipeline_locked(r, step1, 2, rep1) != 0) {
 		pthread_mutex_unlock(&r->mu);
@@ -832,7 +1032,8 @@ int hw_redis_lock_release(hw_redis *r, const char *key, const char *token) {
 
 	if (!owned) {
 		const char *unwatch_argv[1] = {"UNWATCH"};
-		hw_redis_cmd_spec uw = {1, unwatch_argv, NULL};
+		const size_t unwatch_alen[1] = {7};
+		hw_redis_cmd_spec uw = {1, unwatch_argv, unwatch_alen};
 		hw_resp_value urep;
 		if (redis_pipeline_locked(r, &uw, 1, &urep) == 0) hw_resp_value_free(&urep);
 		pthread_mutex_unlock(&r->mu);
@@ -840,9 +1041,12 @@ int hw_redis_lock_release(hw_redis *r, const char *key, const char *token) {
 	}
 
 	const char *multi_argv[1] = {"MULTI"};
+	const size_t multi_alen[1] = {5};
 	const char *del_argv[2] = {"DEL", key};
+	const size_t del_alen[2] = {3, klen};
 	const char *exec_argv[1] = {"EXEC"};
-	hw_redis_cmd_spec step2[3] = {{1, multi_argv, NULL}, {2, del_argv, NULL}, {1, exec_argv, NULL}};
+	const size_t exec_alen[1] = {4};
+	hw_redis_cmd_spec step2[3] = {{1, multi_argv, multi_alen}, {2, del_argv, del_alen}, {1, exec_argv, exec_alen}};
 	hw_resp_value rep2[3];
 	if (redis_pipeline_locked(r, step2, 3, rep2) != 0) {
 		pthread_mutex_unlock(&r->mu);
@@ -913,7 +1117,8 @@ static void *redis_sub_thread(void *arg) {
 		}
 
 		const char *argv[2] = {"SUBSCRIBE", sub->channel};
-		if (hw_resp_encode_cmd(&tx, 2, argv, NULL) != 0 ||
+		const size_t alen[2] = {9, strlen(sub->channel)};
+		if (hw_resp_encode_cmd(&tx, 2, argv, alen) != 0 ||
 		    send_all_timeout(fd, hw_buf_head(&tx), hw_buf_avail(&tx), sub->cfg.io_timeout_ms) != 0) {
 			close(fd);
 			if (sub_sleep_or_wake(sub, backoff)) break;
@@ -998,7 +1203,10 @@ hw_redis_sub *hw_redis_sub_start(const hw_redis_config *cfg, const char *channel
 	if (sub->cfg.io_timeout_ms <= 0) sub->cfg.io_timeout_ms = 2000;
 	if (sub->cfg.backoff_min_ms <= 0) sub->cfg.backoff_min_ms = 100;
 	if (sub->cfg.backoff_max_ms <= 0) sub->cfg.backoff_max_ms = 5000;
-	snprintf(sub->channel, sizeof(sub->channel), "%s", channel);
+	size_t chlen = strlen(channel);
+	if (chlen >= sizeof(sub->channel)) chlen = sizeof(sub->channel) - 1;
+	memcpy(sub->channel, channel, chlen);
+	sub->channel[chlen] = '\0';
 	sub->cb = cb;
 	sub->ud = ud;
 	if (pipe(sub->wake_fds) != 0) {
@@ -1058,10 +1266,9 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 	size_t klen = strlen(key);
 	size_t i = 0;
 	while (i < len) {
-		if (json[i] != '"') {
-			i++;
-			continue;
-		}
+		const char *q = memchr(json + i, '"', len - i);
+		if (!q) break;
+		i = (size_t)(q - json);
 		size_t kstart = i + 1;
 		i++;
 		while (i < len && json[i] != '"') {
@@ -1071,40 +1278,45 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 		if (i >= len) break;
 		size_t found_klen = i - kstart;
 		i++; // skip closing quote
-		while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) i++;
+		while (i < len && JSON_WS_LUT[(unsigned char)json[i]]) i++;
 		if (i >= len || json[i] != ':') continue;
 		i++;
-		while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) i++;
+		while (i < len && JSON_WS_LUT[(unsigned char)json[i]]) i++;
 		if (found_klen == klen && memcmp(json + kstart, key, klen) == 0 && i < len && json[i] == '"') {
 			i++; // opening quote of value
-			hw_buf out;
-			hw_buf_init(&out);
+			size_t vstart = i;
+			// Single-alloc upper bound: JSON unescaping never expands length.
+			char *res = malloc(len - vstart + 1);
+			if (!res) return NULL;
+			size_t olen = 0;
 			while (i < len && json[i] != '"') {
-				char ch = json[i++];
-				if (ch == '\\' && i < len) {
+				if (json[i] == '\\') {
+					i++;
+					if (i >= len) break;
 					char esc = json[i++];
 					if (esc == 'n') {
-						ch = '\n';
+						res[olen++] = '\n';
 					} else if (esc == 'r') {
-						ch = '\r';
+						res[olen++] = '\r';
 					} else if (esc == 't') {
-						ch = '\t';
+						res[olen++] = '\t';
 					} else {
-						ch = esc;
+						res[olen++] = esc;
 					}
+					continue;
 				}
-				if (hw_buf_append_u8(&out, (uint8_t)ch) != 0) {
-					hw_buf_free(&out);
-					return NULL;
-				}
+				size_t run = i;
+				while (i < len && json[i] != '"' && json[i] != '\\') i++;
+				size_t rlen = i - run;
+				memcpy(res + olen, json + run, rlen);
+				olen += rlen;
 			}
-			if (i >= len || json[i] != '"' || hw_buf_append_u8(&out, 0) != 0) {
-				hw_buf_free(&out);
+			if (i >= len || json[i] != '"') {
+				free(res);
 				return NULL;
 			}
-			size_t vlen = hw_buf_avail(&out) - 1;
-			char *res = (char *)out.data;
-			*out_len = vlen;
+			res[olen] = '\0';
+			*out_len = olen;
 			return res;
 		}
 	}
@@ -1142,7 +1354,7 @@ hw_cached_cert *hw_cert_parse_blob(const char *blob, size_t len) {
 
 	// Skip leading whitespace to distinguish JSON object from plain PEM bundle.
 	size_t off = 0;
-	while (off < len && (blob[off] == ' ' || blob[off] == '\t' || blob[off] == '\r' || blob[off] == '\n')) off++;
+	while (off < len && JSON_WS_LUT[(unsigned char)blob[off]]) off++;
 	if (off < len && blob[off] == '{') {
 		static const char *const cert_keys[] = {"fullchain_pem", "cert_pem", "cert", "certificate"};
 		static const char *const key_keys[] = {"privkey_pem", "key_pem", "key", "private_key"};
@@ -1173,6 +1385,8 @@ hw_cached_cert *hw_cert_parse_blob(const char *blob, size_t len) {
 
 typedef struct cert_entry {
 	char sni[256];
+	uint8_t sni_len;
+	uint64_t hash;
 	hw_cached_cert *cert; // NULL for negative-cache entry
 	uint64_t expires_at_ms;
 	struct cert_entry *lru_prev;
@@ -1182,7 +1396,9 @@ typedef struct cert_entry {
 
 typedef struct acme_entry {
 	char token[128];
+	uint8_t token_len;
 	char key_auth[256];
+	uint16_t ka_len;
 	uint64_t expires_at_ms;
 } acme_entry;
 
@@ -1205,56 +1421,55 @@ struct hw_cert_cache {
 	void *on_invalidate_ud;
 };
 
-static uint64_t fnv1a_str(const char *s) {
-	return hw_hash_bytes(s, strlen(s));
-}
-
 // Strict RFC 1035/6066 DNS hostname normalization: prevents Redis keyspace injection via ':', '*',
 // spaces, or control bytes in SNI or ACME lock domain names.
-static int normalize_sni(const char *in, char out[256]) {
+static int normalize_sni(const char *in, char out[256], size_t *len_out) {
 	if (!in || !*in) return -1;
-	size_t n = strlen(in);
+	size_t n = 0;
+	while (in[n] != '\0') {
+		if (n >= 255) return -1;
+		n++;
+	}
 	while (n > 0 && in[n - 1] == '.') n--;
 	if (n == 0 || n >= 254) return -1;
 	size_t label_len = 0;
 	for (size_t i = 0; i < n; i++) {
-		unsigned char ch = (unsigned char)in[i];
-		if (ch == '.') {
+		uint8_t mapped = SNI_CHAR_LUT[(unsigned char)in[i]];
+		if (!mapped) return -1;
+		if (mapped == '.') {
 			if (label_len == 0 || out[i - 1] == '-') return -1;
 			out[i] = '.';
 			label_len = 0;
-		} else if (isalnum(ch) || ch == '-') {
-			if (label_len == 0 && ch == '-') return -1;
-			if (++label_len > 63) return -1;
-			out[i] = (char)tolower(ch);
 		} else {
-			return -1;
+			if (mapped == '-' && label_len == 0) return -1;
+			if (++label_len > 63) return -1;
+			out[i] = (char)mapped;
 		}
 	}
 	if (label_len == 0 || out[n - 1] == '-') return -1;
 	out[n] = '\0';
+	if (len_out) *len_out = n;
 	return 0;
 }
 
 // Strict RFC 8555 Section 8.3 base64url ACME token validation (prevents Redis keyspace traversal).
-static int acme_token_valid(const char *tok) {
+static size_t acme_token_valid_len(const char *tok) {
 	if (!tok || !*tok) return 0;
 	size_t n = 0;
 	for (const char *p = tok; *p; p++, n++) {
-		unsigned char ch = (unsigned char)*p;
-		if (!(isalnum(ch) || ch == '-' || ch == '_')) return 0;
-		if (n >= 127) return 0;
+		if (!ACME_TOK_LUT[(unsigned char)*p] || n >= 127) return 0;
 	}
-	return n > 0;
+	return n;
 }
 
-static int acme_key_auth_valid(const char *ka) {
+static size_t acme_key_auth_valid_len(const char *ka) {
 	if (!ka || !*ka) return 0;
-	for (const char *p = ka; *p; p++) {
+	const char *p = ka;
+	for (; *p; p++) {
 		unsigned char ch = (unsigned char)*p;
 		if (ch <= 0x20 || ch >= 0x7f) return 0;
 	}
-	return 1;
+	return (size_t)(p - ka);
 }
 
 static void lru_unlink(hw_cert_cache *c, cert_entry *e) {
@@ -1285,7 +1500,7 @@ static void lru_push_front(hw_cert_cache *c, cert_entry *e) {
 
 static void entry_remove_locked(hw_cert_cache *c, cert_entry *e) {
 	lru_unlink(c, e);
-	size_t idx = (size_t)(fnv1a_str(e->sni) & (c->bucket_count - 1));
+	size_t idx = (size_t)(e->hash & (c->bucket_count - 1));
 	cert_entry **pp = &c->buckets[idx];
 	while (*pp) {
 		if (*pp == e) {
@@ -1299,10 +1514,10 @@ static void entry_remove_locked(hw_cert_cache *c, cert_entry *e) {
 	c->count--;
 }
 
-static cert_entry *entry_find_locked(hw_cert_cache *c, const char *sni) {
-	size_t idx = (size_t)(fnv1a_str(sni) & (c->bucket_count - 1));
+static cert_entry *entry_find_locked(hw_cert_cache *c, const char *sni, size_t sni_len, uint64_t hash) {
+	size_t idx = (size_t)(hash & (c->bucket_count - 1));
 	for (cert_entry *e = c->buckets[idx]; e; e = e->hash_next) {
-		if (strcmp(e->sni, sni) == 0) return e;
+		if (e->hash == hash && e->sni_len == sni_len && memcmp(e->sni, sni, sni_len) == 0) return e;
 	}
 	return NULL;
 }
@@ -1337,10 +1552,10 @@ void hw_cert_cache_config_defaults(hw_cert_cache_config *cfg) {
 	cfg->max_entries = 1024;
 	cfg->ttl_s = 300;
 	cfg->negative_ttl_s = 30;
-	snprintf(cfg->key_pattern, sizeof(cfg->key_pattern), "holywisp:cert:%%s");
-	snprintf(cfg->acme_key_pattern, sizeof(cfg->acme_key_pattern), "holywisp:acme:%%s");
-	snprintf(cfg->lock_key_pattern, sizeof(cfg->lock_key_pattern), "holywisp:acme:lock:%%s");
-	snprintf(cfg->invalidation_channel, sizeof(cfg->invalidation_channel), "holywisp:cert:invalidate");
+	memcpy(cfg->key_pattern, "holywisp:cert:%s", 17);
+	memcpy(cfg->acme_key_pattern, "holywisp:acme:%s", 17);
+	memcpy(cfg->lock_key_pattern, "holywisp:acme:lock:%s", 22);
+	memcpy(cfg->invalidation_channel, "holywisp:cert:invalidate", 25);
 }
 
 static size_t next_pow2(size_t n) {
@@ -1357,13 +1572,9 @@ hw_cert_cache *hw_cert_cache_new(const hw_cert_cache_config *cfg) {
 	if (c->cfg.max_entries == 0) c->cfg.max_entries = 1024;
 	if (c->cfg.ttl_s == 0) c->cfg.ttl_s = 300;
 	if (c->cfg.negative_ttl_s == 0) c->cfg.negative_ttl_s = 30;
-	if (!c->cfg.key_pattern[0]) snprintf(c->cfg.key_pattern, sizeof(c->cfg.key_pattern), "holywisp:cert:%%s");
-	if (!c->cfg.acme_key_pattern[0]) {
-		snprintf(c->cfg.acme_key_pattern, sizeof(c->cfg.acme_key_pattern), "holywisp:acme:%%s");
-	}
-	if (!c->cfg.lock_key_pattern[0]) {
-		snprintf(c->cfg.lock_key_pattern, sizeof(c->cfg.lock_key_pattern), "holywisp:acme:lock:%%s");
-	}
+	if (!c->cfg.key_pattern[0]) memcpy(c->cfg.key_pattern, "holywisp:cert:%s", 17);
+	if (!c->cfg.acme_key_pattern[0]) memcpy(c->cfg.acme_key_pattern, "holywisp:acme:%s", 17);
+	if (!c->cfg.lock_key_pattern[0]) memcpy(c->cfg.lock_key_pattern, "holywisp:acme:lock:%s", 22);
 
 	c->redis = hw_redis_new(&c->cfg.redis);
 	if (!c->redis) {
@@ -1403,26 +1614,35 @@ void hw_cert_cache_free(hw_cert_cache *c) {
 	free(c);
 }
 
-static int format_key(const char *pattern, const char *arg, char *out, size_t cap) {
+static int format_key(const char *pattern, const char *arg, size_t arg_len, char *out, size_t cap) {
 	const char *pct = strstr(pattern, "%s");
-	int n;
 	if (pct) {
 		size_t pre = (size_t)(pct - pattern);
-		n = snprintf(out, cap, "%.*s%s%s", (int)pre, pattern, arg, pct + 2);
-	} else {
-		n = snprintf(out, cap, "%s%s", pattern, arg);
+		const char *suf = pct + 2;
+		size_t suf_len = strlen(suf);
+		if (pre + arg_len + suf_len + 1 > cap) return -1;
+		if (pre > 0) memcpy(out, pattern, pre);
+		if (arg_len > 0) memcpy(out + pre, arg, arg_len);
+		if (suf_len > 0) memcpy(out + pre + arg_len, suf, suf_len);
+		out[pre + arg_len + suf_len] = '\0';
+		return 0;
 	}
-	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	size_t plen = strlen(pattern);
+	if (plen + arg_len + 1 > cap) return -1;
+	if (plen > 0) memcpy(out, pattern, plen);
+	if (arg_len > 0) memcpy(out + plen, arg, arg_len);
+	out[plen + arg_len] = '\0';
+	return 0;
 }
 
-static int fetch_cert_from_redis(hw_cert_cache *c, const char *sni, hw_cached_cert **out) {
+static int fetch_cert_from_redis(hw_cert_cache *c, const char *sni, size_t sni_len, hw_cached_cert **out) {
 	*out = NULL;
 	const char *patterns[2] = {c->cfg.key_pattern, c->cfg.fallback_key_pattern[0] ? c->cfg.fallback_key_pattern : NULL};
 
 	for (int i = 0; i < 2; i++) {
 		if (!patterns[i]) continue;
 		char key[384];
-		if (format_key(patterns[i], sni, key, sizeof(key)) != 0) continue;
+		if (format_key(patterns[i], sni, sni_len, key, sizeof(key)) != 0) continue;
 		char *val = NULL;
 		size_t vlen = 0;
 		int rc = hw_redis_get(c->redis, key, &val, &vlen);
@@ -1444,11 +1664,13 @@ int hw_cert_cache_peek(hw_cert_cache *c, const char *sni, hw_cached_cert **out) 
 	*out = NULL;
 
 	char norm[256];
-	if (normalize_sni(sni, norm) != 0) return -1;
+	size_t norm_len = 0;
+	if (normalize_sni(sni, norm, &norm_len) != 0) return -1;
+	uint64_t hash = hw_hash_bytes(norm, norm_len);
 
 	uint64_t now = hw_now_ms();
 	pthread_mutex_lock(&c->mu);
-	cert_entry *e = entry_find_locked(c, norm);
+	cert_entry *e = entry_find_locked(c, norm, norm_len, hash);
 	if (e && now < e->expires_at_ms && e->cert) {
 		lru_unlink(c, e);
 		lru_push_front(c, e);
@@ -1466,11 +1688,13 @@ int hw_cert_cache_get(hw_cert_cache *c, const char *sni, hw_cached_cert **out) {
 	*out = NULL;
 
 	char norm[256];
-	if (normalize_sni(sni, norm) != 0) return -1;
+	size_t norm_len = 0;
+	if (normalize_sni(sni, norm, &norm_len) != 0) return -1;
+	uint64_t hash = hw_hash_bytes(norm, norm_len);
 
 	uint64_t now = hw_now_ms();
 	pthread_mutex_lock(&c->mu);
-	cert_entry *e = entry_find_locked(c, norm);
+	cert_entry *e = entry_find_locked(c, norm, norm_len, hash);
 	if (e) {
 		if (now < e->expires_at_ms) {
 			lru_unlink(c, e);
@@ -1490,7 +1714,7 @@ int hw_cert_cache_get(hw_cert_cache *c, const char *sni, hw_cached_cert **out) {
 
 	// Perform Redis network I/O outside the cache lock.
 	hw_cached_cert *fetched = NULL;
-	int frc = fetch_cert_from_redis(c, norm, &fetched);
+	int frc = fetch_cert_from_redis(c, norm, norm_len, &fetched);
 	if (frc < 0) return -1;
 
 	now = hw_now_ms();
@@ -1498,17 +1722,19 @@ int hw_cert_cache_get(hw_cert_cache *c, const char *sni, hw_cached_cert **out) {
 	if (fetched) fetched->expires_at_ms = now + ttl_ms;
 
 	pthread_mutex_lock(&c->mu);
-	cert_entry *existing = entry_find_locked(c, norm);
+	cert_entry *existing = entry_find_locked(c, norm, norm_len, hash);
 	if (existing) entry_remove_locked(c, existing);
 
 	while (c->count >= c->cfg.max_entries && c->lru_tail) entry_remove_locked(c, c->lru_tail);
 
 	cert_entry *ne = calloc(1, sizeof(*ne));
 	if (ne) {
-		snprintf(ne->sni, sizeof(ne->sni), "%s", norm);
+		memcpy(ne->sni, norm, norm_len + 1);
+		ne->sni_len = (uint8_t)norm_len;
+		ne->hash = hash;
 		ne->cert = fetched; // cache takes ownership of initial ref
 		ne->expires_at_ms = now + ttl_ms;
-		size_t idx = (size_t)(fnv1a_str(ne->sni) & (c->bucket_count - 1));
+		size_t idx = (size_t)(hash & (c->bucket_count - 1));
 		ne->hash_next = c->buckets[idx];
 		c->buckets[idx] = ne;
 		lru_push_front(c, ne);
@@ -1531,8 +1757,10 @@ void hw_cert_cache_invalidate(hw_cert_cache *c, const char *sni) {
 		while (c->lru_head) entry_remove_locked(c, c->lru_head);
 	} else {
 		char norm[256];
-		if (normalize_sni(sni, norm) == 0) {
-			cert_entry *e = entry_find_locked(c, norm);
+		size_t norm_len = 0;
+		if (normalize_sni(sni, norm, &norm_len) == 0) {
+			uint64_t hash = hw_hash_bytes(norm, norm_len);
+			cert_entry *e = entry_find_locked(c, norm, norm_len, hash);
 			if (e) entry_remove_locked(c, e);
 		}
 	}
@@ -1545,15 +1773,17 @@ int hw_cert_cache_publish_invalidation(hw_cert_cache *c, const char *sni) {
 	if (!c->cfg.invalidation_channel[0] || !c->redis) return 0;
 
 	char norm[256];
+	size_t msg_len = 1;
 	const char *msg = "*";
 	if (sni && strcmp(sni, "*") != 0) {
-		if (normalize_sni(sni, norm) != 0) return -1;
+		if (normalize_sni(sni, norm, &msg_len) != 0) return -1;
 		msg = norm;
 	}
 	const char *argv[3] = {"PUBLISH", c->cfg.invalidation_channel, msg};
+	const size_t alen[3] = {7, strlen(c->cfg.invalidation_channel), msg_len};
 	hw_resp_value rep;
 	memset(&rep, 0, sizeof(rep));
-	if (hw_redis_cmd(c->redis, 3, argv, NULL, &rep) != 0) return -1;
+	if (hw_redis_cmd(c->redis, 3, argv, alen, &rep) != 0) return -1;
 	int ok = (rep.type != HW_RESP_ERROR);
 	hw_resp_value_free(&rep);
 	return ok ? 0 : -1;
@@ -1573,10 +1803,12 @@ size_t hw_cert_cache_size(hw_cert_cache *c) {
 
 // ---- ACME HTTP-01 challenge token store ------------------------------------------------------
 
-static void acme_local_put_locked(hw_cert_cache *c, const char *token, const char *key_auth, uint64_t expires_at_ms) {
+static void acme_local_put_locked(hw_cert_cache *c, const char *token, size_t tok_len, const char *key_auth,
+                                  size_t ka_len, uint64_t expires_at_ms) {
 	for (size_t i = 0; i < c->acme_count; i++) {
-		if (strcmp(c->acme[i].token, token) == 0) {
-			snprintf(c->acme[i].key_auth, sizeof(c->acme[i].key_auth), "%s", key_auth);
+		if (c->acme[i].token_len == tok_len && memcmp(c->acme[i].token, token, tok_len) == 0) {
+			memcpy(c->acme[i].key_auth, key_auth, ka_len + 1);
+			c->acme[i].ka_len = (uint16_t)ka_len;
 			c->acme[i].expires_at_ms = expires_at_ms;
 			return;
 		}
@@ -1589,14 +1821,16 @@ static void acme_local_put_locked(hw_cert_cache *c, const char *token, const cha
 	} else {
 		c->acme_count++;
 	}
-	snprintf(c->acme[slot].token, sizeof(c->acme[slot].token), "%s", token);
-	snprintf(c->acme[slot].key_auth, sizeof(c->acme[slot].key_auth), "%s", key_auth);
+	memcpy(c->acme[slot].token, token, tok_len + 1);
+	c->acme[slot].token_len = (uint8_t)tok_len;
+	memcpy(c->acme[slot].key_auth, key_auth, ka_len + 1);
+	c->acme[slot].ka_len = (uint16_t)ka_len;
 	c->acme[slot].expires_at_ms = expires_at_ms;
 }
 
-static void acme_local_del_locked(hw_cert_cache *c, const char *token) {
+static void acme_local_del_locked(hw_cert_cache *c, const char *token, size_t tok_len) {
 	for (size_t i = 0; i < c->acme_count; i++) {
-		if (strcmp(c->acme[i].token, token) == 0) {
+		if (c->acme[i].token_len == tok_len && memcmp(c->acme[i].token, token, tok_len) == 0) {
 			size_t tail = c->acme_count - i - 1;
 			if (tail > 0) memmove(&c->acme[i], &c->acme[i + 1], tail * sizeof(c->acme[0]));
 			c->acme_count--;
@@ -1606,46 +1840,52 @@ static void acme_local_del_locked(hw_cert_cache *c, const char *token) {
 }
 
 int hw_cert_cache_acme_set(hw_cert_cache *c, const char *token, const char *key_auth, uint64_t ttl_ms) {
-	if (!c || !acme_token_valid(token) || !acme_key_auth_valid(key_auth)) return -1;
-	if (strlen(token) >= sizeof(c->acme[0].token) || strlen(key_auth) >= sizeof(c->acme[0].key_auth)) return -1;
+	if (!c) return -1;
+	size_t tok_len = acme_token_valid_len(token);
+	size_t ka_len = acme_key_auth_valid_len(key_auth);
+	if (tok_len == 0 || ka_len == 0) return -1;
+	if (tok_len >= sizeof(c->acme[0].token) || ka_len >= sizeof(c->acme[0].key_auth)) return -1;
 	uint64_t eff_ttl = ttl_ms > 0 ? ttl_ms : 300000ULL;
 
 	char key[384];
-	if (format_key(c->cfg.acme_key_pattern, token, key, sizeof(key)) != 0) return -1;
-	if (hw_redis_set(c->redis, key, key_auth, strlen(key_auth), eff_ttl) != 0) return -1;
+	if (format_key(c->cfg.acme_key_pattern, token, tok_len, key, sizeof(key)) != 0) return -1;
+	if (hw_redis_set(c->redis, key, key_auth, ka_len, eff_ttl) != 0) return -1;
 
 	uint64_t local_ttl = HW_MIN(eff_ttl, (uint64_t)ACME_LOCAL_TTL_MS);
 	pthread_mutex_lock(&c->mu);
-	acme_local_put_locked(c, token, key_auth, hw_now_ms() + local_ttl);
+	acme_local_put_locked(c, token, tok_len, key_auth, ka_len, hw_now_ms() + local_ttl);
 	pthread_mutex_unlock(&c->mu);
 	return 0;
 }
 
 int hw_cert_cache_acme_get(hw_cert_cache *c, const char *token, char *out, size_t out_cap) {
-	if (!c || !acme_token_valid(token) || !out || out_cap == 0) return -1;
+	if (!c || !out || out_cap == 0) return -1;
+	size_t tok_len = acme_token_valid_len(token);
+	if (tok_len == 0) return -1;
 	out[0] = '\0';
 
 	uint64_t now = hw_now_ms();
 	pthread_mutex_lock(&c->mu);
 	for (size_t i = 0; i < c->acme_count; i++) {
-		if (strcmp(c->acme[i].token, token) == 0) {
+		if (c->acme[i].token_len == tok_len && memcmp(c->acme[i].token, token, tok_len) == 0) {
 			if (now < c->acme[i].expires_at_ms) {
-				if (strlen(c->acme[i].key_auth) >= out_cap) {
+				size_t klen = c->acme[i].ka_len;
+				if (klen >= out_cap) {
 					pthread_mutex_unlock(&c->mu);
 					return -1;
 				}
-				snprintf(out, out_cap, "%s", c->acme[i].key_auth);
+				memcpy(out, c->acme[i].key_auth, klen + 1);
 				pthread_mutex_unlock(&c->mu);
 				return 1;
 			}
-			acme_local_del_locked(c, token);
+			acme_local_del_locked(c, token, tok_len);
 			break;
 		}
 	}
 	pthread_mutex_unlock(&c->mu);
 
 	char key[384];
-	if (format_key(c->cfg.acme_key_pattern, token, key, sizeof(key)) != 0) return -1;
+	if (format_key(c->cfg.acme_key_pattern, token, tok_len, key, sizeof(key)) != 0) return -1;
 	char *val = NULL;
 	size_t vlen = 0;
 	int rc = hw_redis_get(c->redis, key, &val, &vlen);
@@ -1657,9 +1897,9 @@ int hw_cert_cache_acme_get(hw_cert_cache *c, const char *token, char *out, size_
 	memcpy(out, val, vlen);
 	out[vlen] = '\0';
 
-	if (strlen(token) < sizeof(c->acme[0].token) && vlen < sizeof(c->acme[0].key_auth)) {
+	if (tok_len < sizeof(c->acme[0].token) && vlen < sizeof(c->acme[0].key_auth)) {
 		pthread_mutex_lock(&c->mu);
-		acme_local_put_locked(c, token, out, hw_now_ms() + ACME_LOCAL_TTL_MS);
+		acme_local_put_locked(c, token, tok_len, out, vlen, hw_now_ms() + ACME_LOCAL_TTL_MS);
 		pthread_mutex_unlock(&c->mu);
 	}
 	free(val);
@@ -1667,30 +1907,34 @@ int hw_cert_cache_acme_get(hw_cert_cache *c, const char *token, char *out, size_
 }
 
 int hw_cert_cache_acme_del(hw_cert_cache *c, const char *token) {
-	if (!c || !acme_token_valid(token)) return -1;
+	if (!c) return -1;
+	size_t tok_len = acme_token_valid_len(token);
+	if (tok_len == 0) return -1;
 	pthread_mutex_lock(&c->mu);
-	acme_local_del_locked(c, token);
+	acme_local_del_locked(c, token, tok_len);
 	pthread_mutex_unlock(&c->mu);
 
 	char key[384];
-	if (format_key(c->cfg.acme_key_pattern, token, key, sizeof(key)) != 0) return -1;
+	if (format_key(c->cfg.acme_key_pattern, token, tok_len, key, sizeof(key)) != 0) return -1;
 	return hw_redis_del(c->redis, key) >= 0 ? 0 : -1;
 }
 
 int hw_cert_cache_lock_acquire(hw_cert_cache *c, const char *domain, const char *token, uint64_t ttl_ms) {
 	if (!c || !domain || !*domain || !token || !*token) return -1;
 	char norm[256];
-	if (normalize_sni(domain, norm) != 0) return -1;
+	size_t norm_len = 0;
+	if (normalize_sni(domain, norm, &norm_len) != 0) return -1;
 	char key[384];
-	if (format_key(c->cfg.lock_key_pattern, norm, key, sizeof(key)) != 0) return -1;
+	if (format_key(c->cfg.lock_key_pattern, norm, norm_len, key, sizeof(key)) != 0) return -1;
 	return hw_redis_lock_acquire(c->redis, key, token, ttl_ms);
 }
 
 int hw_cert_cache_lock_release(hw_cert_cache *c, const char *domain, const char *token) {
 	if (!c || !domain || !*domain || !token || !*token) return -1;
 	char norm[256];
-	if (normalize_sni(domain, norm) != 0) return -1;
+	size_t norm_len = 0;
+	if (normalize_sni(domain, norm, &norm_len) != 0) return -1;
 	char key[384];
-	if (format_key(c->cfg.lock_key_pattern, norm, key, sizeof(key)) != 0) return -1;
+	if (format_key(c->cfg.lock_key_pattern, norm, norm_len, key, sizeof(key)) != 0) return -1;
 	return hw_redis_lock_release(c->redis, key, token);
 }
