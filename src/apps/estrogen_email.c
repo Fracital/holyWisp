@@ -36,6 +36,7 @@
 #define EE_DEFAULT_RATE_WINDOW_S 600
 #define EE_DEFAULT_RATE_PENALTY  25
 #define EE_MAX_RATE_TRACKED_IPS  4096u
+#define EE_RATE_BUCKETS          8192u
 #define EE_MAX_ALLOW_LIST        64
 #define EE_MAX_REASONS           32
 #define EE_MAX_EXCERPT_LEN       4000u
@@ -44,6 +45,7 @@
 
 typedef struct ee_ip_entry {
 	char ip[128];
+	uint32_t hash;
 	int64_t *hits_ms;
 	size_t count;
 	size_t cap;
@@ -71,6 +73,8 @@ typedef struct ee_state {
 	void *clock_ud;
 	pthread_mutex_t mu;
 	ee_ip_entry ip_table[EE_MAX_RATE_TRACKED_IPS];
+	int32_t ip_buckets[EE_RATE_BUCKETS];
+	size_t ip_tombstones;
 	uint64_t next_order;
 	int64_t started_ms;
 	_Atomic uint64_t requests_total;
@@ -99,8 +103,32 @@ static void trim_copy(const char *src, size_t len, char *dst, size_t cap) {
 	dst[n] = '\0';
 }
 
+static const unsigned char EE_LOWER_LUT[256] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12,
+    0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
+    0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+    0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',
+    'l',  'm',  'n',  'o',  'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x5b, 0x5c, 0x5d, 0x5e,
+    0x5f, 0x60, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',  'p',  'q',
+    'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80, 0x81, 0x82, 0x83, 0x84,
+    0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
+    0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa,
+    0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd,
+    0xbe, 0xbf, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf, 0xd0,
+    0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe0, 0xe1, 0xe2, 0xe3,
+    0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6,
+    0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+
+static const unsigned char EE_WORD_LUT[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+};
+
 static void lower_str(char *s) {
-	for (; s && *s; s++) *s = (char)tolower((unsigned char)*s);
+	for (; s && *s; s++) *s = (char)EE_LOWER_LUT[(unsigned char)*s];
 }
 
 static int ci_eq(const char *a, const char *b) {
@@ -109,21 +137,21 @@ static int ci_eq(const char *a, const char *b) {
 }
 
 static int is_word_char(unsigned char c) {
-	return isalnum(c) || c == '_';
+	return EE_WORD_LUT[c];
 }
 
 static int is_word_boundary(const char *start, const char *pos) {
 	if (pos == start) return 1;
-	return !is_word_char((unsigned char)pos[-1]);
+	return !EE_WORD_LUT[(unsigned char)pos[-1]];
 }
 
 static int is_word_end(const char *pos) {
-	return !is_word_char((unsigned char)*pos);
+	return !EE_WORD_LUT[(unsigned char)*pos];
 }
 
 static int ci_starts_with_at(const char *p, const char *lit) {
 	while (*lit) {
-		if (!*p || tolower((unsigned char)*p) != tolower((unsigned char)*lit)) return 0;
+		if (EE_LOWER_LUT[(unsigned char)*p] != EE_LOWER_LUT[(unsigned char)*lit]) return 0;
 		p++;
 		lit++;
 	}
@@ -134,9 +162,11 @@ static int ci_match_word_phrase(const char *text, const char *phrase) {
 	if (!text || !phrase) return 0;
 	size_t plen = strlen(phrase);
 	if (plen == 0) return 0;
+	unsigned char p0 = EE_LOWER_LUT[(unsigned char)phrase[0]];
 	for (const char *p = text; *p; p++) {
+		if (EE_LOWER_LUT[(unsigned char)*p] != p0) continue;
 		if (!is_word_boundary(text, p)) continue;
-		if (ci_starts_with_at(p, phrase) && is_word_end(p + plen)) return 1;
+		if (ci_starts_with_at(p + 1, phrase + 1) && is_word_end(p + plen)) return 1;
 	}
 	return 0;
 }
@@ -148,11 +178,10 @@ static void parse_csv_list(const char *csv, char out[EE_MAX_ALLOW_LIST][256], si
 	while (*p && *out_count < EE_MAX_ALLOW_LIST) {
 		const char *comma = strchr(p, ',');
 		size_t len = comma ? (size_t)(comma - p) : strlen(p);
-		char tmp[256];
-		trim_copy(p, len, tmp, sizeof(tmp));
-		if (tmp[0]) {
-			lower_str(tmp);
-			snprintf(out[*out_count], sizeof(out[0]), "%s", tmp);
+		char *dst = out[*out_count];
+		trim_copy(p, len, dst, sizeof(out[0]));
+		if (dst[0]) {
+			lower_str(dst);
 			(*out_count)++;
 		}
 		if (!comma) break;
@@ -233,57 +262,66 @@ static int jparse_string(ee_json_cursor *c, char *out, size_t cap) {
 	if (c->p >= c->end || *c->p != '"') return -1;
 	c->p++;
 	size_t len = 0;
-	if (out && cap > 0) out[0] = '\0';
 	while (c->p < c->end) {
+		const char *run = c->p;
+		while (c->p < c->end) {
+			unsigned char ch = (unsigned char)*c->p;
+			if (ch == '"' || ch == '\\') break;
+			if (ch < 0x20u) return -1; /* unescaped control character */
+			c->p++;
+		}
+		if (out && cap > 0 && c->p > run && len + 1 < cap) {
+			size_t avail = cap - 1 - len;
+			size_t take = (size_t)(c->p - run);
+			if (take > avail) take = avail;
+			memcpy(out + len, run, take);
+			len += take;
+		}
+		if (c->p >= c->end) return -1;
 		unsigned char ch = (unsigned char)*c->p++;
-		if (ch == '"') return 0;
-		if (ch < 0x20u) return -1; /* unescaped control character */
-		if (ch == '\\') {
-			if (c->p >= c->end) return -1;
-			char esc = *c->p++;
-			switch (esc) {
-			case '"':
-			case '\\':
-			case '/':
-				utf8_append(out, cap, &len, (uint32_t)(unsigned char)esc);
-				break;
-			case 'b':
-				utf8_append(out, cap, &len, '\b');
-				break;
-			case 'f':
-				utf8_append(out, cap, &len, '\f');
-				break;
-			case 'n':
-				utf8_append(out, cap, &len, '\n');
-				break;
-			case 'r':
-				utf8_append(out, cap, &len, '\r');
-				break;
-			case 't':
-				utf8_append(out, cap, &len, '\t');
-				break;
-			case 'u': {
-				uint32_t cp = 0;
-				if (jparse_hex4(c, &cp) != 0) return -1;
-				if (cp >= 0xd800u && cp <= 0xdbffu) {
-					if (c->end - c->p >= 6 && c->p[0] == '\\' && c->p[1] == 'u') {
-						c->p += 2;
-						uint32_t lo = 0;
-						if (jparse_hex4(c, &lo) != 0 || lo < 0xdc00u || lo > 0xdfffu) return -1;
-						cp = 0x10000u + (((cp - 0xd800u) << 10) | (lo - 0xdc00u));
-					}
+		if (ch == '"') {
+			if (out && cap > 0) out[len] = '\0';
+			return 0;
+		}
+		if (c->p >= c->end) return -1;
+		char esc = *c->p++;
+		switch (esc) {
+		case '"':
+		case '\\':
+		case '/':
+			utf8_append(out, cap, &len, (uint32_t)(unsigned char)esc);
+			break;
+		case 'b':
+			utf8_append(out, cap, &len, '\b');
+			break;
+		case 'f':
+			utf8_append(out, cap, &len, '\f');
+			break;
+		case 'n':
+			utf8_append(out, cap, &len, '\n');
+			break;
+		case 'r':
+			utf8_append(out, cap, &len, '\r');
+			break;
+		case 't':
+			utf8_append(out, cap, &len, '\t');
+			break;
+		case 'u': {
+			uint32_t cp = 0;
+			if (jparse_hex4(c, &cp) != 0) return -1;
+			if (cp >= 0xd800u && cp <= 0xdbffu) {
+				if (c->end - c->p >= 6 && c->p[0] == '\\' && c->p[1] == 'u') {
+					c->p += 2;
+					uint32_t lo = 0;
+					if (jparse_hex4(c, &lo) != 0 || lo < 0xdc00u || lo > 0xdfffu) return -1;
+					cp = 0x10000u + (((cp - 0xd800u) << 10) | (lo - 0xdc00u));
 				}
-				if (utf8_append(out, cap, &len, cp) != 0) return -1;
-				break;
 			}
-			default:
-				return -1;
-			}
-		} else {
-			if (out && cap > 0 && len + 1 < cap) {
-				out[len++] = (char)ch;
-				out[len] = '\0';
-			}
+			if (utf8_append(out, cap, &len, cp) != 0) return -1;
+			break;
+		}
+		default:
+			return -1;
 		}
 	}
 	return -1;
@@ -583,14 +621,17 @@ static int is_bad_helo(const char *helo) {
 }
 
 static int is_suspicious_tld(const char *domain) {
-	static const char *const k_tlds[] = {
-	    ".xyz", ".top",  ".click", ".zip",  ".tk",   ".ml",   ".ga",  ".cf",
-	    ".gq",  ".rest", ".icu",   ".buzz", ".work", ".loan", ".cfd",
+	static const struct {
+		const char *s;
+		size_t len;
+	} k_tlds[] = {
+	    {".xyz", 4}, {".top", 4},  {".click", 6}, {".zip", 4},  {".tk", 3},   {".ml", 3},   {".ga", 3},  {".cf", 3},
+	    {".gq", 3},  {".rest", 5}, {".icu", 4},   {".buzz", 5}, {".work", 5}, {".loan", 5}, {".cfd", 4},
 	};
 	size_t dlen = strlen(domain);
 	for (size_t i = 0; i < HW_ARRAY_LEN(k_tlds); i++) {
-		size_t tlen = strlen(k_tlds[i]);
-		if (dlen >= tlen && strcasecmp(domain + dlen - tlen, k_tlds[i]) == 0) return 1;
+		size_t tlen = k_tlds[i].len;
+		if (dlen >= tlen && strcasecmp(domain + dlen - tlen, k_tlds[i].s) == 0) return 1;
 	}
 	return 0;
 }
@@ -761,42 +802,100 @@ static int subject_looks_spammy(const char *subject) {
 
 /* ---- Sliding-window per-IP rate limiter ---------------------------------------------------- */
 
+static uint32_t ee_hash_ip(const char *s) {
+	uint32_t h = 2166136261u;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		h ^= *p;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static void ee_rehash_ip_buckets_locked(ee_state *st) {
+	for (size_t i = 0; i < EE_RATE_BUCKETS; i++) st->ip_buckets[i] = -1;
+	st->ip_tombstones = 0;
+	for (size_t i = 0; i < EE_MAX_RATE_TRACKED_IPS; i++) {
+		if (!st->ip_table[i].used) continue;
+		size_t idx = st->ip_table[i].hash & (EE_RATE_BUCKETS - 1u);
+		while (st->ip_buckets[idx] != -1) idx = (idx + 1u) & (EE_RATE_BUCKETS - 1u);
+		st->ip_buckets[idx] = (int32_t)i;
+	}
+}
+
 static int check_rate_limit(ee_state *st, const char *raw_ip, int64_t now_ms) {
 	if (!raw_ip || !*raw_ip || st->rate_limit_per_window <= 0 || st->rate_window_ms <= 0) return 0;
 	char ip[128];
 	trim_copy(raw_ip, strlen(raw_ip), ip, sizeof(ip));
 	if (!ip[0]) return 0;
 
+	uint32_t h = ee_hash_ip(ip);
 	int exceeded = 0;
 	int64_t cutoff = now_ms - st->rate_window_ms;
 
 	pthread_mutex_lock(&st->mu);
 	ee_ip_entry *slot = NULL;
-	ee_ip_entry *free_slot = NULL;
-	ee_ip_entry *oldest = NULL;
-	for (size_t i = 0; i < EE_MAX_RATE_TRACKED_IPS; i++) {
-		ee_ip_entry *e = &st->ip_table[i];
-		if (e->used) {
-			if (strcmp(e->ip, ip) == 0) {
-				slot = e;
-				break;
-			}
-			if (!oldest || e->order < oldest->order) oldest = e;
-		} else if (!free_slot) {
-			free_slot = e;
+	size_t bidx = h & (EE_RATE_BUCKETS - 1u);
+	size_t first_tomb = EE_RATE_BUCKETS;
+	for (size_t step = 0; step < EE_RATE_BUCKETS; step++) {
+		size_t pos = (bidx + step) & (EE_RATE_BUCKETS - 1u);
+		int32_t ent = st->ip_buckets[pos];
+		if (ent == -1) {
+			if (first_tomb < EE_RATE_BUCKETS) bidx = first_tomb;
+			else bidx = pos;
+			break;
+		}
+		if (ent == -2) {
+			if (first_tomb == EE_RATE_BUCKETS) first_tomb = pos;
+			continue;
+		}
+		ee_ip_entry *e = &st->ip_table[ent];
+		if (e->used && e->hash == h && strcmp(e->ip, ip) == 0) {
+			slot = e;
+			break;
 		}
 	}
 	if (!slot) {
-		slot = free_slot ? free_slot : oldest;
-		if (slot->used) {
-			free(slot->hits_ms);
-			slot->hits_ms = NULL;
-			slot->count = 0;
-			slot->cap = 0;
+		size_t sidx = 0;
+		int found_free = 0;
+		for (size_t i = 0; i < EE_MAX_RATE_TRACKED_IPS; i++) {
+			if (!st->ip_table[i].used) {
+				sidx = i;
+				found_free = 1;
+				break;
+			}
 		}
-		snprintf(slot->ip, sizeof(slot->ip), "%s", ip);
+		if (!found_free) {
+			for (size_t i = 1; i < EE_MAX_RATE_TRACKED_IPS; i++) {
+				if (st->ip_table[i].order < st->ip_table[sidx].order) sidx = i;
+			}
+			// Mark evicted entry as tombstone in bucket map.
+			size_t eb = st->ip_table[sidx].hash & (EE_RATE_BUCKETS - 1u);
+			for (size_t step = 0; step < EE_RATE_BUCKETS; step++) {
+				size_t pos = (eb + step) & (EE_RATE_BUCKETS - 1u);
+				if (st->ip_buckets[pos] == (int32_t)sidx) {
+					st->ip_buckets[pos] = -2;
+					st->ip_tombstones++;
+					break;
+				}
+				if (st->ip_buckets[pos] == -1) break;
+			}
+			free(st->ip_table[sidx].hits_ms);
+			st->ip_table[sidx].hits_ms = NULL;
+			st->ip_table[sidx].count = 0;
+			st->ip_table[sidx].cap = 0;
+		}
+		slot = &st->ip_table[sidx];
+		size_t iplen = strlen(ip);
+		memcpy(slot->ip, ip, iplen + 1);
+		slot->hash = h;
 		slot->used = 1;
 		slot->order = ++st->next_order;
+		if (st->ip_tombstones >= EE_RATE_BUCKETS / 4u) {
+			ee_rehash_ip_buckets_locked(st);
+		} else {
+			if (st->ip_buckets[bidx] == -2 && st->ip_tombstones > 0) st->ip_tombstones--;
+			st->ip_buckets[bidx] = (int32_t)sidx;
+		}
 	}
 
 	/* Compact expired hits */
@@ -826,7 +925,8 @@ static int check_rate_limit(ee_state *st, const char *raw_ip, int64_t now_ms) {
 
 static int send_json(hw_app_http_resp *resp, int status, const char *json) {
 	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Cache-Control: no-store");
+		static const char cc[] = "Cache-Control: no-store";
+		memcpy(resp->extra_headers[resp->extra_header_count++], cc, sizeof(cc));
 	}
 	return hw_app_http_resp_set_json(resp, status, json);
 }
@@ -1102,6 +1202,7 @@ static void *ee_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {
 		return NULL;
 	}
 	pthread_mutex_init(&st->mu, NULL);
+	for (size_t i = 0; i < EE_RATE_BUCKETS; i++) st->ip_buckets[i] = -1;
 	snprintf(st->auth_token, sizeof(st->auth_token), "%s", token);
 	st->auth_token_len = strlen(st->auth_token);
 
@@ -1239,7 +1340,8 @@ static int ee_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			return 1;
 		}
 		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Cache-Control: no-store");
+			static const char cc[] = "Cache-Control: no-store";
+			memcpy(resp->extra_headers[resp->extra_header_count++], cc, sizeof(cc));
 		}
 		resp->status = 200;
 		snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; version=0.0.4; charset=utf-8");

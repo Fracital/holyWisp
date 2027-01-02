@@ -50,9 +50,11 @@ static const char *find_req_hdr(const hw_app_http_req *req, const char *name) {
 
 static int is_logs_path(const char *path) {
 	if (!path || strncmp(path, "/api/runs/", 10) != 0) return 0;
-	const char *sl = strstr(path + 10, "/logs");
-	if (!sl) return 0;
-	return strcmp(sl, "/logs") == 0 || strcmp(sl, "/logs/raw") == 0;
+	const char *rest = path + 10;
+	size_t rlen = strlen(rest);
+	if (rlen >= 5 && memcmp(rest + rlen - 5, "/logs", 5) == 0) return 1;
+	if (rlen >= 9 && memcmp(rest + rlen - 9, "/logs/raw", 9) == 0) return 1;
+	return 0;
 }
 
 static int is_bearer_only_get(const char *path) {
@@ -62,23 +64,38 @@ static int is_bearer_only_get(const char *path) {
 }
 
 static void add_hdr(hw_app_http_resp *resp, const char *line) {
-	if (!line || strchr(line, '\r') || strchr(line, '\n')) return;
+	if (!line) return;
+	size_t n = 0;
+	for (; line[n]; n++) {
+		if (line[n] == '\r' || line[n] == '\n') return;
+	}
 	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
+		if (n >= HW_APP_MAX_HDR_LINE) n = HW_APP_MAX_HDR_LINE - 1;
+		char *dst = resp->extra_headers[resp->extra_header_count++];
+		memcpy(dst, line, n);
+		dst[n] = '\0';
 	}
 }
 
 static void ci_ws_broadcast(const char *event_name, const char *json_data, void *ud) {
 	ci_app_state *st = ud;
 	if (!st || !event_name || !json_data) return;
-	size_t cap = strlen(event_name) + strlen(json_data) + 64;
-	char *msg = malloc(cap);
+	size_t elen = strlen(event_name);
+	size_t jlen = strlen(json_data);
+	size_t total = 10 + elen + 9 + jlen + 1;
+	char *msg = malloc(total + 1);
 	if (!msg) return;
-	int n = snprintf(msg, cap, "{\"event\":\"%s\",\"data\":%s}", event_name, json_data);
-	if (n <= 0) {
-		free(msg);
-		return;
-	}
+	char *w = msg;
+	memcpy(w, "{\"event\":\"", 10);
+	w += 10;
+	memcpy(w, event_name, elen);
+	w += elen;
+	memcpy(w, "\",\"data\":", 9);
+	w += 9;
+	memcpy(w, json_data, jlen);
+	w += jlen;
+	*w++ = '}';
+	*w = '\0';
 	hw_app_ws_conn *targets[CI_APP_MAX_WS_PEERS];
 	int ntargets = 0;
 	pthread_mutex_lock(&st->ws_mu);
@@ -89,7 +106,7 @@ static void ci_ws_broadcast(const char *event_name, const char *json_data, void 
 	}
 	pthread_mutex_unlock(&st->ws_mu);
 	for (int i = 0; i < ntargets; i++) {
-		(void)targets[i]->send(targets[i], HW_APP_WS_TEXT, (const uint8_t *)msg, (size_t)n);
+		(void)targets[i]->send(targets[i], HW_APP_WS_TEXT, (const uint8_t *)msg, total);
 	}
 	free(msg);
 }
@@ -226,23 +243,25 @@ static int ci_app_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 		char *snap = NULL;
 		size_t snap_len = 0;
 		if (hw_ci_engine_snapshot_json(&snap, &snap_len) != 0 || !snap) return -1;
-		size_t cap = snap_len + 64;
-		char *ev = malloc(cap);
+		static const char prefix[] = "retry: 2000\nevent: snapshot\ndata: ";
+		size_t plen = sizeof(prefix) - 1;
+		size_t total = plen + snap_len + 2;
+		char *ev = malloc(total + 1);
 		if (!ev) {
 			free(snap);
 			return -1;
 		}
-		int n = snprintf(ev, cap, "retry: 2000\nevent: snapshot\ndata: %s\n\n", snap);
+		memcpy(ev, prefix, plen);
+		memcpy(ev + plen, snap, snap_len);
+		ev[plen + snap_len] = '\n';
+		ev[plen + snap_len + 1] = '\n';
+		ev[total] = '\0';
 		free(snap);
-		if (n <= 0) {
-			free(ev);
-			return -1;
-		}
 		resp->status = 200;
 		snprintf(resp->content_type, sizeof(resp->content_type), "text/event-stream; charset=utf-8");
 		add_hdr(resp, "Cache-Control: no-cache, no-transform");
 		add_hdr(resp, "X-Accel-Buffering: no");
-		int rc = hw_app_http_resp_set_body(resp, ev, (size_t)n);
+		int rc = hw_app_http_resp_set_body(resp, ev, total);
 		free(ev);
 		return rc == 0 ? 1 : -1;
 	}
@@ -303,11 +322,16 @@ static int ci_app_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame
 		char *snap = NULL;
 		size_t snap_len = 0;
 		if (conn->send && hw_ci_engine_snapshot_json(&snap, &snap_len) == 0 && snap) {
-			size_t cap = snap_len + 48;
-			char *msg = malloc(cap);
+			static const char prefix[] = "{\"event\":\"snapshot\",\"data\":";
+			size_t plen = sizeof(prefix) - 1;
+			size_t total = plen + snap_len + 1;
+			char *msg = malloc(total + 1);
 			if (msg) {
-				int n = snprintf(msg, cap, "{\"event\":\"snapshot\",\"data\":%s}", snap);
-				if (n > 0) (void)conn->send(conn, HW_APP_WS_TEXT, (const uint8_t *)msg, (size_t)n);
+				memcpy(msg, prefix, plen);
+				memcpy(msg + plen, snap, snap_len);
+				msg[plen + snap_len] = '}';
+				msg[total] = '\0';
+				(void)conn->send(conn, HW_APP_WS_TEXT, (const uint8_t *)msg, total);
 				free(msg);
 			}
 			free(snap);
