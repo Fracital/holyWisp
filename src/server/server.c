@@ -153,13 +153,15 @@ int hw_server_config_add_user(hw_server_config *cfg, const char *user, const cha
 		return -1;
 	}
 	hw_password_user *u = &cfg->password_users[cfg->password_user_count];
+	size_t ulen = strlen(user);
+	size_t plen = strlen(pass);
 	// An empty password is not a password: it would let anyone who knows the name in.
-	if (strlen(user) >= sizeof(u->user) || strlen(pass) >= sizeof(u->pass) || !*user || !*pass) {
+	if (ulen == 0 || plen == 0 || ulen >= sizeof(u->user) || plen >= sizeof(u->pass)) {
 		errno = EINVAL;
 		return -1;
 	}
-	memcpy(u->user, user, strlen(user) + 1);
-	memcpy(u->pass, pass, strlen(pass) + 1);
+	memcpy(u->user, user, ulen + 1);
+	memcpy(u->pass, pass, plen + 1);
 	cfg->password_user_count++;
 	return 0;
 }
@@ -663,55 +665,81 @@ void server_tune_socket(const hw_server *s, int fd, int is_tcp) {
 	}
 }
 
-static int wb_host_is_or_sub(const char *h, size_t hlen, const char *dom) {
-	size_t dlen = strlen(dom);
+static inline int wb_host_is_or_sub_len(const char *h, size_t hlen, const char *dom, size_t dlen) {
 	if (hlen == dlen && memcmp(h, dom, dlen) == 0) return 1;
 	if (hlen > dlen && h[hlen - dlen - 1] == '.' && memcmp(h + hlen - dlen, dom, dlen) == 0) return 1;
 	return 0;
 }
 
+#define WB_HOST_IS_OR_SUB(h, hlen, lit) wb_host_is_or_sub_len((h), (hlen), (lit), sizeof(lit) - 1)
+
 enum hw_wb_domain hw_wb_classify_host(const hw_worker *w, const char *host) {
 	if (!host || !host[0] || host[0] == '[') return HW_WBDOM_OTHER;
 	char h[256];
 	size_t hlen = 0;
+	int has_dot = 0, has_alpha = 0;
 	for (const char *p = host; *p && *p != ':' && hlen + 1 < sizeof(h); p++) {
 		unsigned char ch = (unsigned char)*p;
-		if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + ('a' - 'A'));
+		if (ch >= 'A' && ch <= 'Z') {
+			ch = (unsigned char)(ch + ('a' - 'A'));
+			has_alpha = 1;
+		} else if (ch >= 'a' && ch <= 'z') {
+			has_alpha = 1;
+		} else if (ch == '.') {
+			has_dot = 1;
+		}
 		h[hlen++] = (char)ch;
 	}
-	while (hlen > 0 && h[hlen - 1] == '.') hlen--;
+	int trimmed_dot = 0;
+	while (hlen > 0 && h[hlen - 1] == '.') {
+		hlen--;
+		trimmed_dot = 1;
+	}
 	h[hlen] = '\0';
 	if (hlen == 0) return HW_WBDOM_OTHER;
+	if (trimmed_dot && has_dot && memchr(h, '.', hlen) == NULL) has_dot = 0;
 
-	if (wb_host_is_or_sub(h, hlen, "wisp.baby")) return HW_WBDOM_WISPBABY;
-	if (wb_host_is_or_sub(h, hlen, "stomp.fracit.al")) return HW_WBDOM_STOMP;
-	if (wb_host_is_or_sub(h, hlen, "abstract.fracit.al") || wb_host_is_or_sub(h, hlen, "abstracteducation.loan") ||
-	    strncmp(h, "abstract", 8) == 0 || strstr(h, ".abstract") != NULL) {
+	if (has_dot) {
+		if (WB_HOST_IS_OR_SUB(h, hlen, "wisp.baby")) return HW_WBDOM_WISPBABY;
+		if (WB_HOST_IS_OR_SUB(h, hlen, "stomp.fracit.al")) return HW_WBDOM_STOMP;
+		if (WB_HOST_IS_OR_SUB(h, hlen, "abstract.fracit.al") ||
+		    WB_HOST_IS_OR_SUB(h, hlen, "abstracteducation.loan") ||
+		    (hlen >= 8 && memcmp(h, "abstract", 8) == 0) || strstr(h, ".abstract") != NULL) {
+			return HW_WBDOM_ABSTRACT;
+		}
+		if (WB_HOST_IS_OR_SUB(h, hlen, "fracit.al")) return HW_WBDOM_FRACITAL;
+		if (WB_HOST_IS_OR_SUB(h, hlen, "holyunb.locker") ||
+		    (hlen >= 14 && memcmp(h, "holyunblocker.", 14) == 0) || strstr(h, ".holyunblocker.") != NULL) {
+			return HW_WBDOM_HOLYUNB;
+		}
+	} else if (hlen >= 8 && memcmp(h, "abstract", 8) == 0) {
 		return HW_WBDOM_ABSTRACT;
 	}
-	if (wb_host_is_or_sub(h, hlen, "fracit.al")) return HW_WBDOM_FRACITAL;
-	if (wb_host_is_or_sub(h, hlen, "holyunb.locker") || strncmp(h, "holyunblocker.", 14) == 0 ||
-	    strstr(h, ".holyunblocker.") != NULL) {
-		return HW_WBDOM_HOLYUNB;
-	}
 
-	int has_dot = 0, has_alpha = 0;
-	for (size_t i = 0; i < hlen; i++) {
-		if (h[i] == '.') has_dot = 1;
-		if (h[i] >= 'a' && h[i] <= 'z') has_alpha = 1;
-	}
 	if (w && w->server && w->server->edge_byod) {
 		char target[HW_BYOD_SITE_MAX];
 		if (hw_byod_resolve(w->server->edge_byod, h, target, sizeof(target)) == 0) {
 			if (has_dot && has_alpha) hw_wispbaby_record_byod_host(h, hlen);
-			if (strcmp(target, "abstract") == 0) return HW_WBDOM_ABSTRACT;
-			if (strcmp(target, "fracital") == 0) return HW_WBDOM_FRACITAL;
-			if (strcmp(target, "stomp") == 0) return HW_WBDOM_STOMP;
-			if (strcmp(target, "holy") == 0) return HW_WBDOM_HOLYUNB;
+			switch (target[0]) {
+			case 'a':
+				if (strcmp(target, "abstract") == 0) return HW_WBDOM_ABSTRACT;
+				break;
+			case 'f':
+				if (strcmp(target, "fracital") == 0) return HW_WBDOM_FRACITAL;
+				break;
+			case 's':
+				if (strcmp(target, "stomp") == 0) return HW_WBDOM_STOMP;
+				break;
+			case 'h':
+				if (strcmp(target, "holy") == 0) return HW_WBDOM_HOLYUNB;
+				break;
+			default:
+				break;
+			}
 			return HW_WBDOM_OTHER;
 		}
 	}
-	if (has_dot && has_alpha && strcmp(h, "localhost") != 0) {
+	if (has_dot && has_alpha && !(hlen == 9 && memcmp(h, "localhost", 9) == 0)) {
 		hw_wispbaby_record_byod_host(h, hlen);
 	}
 	return HW_WBDOM_OTHER;
@@ -1658,7 +1686,7 @@ static void warp_init(hw_server *s) {
 int server_watchdog_stale(const hw_server *s, uint64_t now, uint64_t limit) {
 	for (int i = 0; i < s->nworkers; i++) {
 		const hw_worker *w = &s->workers[i];
-		int st = atomic_load(&w->state);
+		int st = atomic_load_explicit(&w->state, memory_order_relaxed);
 		if (st == HW_WORKER_STARTING || st == HW_WORKER_STOPPED) continue;
 		uint64_t beat = atomic_load_explicit(&w->beat_ms, memory_order_relaxed);
 		if (beat && now > beat && now - beat >= limit) return i;
@@ -1753,6 +1781,7 @@ static void edge_tls_load_nginx_sni(hw_tls_tcp_ctx *tls_ctx, const hw_nginx_conf
 
 static void edge_tls_load_wt_cert_dir(hw_tls_tcp_ctx *tls_ctx, const char *dir) {
 	if (!tls_ctx || !dir || !dir[0]) return;
+	size_t dir_len = strlen(dir);
 	DIR *d = opendir(dir);
 	if (!d) return;
 	int loaded = 0;
@@ -1760,14 +1789,17 @@ static void edge_tls_load_wt_cert_dir(hw_tls_tcp_ctx *tls_ctx, const char *dir) 
 	while ((e = readdir(d)) != NULL) {
 		if (e->d_name[0] == '.') continue;
 		size_t n = strlen(e->d_name);
-		if (n <= 4 || strcmp(e->d_name + n - 4, ".pem") != 0) continue;
+		if (n <= 4 || memcmp(e->d_name + n - 4, ".pem", 4) != 0) continue;
 		size_t hlen = n - 4;
 		if (hlen == 0 || hlen >= 254) continue;
+		if (dir_len + 1 + n >= 1024) continue;
 		char host[256];
 		memcpy(host, e->d_name, hlen);
 		host[hlen] = '\0';
 		char path[1024];
-		if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path)) continue;
+		memcpy(path, dir, dir_len);
+		path[dir_len] = '/';
+		memcpy(path + dir_len + 1, e->d_name, n + 1);
 		struct stat sb;
 		if (stat(path, &sb) != 0 || !S_ISREG(sb.st_mode)) continue;
 		if (hw_tls_tcp_ctx_add_sni_cert_file(tls_ctx, host, path, path) == 0) {
@@ -1783,23 +1815,23 @@ static void edge_tls_load_wt_cert_dir(hw_tls_tcp_ctx *tls_ctx, const char *dir) 
 
 static uint64_t config_watch_compute_stamp(char *const *paths, int count) {
 	uint64_t h = 14695981039346656037ULL;
+	const uint64_t prime = 1099511628211ULL;
 	for (int i = 0; i < count; i++) {
 		const char *p = paths[i];
 		if (!p || !p[0]) continue;
 		struct stat st;
-		uint64_t vals[5];
 		if (stat(p, &st) == 0) {
-			vals[0] = 1;
-			vals[1] = (uint64_t)st.st_dev;
-			vals[2] = (uint64_t)st.st_ino;
-			vals[3] = (uint64_t)st.st_size;
-			vals[4] = (uint64_t)st.st_mtime;
+			h = (h ^ 1ULL) * prime;
+			h = (h ^ (uint64_t)st.st_dev) * prime;
+			h = (h ^ (uint64_t)st.st_ino) * prime;
+			h = (h ^ (uint64_t)st.st_size) * prime;
+			h = (h ^ (uint64_t)st.st_mtime) * prime;
 		} else {
-			memset(vals, 0, sizeof(vals));
-		}
-		for (size_t k = 0; k < 5; k++) {
-			h ^= vals[k];
-			h *= 1099511628211ULL;
+			h *= prime;
+			h *= prime;
+			h *= prime;
+			h *= prime;
+			h *= prime;
 		}
 	}
 	return h;
@@ -1980,19 +2012,29 @@ static void server_reload_tick(hw_server *s) {
 
 #ifdef __linux__
 static double read_psi_some_avg10(const char *path) {
-	FILE *f = fopen(path, "r");
-	if (!f) return -1.0;
-	char buf[256];
-	double val = -1.0;
-	while (fgets(buf, sizeof(buf), f)) {
-		if (strncmp(buf, "some ", 5) == 0) {
-			const char *p = strstr(buf, "avg10=");
-			if (p) val = strtod(p + 6, NULL);
-			break;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1.0;
+	char buf[512];
+	ssize_t n;
+	do {
+		n = read(fd, buf, sizeof(buf) - 1);
+	} while (n < 0 && errno == EINTR);
+	close(fd);
+	if (n <= 0) return -1.0;
+	buf[n] = '\0';
+	const char *line = buf;
+	while (line && *line) {
+		if (memcmp(line, "some ", 5) == 0) {
+			const char *nl = strchr(line, '\n');
+			size_t len = nl ? (size_t)(nl - line) : strlen(line);
+			const char *p = strstr(line, "avg10=");
+			if (p && (size_t)(p - line) < len) return strtod(p + 6, NULL);
+			return -1.0;
 		}
+		const char *nl = strchr(line, '\n');
+		line = nl ? nl + 1 : NULL;
 	}
-	fclose(f);
-	return val;
+	return -1.0;
 }
 #endif
 
@@ -2828,28 +2870,33 @@ void hw_server_free(hw_server *s) {
 // A worker's histogram added to a sum of them.
 static void hist_sum(hw_stats_hist *out, const hw_whist *h) {
 	for (int i = 0; i < HW_STATS_HIST_BUCKETS; i++) {
-		uint64_t n = atomic_load(&h->n[i]);
+		uint64_t n = atomic_load_explicit(&h->n[i], memory_order_relaxed);
 		out->buckets[i] += n;
 		out->count += n;
 	}
-	out->sum_us += atomic_load(&h->sum_us);
+	out->sum_us += atomic_load_explicit(&h->sum_us, memory_order_relaxed);
 }
 
 void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 	memset(out, 0, sizeof(*out));
+	uint64_t now = hw_now_ms();
 	out->warp_tunnel_count = s->cfg.udp_warp_mark_count;
-	out->uptime_s = (hw_now_ms() - s->started_ms) / 1000;
-	out->connections_total = atomic_load(&s->connections_total);
-	out->connections_active = atomic_load(&s->connections_active);
-	out->ws_connections_total = atomic_load(&s->ws_connections_total);
-	out->ws_connections_active = atomic_load(&s->ws_connections_active);
-	out->http_replies = atomic_load(&s->http_replies);
+	out->uptime_s = (now - s->started_ms) / 1000;
+	out->connections_total = atomic_load_explicit(&s->connections_total, memory_order_relaxed);
+	out->connections_active = atomic_load_explicit(&s->connections_active, memory_order_relaxed);
+	out->ws_connections_total = atomic_load_explicit(&s->ws_connections_total, memory_order_relaxed);
+	out->ws_connections_active = atomic_load_explicit(&s->ws_connections_active, memory_order_relaxed);
+	out->http_replies = atomic_load_explicit(&s->http_replies, memory_order_relaxed);
 	out->worker_connections_min = UINT64_MAX;
+	out->worker_count = s->nworkers;
+	out->worker_loop_age_max_ms = -1;
 	uint64_t streams_closed = 0, wt_sessions_closed = 0, wt_hs_started = 0, wt_hs_done = 0;
+	int warp_cnt = s->cfg.udp_warp_mark_count < HW_WARP_MAX_TUNNELS ? s->cfg.udp_warp_mark_count : HW_WARP_MAX_TUNNELS;
 	for (int i = 0; i < s->nworkers; i++) {
-		out->bytes_in += atomic_load(&s->workers[i].bytes_in);
-		out->bytes_out += atomic_load(&s->workers[i].bytes_out);
-		const hw_worker_stats *ws = &s->workers[i].st;
+		const hw_worker *w = &s->workers[i];
+		out->bytes_in += atomic_load_explicit(&w->bytes_in, memory_order_relaxed);
+		out->bytes_out += atomic_load_explicit(&w->bytes_out, memory_order_relaxed);
+		const hw_worker_stats *ws = &w->st;
 		out->http_replies += atomic_load_explicit(&ws->http_replies, memory_order_relaxed);
 		out->streams_total += atomic_load_explicit(&ws->streams_opened, memory_order_relaxed);
 		streams_closed += atomic_load_explicit(&ws->streams_closed, memory_order_relaxed);
@@ -2868,24 +2915,24 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 		wt_hs_started += atomic_load_explicit(&ws->wt_handshakes_started, memory_order_relaxed);
 		wt_hs_done += atomic_load_explicit(&ws->wt_handshakes_done, memory_order_relaxed);
 		out->wt_dropped += atomic_load_explicit(&ws->wt_dropped, memory_order_relaxed);
-		out->wt_quic_sessions += atomic_load(&ws->quic_sessions);
-		out->wt_quic_packets_sent += atomic_load(&ws->quic_packets_sent);
-		out->wt_quic_packets_received += atomic_load(&ws->quic_packets_received);
-		out->wt_quic_packets_lost += atomic_load(&ws->quic_packets_lost);
-		out->wt_quic_spurious_lost += atomic_load(&ws->quic_spurious_lost);
-		out->wt_quic_bytes_sent += atomic_load(&ws->quic_bytes_sent);
-		out->wt_quic_bytes_received += atomic_load(&ws->quic_bytes_received);
-		out->wt_quic_congestion_events += atomic_load(&ws->quic_congestion_events);
-		out->wt_quic_ptos += atomic_load(&ws->quic_ptos);
-		out->wt_quic_srtt_us += atomic_load(&ws->quic_srtt_us);
+		out->wt_quic_sessions += atomic_load_explicit(&ws->quic_sessions, memory_order_relaxed);
+		out->wt_quic_packets_sent += atomic_load_explicit(&ws->quic_packets_sent, memory_order_relaxed);
+		out->wt_quic_packets_received += atomic_load_explicit(&ws->quic_packets_received, memory_order_relaxed);
+		out->wt_quic_packets_lost += atomic_load_explicit(&ws->quic_packets_lost, memory_order_relaxed);
+		out->wt_quic_spurious_lost += atomic_load_explicit(&ws->quic_spurious_lost, memory_order_relaxed);
+		out->wt_quic_bytes_sent += atomic_load_explicit(&ws->quic_bytes_sent, memory_order_relaxed);
+		out->wt_quic_bytes_received += atomic_load_explicit(&ws->quic_bytes_received, memory_order_relaxed);
+		out->wt_quic_congestion_events += atomic_load_explicit(&ws->quic_congestion_events, memory_order_relaxed);
+		out->wt_quic_ptos += atomic_load_explicit(&ws->quic_ptos, memory_order_relaxed);
+		out->wt_quic_srtt_us += atomic_load_explicit(&ws->quic_srtt_us, memory_order_relaxed);
 		for (int r = 0; r < HW_STATS_REASONS; r++) {
-			out->streams_ended[r] += atomic_load(&ws->stream_ended[r]);
-			out->streams_failed[r] += atomic_load(&ws->stream_failed[r]);
-			out->streams_refused[r] += atomic_load(&ws->stream_refused[r]);
+			out->streams_ended[r] += atomic_load_explicit(&ws->stream_ended[r], memory_order_relaxed);
+			out->streams_failed[r] += atomic_load_explicit(&ws->stream_failed[r], memory_order_relaxed);
+			out->streams_refused[r] += atomic_load_explicit(&ws->stream_refused[r], memory_order_relaxed);
 		}
 		for (int k = 0; k < 2; k++) {
-			out->streams_client_closed[k] += atomic_load(&ws->stream_client_closed[k]);
-			out->streams_conn_closed[k] += atomic_load(&ws->stream_conn_closed[k]);
+			out->streams_client_closed[k] += atomic_load_explicit(&ws->stream_client_closed[k], memory_order_relaxed);
+			out->streams_conn_closed[k] += atomic_load_explicit(&ws->stream_conn_closed[k], memory_order_relaxed);
 		}
 		hist_sum(&out->resolve, &ws->resolve);
 		hist_sum(&out->tcp_connect, &ws->tcp_connect);
@@ -2893,78 +2940,74 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 		hist_sum(&out->proxied_connect, &ws->proxied_connect);
 		hist_sum(&out->proxied_first_byte, &ws->proxied_first);
 		hist_sum(&out->udp_first_byte, &ws->udp_first);
-		for (int t = 0; t < s->cfg.udp_warp_mark_count && t < HW_WARP_MAX_TUNNELS; t++) {
+		for (int t = 0; t < warp_cnt; t++) {
 			hw_stats_tunnel *o = &out->warp_tunnels[t];
-			o->tcp_streams += atomic_load(&ws->tun[t].tcp_streams);
-			o->tcp_connect_failed += atomic_load(&ws->tun[t].tcp_connect_failed);
-			o->udp_streams += atomic_load(&ws->tun[t].udp_streams);
+			o->tcp_streams += atomic_load_explicit(&ws->tun[t].tcp_streams, memory_order_relaxed);
+			o->tcp_connect_failed += atomic_load_explicit(&ws->tun[t].tcp_connect_failed, memory_order_relaxed);
+			o->udp_streams += atomic_load_explicit(&ws->tun[t].udp_streams, memory_order_relaxed);
 			hist_sum(&o->tcp_connect, &ws->tun[t].tcp_connect);
 			hist_sum(&o->tcp_first_byte, &ws->tun[t].tcp_first);
 			hist_sum(&o->udp_first_byte, &ws->tun[t].udp_first);
 		}
-		int load = worker_load(&s->workers[i]);
+		int load = worker_load(w);
 		uint64_t n = load > 0 ? (uint64_t)load : 0;
 		if (n < out->worker_connections_min) out->worker_connections_min = n;
 		if (n > out->worker_connections_max) out->worker_connections_max = n;
+		uint64_t beat = atomic_load_explicit(&w->beat_ms, memory_order_relaxed);
+		int st = atomic_load_explicit(&w->state, memory_order_relaxed);
+		if (beat && st != HW_WORKER_STOPPED) {
+			int64_t age = now > beat ? (int64_t)(now - beat) : 0;
+			if (age > out->worker_loop_age_max_ms) out->worker_loop_age_max_ms = age;
+		}
 	}
 	if (s->nworkers == 0) out->worker_connections_min = 0;
-	out->refused_connection_rate = atomic_load(&s->refused_connection_rate);
-	out->refused_connection_limit = atomic_load(&s->refused_connection_limit);
-	out->refused_reputation = atomic_load(&s->refused_reputation);
-	out->blocked_filter = atomic_load(&s->blocked_filter);
-	out->blocked_egress = atomic_load(&s->blocked_egress);
-	out->throttled_source = atomic_load(&s->throttled_source);
-	out->throttled_dest = atomic_load(&s->throttled_dest);
-	out->throttled_syns = atomic_load(&s->throttled_syns);
-	out->throttled_lookups = atomic_load(&s->throttled_lookups);
+	out->refused_connection_rate = atomic_load_explicit(&s->refused_connection_rate, memory_order_relaxed);
+	out->refused_connection_limit = atomic_load_explicit(&s->refused_connection_limit, memory_order_relaxed);
+	out->refused_reputation = atomic_load_explicit(&s->refused_reputation, memory_order_relaxed);
+	out->blocked_filter = atomic_load_explicit(&s->blocked_filter, memory_order_relaxed);
+	out->blocked_egress = atomic_load_explicit(&s->blocked_egress, memory_order_relaxed);
+	out->throttled_source = atomic_load_explicit(&s->throttled_source, memory_order_relaxed);
+	out->throttled_dest = atomic_load_explicit(&s->throttled_dest, memory_order_relaxed);
+	out->throttled_syns = atomic_load_explicit(&s->throttled_syns, memory_order_relaxed);
+	out->throttled_lookups = atomic_load_explicit(&s->throttled_lookups, memory_order_relaxed);
 	out->queue_budget_held = hw_budget_held(s->queue_budget, NULL);
-	out->queue_budget_pauses = atomic_load(&s->queue_budget_pauses);
+	out->queue_budget_pauses = atomic_load_explicit(&s->queue_budget_pauses, memory_order_relaxed);
 	out->streams_active = out->streams_total > streams_closed ? out->streams_total - streams_closed : 0;
 	out->wt_sessions_active = out->wt_sessions_total > wt_sessions_closed ? out->wt_sessions_total - wt_sessions_closed
 	                                                                      : 0;
 	out->wt_handshakes = wt_hs_started > wt_hs_done ? wt_hs_started - wt_hs_done : 0;
-	out->udp_warp_marked += atomic_load(&s->udp_warp_marked);
-	out->udp_warp_direct += atomic_load(&s->udp_warp_direct);
-	out->udp_warp_refused += atomic_load(&s->udp_warp_refused);
-	out->tcp_warp_marked += atomic_load(&s->tcp_warp_marked);
-	out->tcp_warp_direct += atomic_load(&s->tcp_warp_direct);
-	out->tcp_warp_refused += atomic_load(&s->tcp_warp_refused);
-	out->udp_warp_bypassed += atomic_load(&s->udp_warp_bypassed);
-	out->tcp_warp_bypassed += atomic_load(&s->tcp_warp_bypassed);
-	out->tcp_proxied += atomic_load(&s->tcp_proxied);
-	out->tcp_direct += atomic_load(&s->tcp_direct);
-	out->syn_signatures = atomic_load(&s->syn_signatures);
-	out->ws_closed_violations = atomic_load(&s->ws_closed_violations);
-	out->auth_failures = atomic_load(&s->auth_failures);
+	out->udp_warp_marked += atomic_load_explicit(&s->udp_warp_marked, memory_order_relaxed);
+	out->udp_warp_direct += atomic_load_explicit(&s->udp_warp_direct, memory_order_relaxed);
+	out->udp_warp_refused += atomic_load_explicit(&s->udp_warp_refused, memory_order_relaxed);
+	out->tcp_warp_marked += atomic_load_explicit(&s->tcp_warp_marked, memory_order_relaxed);
+	out->tcp_warp_direct += atomic_load_explicit(&s->tcp_warp_direct, memory_order_relaxed);
+	out->tcp_warp_refused += atomic_load_explicit(&s->tcp_warp_refused, memory_order_relaxed);
+	out->udp_warp_bypassed += atomic_load_explicit(&s->udp_warp_bypassed, memory_order_relaxed);
+	out->tcp_warp_bypassed += atomic_load_explicit(&s->tcp_warp_bypassed, memory_order_relaxed);
+	out->tcp_proxied += atomic_load_explicit(&s->tcp_proxied, memory_order_relaxed);
+	out->tcp_direct += atomic_load_explicit(&s->tcp_direct, memory_order_relaxed);
+	out->syn_signatures = atomic_load_explicit(&s->syn_signatures, memory_order_relaxed);
+	out->ws_closed_violations = atomic_load_explicit(&s->ws_closed_violations, memory_order_relaxed);
+	out->auth_failures = atomic_load_explicit(&s->auth_failures, memory_order_relaxed);
 	out->dns_cache_entries = hw_dns_cache_count(s->dns_cache);
-	out->wt_sessions_total += atomic_load(&s->wt_sessions_total);
-	out->wt_retries = atomic_load(&s->wt_retries);
-	out->wt_refused_handshakes = atomic_load(&s->wt_refused_handshakes);
-	out->wt_dropped += atomic_load(&s->wt_dropped);
-	out->warp_state = atomic_load(&s->warp_stat_status);
-	int64_t mtime = atomic_load(&s->warp_stat_mtime);
+	out->wt_sessions_total += atomic_load_explicit(&s->wt_sessions_total, memory_order_relaxed);
+	out->wt_retries = atomic_load_explicit(&s->wt_retries, memory_order_relaxed);
+	out->wt_refused_handshakes = atomic_load_explicit(&s->wt_refused_handshakes, memory_order_relaxed);
+	out->wt_dropped += atomic_load_explicit(&s->wt_dropped, memory_order_relaxed);
+	out->warp_state = atomic_load_explicit(&s->warp_stat_status, memory_order_relaxed);
+	int64_t mtime = atomic_load_explicit(&s->warp_stat_mtime, memory_order_relaxed);
 	out->warp_state_age_s = -1;
 	if (mtime > 0) {
 		int64_t age = (int64_t)time(NULL) - mtime;
 		out->warp_state_age_s = age > 0 ? age : 0; // a file from the future is a new one
 	}
-	out->warp_tunnels_v4 = (uint64_t)atomic_load(&s->warp_stat_n4);
-	out->warp_tunnels_v6 = (uint64_t)atomic_load(&s->warp_stat_n6);
-	out->relay_pipes = atomic_load(&s->relay_pipes);
+	out->warp_tunnels_v4 = (uint64_t)atomic_load_explicit(&s->warp_stat_n4, memory_order_relaxed);
+	out->warp_tunnels_v6 = (uint64_t)atomic_load_explicit(&s->warp_stat_n6, memory_order_relaxed);
+	out->relay_pipes = atomic_load_explicit(&s->relay_pipes, memory_order_relaxed);
 	out->ktls_available = hw_tls_tcp_ktls_available();
 	out->ktls_tx_active = hw_tls_tcp_ktls_tx_active();
 	vlan_stats(s, &out->vlan_rooms, &out->vlan_members, &out->vlan_streams, &out->vlan_dropped);
-	uint64_t now = hw_now_ms();
-	out->worker_count = s->nworkers;
-	out->worker_loop_age_max_ms = -1;
-	for (int i = 0; i < s->nworkers; i++) {
-		uint64_t beat = atomic_load_explicit(&s->workers[i].beat_ms, memory_order_relaxed);
-		int st = atomic_load(&s->workers[i].state);
-		if (!beat || st == HW_WORKER_STOPPED) continue;
-		int64_t age = now > beat ? (int64_t)(now - beat) : 0;
-		if (age > out->worker_loop_age_max_ms) out->worker_loop_age_max_ms = age;
-	}
-	uint64_t mbeat = atomic_load(&s->maint_beat_ms);
+	uint64_t mbeat = atomic_load_explicit(&s->maint_beat_ms, memory_order_relaxed);
 	out->maintenance_age_ms = mbeat ? (now > mbeat ? (int64_t)(now - mbeat) : 0) : -1;
 	out->draining = atomic_load(&s->draining);
 	out->drain_left_ms = -1;
@@ -2972,8 +3015,8 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 		uint64_t end = atomic_load(&s->drain_deadline_ms);
 		out->drain_left_ms = end > now ? (int64_t)(end - now) : 0;
 	}
-	out->memory_current = atomic_load(&s->memory_current);
-	out->memory_max = atomic_load(&s->memory_max);
+	out->memory_current = atomic_load_explicit(&s->memory_current, memory_order_relaxed);
+	out->memory_max = atomic_load_explicit(&s->memory_max, memory_order_relaxed);
 	if (s->reputation) {
 		size_t src, dst;
 		hw_reputation_counts(s->reputation, &src, &dst);
@@ -2989,12 +3032,12 @@ int hw_server_stats_workers(const hw_server *s, hw_stats_worker *out, int cap) {
 		hw_stats_worker *o = &out[i];
 		memset(o, 0, sizeof(*o));
 		o->index = i;
-		o->state = atomic_load(&w->state);
+		o->state = atomic_load_explicit(&w->state, memory_order_relaxed);
 		int load = worker_load(w);
 		o->connections = load > 0 ? (uint64_t)load : 0;
 		o->streams = atomic_load_explicit(&w->beat_streams, memory_order_relaxed);
-		o->bytes_in = atomic_load(&w->bytes_in);
-		o->bytes_out = atomic_load(&w->bytes_out);
+		o->bytes_in = atomic_load_explicit(&w->bytes_in, memory_order_relaxed);
+		o->bytes_out = atomic_load_explicit(&w->bytes_out, memory_order_relaxed);
 		o->queued_bytes = atomic_load_explicit(&w->beat_queued, memory_order_relaxed);
 		uint64_t beat = atomic_load_explicit(&w->beat_ms, memory_order_relaxed);
 		o->loop_age_ms = beat ? (now > beat ? (int64_t)(now - beat) : 0) : -1;
