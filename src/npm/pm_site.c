@@ -329,19 +329,35 @@ static void sb_putc(sb *b, char c) {
 }
 
 static void sb_esc_n(sb *b, const char *s, size_t n) {
+	size_t run = 0;
 	for (size_t i = 0; i < n; i++) {
-		char c = s[i];
-		if (c == '&')
-			sb_puts(b, "&amp;");
-		else if (c == '<')
-			sb_puts(b, "&lt;");
-		else if (c == '>')
-			sb_puts(b, "&gt;");
-		else if (c == '"')
-			sb_puts(b, "&quot;");
-		else
-			sb_putc(b, c);
+		const char *rep = NULL;
+		size_t rlen = 0;
+		switch (s[i]) {
+		case '&':
+			rep = "&amp;";
+			rlen = 5;
+			break;
+		case '<':
+			rep = "&lt;";
+			rlen = 4;
+			break;
+		case '>':
+			rep = "&gt;";
+			rlen = 4;
+			break;
+		case '"':
+			rep = "&quot;";
+			rlen = 6;
+			break;
+		default:
+			continue;
+		}
+		if (i > run) sb_append_n(b, s + run, i - run);
+		sb_append_n(b, rep, rlen);
+		run = i + 1;
 	}
+	if (n > run) sb_append_n(b, s + run, n - run);
 }
 
 static void sb_esc(sb *b, const char *s) {
@@ -431,11 +447,18 @@ static int copy_file_simple(const char *src, const char *dst) {
 
 /* ---- Minimal valid 1200x630 PNG writer (CRC-32 + Adler-32 + stored zlib) ---- */
 static uint32_t pm_crc32(const uint8_t *buf, size_t len) {
-	uint32_t c = 0xffffffffu;
-	for (size_t i = 0; i < len; i++) {
-		c ^= buf[i];
-		for (int k = 0; k < 8; k++) c = (c & 1u) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
+	static uint32_t tbl[256];
+	static int inited = 0;
+	if (!inited) {
+		for (uint32_t i = 0; i < 256; i++) {
+			uint32_t c = i;
+			for (int k = 0; k < 8; k++) c = (c & 1u) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
+			tbl[i] = c;
+		}
+		inited = 1;
 	}
+	uint32_t c = 0xffffffffu;
+	for (size_t i = 0; i < len; i++) c = tbl[(c ^ buf[i]) & 0xffu] ^ (c >> 8);
 	return c ^ 0xffffffffu;
 }
 
@@ -796,34 +819,46 @@ typedef struct {
 	const char *slug;
 } md_ctx;
 
-static int md_is_allowed_tag(const char *name, size_t nlen) {
-	static const char *const tags[] = {
-	    "div",   "span", "p",  "br", "hr",      "a",       "img",  "picture", "source", "table",     "thead", "tbody",
-	    "tfoot", "tr",   "th", "td", "details", "summary", "code", "pre",     "strong", "b",         "em",    "i",
-	    "sub",   "sup",  "ul", "ol", "li",      "h1",      "h2",   "h3",      "h4",     "blockquote"};
-	for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
-		if (strlen(tags[i]) == nlen && strncasecmp(name, tags[i], nlen) == 0) return 1;
+typedef struct {
+	const char *s;
+	uint8_t len;
+} pm_lit;
+
+#define PM_LIT(x) {x, (uint8_t)(sizeof(x) - 1)}
+
+static int md_match_lit_ci(const pm_lit *list, size_t count, const char *name, size_t nlen) {
+	for (size_t i = 0; i < count; i++) {
+		if (list[i].len == nlen && strncasecmp(name, list[i].s, nlen) == 0) return 1;
 	}
 	return 0;
+}
+
+static int md_is_allowed_tag(const char *name, size_t nlen) {
+	static const pm_lit tags[] = {
+	    PM_LIT("div"),        PM_LIT("span"),    PM_LIT("p"),      PM_LIT("br"),   PM_LIT("hr"),      PM_LIT("a"),
+	    PM_LIT("img"),        PM_LIT("picture"), PM_LIT("source"), PM_LIT("table"), PM_LIT("thead"),  PM_LIT("tbody"),
+	    PM_LIT("tfoot"),      PM_LIT("tr"),      PM_LIT("th"),     PM_LIT("td"),   PM_LIT("details"), PM_LIT("summary"),
+	    PM_LIT("code"),       PM_LIT("pre"),     PM_LIT("strong"), PM_LIT("b"),    PM_LIT("em"),      PM_LIT("i"),
+	    PM_LIT("sub"),        PM_LIT("sup"),     PM_LIT("ul"),     PM_LIT("ol"),   PM_LIT("li"),      PM_LIT("h1"),
+	    PM_LIT("h2"),         PM_LIT("h3"),      PM_LIT("h4"),     PM_LIT("blockquote")};
+	return md_match_lit_ci(tags, sizeof(tags) / sizeof(tags[0]), name, nlen);
 }
 
 static int md_is_block_tag(const char *name, size_t nlen) {
-	static const char *const tags[] = {"div", "table",   "thead",  "tbody",   "tfoot",   "tr", "th",
-	                                   "td",  "picture", "source", "details", "summary", "p",  "ul",
-	                                   "ol",  "li",      "hr",     "br",      "img",     "a"};
-	for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
-		if (strlen(tags[i]) == nlen && strncasecmp(name, tags[i], nlen) == 0) return 1;
-	}
-	return 0;
+	static const pm_lit tags[] = {
+	    PM_LIT("div"),    PM_LIT("table"),  PM_LIT("thead"),   PM_LIT("tbody"),   PM_LIT("tfoot"),
+	    PM_LIT("tr"),     PM_LIT("th"),     PM_LIT("td"),      PM_LIT("picture"), PM_LIT("source"),
+	    PM_LIT("details"), PM_LIT("summary"), PM_LIT("p"),     PM_LIT("ul"),      PM_LIT("ol"),
+	    PM_LIT("li"),     PM_LIT("hr"),     PM_LIT("br"),      PM_LIT("img"),     PM_LIT("a")};
+	return md_match_lit_ci(tags, sizeof(tags) / sizeof(tags[0]), name, nlen);
 }
 
 static int md_is_allowed_attr(const char *name, size_t nlen) {
-	static const char *const attrs[] = {"href",  "src",    "srcset",  "alt",     "title", "width", "height",
-	                                    "align", "valign", "colspan", "rowspan", "media", "open"};
-	for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
-		if (strlen(attrs[i]) == nlen && strncasecmp(name, attrs[i], nlen) == 0) return 1;
-	}
-	return 0;
+	static const pm_lit attrs[] = {
+	    PM_LIT("href"),  PM_LIT("src"),     PM_LIT("srcset"),  PM_LIT("alt"),   PM_LIT("title"),
+	    PM_LIT("width"), PM_LIT("height"),  PM_LIT("align"),   PM_LIT("valign"), PM_LIT("colspan"),
+	    PM_LIT("rowspan"), PM_LIT("media"), PM_LIT("open")};
+	return md_match_lit_ci(attrs, sizeof(attrs) / sizeof(attrs[0]), name, nlen);
 }
 
 static int md_url_dangerous(const char *u, size_t ulen) {
@@ -1886,35 +1921,37 @@ static void fmt_bytes(size_t n, char *out, size_t cap) {
 
 static void sb_json_esc(sb *out, const char *s) {
 	if (!s) return;
+	static const char HEX[] = "0123456789abcdef";
+	const char *run = s;
 	for (; *s; s++) {
 		unsigned char c = (unsigned char)*s;
+		if (c >= 0x20 && c != '"' && c != '\\') continue;
+		if (s > run) sb_append_n(out, run, (size_t)(s - run));
 		switch (c) {
 		case '"':
-			sb_puts(out, "\\\"");
+			sb_append_n(out, "\\\"", 2);
 			break;
 		case '\\':
-			sb_puts(out, "\\\\");
+			sb_append_n(out, "\\\\", 2);
 			break;
 		case '\n':
-			sb_puts(out, "\\n");
+			sb_append_n(out, "\\n", 2);
 			break;
 		case '\r':
-			sb_puts(out, "\\r");
+			sb_append_n(out, "\\r", 2);
 			break;
 		case '\t':
-			sb_puts(out, "\\t");
+			sb_append_n(out, "\\t", 2);
 			break;
-		default:
-			if (c < 0x20) {
-				char buf[8];
-				snprintf(buf, sizeof(buf), "\\u%04x", c);
-				sb_puts(out, buf);
-			} else {
-				sb_putc(out, (char)c);
-			}
+		default: {
+			char buf[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			sb_append_n(out, buf, 6);
 			break;
 		}
+		}
+		run = s + 1;
 	}
+	if (s > run) sb_append_n(out, run, (size_t)(s - run));
 }
 
 static const char *pkg_theme_color(const char *name) {
@@ -1958,8 +1995,10 @@ static int pm_json_parse_string_dup(const char *p, char **out_str, const char **
 	p++;
 	sb tmp;
 	sb_init(&tmp);
+	const char *run = p;
 	while (*p) {
 		if (*p == '\\') {
+			if (p > run) sb_append_n(&tmp, run, (size_t)(p - run));
 			p++;
 			if (!*p) {
 				sb_free(&tmp);
@@ -1986,15 +2025,18 @@ static int pm_json_parse_string_dup(const char *p, char **out_str, const char **
 			case 't':
 				sb_putc(&tmp, '\t');
 				break;
-			default:
-				sb_putc(&tmp, '\\');
-				sb_putc(&tmp, *p);
+			default: {
+				char esc[2] = {'\\', *p};
+				sb_append_n(&tmp, esc, 2);
 				break;
 			}
+			}
 			p++;
+			run = p;
 			continue;
 		}
 		if (*p == '"') {
+			if (p > run) sb_append_n(&tmp, run, (size_t)(p - run));
 			if (!tmp.data) {
 				sb_puts(&tmp, "");
 			}
@@ -2002,7 +2044,6 @@ static int pm_json_parse_string_dup(const char *p, char **out_str, const char **
 			*out_end = p + 1;
 			return 0;
 		}
-		sb_putc(&tmp, *p);
 		p++;
 	}
 	sb_free(&tmp);

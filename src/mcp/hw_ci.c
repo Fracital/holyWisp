@@ -306,11 +306,17 @@ static void json_escape(const char *src, char *dst, size_t cap) {
 // Minimal JSON string field finder (handles escaped quotes).
 static int json_get_str_in(const char *json, const char *key, char *out, size_t cap) {
 	if (!json || !key || !out || cap == 0) return 0;
+	size_t klen = strlen(key);
+	if (klen + 3 > 128) return 0;
 	char pat[128];
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[1 + klen] = '"';
+	pat[2 + klen] = '\0';
+	size_t plen = klen + 2;
 	const char *p = json;
 	while ((p = strstr(p, pat)) != NULL) {
-		const char *q = p + strlen(pat);
+		const char *q = p + plen;
 		while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
 		if (*q != ':') {
 			p = q;
@@ -342,11 +348,16 @@ int hw_ci_json_get_str(const char *json, const char *key, char *out, size_t cap)
 
 static int json_parse_str_array(const char *json, const char *key, char out[][128], int max_items, size_t item_cap) {
 	if (!json || !key || max_items <= 0) return 0;
+	size_t klen = strlen(key);
+	if (klen + 3 > 128) return 0;
 	char pat[128];
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[1 + klen] = '"';
+	pat[2 + klen] = '\0';
 	const char *p = strstr(json, pat);
 	if (!p) return 0;
-	p = strchr(p + strlen(pat), '[');
+	p = strchr(p + klen + 2, '[');
 	if (!p) return 0;
 	p++;
 	int count = 0;
@@ -762,25 +773,35 @@ static int ci_path_matches_prefix(const char *haystack, const char *needle, size
 // Return 1 when `dir_path` contains a `.hw-ci-lease*` file whose recorded PID is alive.
 static int ci_dir_has_live_lease(const char *dir_path) {
 	if (!dir_path || !dir_path[0]) return 0;
+	size_t dlen = strlen(dir_path);
 	DIR *d = opendir(dir_path);
 	if (!d) return 0;
 	int alive = 0;
 	struct dirent *de;
 	while (!alive && (de = readdir(d)) != NULL) {
 		if (strncmp(de->d_name, ".hw-ci-lease", 12) != 0) continue;
+		size_t nlen = strlen(de->d_name);
+		if (dlen + 1 + nlen >= 1024) continue;
 		char lpath[1024];
-		if (snprintf(lpath, sizeof(lpath), "%s/%s", dir_path, de->d_name) >= (int)sizeof(lpath)) continue;
-		FILE *f = fopen(lpath, "r");
-		if (!f) continue;
-		char line[128] = "";
-		if (fgets(line, sizeof(line), f) != NULL) {
+		memcpy(lpath, dir_path, dlen);
+		lpath[dlen] = '/';
+		memcpy(lpath + dlen + 1, de->d_name, nlen + 1);
+		int fd = open(lpath, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) continue;
+		char line[128];
+		ssize_t nr;
+		do {
+			nr = read(fd, line, sizeof(line) - 1);
+		} while (nr < 0 && errno == EINTR);
+		close(fd);
+		if (nr > 0) {
+			line[nr] = '\0';
 			char *end = NULL;
 			long pid = strtol(line, &end, 10);
 			if (end != line && pid > 0) {
 				if (kill((pid_t)pid, 0) == 0 || errno == EPERM) alive = 1;
 			}
 		}
-		fclose(f);
 	}
 	closedir(d);
 	return alive;
