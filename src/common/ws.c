@@ -15,88 +15,90 @@
 
 // ---------------------------------------------------------------------------------- framing
 
+static inline uint16_t ws_rd16_be(const uint8_t *p) {
+	uint16_t v;
+	memcpy(&v, p, sizeof(v));
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap16(v);
+#endif
+	return v;
+}
+
+static inline uint64_t ws_rd64_be(const uint8_t *p) {
+	uint64_t v;
+	memcpy(&v, p, sizeof(v));
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap64(v);
+#endif
+	return v;
+}
+
 int hw_ws_parse_header(const uint8_t *data, size_t len, hw_ws_frame *f) {
-	if (len < 2) return HW_ERR_AGAIN;
+	if (HW_UNLIKELY(len < 2)) return HW_ERR_AGAIN;
 	uint8_t b0 = data[0];
 	uint8_t b1 = data[1];
 	// Fast path for FIN=1, RSV=0, opcode=BINARY (both masked client frames and unmasked server frames).
-	if (b0 == 0x82) {
-		uint8_t masked = b1 & 0x80;
+	if (HW_LIKELY(b0 == 0x82)) {
 		uint8_t code = b1 & 0x7F;
-		size_t mlen = masked ? 4 : 0;
+		uint8_t masked = b1 >> 7;
+		size_t mlen = (size_t)masked * 4u;
+		f->fin = 1;
+		f->rsv = 0;
+		f->opcode = HW_WS_BINARY;
+		f->masked = masked;
 		if (code <= 125) {
 			size_t hlen = 2 + mlen;
-			if (len < hlen) return HW_ERR_AGAIN;
-			f->fin = 1;
-			f->rsv = 0;
-			f->opcode = HW_WS_BINARY;
-			f->masked = masked != 0;
+			if (HW_UNLIKELY(len < hlen)) return HW_ERR_AGAIN;
 			f->payload_len = code;
 			if (masked) memcpy(f->mask, data + 2, 4);
 			f->header_len = hlen;
 			return (int)hlen;
 		}
-		if (code == 126) {
+		if (HW_LIKELY(code == 126)) {
 			size_t hlen = 4 + mlen;
-			if (len < hlen) return HW_ERR_AGAIN;
-			uint16_t be16;
-			memcpy(&be16, data + 2, 2);
-			uint64_t plen = __builtin_bswap16(be16);
-			if (plen < 126) return HW_ERR_PROTOCOL;
-			f->fin = 1;
-			f->rsv = 0;
-			f->opcode = HW_WS_BINARY;
-			f->masked = masked != 0;
+			if (HW_UNLIKELY(len < hlen)) return HW_ERR_AGAIN;
+			uint64_t plen = ws_rd16_be(data + 2);
+			if (HW_UNLIKELY(plen < 126)) return HW_ERR_PROTOCOL;
 			f->payload_len = plen;
 			if (masked) memcpy(f->mask, data + 4, 4);
 			f->header_len = hlen;
 			return (int)hlen;
 		}
 		size_t hlen = 10 + mlen;
-		if (len < hlen) return HW_ERR_AGAIN;
-		if (data[2] & 0x80) return HW_ERR_PROTOCOL;
-		uint64_t be64;
-		memcpy(&be64, data + 2, 8);
-		uint64_t plen = __builtin_bswap64(be64);
-		if (plen < 65536) return HW_ERR_PROTOCOL;
-		f->fin = 1;
-		f->rsv = 0;
-		f->opcode = HW_WS_BINARY;
-		f->masked = masked != 0;
+		if (HW_UNLIKELY(len < hlen)) return HW_ERR_AGAIN;
+		uint64_t plen = ws_rd64_be(data + 2);
+		// Single unsigned range check rejects both non-minimal (< 65536) and MSB-set (>= 2^63).
+		if (HW_UNLIKELY(plen - 65536u > UINT64_C(0x7FFFFFFFFFFFFFFF) - 65536u)) return HW_ERR_PROTOCOL;
 		f->payload_len = plen;
 		if (masked) memcpy(f->mask, data + 10, 4);
 		f->header_len = hlen;
 		return (int)hlen;
 	}
-	f->fin = (b0 & 0x80) != 0;
+	f->fin = b0 >> 7;
 	f->rsv = (b0 >> 4) & 0x7;
 	f->opcode = b0 & 0x0F;
-	f->masked = (b1 & 0x80) != 0;
+	f->masked = b1 >> 7;
 	uint8_t code = b1 & 0x7F;
-	size_t hlen = 2;
+	size_t hlen = 2 + (size_t)f->masked * 4u;
 	if (code == 126) hlen += 2;
 	if (code == 127) hlen += 8;
-	if (f->masked) hlen += 4;
-	if (len < hlen) return HW_ERR_AGAIN;
+	if (HW_UNLIKELY(len < hlen)) return HW_ERR_AGAIN;
 
-	if (f->rsv != 0) return HW_ERR_PROTOCOL; // no extensions negotiated
+	if (HW_UNLIKELY(f->rsv != 0)) return HW_ERR_PROTOCOL; // no extensions negotiated
 	if (code <= 125) {
 		f->payload_len = code;
 	} else if (code == 126) {
-		uint16_t be16;
-		memcpy(&be16, data + 2, 2);
-		f->payload_len = __builtin_bswap16(be16);
-		if (f->payload_len < 126) return HW_ERR_PROTOCOL; // not minimally encoded
+		uint64_t plen = ws_rd16_be(data + 2);
+		if (HW_UNLIKELY(plen < 126)) return HW_ERR_PROTOCOL; // not minimally encoded
+		f->payload_len = plen;
 	} else {
-		if (data[2] & 0x80) return HW_ERR_PROTOCOL;
-		uint64_t be;
-		memcpy(&be, data + 2, 8);
-		f->payload_len = __builtin_bswap64(be);
-		if (f->payload_len < 65536) return HW_ERR_PROTOCOL;
+		uint64_t plen = ws_rd64_be(data + 2);
+		if (HW_UNLIKELY(plen - 65536u > UINT64_C(0x7FFFFFFFFFFFFFFF) - 65536u)) return HW_ERR_PROTOCOL;
+		f->payload_len = plen;
 	}
 	// Valid RFC 6455 opcodes: 0..2 (data) and 8..10 (control).
-	if (!((0x0707u >> f->opcode) & 1u)) return HW_ERR_PROTOCOL;
-	if (f->opcode >= 0x8 && (!f->fin || f->payload_len > 125)) return HW_ERR_PROTOCOL;
+	if (HW_UNLIKELY(!((0x0707u >> f->opcode) & 1u))) return HW_ERR_PROTOCOL;
+	if (HW_UNLIKELY(f->opcode >= 0x8 && (!f->fin || f->payload_len > 125))) return HW_ERR_PROTOCOL;
 	if (f->masked) memcpy(f->mask, data + hlen - 4, 4);
 	f->header_len = hlen;
 	return (int)hlen;
@@ -503,17 +505,36 @@ static void copy_trimmed(char *dst, size_t cap, const char *src, size_t n) {
 	dst[n] = '\0';
 }
 
-// Comma-separated token list contains `want` (case-insensitive)?
-static int token_list_has(const char *list, const char *want) {
-	size_t wl = strlen(want);
+// ASCII case-insensitive equality for TCHAR-validated header names against lowercase literals
+// holding only 'a'..'z' and '-' (CR is rejected by TCHAR_TBL, so | 0x20 is exact).
+static inline int eq_ci_hdr(const char *s, const char *lower_lit, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		if (((unsigned char)s[i] | 0x20u) != (unsigned char)lower_lit[i]) return 0;
+	}
+	return 1;
+}
+
+static inline int ascii_eq_ci_n(const char *s, const char *lower_lit, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32u);
+		if (c != (unsigned char)lower_lit[i]) return 0;
+	}
+	return 1;
+}
+
+// Comma-separated token list contains `want` (lowercase ASCII literal, case-insensitive)?
+static int token_list_has(const char *list, size_t list_len, const char *want, size_t wl) {
+	if (list_len == wl) return ascii_eq_ci_n(list, want, wl);
 	const char *p = list;
-	while (*p) {
-		while (*p == ' ' || *p == ',' || *p == '\t') p++;
+	const char *end = list + list_len;
+	while (p < end) {
+		while (p < end && (*p == ' ' || *p == ',' || *p == '\t')) p++;
 		const char *start = p;
-		while (*p && *p != ',') p++;
+		while (p < end && *p != ',') p++;
 		size_t n = (size_t)(p - start);
 		while (n > 0 && isspace((unsigned char)start[n - 1])) n--;
-		if (n == wl && strncasecmp(start, want, wl) == 0) return 1;
+		if (n == wl && ascii_eq_ci_n(start, want, wl)) return 1;
 	}
 	return 0;
 }
@@ -546,24 +567,160 @@ static inline int is_token_char(unsigned char c) {
 	return TCHAR_TBL[c];
 }
 
-// Copy a header value without the whitespace around it. Returns 1 when it did not fit and was cut.
-static int copy_value(char *dst, size_t cap, const char *src, size_t n, size_t *out_len) {
-	while (n > 0 && (src[0] == ' ' || src[0] == '\t')) {
-		src++;
-		n--;
+// Compact overlapping copy for non-overlapping short strings (0..32B) to avoid PLT memcpy calls
+// while keeping hw_http_parse_request_head I-cache footprint small.
+static inline void ws_copy_short(char *dst, const char *src, size_t n) {
+	if (n >= 16) {
+		uint8_t a[16], b[16];
+		memcpy(a, src, 16);
+		memcpy(b, src + n - 16, 16);
+		memcpy(dst, a, 16);
+		memcpy(dst + n - 16, b, 16);
+	} else if (n >= 8) {
+		uint64_t a, b;
+		memcpy(&a, src, 8);
+		memcpy(&b, src + n - 8, 8);
+		memcpy(dst, &a, 8);
+		memcpy(dst + n - 8, &b, 8);
+	} else if (n >= 4) {
+		uint32_t a, b;
+		memcpy(&a, src, 4);
+		memcpy(&b, src + n - 4, 4);
+		memcpy(dst, &a, 4);
+		memcpy(dst + n - 4, &b, 4);
+	} else if (n >= 1) {
+		dst[0] = src[0];
+		dst[n - 1] = src[n - 1];
+		dst[n >> 1] = src[n >> 1];
 	}
-	while (n > 0 && (src[n - 1] == ' ' || src[n - 1] == '\t')) n--;
-	int cut = n >= cap;
-	if (cut) n = cap - 1;
-	memcpy(dst, src, n);
+}
+
+static inline void ws_copy_str(char *dst, const char *src, size_t n) {
+	if (HW_LIKELY(n <= 32)) {
+		ws_copy_short(dst, src, n);
+	} else {
+		memcpy(dst, src, n);
+	}
 	dst[n] = '\0';
-	*out_len = n;
-	return cut;
+}
+
+// Single-pass scan for CRLF at end of a header value, rejecting '\0', bare '\n', and bare '\r'.
+// Peels the first 16 bytes (most HTTP header values end in <16B), then unrolls 32B/iter with SSE2
+// (no vzeroupper cost).
+#if defined(__x86_64__)
+static inline const char *find_value_cr_sse2(const char *s, const char *end, __m128i cr, __m128i nl, __m128i z) {
+	if (end - s >= 16) {
+		__m128i v = _mm_loadu_si128((const __m128i *)s);
+		__m128i hit = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, cr), _mm_cmpeq_epi8(v, nl)), _mm_cmpeq_epi8(v, z));
+		unsigned mask = (unsigned)_mm_movemask_epi8(hit);
+		if (mask) {
+			s += (unsigned)__builtin_ctz(mask);
+			if (HW_UNLIKELY(*s != '\r' || s + 1 >= end || s[1] != '\n')) return NULL;
+			return s;
+		}
+		s += 16;
+		while (end - s >= 32) {
+			__m128i v0 = _mm_loadu_si128((const __m128i *)s);
+			__m128i v1 = _mm_loadu_si128((const __m128i *)(s + 16));
+			__m128i h0 =
+			    _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v0, cr), _mm_cmpeq_epi8(v0, nl)), _mm_cmpeq_epi8(v0, z));
+			__m128i h1 =
+			    _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v1, cr), _mm_cmpeq_epi8(v1, nl)), _mm_cmpeq_epi8(v1, z));
+			if (_mm_movemask_epi8(_mm_or_si128(h0, h1))) {
+				unsigned m0 = (unsigned)_mm_movemask_epi8(h0);
+				if (m0) {
+					s += (unsigned)__builtin_ctz(m0);
+				} else {
+					s += 16 + (unsigned)__builtin_ctz((unsigned)_mm_movemask_epi8(h1));
+				}
+				if (HW_UNLIKELY(*s != '\r' || s + 1 >= end || s[1] != '\n')) return NULL;
+				return s;
+			}
+			s += 32;
+		}
+		if (end - s >= 16) {
+			v = _mm_loadu_si128((const __m128i *)s);
+			hit = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, cr), _mm_cmpeq_epi8(v, nl)), _mm_cmpeq_epi8(v, z));
+			mask = (unsigned)_mm_movemask_epi8(hit);
+			if (mask) {
+				s += (unsigned)__builtin_ctz(mask);
+				if (HW_UNLIKELY(*s != '\r' || s + 1 >= end || s[1] != '\n')) return NULL;
+				return s;
+			}
+			s += 16;
+		}
+	}
+	for (; s < end; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c <= '\r') {
+			if (c == '\r') {
+				if (HW_UNLIKELY(s + 1 >= end || s[1] != '\n')) return NULL;
+				return s;
+			}
+			if (HW_UNLIKELY(c == '\0' || c == '\n')) return NULL;
+		}
+	}
+	return NULL;
+}
+#else
+static inline const char *find_value_cr_scalar(const char *s, const char *end) {
+	for (; s < end; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c <= '\r') {
+			if (c == '\r') {
+				if (HW_UNLIKELY(s + 1 >= end || s[1] != '\n')) return NULL;
+				return s;
+			}
+			if (HW_UNLIKELY(c == '\0' || c == '\n')) return NULL;
+		}
+	}
+	return NULL;
+}
+#endif
+
+static inline void parse_connection_hdr(const char *val, size_t val_len, int *connection, uint8_t *conn_close,
+                                        uint8_t *conn_keepalive) {
+	if (val_len == 7 && ascii_eq_ci_n(val, "upgrade", 7)) {
+		*connection = 1;
+		return;
+	}
+	if (val_len == 5 && ascii_eq_ci_n(val, "close", 5)) {
+		*conn_close = 1;
+		return;
+	}
+	if (val_len == 10 && ascii_eq_ci_n(val, "keep-alive", 10)) {
+		*conn_keepalive = 1;
+		return;
+	}
+	const char *p = val;
+	const char *end = val + val_len;
+	while (p < end) {
+		while (p < end && (*p == ' ' || *p == ',' || *p == '\t')) p++;
+		const char *start = p;
+		while (p < end && *p != ',') p++;
+		size_t n = (size_t)(p - start);
+		while (n > 0 && isspace((unsigned char)start[n - 1])) n--;
+		if (n == 7 && ascii_eq_ci_n(start, "upgrade", 7)) {
+			*connection = 1;
+		} else if (n == 5 && ascii_eq_ci_n(start, "close", 5)) {
+			*conn_close = 1;
+		} else if (n == 10 && ascii_eq_ci_n(start, "keep-alive", 10)) {
+			*conn_keepalive = 1;
+		}
+	}
+}
+
+static inline const char *scan_tchar(const char *p, const char *end) {
+	while (end - p >= 4 && (TCHAR_TBL[(unsigned char)p[0]] & TCHAR_TBL[(unsigned char)p[1]] &
+	                        TCHAR_TBL[(unsigned char)p[2]] & TCHAR_TBL[(unsigned char)p[3]])) {
+		p += 4;
+	}
+	while (p < end && TCHAR_TBL[(unsigned char)*p]) p++;
+	return p;
 }
 
 int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request *req) {
-	if (head == 0) return HW_ERR_PROTOCOL;
-	if (head > HW_HTTP_MAX_REQUEST) return HW_ERR_PROTOCOL;
+	if (HW_UNLIKELY(head == 0 || head > HW_HTTP_MAX_REQUEST)) return HW_ERR_PROTOCOL;
 	// Initialize only scalar/string-start fields instead of zeroing the ~271 KiB headers table.
 	req->method[0] = '\0';
 	req->path[0] = '\0';
@@ -578,201 +735,123 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 
 	const char *p = (const char *)data;
 	const char *end = p + head;
-#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
-	int use_avx512bw = mask_level() >= 3;
-#elif defined(__aarch64__) && !defined(HW_NO_ASM)
-	int use_neon_scan = use_arm_asimd();
-#endif
-	// Request line: METHOD SP PATH SP HTTP/1.1 CRLF
-	const char *eol;
-#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
-	if (use_avx512bw) {
-		size_t rel = hw_http_find_crlf_clean_avx512bw_asm((const uint8_t *)p, (size_t)(end - p));
-		if (rel == 0) return HW_ERR_PROTOCOL;
-		eol = p + rel;
-	} else {
-		eol = memchr(p, '\n', (size_t)(end - p));
-		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
-	}
-#elif defined(__aarch64__) && !defined(HW_NO_ASM)
-	if (use_neon_scan) {
-		size_t rel = hw_http_find_crlf_clean_neon_asm((const uint8_t *)p, (size_t)(end - p));
-		if (rel == 0) return HW_ERR_PROTOCOL;
-		eol = p + rel;
-	} else {
-		eol = memchr(p, '\n', (size_t)(end - p));
-		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
-	}
-#else
-	eol = memchr(p, '\n', (size_t)(end - p));
-	if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
-#endif
-	size_t rline_len = (size_t)(eol - 1 - p);
-#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
-	if (use_avx512bw && rline_len >= 32) {
-		if (!hw_http_check_rline_avx512bw_asm((const uint8_t *)p, rline_len)) return HW_ERR_PROTOCOL;
-	} else {
-		for (size_t i = 0; i < rline_len; i++) {
-			unsigned char c = (unsigned char)p[i];
-			if (c < 0x20 || c == 0x7f) return HW_ERR_PROTOCOL;
-		}
-	}
-#elif defined(__aarch64__) && !defined(HW_NO_ASM)
-	if (use_neon_scan && rline_len >= 16) {
-		if (!hw_http_check_rline_neon_asm((const uint8_t *)p, rline_len)) return HW_ERR_PROTOCOL;
-	} else {
-		for (size_t i = 0; i < rline_len; i++) {
-			unsigned char c = (unsigned char)p[i];
-			if (c < 0x20 || c == 0x7f) return HW_ERR_PROTOCOL;
-		}
-	}
-#else
-	for (size_t i = 0; i < rline_len; i++) {
-		unsigned char c = (unsigned char)p[i];
-		if (c < 0x20 || c == 0x7f) return HW_ERR_PROTOCOL;
-	}
-#endif
-	const char *sp1 = memchr(p, ' ', rline_len);
-	if (!sp1) return HW_ERR_PROTOCOL;
-	const char *sp2 = memchr(sp1 + 1, ' ', (size_t)((p + rline_len) - (sp1 + 1)));
-	if (!sp2) return HW_ERR_PROTOCOL;
-	if ((size_t)((p + rline_len) - (sp2 + 1)) != 8 ||
-	    (strncmp(sp2 + 1, "HTTP/1.1", 8) != 0 && strncmp(sp2 + 1, "HTTP/1.0", 8) != 0)) {
-		return HW_ERR_PROTOCOL;
-	}
-	req->http_minor = (sp2[8] == '1') ? 1 : 0;
 
-	size_t mlen = (size_t)(sp1 - p);
-	if (mlen == 0 || mlen >= sizeof(req->method)) return HW_ERR_PROTOCOL;
-	for (size_t i = 0; i < mlen; i++) {
-		if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
-	}
-	memcpy(req->method, p, mlen);
+	// Single-pass request line: METHOD SP PATH SP HTTP/1.x CRLF.
+	const char *q = scan_tchar(p, end);
+	if (HW_UNLIKELY(q == p || q == end || *q != ' ')) return HW_ERR_PROTOCOL;
+	size_t mlen = (size_t)(q - p);
+	if (HW_UNLIKELY(mlen >= sizeof(req->method))) return HW_ERR_PROTOCOL;
+	int is_get = (mlen == 3 && p[0] == 'G' && p[1] == 'E' && p[2] == 'T');
+	ws_copy_short(req->method, p, mlen);
 	req->method[mlen] = '\0';
 
-	size_t plen = (size_t)(sp2 - (sp1 + 1));
-	if (plen == 0 || plen >= sizeof(req->path)) return HW_ERR_PROTOCOL;
-	memcpy(req->path, sp1 + 1, plen);
-	req->path[plen] = '\0';
+	const char *path_start = q + 1;
+	q = path_start;
+	while (q < end) {
+		unsigned char c = (unsigned char)*q;
+		if (c <= 0x20 || c == 0x7f) {
+			if (HW_LIKELY(c == ' ')) break;
+			return HW_ERR_PROTOCOL;
+		}
+		q++;
+	}
+	if (HW_UNLIKELY(q == path_start || end - q < 11)) return HW_ERR_PROTOCOL;
+	size_t plen = (size_t)(q - path_start);
+	if (HW_UNLIKELY(plen >= sizeof(req->path))) return HW_ERR_PROTOCOL;
+	const char *ver = q + 1;
+	if (HW_UNLIKELY(memcmp(ver, "HTTP/1.", 7) != 0 || (ver[7] != '1' && ver[7] != '0') || ver[8] != '\r' ||
+	                ver[9] != '\n')) {
+		return HW_ERR_PROTOCOL;
+	}
+	req->http_minor = (uint8_t)(ver[7] - '0');
+	ws_copy_str(req->path, path_start, plen);
+
+	// Hoist SSE2 delimiter vectors once per request head (not per header line).
+#if defined(__x86_64__)
+	const __m128i v_cr = _mm_set1_epi8('\r');
+	const __m128i v_nl = _mm_set1_epi8('\n');
+	const __m128i v_zero = _mm_setzero_si128();
+#endif
 
 	// Every header goes into the table as it was sent, or the head is refused. What the table
 	// drops, cuts or folds is what a client uses to hide the header its proxy wrote, or to pass
 	// off one of its own: a proxy and this parser must never disagree on what a header says.
-	int upgrade = 0, connection = 0, version13 = 0, host_count = 0;
-	p = eol + 1;
+	int upgrade = 0, connection = 0, version13 = 0, host_count = 0, hcount = 0;
+	p = ver + 10;
 	while (p < end) {
-		int line_clean = 0;
-#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
-		if (use_avx512bw) {
-			size_t rel = hw_http_find_crlf_clean_avx512bw_asm((const uint8_t *)p, (size_t)(end - p));
-			if (rel == 0) return HW_ERR_PROTOCOL;
-			eol = p + rel;
-			line_clean = 1;
-		} else {
-			eol = memchr(p, '\n', (size_t)(end - p));
-			if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
-		}
-#elif defined(__aarch64__) && !defined(HW_NO_ASM)
-		if (use_neon_scan) {
-			size_t rel = hw_http_find_crlf_clean_neon_asm((const uint8_t *)p, (size_t)(end - p));
-			if (rel == 0) return HW_ERR_PROTOCOL;
-			eol = p + rel;
-			line_clean = 1;
-		} else {
-			eol = memchr(p, '\n', (size_t)(end - p));
-			if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
-		}
-#else
-		eol = memchr(p, '\n', (size_t)(end - p));
-		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
-#endif
-		size_t line_len = (size_t)(eol - p - 1);
-		if (line_len == 0) {
-			if (eol + 1 != end) return HW_ERR_PROTOCOL; // bare-LF/extra lines before \r\n\r\n
+		if (p + 2 <= end && p[0] == '\r' && p[1] == '\n') {
+			if (HW_UNLIKELY(p + 2 != end)) return HW_ERR_PROTOCOL;
 			break;
 		}
-		// A line that starts with whitespace continues the header before it (obs-fold), which
-		// some proxies join and others pass on: refused. So is a name with whitespace or anything
-		// else that is not a token in it, where one side reads a header and the other does not.
-		const char *colon = memchr(p, ':', line_len);
-		if (!colon) return HW_ERR_PROTOCOL;
-		size_t name_len = (size_t)(colon - p);
-		if (name_len == 0 || name_len >= sizeof(req->headers[0].name)) return HW_ERR_PROTOCOL;
-#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
-		if (use_avx512bw && name_len >= 16) {
-			if (!hw_http_check_token_avx512bw_asm((const uint8_t *)p, name_len)) return HW_ERR_PROTOCOL;
-		} else {
-			for (size_t i = 0; i < name_len; i++) {
-				if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
-			}
-		}
-#elif defined(__aarch64__) && !defined(HW_NO_ASM)
-		if (use_neon_scan && name_len >= 16) {
-			if (!hw_http_check_token_neon_asm((const uint8_t *)p, name_len)) return HW_ERR_PROTOCOL;
-		} else {
-			for (size_t i = 0; i < name_len; i++) {
-				if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
-			}
-		}
+		// Single-pass header name scan validates tchar, rejects obs-fold/empty names, and finds ':'.
+		const char *name_start = p;
+		p = scan_tchar(p, end);
+		if (HW_UNLIKELY(p == name_start || p == end || *p != ':')) return HW_ERR_PROTOCOL;
+		size_t name_len = (size_t)(p - name_start);
+		if (HW_UNLIKELY(name_len >= sizeof(req->headers[0].name))) return HW_ERR_PROTOCOL;
+
+		// Skip leading OWS, then scan value once for CRLF while rejecting '\0', bare '\n', bare '\r'.
+		const char *val_start = p + 1;
+		while (val_start < end && (*val_start == ' ' || *val_start == '\t')) val_start++;
+#if defined(__x86_64__)
+		const char *cr = find_value_cr_sse2(val_start, end, v_cr, v_nl, v_zero);
 #else
-		for (size_t i = 0; i < name_len; i++) {
-			if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
-		}
+		const char *cr = find_value_cr_scalar(val_start, end);
 #endif
-		const char *value = colon + 1;
-		size_t value_len = line_len - name_len - 1;
-		// A NUL would end the stored string early, a CR is a line end to some parsers.
-		if (!line_clean && (memchr(value, '\0', value_len) || memchr(value, '\r', value_len))) {
-			return HW_ERR_PROTOCOL;
-		}
-		if (req->header_count >= HW_HTTP_MAX_HEADERS) return HW_ERR_PROTOCOL;
-		hw_http_header *h = &req->headers[req->header_count++];
-		memcpy(h->name, p, name_len);
-		h->name[name_len] = '\0';
-		size_t val_len = 0;
-		h->cut = copy_value(h->value, sizeof(h->value), value, value_len, &val_len);
+		if (HW_UNLIKELY(!cr)) return HW_ERR_PROTOCOL;
+
+		const char *val_end = cr;
+		while (val_end > val_start && (val_end[-1] == ' ' || val_end[-1] == '\t')) val_end--;
+		size_t val_len = (size_t)(val_end - val_start);
+
+		if (HW_UNLIKELY(hcount >= HW_HTTP_MAX_HEADERS)) return HW_ERR_PROTOCOL;
+		hw_http_header *h = &req->headers[hcount++];
+		ws_copy_str(h->name, name_start, name_len);
+		h->cut = val_len >= sizeof(h->value);
+		if (HW_UNLIKELY(h->cut)) val_len = sizeof(h->value) - 1;
+		ws_copy_str(h->value, val_start, val_len);
 		const char *val = h->value;
 
 		switch (name_len) {
 		case 4:
-			if (strncasecmp(p, "Host", 4) == 0) {
-				if (++host_count > 1) return HW_ERR_PROTOCOL;
-				if (h->cut || val_len >= sizeof(req->host)) return HW_ERR_PROTOCOL;
-				memcpy(req->host, val, val_len + 1);
+			if (eq_ci_hdr(name_start, "host", 4)) {
+				if (HW_UNLIKELY(++host_count > 1)) return HW_ERR_PROTOCOL;
+				if (HW_UNLIKELY(h->cut || val_len >= sizeof(req->host))) return HW_ERR_PROTOCOL;
+				ws_copy_str(req->host, val, val_len);
 			}
 			break;
 		case 7:
-			if (strncasecmp(p, "Upgrade", 7) == 0) upgrade = token_list_has(val, "websocket");
+			if (eq_ci_hdr(name_start, "upgrade", 7)) upgrade = token_list_has(val, val_len, "websocket", 9);
 			break;
 		case 10:
-			if (strncasecmp(p, "Connection", 10) == 0) {
-				if (token_list_has(val, "upgrade")) connection = 1;
-				if (token_list_has(val, "close")) req->conn_close = 1;
-				if (token_list_has(val, "keep-alive")) req->conn_keepalive = 1;
+			if (eq_ci_hdr(name_start, "connection", 10)) {
+				parse_connection_hdr(val, val_len, &connection, &req->conn_close, &req->conn_keepalive);
 			}
 			break;
 		case 17:
-			if (strncasecmp(p, "Sec-WebSocket-Key", 17) == 0) {
+			if (eq_ci_hdr(name_start, "sec-websocket-key", 17)) {
 				size_t klen = val_len < sizeof(req->ws_key) - 1 ? val_len : sizeof(req->ws_key) - 1;
-				memcpy(req->ws_key, val, klen);
-				req->ws_key[klen] = '\0';
+				ws_copy_str(req->ws_key, val, klen);
 			}
 			break;
 		case 21:
-			if (strncasecmp(p, "Sec-WebSocket-Version", 21) == 0) version13 = token_list_has(val, "13");
+			if (eq_ci_hdr(name_start, "sec-websocket-version", 21)) {
+				version13 = token_list_has(val, val_len, "13", 2);
+			}
 			break;
 		case 22:
-			if (strncasecmp(p, "Sec-WebSocket-Protocol", 22) == 0) {
+			if (eq_ci_hdr(name_start, "sec-websocket-protocol", 22)) {
 				first_token(req->ws_protocol, sizeof(req->ws_protocol), val);
 			}
 			break;
 		default:
 			break;
 		}
-		p = eol + 1;
+		p = cr + 2;
 	}
-	if (req->http_minor >= 1 && host_count == 0) return HW_ERR_PROTOCOL;
-	req->is_websocket = upgrade && connection && version13 && req->ws_key[0] && strcmp(req->method, "GET") == 0;
+	req->header_count = hcount;
+	if (HW_UNLIKELY(req->http_minor >= 1 && host_count == 0)) return HW_ERR_PROTOCOL;
+	req->is_websocket = upgrade && connection && version13 && req->ws_key[0] && is_get;
 	return (int)head;
 }
 

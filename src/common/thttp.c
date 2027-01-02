@@ -26,6 +26,15 @@ static inline uint32_t thttp_rd32_le(const uint8_t *p) {
 	return v;
 }
 
+static inline uint64_t thttp_rd64_le(const uint8_t *p) {
+	uint64_t v;
+	memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap64(v);
+#endif
+	return v;
+}
+
 static inline void thttp_wr16_le(uint8_t *p, uint16_t v) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	v = __builtin_bswap16(v);
@@ -66,62 +75,102 @@ static const uint8_t PATH_BAD_LUT[256] = {
 
 static inline int valid_token(const char *s, size_t len) {
 	if (HW_UNLIKELY(len == 0)) return 0;
-	for (size_t i = 0; i < len; i++) {
-		if (HW_UNLIKELY(!TCHAR_LUT[(unsigned char)s[i]])) return 0;
+	uint8_t ok = 1;
+	size_t i = 0;
+	while (i + 4 <= len) {
+		ok &= TCHAR_LUT[(unsigned char)s[i]] & TCHAR_LUT[(unsigned char)s[i + 1]] & TCHAR_LUT[(unsigned char)s[i + 2]] &
+		      TCHAR_LUT[(unsigned char)s[i + 3]];
+		i += 4;
 	}
-	return 1;
+	for (; i < len; i++) ok &= TCHAR_LUT[(unsigned char)s[i]];
+	return ok;
+}
+
+static inline uint64_t swar_val_bad(uint64_t w) {
+	const uint64_t lo = 0x0101010101010101ULL;
+	const uint64_t hi = 0x8080808080808080ULL;
+	uint64_t wr = w ^ 0x0d0d0d0d0d0d0d0dULL;
+	uint64_t wn = w ^ 0x0a0a0a0a0a0a0a0aULL;
+	uint64_t z0 = (w - lo) & ~w;
+	uint64_t zr = (wr - lo) & ~wr;
+	uint64_t zn = (wn - lo) & ~wn;
+	return (z0 | zr | zn) & hi;
 }
 
 static inline int valid_value(const char *s, size_t len) {
 	size_t i = 0;
-	// Branchless SWAR check for '\0', '\r' (0x0d), or '\n' (0x0a) 8 bytes at a time.
-	while (i + 8 <= len) {
+	// Branchless SWAR check for '\0', '\r' (0x0d), or '\n' (0x0a), 16 bytes/iter then 8 bytes.
+	while (i + 16 <= len) {
+		uint64_t w0, w1;
+		memcpy(&w0, s + i, 8);
+		memcpy(&w1, s + i + 8, 8);
+		if (HW_UNLIKELY((swar_val_bad(w0) | swar_val_bad(w1)) != 0)) return 0;
+		i += 16;
+	}
+	if (i + 8 <= len) {
 		uint64_t w;
 		memcpy(&w, s + i, 8);
-		const uint64_t lo = 0x0101010101010101ULL;
-		const uint64_t hi = 0x8080808080808080ULL;
-		uint64_t wr = w ^ 0x0d0d0d0d0d0d0d0dULL;
-		uint64_t wn = w ^ 0x0a0a0a0a0a0a0a0aULL;
-		uint64_t z0 = (w - lo) & ~w;
-		uint64_t zr = (wr - lo) & ~wr;
-		uint64_t zn = (wn - lo) & ~wn;
-		if (HW_UNLIKELY(((z0 | zr | zn) & hi) != 0)) return 0;
+		if (HW_UNLIKELY(swar_val_bad(w) != 0)) return 0;
 		i += 8;
 	}
-	for (; i < len; i++) {
-		if (HW_UNLIKELY(VAL_BAD_LUT[(unsigned char)s[i]])) return 0;
-	}
-	return 1;
+	uint8_t bad = 0;
+	for (; i < len; i++) bad |= VAL_BAD_LUT[(unsigned char)s[i]];
+	return !bad;
+}
+
+static inline uint64_t swar_path_bad(uint64_t w) {
+	const uint64_t lo = 0x0101010101010101ULL;
+	const uint64_t hi = 0x8080808080808080ULL;
+	// Reject 0x00..0x20 (lt21), '#' (0x23), and DEL (0x7f).
+	// If all bytes are >= 0x21, w - 0x21... never borrows across lanes and high bytes (>=0x80)
+	// are cleared by & ~w; if any byte is < 0x21, the lowest-index such lane gets no borrow and
+	// sets bit 7.
+	uint64_t lt21 = (w - 0x2121212121212121ULL) & ~w;
+	uint64_t wh = w ^ 0x2323232323232323ULL;
+	uint64_t wd = w ^ 0x7f7f7f7f7f7f7f7fULL;
+	uint64_t eqh = (wh - lo) & ~wh;
+	uint64_t eqd = (wd - lo) & ~wd;
+	return (lt21 | eqh | eqd) & hi;
 }
 
 static inline int valid_path(const char *s, size_t len) {
 	// Reject controls, spaces, DEL and '#' (fragments are never sent on the wire and would
 	// be stripped differently by upstream parsers than by the policy hook).
 	if (HW_UNLIKELY(len == 0 || len > HW_THTTP_MAX_PATH || s[0] != '/')) return 0;
-	for (size_t i = 1; i < len; i++) {
-		if (HW_UNLIKELY(PATH_BAD_LUT[(unsigned char)s[i]])) return 0;
+	size_t i = 1;
+	while (i + 16 <= len) {
+		uint64_t w0, w1;
+		memcpy(&w0, s + i, 8);
+		memcpy(&w1, s + i + 8, 8);
+		if (HW_UNLIKELY((swar_path_bad(w0) | swar_path_bad(w1)) != 0)) return 0;
+		i += 16;
 	}
-	return 1;
+	if (i + 8 <= len) {
+		uint64_t w;
+		memcpy(&w, s + i, 8);
+		if (HW_UNLIKELY(swar_path_bad(w) != 0)) return 0;
+		i += 8;
+	}
+	uint8_t bad = 0;
+	for (; i < len; i++) bad |= PATH_BAD_LUT[(unsigned char)s[i]];
+	return !bad;
 }
 
 int hw_thttp_header_valid(const char *name, size_t name_len, const char *val, size_t val_len) {
 	return valid_token(name, name_len) && valid_value(val, val_len);
 }
 
-static inline int ci_eq_n(const char *a, const char *lit, size_t n) {
-	for (size_t i = 0; i < n; i++) {
-		unsigned char ca = (unsigned char)a[i];
-		unsigned char cb = (unsigned char)lit[i];
-		if (ca != cb && (ca | 0x20u) != cb) return 0;
-		if (ca != cb && (cb < 'a' || cb > 'z')) return 0;
-	}
-	return 1;
+static inline int thttp_ci_eq4(const char *p, uint32_t lit, uint32_t mask) {
+	return (thttp_rd32_le((const uint8_t *)p) | mask) == lit;
+}
+
+static inline int thttp_ci_eq8(const char *p, uint64_t lit, uint64_t mask) {
+	return (thttp_rd64_le((const uint8_t *)p) | mask) == lit;
 }
 
 int hw_thttp_header_stripped(const char *name, size_t len) {
 	if (HW_UNLIKELY(len < 2 || len > 23)) return 0;
-	unsigned char c0 = (unsigned char)name[0] | 0x20u;
-	// Dispatch on exact length to avoid scanning all 15 forbidden header names.
+	// Exact length dispatch with SWAR lowercase masks (0x20 on ASCII letters only, 0x00 on '-').
 	// Client IP headers: X-Real-IP(9), Forwarded(9), X-Client-IP(11), True-Client-IP(14),
 	//                    X-Forwarded-For(15), CF-Connecting-IP(16).
 	// Hop-by-hop/framing: TE(2), Host(4), Upgrade(7), Keep-Alive(10), Connection(10),
@@ -129,35 +178,50 @@ int hw_thttp_header_stripped(const char *name, size_t len) {
 	// Internal: X-HolyWisp-Proxy-Secret(23).
 	switch (len) {
 	case 2:
-		return c0 == 't' && ((unsigned char)name[1] | 0x20u) == 'e';
+		return ((unsigned char)name[0] | 0x20u) == 't' && ((unsigned char)name[1] | 0x20u) == 'e';
 	case 4:
-		return c0 == 'h' && ci_eq_n(name, "host", 4);
+		return thttp_ci_eq4(name, 0x74736f68u, 0x20202020u); // "host"
 	case 7:
-		return c0 == 'u' && ci_eq_n(name, "upgrade", 7);
+		return thttp_ci_eq4(name, 0x72677075u, 0x20202020u) &&
+		       thttp_ci_eq4(name + 3, 0x65646172u, 0x20202020u); // "upgrade"
 	case 9:
-		if (c0 == 'x') return ci_eq_n(name, "x-real-ip", 9);
-		if (c0 == 'f') return ci_eq_n(name, "forwarded", 9);
-		return 0;
+		return (thttp_ci_eq8(name, 0x692d6c6165722d78ULL, 0x2000202020200020ULL) &&
+		        thttp_ci_eq4(name + 5, 0x70692d6cu, 0x20200020u)) || // "x-real-ip"
+		       (thttp_ci_eq8(name, 0x6564726177726f66ULL, 0x2020202020202020ULL) &&
+		        thttp_ci_eq4(name + 5, 0x64656472u, 0x20202020u)); // "forwarded"
 	case 10:
-		if (c0 == 'c') return ci_eq_n(name, "connection", 10);
-		if (c0 == 'k') return ci_eq_n(name, "keep-alive", 10);
-		return 0;
+		return (thttp_ci_eq8(name, 0x697463656e6e6f63ULL, 0x2020202020202020ULL) &&
+		        thttp_ci_eq4(name + 6, 0x6e6f6974u, 0x20202020u)) || // "connection"
+		       (thttp_ci_eq8(name, 0x696c612d7065656bULL, 0x2020200020202020ULL) &&
+		        thttp_ci_eq4(name + 6, 0x6576696cu, 0x20202020u)); // "keep-alive"
 	case 11:
-		return c0 == 'x' && ci_eq_n(name, "x-client-ip", 11);
+		return thttp_ci_eq8(name, 0x746e65696c632d78ULL, 0x2020202020200020ULL) &&
+		       thttp_ci_eq4(name + 7, 0x70692d74u, 0x20200020u); // "x-client-ip"
 	case 14:
-		if (c0 == 'c') return ci_eq_n(name, "content-length", 14);
-		if (c0 == 't') return ci_eq_n(name, "true-client-ip", 14);
-		return 0;
+		return (thttp_ci_eq8(name, 0x2d746e65746e6f63ULL, 0x0020202020202020ULL) &&
+		        thttp_ci_eq4(name + 8, 0x676e656cu, 0x20202020u) &&
+		        thttp_ci_eq4(name + 10, 0x6874676eu, 0x20202020u)) || // "content-length"
+		       (thttp_ci_eq8(name, 0x696c632d65757274ULL, 0x2020200020202020ULL) &&
+		        thttp_ci_eq4(name + 8, 0x2d746e65u, 0x00202020u) &&
+		        thttp_ci_eq4(name + 10, 0x70692d74u, 0x20200020u)); // "true-client-ip"
 	case 15:
-		return c0 == 'x' && ci_eq_n(name, "x-forwarded-for", 15);
+		return thttp_ci_eq8(name, 0x726177726f662d78ULL, 0x2020202020200020ULL) &&
+		       thttp_ci_eq4(name + 8, 0x2d646564u, 0x00202020u) &&
+		       thttp_ci_eq4(name + 11, 0x726f662du, 0x20202000u); // "x-forwarded-for"
 	case 16:
-		if (c0 == 'c') return ci_eq_n(name, "cf-connecting-ip", 16);
-		if (c0 == 'p') return ci_eq_n(name, "proxy-connection", 16);
-		return 0;
+		return (thttp_ci_eq8(name, 0x656e6e6f632d6663ULL, 0x2020202020002020ULL) &&
+		        thttp_ci_eq8(name + 8, 0x70692d676e697463ULL, 0x2020002020202020ULL)) || // "cf-connecting-ip"
+		       (thttp_ci_eq8(name, 0x6f632d79786f7270ULL, 0x2020002020202020ULL) &&
+		        thttp_ci_eq8(name + 8, 0x6e6f697463656e6eULL, 0x2020202020202020ULL)); // "proxy-connection"
 	case 17:
-		return c0 == 't' && ci_eq_n(name, "transfer-encoding", 17);
+		return thttp_ci_eq8(name, 0x726566736e617274ULL, 0x2020202020202020ULL) &&
+		       thttp_ci_eq8(name + 8, 0x6e69646f636e652dULL, 0x2020202020202000ULL) &&
+		       thttp_ci_eq4(name + 13, 0x676e6964u, 0x20202020u); // "transfer-encoding"
 	case 23:
-		return c0 == 'x' && ci_eq_n(name, "x-holywisp-proxy-secret", 23);
+		return thttp_ci_eq8(name, 0x6977796c6f682d78ULL, 0x2020202020200020ULL) &&
+		       thttp_ci_eq8(name + 8, 0x79786f72702d7073ULL, 0x2020202020002020ULL) &&
+		       thttp_ci_eq4(name + 16, 0x6365732du, 0x20202000u) &&
+		       thttp_ci_eq4(name + 19, 0x74657263u, 0x20202020u); // "x-holywisp-proxy-secret"
 	default:
 		return 0;
 	}

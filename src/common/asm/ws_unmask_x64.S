@@ -26,10 +26,13 @@ hw_ws_mask_avx512bw_asm:
 	testq	%rdx, %rdx
 	jz	.L512bw_ret_plain
 
-	vpbroadcastd %ecx, %zmm0
 	cmpq	$64, %rdx
-	jb	.L512bw_tail_only
+	jb	.L512bw_small
 
+	cmpq	$128, %rdx
+	jbe	.L512bw_64_128
+
+	vpbroadcastd %ecx, %zmm0
 	testb	$63, %dil
 	jz	.L512bw_aligned
 
@@ -100,6 +103,41 @@ hw_ws_mask_avx512bw_asm:
 	subq	$32, %rdx
 
 .L512bw_aligned:
+	/* For very large out-of-place buffers (> L3 = 32 MiB on Zen 4), streaming stores
+	 * avoid DRAM RFO write-allocate. Smaller buffers stay hot in L2/L3 (2.5x faster). */
+	cmpq	$33554432, %rdx
+	jb	.L512bw_aligned_t
+	cmpq	%rsi, %rdi
+	je	.L512bw_aligned_t
+	/* Avoid NT if src and dst might overlap within [dst, dst+len). */
+	movq	%rdi, %rax
+	subq	%rsi, %rax
+	cmpq	%rdx, %rax
+	jb	.L512bw_aligned_t
+	movq	%rsi, %rax
+	subq	%rdi, %rax
+	cmpq	%rdx, %rax
+	jb	.L512bw_aligned_t
+
+	.p2align 5
+.L512bw_loop256_nt:
+	vpxorq	(%rsi), %zmm0, %zmm1
+	vpxorq	64(%rsi), %zmm0, %zmm2
+	vpxorq	128(%rsi), %zmm0, %zmm3
+	vpxorq	192(%rsi), %zmm0, %zmm4
+	vmovntdq %zmm1, (%rdi)
+	vmovntdq %zmm2, 64(%rdi)
+	vmovntdq %zmm3, 128(%rdi)
+	vmovntdq %zmm4, 192(%rdi)
+	addq	$256, %rsi
+	addq	$256, %rdi
+	subq	$256, %rdx
+	cmpq	$256, %rdx
+	jae	.L512bw_loop256_nt
+	sfence
+	jmp	.L512bw_aligned64
+
+.L512bw_aligned_t:
 	cmpq	$256, %rdx
 	jb	.L512bw_aligned64
 
@@ -166,7 +204,105 @@ hw_ws_mask_avx512bw_asm:
 .L512bw_tail:
 	testq	%rdx, %rdx
 	jz	.L512bw_done
-.L512bw_tail_only:
+	/* Use unmasked load/XOR/store tail to avoid masked vmovdqu8 STLF stalls. */
+	testb	$32, %dl
+	jz	.L512bw_t16
+	vmovdqu	(%rsi), %ymm1
+	vpxor	%ymm0, %ymm1, %ymm1
+	vmovdqu	%ymm1, (%rdi)
+	addq	$32, %rsi
+	addq	$32, %rdi
+.L512bw_t16:
+	testb	$16, %dl
+	jz	.L512bw_t8
+	vmovdqu	(%rsi), %xmm1
+	vpxor	%xmm0, %xmm1, %xmm1
+	vmovdqu	%xmm1, (%rdi)
+	addq	$16, %rsi
+	addq	$16, %rdi
+.L512bw_t8:
+	testb	$8, %dl
+	jz	.L512bw_t4
+	vmovq	(%rsi), %xmm1
+	vpxor	%xmm0, %xmm1, %xmm1
+	vmovq	%xmm1, (%rdi)
+	addq	$8, %rsi
+	addq	$8, %rdi
+.L512bw_t4:
+	testb	$4, %dl
+	jz	.L512bw_t2
+	movl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movl	%eax, (%rdi)
+	addq	$4, %rsi
+	addq	$4, %rdi
+.L512bw_t2:
+	testb	$2, %dl
+	jz	.L512bw_t1
+	movzwl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movw	%ax, (%rdi)
+	addq	$2, %rsi
+	addq	$2, %rdi
+	shrl	$16, %ecx
+.L512bw_t1:
+	testb	$1, %dl
+	jz	.L512bw_done
+	movzbl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movb	%al, (%rdi)
+
+.L512bw_done:
+	vzeroupper
+.L512bw_ret_plain:
+	ret
+
+	.p2align 4
+.L512bw_64_128:
+	cmpq	%rsi, %rdi
+	je	.L512bw_64_128_inp
+	/* Out-of-place 64..128B: overlapping 2-ZMM (zero STLF stall, 1.3ns on Zen 4). */
+	vpbroadcastd %ecx, %zmm0
+	movl	%ecx, %r8d
+	movl	%edx, %ecx
+	andl	$3, %ecx
+	shll	$3, %ecx
+	rorl	%cl, %r8d
+	vpbroadcastd %r8d, %zmm3
+	vmovdqu64 (%rsi), %zmm1
+	vmovdqu64 -64(%rsi, %rdx), %zmm2
+	vpxorq	%zmm0, %zmm1, %zmm1
+	vpxorq	%zmm3, %zmm2, %zmm2
+	vmovdqu64 %zmm1, (%rdi)
+	vmovdqu64 %zmm2, -64(%rdi, %rdx)
+	vzeroupper
+	ret
+
+.L512bw_64_128_inp:
+	/* In-place 64..128B: non-overlapping stores avoid partial STLF stalls. */
+	vpbroadcastd %ecx, %zmm0
+	vmovdqu64 (%rsi), %zmm1
+	vpxorq	%zmm0, %zmm1, %zmm1
+	vmovdqu64 %zmm1, (%rdi)
+	addq	$64, %rsi
+	addq	$64, %rdi
+	subq	$64, %rdx
+	jz	.L512bw_done
+	cmpq	$64, %rdx
+	jne	.L512bw_tail
+	vmovdqu64 (%rsi), %zmm1
+	vpxorq	%zmm0, %zmm1, %zmm1
+	vmovdqu64 %zmm1, (%rdi)
+	vzeroupper
+	ret
+
+	.p2align 4
+.L512bw_small:
+	/* len < 64: out-of-place uses single masked vmovdqu8 (1.05 ns unloaded, zero STLF stall);
+	 * in-place uses non-overlapping XMM/scalar ladder to avoid masked-store STLF stall. */
+	cmpq	%rsi, %rdi
+	je	.L512bw_small_inp
+	vpbroadcastd %ecx, %zmm0
 	movl	$64, %ecx
 	subl	%edx, %ecx
 	movq	$-1, %rax
@@ -175,10 +311,61 @@ hw_ws_mask_avx512bw_asm:
 	vmovdqu8 (%rsi), %zmm1{%k1}{z}
 	vpxorq	%zmm0, %zmm1, %zmm1
 	vmovdqu8 %zmm1, (%rdi){%k1}
-
-.L512bw_done:
 	vzeroupper
-.L512bw_ret_plain:
+	ret
+
+.L512bw_small_inp:
+	vmovd	%ecx, %xmm0
+	vpshufd	$0, %xmm0, %xmm0
+	testb	$32, %dl
+	jz	.L512bw_si16
+	vmovdqu	(%rsi), %xmm1
+	vmovdqu	16(%rsi), %xmm2
+	vpxor	%xmm0, %xmm1, %xmm1
+	vpxor	%xmm0, %xmm2, %xmm2
+	vmovdqu	%xmm1, (%rdi)
+	vmovdqu	%xmm2, 16(%rdi)
+	addq	$32, %rsi
+	addq	$32, %rdi
+.L512bw_si16:
+	testb	$16, %dl
+	jz	.L512bw_si8
+	vmovdqu	(%rsi), %xmm1
+	vpxor	%xmm0, %xmm1, %xmm1
+	vmovdqu	%xmm1, (%rdi)
+	addq	$16, %rsi
+	addq	$16, %rdi
+.L512bw_si8:
+	testb	$8, %dl
+	jz	.L512bw_si4
+	vmovq	(%rsi), %xmm1
+	vpxor	%xmm0, %xmm1, %xmm1
+	vmovq	%xmm1, (%rdi)
+	addq	$8, %rsi
+	addq	$8, %rdi
+.L512bw_si4:
+	testb	$4, %dl
+	jz	.L512bw_si2
+	movl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movl	%eax, (%rdi)
+	addq	$4, %rsi
+	addq	$4, %rdi
+.L512bw_si2:
+	testb	$2, %dl
+	jz	.L512bw_si1
+	movzwl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movw	%ax, (%rdi)
+	addq	$2, %rsi
+	addq	$2, %rdi
+	shrl	$16, %ecx
+.L512bw_si1:
+	testb	$1, %dl
+	jz	.L512bw_ret_plain
+	movzbl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movb	%al, (%rdi)
 	ret
 	.size hw_ws_mask_avx512bw_asm, .-hw_ws_mask_avx512bw_asm
 

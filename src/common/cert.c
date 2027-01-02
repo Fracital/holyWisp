@@ -153,13 +153,14 @@ typedef struct {
 	int year, month, day, hour, min, sec;
 } civil;
 
-// Days from 1970-01-01 to the first of the given month.
+// Days from 1970-01-01 to the first of the given month (Howard Hinnant's civil algorithm).
 static int64_t days_from_civil(int y, int m) {
-	int64_t days = 0;
-	for (int i = 1970; i < y; i++) days += 365 + is_leap(i);
-	for (int i = y; i < 1970; i++) days -= 365 + is_leap(i);
-	for (int i = 1; i < m; i++) days += month_days(y, i);
-	return days;
+	y -= m <= 2;
+	int era = (y >= 0 ? y : y - 399) / 400;
+	unsigned yoe = (unsigned)(y - era * 400);
+	unsigned doy = (153u * (unsigned)(m + (m > 2 ? -3 : 9)) + 2u) / 5u;
+	unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+	return (int64_t)era * 146097LL + (int64_t)doe - 719468LL;
 }
 
 static int civil_from_unix(int64_t t, civil *c) {
@@ -170,23 +171,19 @@ static int civil_from_unix(int64_t t, civil *c) {
 		secs += 86400;
 		days--;
 	}
-	int y = 1970;
-	while (days < 0) {
-		y--;
-		days += 365 + is_leap(y);
-	}
-	while (days >= 365 + is_leap(y)) {
-		days -= 365 + is_leap(y);
-		y++;
-	}
-	int m = 1;
-	while (days >= month_days(y, m)) {
-		days -= month_days(y, m);
-		m++;
-	}
+	int64_t z = days + 719468LL;
+	int64_t era = (z >= 0 ? z : z - 146096LL) / 146097LL;
+	unsigned doe = (unsigned)(z - era * 146097LL);
+	unsigned yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+	int y = (int)yoe + (int)era * 400;
+	unsigned doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+	unsigned mp = (5u * doy + 2u) / 153u;
+	unsigned d = doy - (153u * mp + 2u) / 5u + 1u;
+	unsigned m = mp + (mp < 10u ? 3u : (unsigned)-9);
+	y += (m <= 2u);
 	c->year = y;
-	c->month = m;
-	c->day = (int)days + 1;
+	c->month = (int)m;
+	c->day = (int)d;
 	c->hour = (int)(secs / 3600);
 	c->min = (int)(secs / 60 % 60);
 	c->sec = (int)(secs % 60);
@@ -227,8 +224,9 @@ static int w_time(der_w *w, int64_t t) {
 static int read_digits(const uint8_t *s, int n, int *out) {
 	int v = 0;
 	for (int i = 0; i < n; i++) {
-		if (s[i] < '0' || s[i] > '9') return -1;
-		v = v * 10 + (s[i] - '0');
+		unsigned d = (unsigned)(s[i] - '0');
+		if (d > 9u) return -1;
+		v = v * 10 + (int)d;
 	}
 	*out = v;
 	return 0;
@@ -326,6 +324,7 @@ int hw_cert_selfsigned(const uint8_t priv[HW_P256_PRIV_LEN], const uint8_t pub[H
 	serial[0] = (uint8_t)((serial[0] & 0x7f) | 0x40);
 
 	der_w w = {0};
+	w_reserve(&w, 1024);
 	w_begin(&w, TAG_SEQUENCE); // Certificate
 	size_t tbs_off = w.len;
 	w_begin(&w, TAG_SEQUENCE); // TBSCertificate
@@ -395,21 +394,32 @@ typedef struct {
 
 // The next TLV of r, which must have the given tag and a definite, minimal length that fits in
 // what is left. Its content goes to *content (when not NULL) and r moves past it.
-static int r_tlv(der_r *r, uint8_t tag, der_r *content) {
+static inline int r_tlv(der_r *r, uint8_t tag, der_r *content) {
 	size_t left = (size_t)(r->end - r->p);
 	if (left < 2 || r->p[0] != tag) return -1;
 	const uint8_t *q = r->p + 1;
 	left--;
 	size_t len = *q++;
 	left--;
-	if (len & 0x80) {
+	if (len >= 0x80) {
 		size_t nb = len & 0x7f;
-		if (nb == 0 || nb > 4 || nb > left || q[0] == 0) return -1; // indefinite, huge, leading zero
-		len = 0;
-		for (size_t i = 0; i < nb; i++) len = len << 8 | q[i];
-		q += nb;
-		left -= nb;
-		if (len < 0x80) return -1; // the short form was required
+		if (nb == 1) {
+			if (left < 1 || q[0] < 0x80) return -1;
+			len = q[0];
+			q++;
+			left--;
+		} else if (nb == 2) {
+			if (left < 2 || q[0] == 0) return -1;
+			len = ((size_t)q[0] << 8) | q[1];
+			q += 2;
+			left -= 2;
+		} else {
+			if (nb == 0 || nb > 4 || nb > left || q[0] == 0) return -1; // indefinite, huge, leading zero
+			len = 0;
+			for (size_t i = 0; i < nb; i++) len = len << 8 | q[i];
+			q += nb;
+			left -= nb;
+		}
 	}
 	if (len > left) return -1;
 	if (content) {
@@ -514,10 +524,13 @@ int hw_cert_not_after(const uint8_t *der, size_t len, int64_t *out) {
 // --- PEM ----------------------------------------------------------------------------------
 
 // The first occurrence of needle in [p, end), or NULL.
-static const char *find(const char *p, const char *end, const char *needle) {
-	size_t n = strlen(needle);
-	for (; (size_t)(end - p) >= n; p++) {
-		if (memcmp(p, needle, n) == 0) return p;
+static const char *find(const char *p, const char *end, const char *needle, size_t n) {
+	if (n == 0) return p;
+	while ((size_t)(end - p) >= n) {
+		const char *hit = memchr(p, (unsigned char)needle[0], (size_t)(end - p) - n + 1);
+		if (!hit) return NULL;
+		if (n == 1 || memcmp(hit + 1, needle + 1, n - 1) == 0) return hit;
+		p = hit + 1;
 	}
 	return NULL;
 }
@@ -531,23 +544,29 @@ typedef struct {
 // moves *pos past it, 0 when there are no more, -1 for a BEGIN without its END.
 static int pem_next(const char **pos, const char *end, pem_block *b) {
 	static const char begin[] = "-----BEGIN ";
+	static const char end_prefix[] = "-----END ";
 	static const char dashes[] = "-----";
-	const char *s = find(*pos, end, begin);
+	const char *s = find(*pos, end, begin, sizeof(begin) - 1);
 	if (!s) return 0;
 	const char *label = s + sizeof(begin) - 1;
-	const char *close = find(label, end, dashes);
+	const char *close = find(label, end, dashes, sizeof(dashes) - 1);
 	if (!close || close - label > LABEL_MAX || memchr(label, '\n', (size_t)(close - label))) return -1;
-	char end_line[sizeof("-----END ") + LABEL_MAX + sizeof(dashes)];
+	char end_line[sizeof(end_prefix) - 1 + LABEL_MAX + sizeof(dashes) - 1];
 	size_t ll = (size_t)(close - label);
-	snprintf(end_line, sizeof(end_line), "-----END %.*s-----", (int)ll, label);
+	size_t el = sizeof(end_prefix) - 1;
+	memcpy(end_line, end_prefix, el);
+	memcpy(end_line + el, label, ll);
+	el += ll;
+	memcpy(end_line + el, dashes, sizeof(dashes) - 1);
+	el += sizeof(dashes) - 1;
 	const char *body = close + sizeof(dashes) - 1;
-	const char *e = find(body, end, end_line);
+	const char *e = find(body, end, end_line, el);
 	if (!e) return -1;
 	b->label = label;
 	b->label_len = ll;
 	b->body = body;
 	b->body_len = (size_t)(e - body);
-	*pos = e + strlen(end_line);
+	*pos = e + el;
 	return 1;
 }
 
@@ -555,27 +574,66 @@ static int pem_is(const pem_block *b, const char *label) {
 	return b->label_len == strlen(label) && memcmp(b->label, label, b->label_len) == 0;
 }
 
-static int b64_value(char c) {
-	if (c >= 'A' && c <= 'Z') return c - 'A';
-	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-	if (c >= '0' && c <= '9') return c - '0' + 52;
-	if (c == '+') return 62;
-	if (c == '/') return 63;
-	return -1;
-}
+// -1: invalid, -2: whitespace, -3: '=', 0..63: Base64 sextet.
+static const int8_t B64_LUT[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -2, -2, -1, -1, -2, -1, -1, // 0x00..0x0f (\t, \n, \r)
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0x10..0x1f
+    -2, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63, // 0x20..0x2f (' ', '+', '/')
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -3, -1, -1, // 0x30..0x3f ('0'..'9', '=')
+    -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, // 0x40..0x4f ('A'..'O')
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1, // 0x50..0x5f ('P'..'Z')
+    -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, // 0x60..0x6f ('a'..'o')
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1, // 0x70..0x7f ('p'..'z')
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0x80..0x8f
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0x90..0x9f
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0xa0..0xaf
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0xb0..0xbf
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0xc0..0xcf
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0xd0..0xdf
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0xe0..0xef
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 0xf0..0xff
+};
 
 // Strict Base64 of a PEM body: whitespace anywhere, otherwise only the alphabet, then at most two
 // '=' that complete the last quantum, and zero unused bits. Returns a malloc'ed buffer, or NULL.
 static uint8_t *b64_decode(const char *s, size_t n, size_t *out_len) {
 	uint8_t *out = malloc(n / 4 * 3 + 3);
 	if (!out) return NULL;
+	const uint8_t *u = (const uint8_t *)s;
 	size_t o = 0, pad = 0;
 	uint32_t acc = 0;
 	unsigned k = 0; // characters in the current quantum
-	for (size_t i = 0; i < n; i++) {
-		char c = s[i];
-		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
-		if (c == '=') {
+	size_t i = 0;
+	while (i < n) {
+		if (k == 0 && pad == 0 && i + 4 <= n) {
+			int8_t v0 = B64_LUT[u[i]];
+			int8_t v1 = B64_LUT[u[i + 1]];
+			int8_t v2 = B64_LUT[u[i + 2]];
+			int8_t v3 = B64_LUT[u[i + 3]];
+			if (((v0 | v1 | v2 | v3) & 0x80) == 0) {
+				uint32_t w = ((uint32_t)v0 << 18) | ((uint32_t)v1 << 12) | ((uint32_t)v2 << 6) | (uint32_t)v3;
+				out[o] = (uint8_t)(w >> 16);
+				out[o + 1] = (uint8_t)(w >> 8);
+				out[o + 2] = (uint8_t)w;
+				o += 3;
+				i += 4;
+				continue;
+			}
+		}
+		int8_t v = B64_LUT[u[i++]];
+		if (v >= 0) {
+			if (pad) goto fail;
+			acc = acc << 6 | (uint32_t)v;
+			if (++k == 4) {
+				out[o++] = (uint8_t)(acc >> 16);
+				out[o++] = (uint8_t)(acc >> 8);
+				out[o++] = (uint8_t)acc;
+				k = 0;
+				acc = 0;
+			}
+		} else if (v == -2) {
+			continue;
+		} else if (v == -3) {
 			if (k < 2) goto fail; // '=' stands for the third or fourth character only
 			pad++;
 			acc <<= 6;
@@ -586,17 +644,8 @@ static uint8_t *b64_decode(const char *s, size_t n, size_t *out_len) {
 				if ((pad == 1 && (acc & 0xff)) || (pad == 2 && (acc & 0xffff))) goto fail;
 				k = 0;
 			}
-			continue;
-		}
-		int v = b64_value(c);
-		if (v < 0 || pad) goto fail;
-		acc = acc << 6 | (uint32_t)v;
-		if (++k == 4) {
-			out[o++] = (uint8_t)(acc >> 16);
-			out[o++] = (uint8_t)(acc >> 8);
-			out[o++] = (uint8_t)acc;
-			k = 0;
-			acc = 0;
+		} else {
+			goto fail;
 		}
 	}
 	if (k != 0 || o == 0) goto fail;

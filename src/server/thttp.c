@@ -58,6 +58,7 @@ typedef struct curl_api {
 } curl_api;
 
 static curl_api g_curl;
+static int g_curl_has_h3;
 static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
 
 static void curl_load_once(void) {
@@ -129,6 +130,12 @@ static void curl_load_once(void) {
 	g_curl.slist_free_all = curl_slist_free_all;
 #endif
 	g_curl.global_init(CURL_GLOBAL_DEFAULT);
+#ifdef CURL_VERSION_HTTP3
+	{
+		const curl_version_info_data *vi = g_curl.version_info(CURLVERSION_NOW);
+		g_curl_has_h3 = (vi && (vi->features & CURL_VERSION_HTTP3)) ? 1 : 0;
+	}
+#endif
 	g_curl.loaded = 1;
 }
 
@@ -147,7 +154,16 @@ static int curl_load(void) {
 typedef struct thttp_hdr {
 	char *name;
 	char *val;
+	size_t name_len;
+	size_t val_len;
 } thttp_hdr;
+
+typedef struct thttp_resp_hdr_entry {
+	size_t name_off;
+	size_t name_len;
+	size_t val_off;
+	size_t val_len;
+} thttp_resp_hdr_entry;
 
 typedef struct thttp_msg {
 	hw_thttp_req *req;
@@ -155,6 +171,7 @@ typedef struct thttp_msg {
 	size_t len;
 	int done;
 	uint8_t close_reason;
+	uint8_t inline_data[8];
 } thttp_msg;
 
 enum thttp_phase {
@@ -185,6 +202,7 @@ struct hw_thttp_req {
 
 	thttp_hdr *hdrs;
 	size_t hdr_count;
+	char *hdr_blob; // non-NULL when hdrs strings are packed in one allocation
 
 	// Request body streaming queue (worker writes, engine reads).
 	pthread_mutex_t body_lock;
@@ -202,11 +220,13 @@ struct hw_thttp_req {
 	enum thttp_phase phase;
 	int head_sent;
 	uint16_t resp_status;
-	thttp_hdr *resp_hdrs;
+	thttp_resp_hdr_entry *resp_hdrs;
 	size_t resp_hdr_count;
 	size_t resp_hdr_cap;
+	hw_buf resp_hdr_buf;
 	hw_buf decide_buf;
 	char *decide_post;
+	size_t decide_post_len;
 
 #ifdef HW_HAVE_CURL
 	CURL *eh;
@@ -247,11 +267,14 @@ struct hw_thttp {
 #endif
 };
 
-static void hdrs_free(thttp_hdr *h, size_t n) {
-	if (!h) return;
-	for (size_t i = 0; i < n; i++) {
-		free(h[i].name);
-		free(h[i].val);
+static void hdrs_free(thttp_hdr *h, size_t n, char *blob) {
+	if (blob) {
+		free(blob);
+	} else if (h) {
+		for (size_t i = 0; i < n; i++) {
+			free(h[i].name);
+			free(h[i].val);
+		}
 	}
 	free(h);
 }
@@ -274,8 +297,9 @@ static void req_free_engine(hw_thttp_req *req) {
 #endif
 	free(req->path);
 	free(req->decide_post);
-	hdrs_free(req->hdrs, req->hdr_count);
-	hdrs_free(req->resp_hdrs, req->resp_hdr_count);
+	hdrs_free(req->hdrs, req->hdr_count, req->hdr_blob);
+	free(req->resp_hdrs);
+	hw_buf_free(&req->resp_hdr_buf);
 	hw_buf_free(&req->req_body);
 	hw_buf_free(&req->decide_buf);
 	pthread_mutex_destroy(&req->body_lock);
@@ -303,7 +327,7 @@ static void deliver_msg_cb(hw_loop *loop, void *ud) {
 		if (m->data && mlen > 0) req->on_data(loop, m->data, mlen, req->ud);
 		if (m->done && !req->loop_cancelled) req->on_done(loop, m->close_reason, req->ud);
 	}
-	free(m->data);
+	if (m->data && m->data != m->inline_data) free(m->data);
 	if (m->done) {
 		hw_thttp *t = req->eng;
 		pthread_mutex_lock(&t->lock);
@@ -321,25 +345,59 @@ static void deliver_msg_cb(hw_loop *loop, void *ud) {
 	free(m);
 }
 
-static int post_msg(hw_thttp_req *req, const uint8_t *data, size_t len, int done, uint8_t close_reason) {
-	thttp_msg *m = calloc(1, sizeof(*m));
-	if (!m) return -1;
+static int post_msg_take(hw_thttp_req *req, uint8_t *owned_data, size_t len, int done, uint8_t close_reason) {
+	thttp_msg *m = malloc(sizeof(*m));
+	if (!m) {
+		free(owned_data);
+		return -1;
+	}
 	m->req = req;
+	m->data = owned_data;
+	m->len = owned_data ? len : 0;
 	m->done = done;
 	m->close_reason = close_reason;
-	if (data && len > 0) {
-		m->data = malloc(len);
-		if (!m->data) {
+	if (!done && m->len > 0) atomic_fetch_add_explicit(&req->resp_inflight, m->len, memory_order_relaxed);
+	if (hw_loop_post(req->loop, deliver_msg_cb, m) != 0) {
+		if (!done && m->len > 0) atomic_fetch_sub_explicit(&req->resp_inflight, m->len, memory_order_relaxed);
+		free(owned_data);
+		free(m);
+		return -1;
+	}
+	return 0;
+}
+
+static int post_frame_msg(hw_thttp_req *req, uint8_t type, const void *payload, size_t len, int done,
+                          uint8_t close_reason) {
+	if (len > UINT32_MAX) return -1;
+	thttp_msg *m = malloc(sizeof(*m));
+	if (!m) return -1;
+	size_t total = HW_THTTP_FRAME_HDR_LEN + len;
+	uint8_t *dst;
+	if (total <= sizeof(m->inline_data)) {
+		dst = m->inline_data;
+	} else {
+		dst = malloc(total);
+		if (!dst) {
 			free(m);
 			return -1;
 		}
-		memcpy(m->data, data, len);
-		m->len = len;
 	}
-	if (!done && len > 0) atomic_fetch_add_explicit(&req->resp_inflight, len, memory_order_relaxed);
+	dst[0] = type;
+	uint32_t plen = (uint32_t)len;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	plen = __builtin_bswap32(plen);
+#endif
+	memcpy(dst + 1, &plen, sizeof(plen));
+	if (len > 0) memcpy(dst + HW_THTTP_FRAME_HDR_LEN, payload, len);
+	m->req = req;
+	m->data = dst;
+	m->len = total;
+	m->done = done;
+	m->close_reason = close_reason;
+	if (!done && total > 0) atomic_fetch_add_explicit(&req->resp_inflight, total, memory_order_relaxed);
 	if (hw_loop_post(req->loop, deliver_msg_cb, m) != 0) {
-		if (!done && len > 0) atomic_fetch_sub_explicit(&req->resp_inflight, len, memory_order_relaxed);
-		free(m->data);
+		if (!done && total > 0) atomic_fetch_sub_explicit(&req->resp_inflight, total, memory_order_relaxed);
+		if (dst != m->inline_data) free(dst);
 		free(m);
 		return -1;
 	}
@@ -350,21 +408,53 @@ static void post_error_done(hw_thttp_req *req, uint16_t code, const char *msg, u
 	hw_buf b;
 	hw_buf_init(&b);
 	if (hw_thttp_append_error(&b, code, msg) == 0) {
-		post_msg(req, hw_buf_head(&b), hw_buf_avail(&b), 1, close_reason);
+		post_msg_take(req, b.data, hw_buf_avail(&b), 1, close_reason);
 	} else {
-		post_msg(req, NULL, 0, 1, close_reason);
+		hw_buf_free(&b);
+		post_msg_take(req, NULL, 0, 1, close_reason);
 	}
-	hw_buf_free(&b);
 }
 
 #ifdef HW_HAVE_CURL
 
+static inline uint32_t thttp_srv_rd32_le(const char *p) {
+	uint32_t v;
+	memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap32(v);
+#endif
+	return v;
+}
+
+static inline uint64_t thttp_srv_rd64_le(const char *p) {
+	uint64_t v;
+	memcpy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap64(v);
+#endif
+	return v;
+}
+
 static int resp_hdr_skip(const char *name, size_t len) {
-	return (len == 17 && strncasecmp(name, "transfer-encoding", 17) == 0) ||
-	       (len == 10 && strncasecmp(name, "connection", 10) == 0) ||
-	       (len == 10 && strncasecmp(name, "keep-alive", 10) == 0) ||
-	       (len == 16 && strncasecmp(name, "proxy-connection", 16) == 0) ||
-	       (len == 7 && strncasecmp(name, "upgrade", 7) == 0);
+	switch (len) {
+	case 7: // "upgrade"
+		return (thttp_srv_rd32_le(name) | 0x20202020u) == 0x72677075u &&
+		       (thttp_srv_rd32_le(name + 3) | 0x20202020u) == 0x65646172u;
+	case 10: // "connection" | "keep-alive"
+		return ((thttp_srv_rd64_le(name) | 0x2020202020202020ULL) == 0x697463656e6e6f63ULL &&
+		        (thttp_srv_rd32_le(name + 6) | 0x20202020u) == 0x6e6f6974u) ||
+		       ((thttp_srv_rd64_le(name) | 0x2020200020202020ULL) == 0x696c612d7065656bULL &&
+		        (thttp_srv_rd32_le(name + 6) | 0x20202020u) == 0x6576696cu);
+	case 16: // "proxy-connection"
+		return (thttp_srv_rd64_le(name) | 0x2020002020202020ULL) == 0x6f632d79786f7270ULL &&
+		       (thttp_srv_rd64_le(name + 8) | 0x2020202020202020ULL) == 0x6e6f697463656e6eULL;
+	case 17: // "transfer-encoding"
+		return (thttp_srv_rd64_le(name) | 0x2020202020202020ULL) == 0x726566736e617274ULL &&
+		       (thttp_srv_rd64_le(name + 8) | 0x2020202020202000ULL) == 0x6e69646f636e652dULL &&
+		       (thttp_srv_rd32_le(name + 13) | 0x20202020u) == 0x676e6964u;
+	default:
+		return 0;
+	}
 }
 
 static const char *curl_proto_str(CURL *eh) {
@@ -386,18 +476,19 @@ static int flush_resp_head(hw_thttp_req *req, int end_stream) {
 	hw_thttp_header hdrs[HW_THTTP_MAX_HEADERS];
 	size_t n = req->resp_hdr_count;
 	if (n > HW_THTTP_MAX_HEADERS) n = HW_THTTP_MAX_HEADERS;
+	const char *base = (const char *)hw_buf_head(&req->resp_hdr_buf);
 	for (size_t i = 0; i < n; i++) {
-		hdrs[i].name = req->resp_hdrs[i].name;
-		hdrs[i].name_len = strlen(req->resp_hdrs[i].name);
-		hdrs[i].val = req->resp_hdrs[i].val;
-		hdrs[i].val_len = strlen(req->resp_hdrs[i].val);
+		hdrs[i].name = base + req->resp_hdrs[i].name_off;
+		hdrs[i].name_len = req->resp_hdrs[i].name_len;
+		hdrs[i].val = base + req->resp_hdrs[i].val_off;
+		hdrs[i].val_len = req->resp_hdrs[i].val_len;
 	}
 	hw_buf b;
 	hw_buf_init(&b);
 	uint8_t flags = end_stream ? HW_THTTP_RESP_END_STREAM : 0;
 	int rc = hw_thttp_append_resp_head(&b, flags, req->resp_status ? req->resp_status : 200, curl_proto_str(req->eh),
 	                                   hdrs, n);
-	if (rc == 0) rc = post_msg(req, hw_buf_head(&b), hw_buf_avail(&b), 0, 0);
+	if (rc == 0) return post_msg_take(req, b.data, hw_buf_avail(&b), 0, 0);
 	hw_buf_free(&b);
 	return rc;
 }
@@ -413,16 +504,14 @@ static size_t upstream_hdr_cb(char *buf, size_t size, size_t nitems, void *ud) {
 	if (len == 0) return total;
 
 	// Status line ("HTTP/1.1 200 OK" or "HTTP/2 200" or "HTTP/3 200").
-	if (len >= 5 && strncasecmp(buf, "HTTP/", 5) == 0) {
+	if (len >= 5 && (thttp_srv_rd32_le(buf) | 0x20202020u) == 0x70747468u && buf[4] == '/') {
 		const char *sp = memchr(buf, ' ', len);
 		if (sp) {
 			long code = strtol(sp + 1, NULL, 10);
 			if (code >= 100 && code <= 999) {
 				// Reset collected headers on a new status line (e.g. after 100 Continue).
-				hdrs_free(req->resp_hdrs, req->resp_hdr_count);
-				req->resp_hdrs = NULL;
 				req->resp_hdr_count = 0;
-				req->resp_hdr_cap = 0;
+				hw_buf_clear(&req->resp_hdr_buf);
 				req->resp_status = (uint16_t)code;
 			}
 		}
@@ -445,25 +534,22 @@ static size_t upstream_hdr_cb(char *buf, size_t size, size_t nitems, void *ud) {
 	if (req->resp_hdr_count == req->resp_hdr_cap) {
 		size_t ncap = req->resp_hdr_cap ? req->resp_hdr_cap * 2 : 16;
 		if (ncap > HW_THTTP_MAX_HEADERS) ncap = HW_THTTP_MAX_HEADERS;
-		thttp_hdr *nh = realloc(req->resp_hdrs, ncap * sizeof(*nh));
+		thttp_resp_hdr_entry *nh = realloc(req->resp_hdrs, ncap * sizeof(*nh));
 		if (!nh) return total;
 		req->resp_hdrs = nh;
 		req->resp_hdr_cap = ncap;
 	}
-	char *ncopy = malloc(nlen + 1);
-	char *vcopy = malloc(vlen + 1);
-	if (!ncopy || !vcopy) {
-		free(ncopy);
-		free(vcopy);
-		return total;
-	}
-	memcpy(ncopy, buf, nlen);
-	ncopy[nlen] = '\0';
-	memcpy(vcopy, v, vlen);
-	vcopy[vlen] = '\0';
-	req->resp_hdrs[req->resp_hdr_count].name = ncopy;
-	req->resp_hdrs[req->resp_hdr_count].val = vcopy;
-	req->resp_hdr_count++;
+	size_t noff = hw_buf_avail(&req->resp_hdr_buf);
+	if (hw_buf_reserve(&req->resp_hdr_buf, nlen + vlen) != 0) return total;
+	uint8_t *dst = hw_buf_tail(&req->resp_hdr_buf);
+	memcpy(dst, buf, nlen);
+	if (vlen > 0) memcpy(dst + nlen, v, vlen);
+	hw_buf_commit(&req->resp_hdr_buf, nlen + vlen);
+	thttp_resp_hdr_entry *e = &req->resp_hdrs[req->resp_hdr_count++];
+	e->name_off = noff;
+	e->name_len = nlen;
+	e->val_off = noff + nlen;
+	e->val_len = vlen;
 	return total;
 }
 
@@ -480,12 +566,7 @@ static size_t upstream_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) 
 	}
 	if (flush_resp_head(req, 0) != 0) return 0;
 	if (total == 0) return 0;
-	hw_buf b;
-	hw_buf_init(&b);
-	int rc = hw_thttp_append_frame(&b, HW_THTTP_RESP_BODY, ptr, total);
-	if (rc == 0) rc = post_msg(req, hw_buf_head(&b), hw_buf_avail(&b), 0, 0);
-	hw_buf_free(&b);
-	return rc == 0 ? total : 0;
+	return post_frame_msg(req, HW_THTTP_RESP_BODY, ptr, total, 0, 0) == 0 ? total : 0;
 }
 
 static size_t upstream_read_cb(char *dst, size_t size, size_t nitems, void *ud) {
@@ -519,44 +600,53 @@ static size_t decide_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
 	return total;
 }
 
-// Minimal JSON string escaping into hw_buf.
+// Minimal JSON string escaping into hw_buf, batching safe runs.
 static int json_append_str(hw_buf *b, const char *s, size_t len) {
 	if (hw_buf_append(b, "\"", 1) != 0) return -1;
-	for (size_t i = 0; i < len; i++) {
-		unsigned char c = (unsigned char)s[i];
-		if (c == '"' || c == '\\') {
-			char esc[2] = {'\\', (char)c};
-			if (hw_buf_append(b, esc, 2) != 0) return -1;
-		} else if (c < 0x20) {
-			char esc[7];
-			snprintf(esc, sizeof(esc), "\\u%04x", c);
-			if (hw_buf_append(b, esc, 6) != 0) return -1;
-		} else {
-			if (hw_buf_append(b, &c, 1) != 0) return -1;
+	size_t i = 0;
+	while (i < len) {
+		size_t run = i;
+		while (run < len) {
+			unsigned char c = (unsigned char)s[run];
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			run++;
+		}
+		if (run > i && hw_buf_append(b, s + i, run - i) != 0) return -1;
+		i = run;
+		if (i < len) {
+			unsigned char c = (unsigned char)s[i++];
+			if (c == '"' || c == '\\') {
+				char esc[2] = {'\\', (char)c};
+				if (hw_buf_append(b, esc, 2) != 0) return -1;
+			} else {
+				char esc[7];
+				snprintf(esc, sizeof(esc), "\\u%04x", c);
+				if (hw_buf_append(b, esc, 6) != 0) return -1;
+			}
 		}
 	}
 	return hw_buf_append(b, "\"", 1);
 }
 
-static char *build_decide_json(const hw_thttp_req *req) {
+static char *build_decide_json(const hw_thttp_req *req, size_t *out_len) {
 	hw_buf b;
 	hw_buf_init(&b);
 	char num[32];
-	snprintf(num, sizeof(num), "%u", req->port);
+	int nlen = snprintf(num, sizeof(num), "%u", req->port);
 	int rc = hw_buf_append(&b, "{\"clientIp\":", 12) || json_append_str(&b, req->client_ip, strlen(req->client_ip)) ||
 	         hw_buf_append(&b, ",\"method\":", 10) || json_append_str(&b, req->method, strlen(req->method)) ||
 	         hw_buf_append(&b, ",\"scheme\":", 10) ||
 	         json_append_str(&b, req->https ? "https" : "http", req->https ? 5 : 4) ||
 	         hw_buf_append(&b, ",\"host\":", 8) || json_append_str(&b, req->host, strlen(req->host)) ||
-	         hw_buf_append(&b, ",\"port\":", 8) || hw_buf_append(&b, num, strlen(num)) ||
+	         hw_buf_append(&b, ",\"port\":", 8) || hw_buf_append(&b, num, (size_t)nlen) ||
 	         hw_buf_append(&b, ",\"path\":", 8) || json_append_str(&b, req->path, strlen(req->path)) ||
 	         hw_buf_append(&b, ",\"headers\":[", 12);
 	for (size_t i = 0; rc == 0 && i < req->hdr_count; i++) {
 		if (i > 0) rc |= hw_buf_append(&b, ",", 1);
 		rc |= hw_buf_append(&b, "[", 1);
-		rc |= json_append_str(&b, req->hdrs[i].name, strlen(req->hdrs[i].name));
+		rc |= json_append_str(&b, req->hdrs[i].name, req->hdrs[i].name_len);
 		rc |= hw_buf_append(&b, ",", 1);
-		rc |= json_append_str(&b, req->hdrs[i].val, strlen(req->hdrs[i].val));
+		rc |= json_append_str(&b, req->hdrs[i].val, req->hdrs[i].val_len);
 		rc |= hw_buf_append(&b, "]", 1);
 	}
 	rc |= hw_buf_append(&b, "]}", 2);
@@ -569,6 +659,7 @@ static char *build_decide_json(const hw_thttp_req *req) {
 	if (out) {
 		memcpy(out, hw_buf_head(&b), len);
 		out[len] = '\0';
+		if (out_len) *out_len = len;
 	}
 	hw_buf_free(&b);
 	return out;
@@ -585,7 +676,11 @@ static int json_read_string(const char **pp, const char *end, hw_buf *out) {
 	if (p >= end || *p != '"') return -1;
 	p++;
 	while (p < end && *p != '"') {
-		if (*p == '\\') {
+		const char *run = p;
+		while (run < end && *run != '"' && *run != '\\') run++;
+		if (run > p && hw_buf_append(out, p, (size_t)(run - p)) != 0) return -1;
+		p = run;
+		if (p < end && *p == '\\') {
 			p++;
 			if (p >= end) return -1;
 			char ch = *p++;
@@ -615,8 +710,6 @@ static int json_read_string(const char **pp, const char *end, hw_buf *out) {
 				ch = v < 128 ? (char)v : '?';
 			}
 			if (hw_buf_append(out, &ch, 1) != 0) return -1;
-		} else {
-			if (hw_buf_append(out, p++, 1) != 0) return -1;
 		}
 	}
 	if (p >= end || *p != '"') return -1;
@@ -674,7 +767,10 @@ static int json_skip_val(const char **pp, const char *end) {
 	return 0;
 }
 
-static const char *thttp_ca_bundle(void) {
+static const char *g_ca_bundle;
+static pthread_once_t g_ca_once = PTHREAD_ONCE_INIT;
+
+static void thttp_ca_bundle_init(void) {
 	static const char *const paths[] = {
 	    "/etc/ssl/certs/ca-certificates.crt", // Debian, Ubuntu, Arch, Alpine
 	    "/etc/pki/tls/certs/ca-bundle.crt",   // Fedora, RHEL, CentOS
@@ -685,17 +781,23 @@ static const char *thttp_ca_bundle(void) {
 		FILE *f = fopen(env, "r");
 		if (f) {
 			fclose(f);
-			return env;
+			g_ca_bundle = env;
+			return;
 		}
 	}
 	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
 		FILE *f = fopen(paths[i], "r");
 		if (f) {
 			fclose(f);
-			return paths[i];
+			g_ca_bundle = paths[i];
+			return;
 		}
 	}
-	return NULL;
+}
+
+static const char *thttp_ca_bundle(void) {
+	pthread_once(&g_ca_once, thttp_ca_bundle_init);
+	return g_ca_bundle;
 }
 
 static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
@@ -719,7 +821,8 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	int is_v6 = strchr(clean_host, ':') != NULL;
 	int default_port = (req->https && req->port == 443) || (!req->https && req->port == 80);
 	size_t url_cap = 16 + hlen + 16 + strlen(req->path) + 1;
-	char *url = malloc(url_cap);
+	char url_stack[1024];
+	char *url = url_cap <= sizeof(url_stack) ? url_stack : malloc(url_cap);
 	if (!url) return -1;
 	if (default_port) {
 		snprintf(url, url_cap, "%s://%s%s%s%s", req->https ? "https" : "http", is_v6 ? "[" : "", clean_host,
@@ -737,14 +840,14 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 		         req->resolved_ip, rip_v6 ? "]" : "");
 		req->curl_resolve = g_curl.slist_append(NULL, res_entry);
 		if (!req->curl_resolve) {
-			free(url);
+			if (url != url_stack) free(url);
 			return -1;
 		}
 		g_curl.easy_setopt(eh, CURLOPT_RESOLVE, req->curl_resolve);
 	}
 
 	g_curl.easy_setopt(eh, CURLOPT_URL, url);
-	free(url);
+	if (url != url_stack) free(url);
 	// Never honour process environment proxies (http_proxy/ALL_PROXY) and restrict schemes to HTTP/S.
 	g_curl.easy_setopt(eh, CURLOPT_PROXY, "");
 	g_curl.easy_setopt(eh, CURLOPT_NOPROXY, "*");
@@ -754,16 +857,14 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 	g_curl.easy_setopt(eh, CURLOPT_SHARE, t->share);
 	long http_ver = CURL_HTTP_VERSION_1_1;
 	if (req->https) {
-		const curl_version_info_data *vi = g_curl.version_info(CURLVERSION_NOW);
 #ifdef CURL_VERSION_HTTP3
 		// Only use QUIC HTTP/3 when allow-udp is enabled (T7).
-		if (t->allow_udp && vi && (vi->features & CURL_VERSION_HTTP3)) {
+		if (t->allow_udp && g_curl_has_h3) {
 			http_ver = CURL_HTTP_VERSION_3;
 		} else {
 			http_ver = CURL_HTTP_VERSION_2TLS;
 		}
 #else
-		(void)vi;
 		http_ver = CURL_HTTP_VERSION_2TLS;
 #endif
 	}
@@ -808,17 +909,19 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 
 	// Build curl header list (suppress libcurl's automatic Expect: 100-continue).
 	req->curl_hdrs = g_curl.slist_append(NULL, "Expect:");
+	char line_stack[1024];
 	for (size_t i = 0; i < req->hdr_count; i++) {
-		size_t nl = strlen(req->hdrs[i].name);
-		size_t vl = strlen(req->hdrs[i].val);
-		char *line = malloc(nl + 2 + vl + 1);
+		size_t nl = req->hdrs[i].name_len;
+		size_t vl = req->hdrs[i].val_len;
+		size_t need = nl + 2 + vl + 1;
+		char *line = need <= sizeof(line_stack) ? line_stack : malloc(need);
 		if (!line) continue;
 		memcpy(line, req->hdrs[i].name, nl);
 		line[nl] = ':';
 		line[nl + 1] = ' ';
 		memcpy(line + nl + 2, req->hdrs[i].val, vl + 1);
 		req->curl_hdrs = g_curl.slist_append(req->curl_hdrs, line);
-		free(line);
+		if (line != line_stack) free(line);
 	}
 	g_curl.easy_setopt(eh, CURLOPT_HTTPHEADER, req->curl_hdrs);
 
@@ -827,7 +930,7 @@ static int start_upstream_easy(hw_thttp *t, hw_thttp_req *req) {
 }
 
 static int start_decide_easy(hw_thttp *t, hw_thttp_req *req) {
-	req->decide_post = build_decide_json(req);
+	req->decide_post = build_decide_json(req, &req->decide_post_len);
 	if (!req->decide_post) return -1;
 	CURL *eh = g_curl.easy_init();
 	if (!eh) return -1;
@@ -842,7 +945,7 @@ static int start_decide_easy(hw_thttp *t, hw_thttp_req *req) {
 	g_curl.easy_setopt(eh, CURLOPT_PROTOCOLS_STR, "http");
 	g_curl.easy_setopt(eh, CURLOPT_POST, 1L);
 	g_curl.easy_setopt(eh, CURLOPT_POSTFIELDS, req->decide_post);
-	g_curl.easy_setopt(eh, CURLOPT_POSTFIELDSIZE, (long)strlen(req->decide_post));
+	g_curl.easy_setopt(eh, CURLOPT_POSTFIELDSIZE, (long)req->decide_post_len);
 	g_curl.easy_setopt(eh, CURLOPT_NOSIGNAL, 1L);
 	g_curl.easy_setopt(eh, CURLOPT_TIMEOUT_MS, (long)t->connect_timeout_ms);
 	g_curl.easy_setopt(eh, CURLOPT_PRIVATE, req);
@@ -1027,15 +1130,19 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 					thttp_hdr *nh = realloc(new_hdrs, (new_hdr_count + 1) * sizeof(*nh));
 					if (nh) {
 						new_hdrs = nh;
-						char *nc = malloc(hw_buf_avail(&hn) + 1);
-						char *vc = malloc(hw_buf_avail(&hv) + 1);
+						size_t nl = hw_buf_avail(&hn);
+						size_t vl = hw_buf_avail(&hv);
+						char *nc = malloc(nl + 1);
+						char *vc = malloc(vl + 1);
 						if (nc && vc) {
-							memcpy(nc, hw_buf_head(&hn), hw_buf_avail(&hn));
-							nc[hw_buf_avail(&hn)] = '\0';
-							memcpy(vc, hw_buf_head(&hv), hw_buf_avail(&hv));
-							vc[hw_buf_avail(&hv)] = '\0';
+							memcpy(nc, hw_buf_head(&hn), nl);
+							nc[nl] = '\0';
+							memcpy(vc, hw_buf_head(&hv), vl);
+							vc[vl] = '\0';
 							new_hdrs[new_hdr_count].name = nc;
+							new_hdrs[new_hdr_count].name_len = nl;
 							new_hdrs[new_hdr_count].val = vc;
+							new_hdrs[new_hdr_count].val_len = vl;
 							new_hdr_count++;
 						} else {
 							free(nc);
@@ -1073,7 +1180,7 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 			em[n] = '\0';
 		}
 		post_error_done(req, status ? status : 403, em, HW_CLOSE_BLOCKED);
-		hdrs_free(new_hdrs, new_hdr_count);
+		hdrs_free(new_hdrs, new_hdr_count, NULL);
 		hw_buf_free(&err_msg);
 		hw_buf_free(&body_b64);
 		return 1;
@@ -1084,9 +1191,9 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 		size_t n = new_hdr_count > HW_THTTP_MAX_HEADERS ? HW_THTTP_MAX_HEADERS : new_hdr_count;
 		for (size_t i = 0; i < n; i++) {
 			hdrs[i].name = new_hdrs[i].name;
-			hdrs[i].name_len = strlen(new_hdrs[i].name);
+			hdrs[i].name_len = new_hdrs[i].name_len;
 			hdrs[i].val = new_hdrs[i].val;
-			hdrs[i].val_len = strlen(new_hdrs[i].val);
+			hdrs[i].val_len = new_hdrs[i].val_len;
 		}
 		uint8_t *raw = NULL;
 		size_t raw_len = 0;
@@ -1094,8 +1201,11 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 			size_t b64_len = hw_buf_avail(&body_b64);
 			raw = malloc(b64_len + 4);
 			if (raw) {
-				ssize_t d = b64_decode_local((const char *)hw_buf_head(&body_b64), b64_len, raw, b64_len + 4);
-				if (d > 0) raw_len = (size_t)d;
+				// Fast path: strict RFC 4648 SIMD decode (AVX-512VBMI/AVX2/NEON); fall back for whitespace/unpadded.
+				if (hw_base64_decode((const char *)hw_buf_head(&body_b64), b64_len, raw, b64_len + 4, &raw_len) != 0) {
+					ssize_t d = b64_decode_local((const char *)hw_buf_head(&body_b64), b64_len, raw, b64_len + 4);
+					raw_len = d > 0 ? (size_t)d : 0;
+				}
 			}
 		}
 		hw_buf out;
@@ -1104,10 +1214,9 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 		                          hdrs, n);
 		if (raw_len > 0) hw_thttp_append_frame(&out, HW_THTTP_RESP_BODY, raw, raw_len);
 		hw_thttp_append_frame(&out, HW_THTTP_RESP_END, NULL, 0);
-		post_msg(req, hw_buf_head(&out), hw_buf_avail(&out), 1, HW_CLOSE_VOLUNTARY);
-		hw_buf_free(&out);
+		post_msg_take(req, out.data, hw_buf_avail(&out), 1, HW_CLOSE_VOLUNTARY);
 		free(raw);
-		hdrs_free(new_hdrs, new_hdr_count);
+		hdrs_free(new_hdrs, new_hdr_count, NULL);
 		hw_buf_free(&err_msg);
 		hw_buf_free(&body_b64);
 		return 1;
@@ -1117,23 +1226,26 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 		// Filter hop-by-hop / framing / spoofable headers from hook-rewritten upstream headers (T9).
 		size_t kept = 0;
 		for (size_t i = 0; i < new_hdr_count; i++) {
-			if (hw_thttp_header_stripped(new_hdrs[i].name, strlen(new_hdrs[i].name))) {
+			if (hw_thttp_header_stripped(new_hdrs[i].name, new_hdrs[i].name_len)) {
 				free(new_hdrs[i].name);
 				free(new_hdrs[i].val);
 				continue;
 			}
 			new_hdrs[kept++] = new_hdrs[i];
 		}
-		hdrs_free(req->hdrs, req->hdr_count);
+		hdrs_free(req->hdrs, req->hdr_count, req->hdr_blob);
 		req->hdrs = new_hdrs;
 		req->hdr_count = kept;
+		req->hdr_blob = NULL;
 		// Always preserve the verified X-Real-IP and X-Forwarded-For headers even when the hook rewrites headers.
 		if (req->client_ip[0]) {
 			static const char *const ip_hdrs[2] = {"X-Real-IP", "X-Forwarded-For"};
+			static const size_t ip_hlens[2] = {9, 15};
+			size_t ip_len = strlen(req->client_ip);
 			for (int k = 0; k < 2 && req->hdr_count < HW_THTTP_MAX_HEADERS; k++) {
 				int found = 0;
 				for (size_t i = 0; i < req->hdr_count; i++) {
-					if (strcasecmp(req->hdrs[i].name, ip_hdrs[k]) == 0) {
+					if (req->hdrs[i].name_len == ip_hlens[k] && strcasecmp(req->hdrs[i].name, ip_hdrs[k]) == 0) {
 						found = 1;
 						break;
 					}
@@ -1142,11 +1254,15 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 					thttp_hdr *nh = realloc(req->hdrs, (req->hdr_count + 1) * sizeof(*nh));
 					if (nh) {
 						req->hdrs = nh;
-						char *nc = strdup(ip_hdrs[k]);
-						char *vc = strdup(req->client_ip);
+						char *nc = malloc(ip_hlens[k] + 1);
+						char *vc = malloc(ip_len + 1);
 						if (nc && vc) {
+							memcpy(nc, ip_hdrs[k], ip_hlens[k] + 1);
+							memcpy(vc, req->client_ip, ip_len + 1);
 							req->hdrs[req->hdr_count].name = nc;
+							req->hdrs[req->hdr_count].name_len = ip_hlens[k];
 							req->hdrs[req->hdr_count].val = vc;
+							req->hdrs[req->hdr_count].val_len = ip_len;
 							req->hdr_count++;
 						} else {
 							free(nc);
@@ -1162,7 +1278,7 @@ static int handle_decide_done(hw_thttp_req *req, CURLcode res, long http_code) {
 	return 0;
 
 fail:
-	hdrs_free(new_hdrs, new_hdr_count);
+	hdrs_free(new_hdrs, new_hdr_count, NULL);
 	hw_buf_free(&err_msg);
 	hw_buf_free(&body_b64);
 	return -1;
@@ -1195,7 +1311,7 @@ static void *thttp_thread_loop(hw_thttp *t) {
 			batch = req->next;
 			req->next = NULL;
 			if (stopping || atomic_load_explicit(&req->cancelled, memory_order_relaxed)) {
-				post_msg(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
+				post_msg_take(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
 				continue;
 			}
 			int rc = t->backend[0] ? start_decide_easy(t, req) : start_upstream_easy(t, req);
@@ -1219,7 +1335,7 @@ static void *thttp_thread_loop(hw_thttp *t) {
 					g_curl.easy_cleanup(req->eh);
 					req->eh = NULL;
 				}
-				post_msg(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
+				post_msg_take(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
 			}
 			return NULL;
 		}
@@ -1242,7 +1358,7 @@ static void *thttp_thread_loop(hw_thttp *t) {
 					g_curl.easy_cleanup(cur->eh);
 					cur->eh = NULL;
 				}
-				post_msg(cur, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
+				post_msg_take(cur, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
 				cur = next;
 				continue;
 			}
@@ -1312,16 +1428,12 @@ static void *thttp_thread_loop(hw_thttp *t) {
 			if (was_cancelled) {
 				g_curl.easy_cleanup(eh);
 				req->eh = NULL;
-				post_msg(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
+				post_msg_take(req, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
 			} else if (res == CURLE_OK) {
 				flush_resp_head(req, 1);
 				g_curl.easy_cleanup(eh);
 				req->eh = NULL;
-				hw_buf endf;
-				hw_buf_init(&endf);
-				hw_thttp_append_frame(&endf, HW_THTTP_RESP_END, NULL, 0);
-				post_msg(req, hw_buf_head(&endf), hw_buf_avail(&endf), 1, HW_CLOSE_VOLUNTARY);
-				hw_buf_free(&endf);
+				post_frame_msg(req, HW_THTTP_RESP_END, NULL, 0, 1, HW_CLOSE_VOLUNTARY);
 			} else {
 				char why[CURL_ERROR_SIZE];
 				snprintf(why, sizeof(why), "%s", req->errbuf[0] ? req->errbuf : g_curl.easy_strerror(res));
@@ -1458,6 +1570,7 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 	if (!req) return NULL;
 	pthread_mutex_init(&req->body_lock, NULL);
 	hw_buf_init(&req->req_body);
+	hw_buf_init(&req->resp_hdr_buf);
 	hw_buf_init(&req->decide_buf);
 
 	req->eng = t;
@@ -1471,6 +1584,7 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 	snprintf(req->host, sizeof(req->host), "%s", host);
 	snprintf(req->resolved_ip, sizeof(req->resolved_ip), "%s", resolved_ip ? resolved_ip : "");
 	snprintf(req->client_ip, sizeof(req->client_ip), "%s", client_ip ? client_ip : "");
+	size_t client_ip_len = strlen(req->client_ip);
 	size_t mlen = head->method_len < sizeof(req->method) - 1 ? head->method_len : sizeof(req->method) - 1;
 	memcpy(req->method, head->method, mlen);
 	req->method[mlen] = '\0';
@@ -1485,85 +1599,119 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 
 	// Copy sanitized client headers + stamp verified X-Real-IP, X-Forwarded-For, X-Forwarded-Proto,
 	// and spoof Origin/Referer to transparent_ad_origin (default https://fracit.al) for ad-network domains.
+	// Pack all header names and values into one contiguous req->hdr_blob allocation.
 	int spoof_ad = t->ad_origin[0] && hw_reviq_is_ad_domain(req->host, strlen(req->host));
 	size_t cap = head->header_count + (spoof_ad ? 5 : 3);
-	req->hdrs = calloc(cap, sizeof(*req->hdrs));
+	req->hdrs = malloc(cap * sizeof(*req->hdrs));
 	if (!req->hdrs) {
 		req_free_engine(req);
 		return NULL;
 	}
 	int has_xfp = 0;
+	size_t blob_len = 0;
 	for (size_t i = 0; i < head->header_count; i++) {
-		if (hw_thttp_header_stripped(head->headers[i].name, head->headers[i].name_len)) continue;
-		if (spoof_ad && ((head->headers[i].name_len == 6 && strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
-		                 (head->headers[i].name_len == 7 && strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
+		size_t nl = head->headers[i].name_len;
+		if (hw_thttp_header_stripped(head->headers[i].name, nl)) continue;
+		if (spoof_ad && ((nl == 6 && strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
+		                 (nl == 7 && strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
 			continue;
 		}
-		if (head->headers[i].name_len == 17 && strncasecmp(head->headers[i].name, "X-Forwarded-Proto", 17) == 0) {
-			has_xfp = 1;
+		if (nl == 17 && strncasecmp(head->headers[i].name, "X-Forwarded-Proto", 17) == 0) has_xfp = 1;
+		blob_len += nl + 1 + head->headers[i].val_len + 1;
+	}
+	size_t ad_origin_len = 0;
+	if (spoof_ad) {
+		ad_origin_len = strlen(t->ad_origin);
+		blob_len += (6 + 1 + ad_origin_len + 1) + (7 + 1 + ad_origin_len + 1 + 1);
+	}
+	if (client_ip_len > 0) blob_len += (9 + 1 + client_ip_len + 1) + (15 + 1 + client_ip_len + 1);
+	if (!has_xfp) blob_len += 17 + 1 + (req->https ? 5 : 4) + 1;
+
+	req->hdr_blob = malloc(blob_len);
+	if (!req->hdr_blob) {
+		req_free_engine(req);
+		return NULL;
+	}
+	char *bp = req->hdr_blob;
+	for (size_t i = 0; i < head->header_count; i++) {
+		size_t nl = head->headers[i].name_len;
+		size_t vl = head->headers[i].val_len;
+		if (hw_thttp_header_stripped(head->headers[i].name, nl)) continue;
+		if (spoof_ad && ((nl == 6 && strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
+		                 (nl == 7 && strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
+			continue;
 		}
-		char *nc = malloc(head->headers[i].name_len + 1);
-		char *vc = malloc(head->headers[i].val_len + 1);
-		if (!nc || !vc) {
-			free(nc);
-			free(vc);
-			req_free_engine(req);
-			return NULL;
-		}
-		memcpy(nc, head->headers[i].name, head->headers[i].name_len);
-		nc[head->headers[i].name_len] = '\0';
-		memcpy(vc, head->headers[i].val, head->headers[i].val_len);
-		vc[head->headers[i].val_len] = '\0';
+		char *nc = bp;
+		memcpy(bp, head->headers[i].name, nl);
+		bp[nl] = '\0';
+		bp += nl + 1;
+		char *vc = bp;
+		if (vl > 0) memcpy(bp, head->headers[i].val, vl);
+		bp[vl] = '\0';
+		bp += vl + 1;
 		req->hdrs[req->hdr_count].name = nc;
+		req->hdrs[req->hdr_count].name_len = nl;
 		req->hdrs[req->hdr_count].val = vc;
+		req->hdrs[req->hdr_count].val_len = vl;
 		req->hdr_count++;
 	}
 	if (spoof_ad) {
-		char ref_val[136];
-		snprintf(ref_val, sizeof(ref_val), "%s/", t->ad_origin);
-		const char *ad_names[2] = {"Origin", "Referer"};
-		const char *ad_vals[2] = {t->ad_origin, ref_val};
-		for (int k = 0; k < 2; k++) {
-			char *nc = strdup(ad_names[k]);
-			char *vc = strdup(ad_vals[k]);
-			if (!nc || !vc) {
-				free(nc);
-				free(vc);
-				req_free_engine(req);
-				return NULL;
-			}
-			req->hdrs[req->hdr_count].name = nc;
-			req->hdrs[req->hdr_count].val = vc;
-			req->hdr_count++;
-		}
+		char *nc = bp;
+		memcpy(bp, "Origin", 7);
+		bp += 7;
+		char *vc = bp;
+		memcpy(bp, t->ad_origin, ad_origin_len + 1);
+		bp += ad_origin_len + 1;
+		req->hdrs[req->hdr_count].name = nc;
+		req->hdrs[req->hdr_count].name_len = 6;
+		req->hdrs[req->hdr_count].val = vc;
+		req->hdrs[req->hdr_count].val_len = ad_origin_len;
+		req->hdr_count++;
+
+		nc = bp;
+		memcpy(bp, "Referer", 8);
+		bp += 8;
+		vc = bp;
+		memcpy(bp, t->ad_origin, ad_origin_len);
+		bp[ad_origin_len] = '/';
+		bp[ad_origin_len + 1] = '\0';
+		bp += ad_origin_len + 2;
+		req->hdrs[req->hdr_count].name = nc;
+		req->hdrs[req->hdr_count].name_len = 7;
+		req->hdrs[req->hdr_count].val = vc;
+		req->hdrs[req->hdr_count].val_len = ad_origin_len + 1;
+		req->hdr_count++;
 	}
-	if (req->client_ip[0]) {
+	if (client_ip_len > 0) {
 		static const char *const ip_hdrs[2] = {"X-Real-IP", "X-Forwarded-For"};
+		static const size_t ip_hlens[2] = {9, 15};
 		for (int k = 0; k < 2; k++) {
-			char *nc = strdup(ip_hdrs[k]);
-			char *vc = strdup(req->client_ip);
-			if (!nc || !vc) {
-				free(nc);
-				free(vc);
-				req_free_engine(req);
-				return NULL;
-			}
+			char *nc = bp;
+			memcpy(bp, ip_hdrs[k], ip_hlens[k] + 1);
+			bp += ip_hlens[k] + 1;
+			char *vc = bp;
+			memcpy(bp, req->client_ip, client_ip_len + 1);
+			bp += client_ip_len + 1;
 			req->hdrs[req->hdr_count].name = nc;
+			req->hdrs[req->hdr_count].name_len = ip_hlens[k];
 			req->hdrs[req->hdr_count].val = vc;
+			req->hdrs[req->hdr_count].val_len = client_ip_len;
 			req->hdr_count++;
 		}
 	}
 	if (!has_xfp) {
-		char *nc = strdup("X-Forwarded-Proto");
-		char *vc = strdup(req->https ? "https" : "http");
-		if (!nc || !vc) {
-			free(nc);
-			free(vc);
-			req_free_engine(req);
-			return NULL;
-		}
+		const char *proto = req->https ? "https" : "http";
+		size_t plen = req->https ? 5 : 4;
+		char *nc = bp;
+		memcpy(bp, "X-Forwarded-Proto", 18);
+		bp += 18;
+		char *vc = bp;
+		memcpy(bp, proto, plen + 1);
+		bp += plen + 1;
 		req->hdrs[req->hdr_count].name = nc;
+		req->hdrs[req->hdr_count].name_len = 17;
 		req->hdrs[req->hdr_count].val = vc;
+		req->hdrs[req->hdr_count].val_len = plen;
 		req->hdr_count++;
 	}
 

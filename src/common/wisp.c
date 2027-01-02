@@ -55,6 +55,15 @@ static inline void wisp_wr64_le(uint8_t *p, uint64_t v) {
 	memcpy(p, &v, sizeof(v));
 }
 
+static inline uint32_t wisp_rd32_be(const uint8_t *p) {
+	uint32_t v;
+	memcpy(&v, p, sizeof(v));
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+	v = __builtin_bswap32(v);
+#endif
+	return v;
+}
+
 int hw_wisp_parse(const uint8_t *data, size_t len, hw_wisp_packet *p) {
 	if (HW_UNLIKELY(len < HW_WISP_HEADER_LEN)) return HW_ERR_INVALID;
 	p->type = data[0];
@@ -74,19 +83,19 @@ int hw_wisp_parse_connect(const hw_wisp_packet *p, hw_wisp_connect *out) {
 }
 
 int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
+	if (HW_UNLIKELY(p->payload_len < 2)) return HW_ERR_INVALID;
 	memset(out, 0, sizeof(*out));
-	if (p->payload_len < 2) return HW_ERR_INVALID;
 	out->major = p->payload[0];
 	out->minor = p->payload[1];
 	const uint8_t *d = p->payload + 2;
 	size_t left = p->payload_len - 2;
 	while (left > 0) {
-		if (left < 5) return HW_ERR_INVALID;
+		if (HW_UNLIKELY(left < 5)) return HW_ERR_INVALID;
 		uint8_t id = d[0];
-		uint32_t meta_len = hw_le32(d + 1);
+		uint32_t meta_len = wisp_rd32_le(d + 1);
 		d += 5;
 		left -= 5;
-		if (meta_len > left) return HW_ERR_INVALID;
+		if (HW_UNLIKELY(meta_len > left)) return HW_ERR_INVALID;
 		const uint8_t *meta = d;
 		switch (id) {
 		case HW_EXT_UDP:
@@ -123,7 +132,7 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 			out->has_credit = 1;
 			if (meta_len >= 4) {
 				out->has_credit_window = 1;
-				out->credit_window = hw_le32(meta);
+				out->credit_window = wisp_rd32_le(meta);
 			}
 			break;
 		case HW_EXT_STREAM_LIMIT:
@@ -131,7 +140,7 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 			out->has_stream_limit = 1;
 			if (meta_len >= 4) {
 				out->has_max_streams = 1;
-				out->max_streams = hw_le32(meta);
+				out->max_streams = wisp_rd32_le(meta);
 			}
 			break;
 		case HW_EXT_UPLOAD_CREDIT:
@@ -139,7 +148,7 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 			out->has_upload_credit = 1;
 			if (meta_len >= 4) {
 				out->has_upload_window = 1;
-				out->upload_window = hw_le32(meta);
+				out->upload_window = wisp_rd32_le(meta);
 			}
 			break;
 		case HW_EXT_TRANSPARENT_HTTP:
@@ -156,7 +165,7 @@ int hw_wisp_parse_info(const hw_wisp_packet *p, hw_wisp_info *out) {
 			}
 			if (meta_len >= 7) {
 				out->has_vlan_prefix = 1;
-				out->vlan_prefix = (uint32_t)meta[2] << 24 | (uint32_t)meta[3] << 16 | (uint32_t)meta[4] << 8 | meta[5];
+				out->vlan_prefix = wisp_rd32_be(meta + 2);
 				out->vlan_prefix_len = meta[6];
 			}
 			break;

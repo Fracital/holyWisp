@@ -9,7 +9,6 @@
 #include "holywisp/net.h"
 #include "holywisp/sys.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -18,14 +17,48 @@
 
 #include <netinet/in.h>
 
-// Second-level labels under a two-letter TLD that are a public suffix of their own: the router's
-// SLD_SUFFIXES, word for word.
-static const char *const SLD_SUFFIXES[] = {"co", "com", "net", "org", "gov", "edu", "ac", "or",
-                                           "ne", "go",  "gob", "nic", "mil", "ltd", "plc"};
+static inline char ascii_lower(unsigned char c) {
+	return (c >= 'A' && c <= 'Z') ? (char)(c | 0x20u) : (char)c;
+}
 
-static int is_sld_suffix(const char *label, size_t len) {
-	for (size_t i = 0; i < sizeof(SLD_SUFFIXES) / sizeof(SLD_SUFFIXES[0]); i++) {
-		if (strlen(SLD_SUFFIXES[i]) == len && memcmp(SLD_SUFFIXES[i], label, len) == 0) return 1;
+static inline int ascii_isdigit(unsigned char c) {
+	return (unsigned)(c - '0') < 10u;
+}
+
+static inline int ascii_isalnum(unsigned char c) {
+	return (unsigned)(c - '0') < 10u || (unsigned)((c | 0x20u) - 'a') < 26u;
+}
+
+// Second-level labels under a two-letter TLD that are a public suffix of their own: the router's
+// SLD_SUFFIXES ("co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "nic",
+// "mil", "ltd", "plc").
+static inline int is_sld_suffix_ci(const char *label, size_t len) {
+	if (len == 2) {
+		char a = ascii_lower((unsigned char)label[0]);
+		char b = ascii_lower((unsigned char)label[1]);
+		uint16_t v = (uint16_t)(((unsigned)a << 8) | (unsigned char)b);
+		return v == (('c' << 8) | 'o') || v == (('a' << 8) | 'c') || v == (('o' << 8) | 'r') ||
+		       v == (('n' << 8) | 'e') || v == (('g' << 8) | 'o');
+	}
+	if (len == 3) {
+		uint32_t v = ((uint32_t)(unsigned char)ascii_lower((unsigned char)label[0]) << 16) |
+		             ((uint32_t)(unsigned char)ascii_lower((unsigned char)label[1]) << 8) |
+		             (uint32_t)(unsigned char)ascii_lower((unsigned char)label[2]);
+		switch (v) {
+		case ('c' << 16) | ('o' << 8) | 'm':
+		case ('n' << 16) | ('e' << 8) | 't':
+		case ('o' << 16) | ('r' << 8) | 'g':
+		case ('g' << 16) | ('o' << 8) | 'v':
+		case ('e' << 16) | ('d' << 8) | 'u':
+		case ('g' << 16) | ('o' << 8) | 'b':
+		case ('n' << 16) | ('i' << 8) | 'c':
+		case ('m' << 16) | ('i' << 8) | 'l':
+		case ('l' << 16) | ('t' << 8) | 'd':
+		case ('p' << 16) | ('l' << 8) | 'c':
+			return 1;
+		default:
+			return 0;
+		}
 	}
 	return 0;
 }
@@ -46,12 +79,7 @@ int hw_warp_site_key(const char *host, char *out, size_t cap) {
 		size_t last_len = n - dots[0] - 1;
 		const char *second = host + dots[1] + 1;
 		size_t second_len = dots[0] - dots[1] - 1;
-		char lower[4];
-		int suffix = 0;
-		if (last_len == 2 && second_len < sizeof(lower)) {
-			for (size_t i = 0; i < second_len; i++) lower[i] = (char)tolower((unsigned char)second[i]);
-			suffix = is_sld_suffix(lower, second_len);
-		}
+		int suffix = (last_len == 2) && is_sld_suffix_ci(second, second_len);
 		if (suffix) {
 			start = ndots >= 3 ? dots[2] + 1 : 0;
 		} else {
@@ -60,7 +88,8 @@ int hw_warp_site_key(const char *host, char *out, size_t cap) {
 	}
 	size_t len = n - start;
 	if (len + 1 > cap) return -1;
-	for (size_t i = 0; i < len; i++) out[i] = (char)tolower((unsigned char)host[start + i]);
+	const char *src = host + start;
+	for (size_t i = 0; i < len; i++) out[i] = ascii_lower((unsigned char)src[i]);
 	out[len] = '\0';
 	return 0;
 }
@@ -109,6 +138,17 @@ int hw_warp_stream_key(const char *client, const char *site, char *out, size_t c
 	return 0;
 }
 
+static inline uint64_t warp_be64(const uint8_t d[8]) {
+	uint64_t v;
+	memcpy(&v, d, sizeof(v));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	return __builtin_bswap64(v);
+#else
+	return ((uint64_t)d[0] << 56) | ((uint64_t)d[1] << 48) | ((uint64_t)d[2] << 40) | ((uint64_t)d[3] << 32) |
+	       ((uint64_t)d[4] << 24) | ((uint64_t)d[5] << 16) | ((uint64_t)d[6] << 8) | (uint64_t)d[7];
+#endif
+}
+
 uint64_t hw_warp_score(const char *key, const char *name) {
 	size_t kl = strlen(key), nl = strlen(name);
 	char stack[320];
@@ -120,24 +160,37 @@ uint64_t hw_warp_score(const char *key, const char *name) {
 	uint8_t d[8];
 	hw_blake2b(buf, kl + nl + 1, d, sizeof(d));
 	if (buf != stack) free(buf);
-	uint64_t v = 0;
-	for (int i = 0; i < 8; i++) v = v << 8 | d[i];
-	return v;
+	return warp_be64(d);
 }
 
 const hw_warp_tunnel *hw_warp_pick(const hw_warp_state *st, int v6, const char *key) {
 	const hw_warp_tunnel *list = v6 ? st->v6 : st->v4;
 	int n = v6 ? st->n6 : st->n4;
+	if (n <= 0) return NULL;
+	// Copy key + '\0' once outside the tunnel loop instead of repeating strlen/memcpy/malloc per tunnel.
+	size_t kl = strlen(key);
+	char stack[320];
+	size_t need = kl + 1 + HW_WARP_NAME_MAX;
+	char *buf = need <= sizeof(stack) ? stack : malloc(need);
+	if (!buf) return NULL;
+	memcpy(buf, key, kl);
+	buf[kl] = '\0';
+	char *name_dst = buf + kl + 1;
 	const hw_warp_tunnel *best = NULL;
 	uint64_t best_score = 0;
 	for (int i = 0; i < n; i++) {
-		uint64_t score = hw_warp_score(key, list[i].name);
+		size_t nl = strlen(list[i].name);
+		memcpy(name_dst, list[i].name, nl);
+		uint8_t d[8];
+		hw_blake2b(buf, kl + 1 + nl, d, sizeof(d));
+		uint64_t score = warp_be64(d);
 		// max() over (score, name): equal scores go to the greater name.
 		if (!best || score > best_score || (score == best_score && strcmp(list[i].name, best->name) > 0)) {
 			best = &list[i];
 			best_score = score;
 		}
 	}
+	if (buf != stack) free(buf);
 	return best;
 }
 
@@ -155,11 +208,19 @@ typedef struct {
 	const char *err;
 } jreader;
 
-static void jws(jreader *j) {
-	while (j->p < j->end && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r')) j->p++;
+static inline void jws(jreader *j) {
+	while (j->p < j->end) {
+		unsigned char c = (unsigned char)*j->p;
+		if (c > ' ' || (c != ' ' && c != '\t' && c != '\n' && c != '\r')) break;
+		j->p++;
+	}
 }
 
-static int jeat(jreader *j, char c) {
+static inline int jeat(jreader *j, char c) {
+	if (j->p < j->end && *j->p == c) {
+		j->p++;
+		return 1;
+	}
 	jws(j);
 	if (j->p < j->end && *j->p == c) {
 		j->p++;
@@ -171,26 +232,50 @@ static int jeat(jreader *j, char c) {
 // A string. Its bytes go to out when it is plain (no escapes, nothing below 0x20) and fits;
 // *len is its length then, and (size_t)-1 when it is not. 0, or -1 when it is not a string.
 static int jstring(jreader *j, char *out, size_t cap, size_t *len) {
-	jws(j);
-	if (j->p >= j->end || *j->p != '"') return -1;
-	j->p++;
-	size_t n = 0;
+	if (j->p >= j->end || *j->p != '"') {
+		jws(j);
+		if (j->p >= j->end || *j->p != '"') return -1;
+	}
+	const char *p = j->p + 1;
+	const char *end = j->end;
+	const char *start = p;
+	while (p < end) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch == '"') {
+			size_t n = (size_t)(p - start);
+			j->p = p + 1;
+			if (out && cap > 0) {
+				size_t copy = n < cap ? n : cap - 1;
+				if (copy) memcpy(out, start, copy);
+				out[copy] = '\0';
+			}
+			if (len) *len = (!out || n < cap) ? n : (size_t)-1;
+			return 0;
+		}
+		if (ch < 0x20 || ch == '\\') break;
+		p++;
+	}
+	size_t n = (size_t)(p - start);
+	if (out && cap > 0) {
+		size_t copy = n < cap ? n : cap - 1;
+		if (copy) memcpy(out, start, copy);
+	}
 	int plain = 1;
-	while (j->p < j->end && *j->p != '"') {
-		unsigned char ch = (unsigned char)*j->p;
+	while (p < end && *p != '"') {
+		unsigned char ch = (unsigned char)*p;
 		if (ch < 0x20) return -1; // JSON allows no raw control characters in a string
 		if (ch == '\\') {
 			plain = 0;
-			if (j->p + 1 >= j->end) return -1;
-			j->p += 2;
+			if (p + 1 >= end) return -1;
+			p += 2;
 			continue;
 		}
 		if (out && n + 1 < cap) out[n] = (char)ch;
 		n++;
-		j->p++;
+		p++;
 	}
-	if (j->p >= j->end) return -1;
-	j->p++;
+	if (p >= end) return -1;
+	j->p = p + 1;
 	if (out && cap > 0) out[n < cap ? n : cap - 1] = '\0';
 	if (len) *len = plain && (!out || n < cap) ? n : (size_t)-1;
 	return 0;
@@ -224,16 +309,21 @@ static int jskip(jreader *j, int depth) {
 		j->p++;
 		return jskip_container(j, ']', 0, depth);
 	}
-	static const char *const words[] = {"true", "false", "null"};
-	for (size_t i = 0; i < 3; i++) {
-		size_t wl = strlen(words[i]);
-		if ((size_t)(j->end - j->p) >= wl && memcmp(j->p, words[i], wl) == 0) {
-			j->p += wl;
-			return 0;
-		}
+	size_t rem = (size_t)(j->end - j->p);
+	if (c == 't' && rem >= 4 && memcmp(j->p, "true", 4) == 0) {
+		j->p += 4;
+		return 0;
+	}
+	if (c == 'n' && rem >= 4 && memcmp(j->p, "null", 4) == 0) {
+		j->p += 4;
+		return 0;
+	}
+	if (c == 'f' && rem >= 5 && memcmp(j->p, "false", 5) == 0) {
+		j->p += 5;
+		return 0;
 	}
 	const char *start = j->p;
-	while (j->p < j->end && (isdigit((unsigned char)*j->p) || *j->p == '-' || *j->p == '+' || *j->p == '.' ||
+	while (j->p < j->end && (ascii_isdigit((unsigned char)*j->p) || *j->p == '-' || *j->p == '+' || *j->p == '.' ||
 	                         *j->p == 'e' || *j->p == 'E')) {
 		j->p++;
 	}
@@ -245,7 +335,7 @@ static int jmark(jreader *j, uint32_t *out) {
 	jws(j);
 	uint64_t v = 0;
 	const char *start = j->p;
-	while (j->p < j->end && isdigit((unsigned char)*j->p)) {
+	while (j->p < j->end && ascii_isdigit((unsigned char)*j->p)) {
 		v = v * 10 + (uint64_t)(*j->p - '0');
 		if (v > 0xFFFFFFFFULL) return -1;
 		j->p++;
@@ -260,7 +350,7 @@ static int name_ok(const char *name, size_t len) {
 	if (len < 1 || len >= HW_WARP_NAME_MAX) return 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char ch = (unsigned char)name[i];
-		if (!isalnum(ch) && ch != '_' && ch != '.' && ch != '-') return 0;
+		if (!ascii_isalnum(ch) && ch != '_' && ch != '.' && ch != '-') return 0;
 	}
 	return 1;
 }
@@ -411,7 +501,7 @@ int hw_warp_marks_parse(const char *text, uint32_t *marks, int cap) {
 	const char *p = text;
 	for (;;) {
 		while (*p == ' ' || *p == '\t') p++;
-		if (!isdigit((unsigned char)*p)) return -1;
+		if (!ascii_isdigit((unsigned char)*p)) return -1;
 		char *end;
 		errno = 0;
 		unsigned long long v = strtoull(p, &end, 0); // 0x... hex, else decimal (a leading 0 is octal)

@@ -40,6 +40,10 @@ void hw_wtc_free(hw_wtc *t);
 // unreliable and it fits one. Waits (receiving meanwhile) while that lane's send queue is full,
 // until deadline. 0, HW_ERR_CLOSED, or HW_ERR_TIMEOUT with nothing sent.
 int hw_wtc_send(hw_wtc *t, int lane, const uint8_t *pkt, size_t len, int unreliable, uint64_t deadline);
+// Same as hw_wtc_send, but when flush == 0 leaves the queued packet in QUIC until hw_wtc_flush()
+// (or a later hw_wtc_send with flush != 0) so back-to-back control packets coalesce into one send.
+int hw_wtc_send_opt(hw_wtc *t, int lane, const uint8_t *pkt, size_t len, int unreliable, uint64_t deadline, int flush);
+void hw_wtc_flush(hw_wtc *t);
 
 // Open lanes 1 to lanes - 1 (docs/webtransport.md, "Lanes"), each with its LANE packet, once the
 // handshake is over. Returns the lanes open, lane 0 included: fewer than asked when the server's

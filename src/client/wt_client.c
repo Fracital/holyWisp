@@ -103,10 +103,14 @@ static void q_closed(void *ud, uint64_t error, int app, const char *reason) {
 	if (t->wt) hw_wt_on_closed(t->wt);
 }
 
+#define WTC_IN_INIT (64u * 1024)
+
 static void w_packet(void *ud, const uint8_t *data, size_t len, int datagram) {
 	hw_wtc *t = ud;
 	(void)datagram;
-	if (hw_buf_reserve(&t->in, 4 + len) != 0) {
+	size_t need = 4 + len;
+	if (t->in.cap == 0 && need < WTC_IN_INIT) need = WTC_IN_INIT;
+	if (hw_buf_reserve(&t->in, need) != 0) {
 		t->closed = 1; // out of memory: nothing sane can follow
 		return;
 	}
@@ -223,10 +227,14 @@ static int wtc_pump(hw_wtc *t, uint64_t deadline) {
 			for (int i = 0; i < n; i++) {
 				// A coalesced read is the server's datagrams back to back, each taken on its own.
 				hw_sys_dgram *d = &t->rxd[i];
-				size_t seg = d->segment ? d->segment : d->len;
-				for (size_t off = 0; off < d->len; off += seg) {
-					hw_quic_input_us(t->q, d->buf + off, HW_MIN(seg, d->len - off), (struct sockaddr *)&d->addr,
-					                 d->addr_len, now_us);
+				if (d->segment == 0 || d->segment >= d->len) {
+					hw_quic_input_us(t->q, d->buf, d->len, (struct sockaddr *)&d->addr, d->addr_len, now_us);
+				} else {
+					size_t seg = d->segment;
+					for (size_t off = 0; off < d->len; off += seg) {
+						hw_quic_input_us(t->q, d->buf + off, HW_MIN(seg, d->len - off), (struct sockaddr *)&d->addr,
+						                 d->addr_len, now_us);
+					}
 				}
 			}
 			did = 1;
@@ -240,7 +248,7 @@ static int wtc_pump(hw_wtc *t, uint64_t deadline) {
 		did = 1;
 	}
 	wtc_output(t);
-	return did || now_us / 1000 < deadline;
+	return did || deadline == WTC_FOREVER || now_us / 1000 < deadline;
 }
 
 // Let go of one address's attempt: the session, the connection, the socket and what they held.
@@ -456,20 +464,29 @@ void hw_wtc_free(hw_wtc *t) {
 	free(t);
 }
 
-int hw_wtc_send(hw_wtc *t, int lane, const uint8_t *pkt, size_t len, int unreliable, uint64_t deadline) {
+int hw_wtc_send_opt(hw_wtc *t, int lane, const uint8_t *pkt, size_t len, int unreliable, uint64_t deadline, int flush) {
 	for (;;) {
 		if (t->closed) return HW_ERR_CLOSED;
 		int r = hw_wt_send_lane(t->wt, lane, pkt, len, unreliable);
 		if (r == 0) {
-			wtc_output(t);
+			if (flush) wtc_output(t);
 			return 0;
 		}
 		if (r < 0) return HW_ERR_CLOSED;
+		if (!flush) wtc_output(t); // push queued packets before waiting for room
 		t->writable = 0;
 		while (!t->writable && !t->closed) {
-			if (hw_now_ms() >= deadline || !wtc_pump(t, deadline)) return HW_ERR_TIMEOUT;
+			if ((deadline != WTC_FOREVER && hw_now_ms() >= deadline) || !wtc_pump(t, deadline)) return HW_ERR_TIMEOUT;
 		}
 	}
+}
+
+int hw_wtc_send(hw_wtc *t, int lane, const uint8_t *pkt, size_t len, int unreliable, uint64_t deadline) {
+	return hw_wtc_send_opt(t, lane, pkt, len, unreliable, deadline, 1);
+}
+
+void hw_wtc_flush(hw_wtc *t) {
+	if (t && !t->closed) wtc_output(t);
 }
 
 int hw_wtc_next(hw_wtc *t, uint64_t deadline, int *has_read, const uint8_t **pkt, size_t *len) {
@@ -493,7 +510,7 @@ int hw_wtc_next(hw_wtc *t, uint64_t deadline, int *has_read, const uint8_t **pkt
 			return 1;
 		}
 		if (t->closed) return HW_ERR_CLOSED;
-		if (*has_read && hw_now_ms() >= deadline) return 0;
+		if (*has_read && deadline != WTC_FOREVER && hw_now_ms() >= deadline) return 0;
 		int did = wtc_pump(t, deadline);
 		*has_read = 1;
 		if (!did && hw_buf_avail(&t->in) < 4 && !t->closed) return 0;

@@ -168,9 +168,38 @@ static size_t ranges_find(const hw_qc_ranges *s, uint64_t v) {
 int hw_qc_ranges_add(hw_qc_ranges *s, uint64_t lo, uint64_t hi) {
 	if (s->drop && lo < s->floor) lo = s->floor;
 	if (lo >= hi) return 0;
+	if (!s->n) {
+		if (s->max && s->n >= s->max) {
+			if (!s->drop) return -1;
+			if (s->floor < hi) s->floor = hi;
+			return 0;
+		}
+		if (ranges_grow(s) < 0) return -1;
+		s->r[0].lo = lo;
+		s->r[0].hi = hi;
+		s->n = 1;
+		return 0;
+	}
+	hw_qc_range *last = &s->r[s->n - 1];
 	// The common case: extending the last range.
-	if (s->n && s->r[s->n - 1].hi >= lo && s->r[s->n - 1].lo <= lo) {
-		if (hi > s->r[s->n - 1].hi) s->r[s->n - 1].hi = hi;
+	if (last->hi >= lo && last->lo <= lo) {
+		if (hi > last->hi) last->hi = hi;
+		return 0;
+	}
+	// Strictly past the last range: append without searching or shifting.
+	if (lo > last->hi) {
+		if (s->max && s->n >= s->max) {
+			if (!s->drop) return -1;
+			if (s->floor < s->r[0].hi) s->floor = s->r[0].hi;
+			if (s->n > 1) memmove(&s->r[0], &s->r[1], (s->n - 1) * sizeof(s->r[0]));
+			s->r[s->n - 1].lo = lo;
+			s->r[s->n - 1].hi = hi;
+			return 0;
+		}
+		if (ranges_grow(s) < 0) return -1;
+		s->r[s->n].lo = lo;
+		s->r[s->n].hi = hi;
+		s->n++;
 		return 0;
 	}
 	size_t i = ranges_find(s, lo);
@@ -207,7 +236,8 @@ int hw_qc_ranges_add(hw_qc_ranges *s, uint64_t lo, uint64_t hi) {
 
 int hw_qc_ranges_remove(hw_qc_ranges *s, uint64_t lo, uint64_t hi) {
 	if (lo >= hi || !s->n) return 0;
-	size_t i = ranges_find(s, lo + 1);
+	if (hi <= s->r[0].lo || lo >= s->r[s->n - 1].hi) return 0;
+	size_t i = (lo == 0) ? 0 : ranges_find(s, lo + 1);
 	if (i >= s->n || s->r[i].lo >= hi) return 0;
 	// Fast path: erase all fully-contained ranges in one memmove instead of one shift per range.
 	size_t erase_start = i;
@@ -250,6 +280,7 @@ int hw_qc_ranges_remove(hw_qc_ranges *s, uint64_t lo, uint64_t hi) {
 
 int hw_qc_ranges_contains(const hw_qc_ranges *s, uint64_t v) {
 	if (s->drop && v < s->floor) return 1;
+	if (!s->n || v < s->r[0].lo || v >= s->r[s->n - 1].hi) return 0;
 	size_t i = ranges_find(s, v + 1);
 	return i < s->n && s->r[i].lo <= v;
 }
@@ -431,7 +462,7 @@ void hw_qc_sendbuf_lost(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
 	if (hi > b->sent) hi = b->sent;
 	if (lo >= hi) return;
 	// Add [lo, hi) minus the acknowledged ranges.
-	size_t i = 0;
+	size_t i = (b->acked.n > 8) ? ranges_find(&b->acked, lo + 1) : 0;
 	while (i < b->acked.n && b->acked.r[i].hi <= lo) i++;
 	uint64_t at = lo;
 	for (; i < b->acked.n && b->acked.r[i].lo < hi; i++) {
@@ -481,34 +512,98 @@ static int recvbuf_fit(hw_qc_recvbuf *b, uint64_t hi) {
 	return 0;
 }
 
+static int recvbuf_push_ooo(hw_qc_recvbuf *b, uint64_t off, uint64_t hi, const uint8_t *data, size_t len) {
+	if (!b->have.n) {
+		if (recvbuf_fit(b, hi) < 0) return -1;
+		if (ranges_grow(&b->have) < 0) return -1;
+		ring_put(b->buf, b->cap, off, data, len);
+		b->have.r[0].lo = off;
+		b->have.r[0].hi = hi;
+		b->have.n = 1;
+		return 0;
+	}
+	hw_qc_range *last = &b->have.r[b->have.n - 1];
+	if (off >= last->hi) {
+		if (off == last->hi) {
+			if (recvbuf_fit(b, hi) < 0) return -1;
+			ring_put(b->buf, b->cap, off, data, len);
+			last->hi = hi;
+			return 0;
+		}
+		if (b->have.max && b->have.n >= b->have.max) return -1;
+		if (recvbuf_fit(b, hi) < 0) return -1;
+		if (ranges_grow(&b->have) < 0) return -1;
+		ring_put(b->buf, b->cap, off, data, len);
+		b->have.r[b->have.n].lo = off;
+		b->have.r[b->have.n].hi = hi;
+		b->have.n++;
+		return 0;
+	}
+	size_t i = ranges_find(&b->have, off);
+	size_t j = i;
+	while (j < b->have.n && b->have.r[j].lo <= hi) j++;
+	if (i == j) {
+		if (b->have.max && b->have.n >= b->have.max) return -1;
+		if (recvbuf_fit(b, hi) < 0) return -1;
+		if (ranges_grow(&b->have) < 0) return -1;
+		ring_put(b->buf, b->cap, off, data, len);
+		memmove(&b->have.r[i + 1], &b->have.r[i], (b->have.n - i) * sizeof(b->have.r[0]));
+		b->have.r[i].lo = off;
+		b->have.r[i].hi = hi;
+		b->have.n++;
+		return 0;
+	}
+	if (recvbuf_fit(b, hi) < 0) return -1;
+	uint64_t at = off;
+	for (size_t k = i; k < j; k++) {
+		if (b->have.r[k].lo > at) ring_put(b->buf, b->cap, at, data + (at - off), (size_t)(b->have.r[k].lo - at));
+		at = HW_MAX(at, b->have.r[k].hi);
+	}
+	if (at < hi) ring_put(b->buf, b->cap, at, data + (at - off), (size_t)(hi - at));
+	if (off < b->have.r[i].lo) b->have.r[i].lo = off;
+	b->have.r[i].hi = HW_MAX(hi, b->have.r[j - 1].hi);
+	if (j - i > 1) {
+		memmove(&b->have.r[i + 1], &b->have.r[j], (b->have.n - j) * sizeof(b->have.r[0]));
+		b->have.n -= j - i - 1;
+	}
+	return 0;
+}
+
 int hw_qc_recvbuf_push(hw_qc_recvbuf *b, uint64_t off, const uint8_t *data, size_t len, const uint8_t **direct,
                        size_t *direct_len) {
 	*direct = NULL;
 	*direct_len = 0;
 	uint64_t hi = off + len;
 	if (hi > b->highest) b->highest = hi;
-	if (hi <= b->off) return 0;
-	if (off <= b->off) {
+	if (HW_UNLIKELY(hi <= b->off)) return 0;
+	if (HW_LIKELY(off <= b->off)) {
 		// At the delivered offset: hand it over as it is.
 		*direct = data + (b->off - off);
 		*direct_len = (size_t)(hi - b->off);
 		return 0;
 	}
-	// Ahead of it: copy what is not held already.
-	if (recvbuf_fit(b, hi) < 0) return -1;
-	size_t i = ranges_find(&b->have, off + 1);
-	uint64_t at = off;
-	for (; i < b->have.n && b->have.r[i].lo < hi; i++) {
-		if (b->have.r[i].lo > at) ring_put(b->buf, b->cap, at, data + (at - off), (size_t)(b->have.r[i].lo - at));
-		at = HW_MAX(at, b->have.r[i].hi);
+	return recvbuf_push_ooo(b, off, hi, data, len);
+}
+
+static void recvbuf_trim_below(hw_qc_recvbuf *b) {
+	if (b->have.r[0].hi <= b->off) {
+		size_t k = 1;
+		while (k < b->have.n && b->have.r[k].hi <= b->off) k++;
+		if (k < b->have.n) {
+			memmove(&b->have.r[0], &b->have.r[k], (b->have.n - k) * sizeof(b->have.r[0]));
+			b->have.n -= k;
+			if (b->have.r[0].lo < b->off) b->have.r[0].lo = b->off;
+		} else {
+			b->have.n = 0;
+		}
+	} else {
+		b->have.r[0].lo = b->off;
 	}
-	if (at < hi) ring_put(b->buf, b->cap, at, data + (at - off), (size_t)(hi - at));
-	return hw_qc_ranges_add(&b->have, off, hi);
 }
 
 void hw_qc_recvbuf_advance(hw_qc_recvbuf *b, size_t n) {
 	b->off += n;
-	if (b->have.n) hw_qc_ranges_remove(&b->have, 0, b->off);
+	if (HW_UNLIKELY(b->have.n && b->have.r[0].lo < b->off)) recvbuf_trim_below(b);
 }
 
 size_t hw_qc_recvbuf_peek(const hw_qc_recvbuf *b, const uint8_t **p) {
@@ -541,24 +636,26 @@ void hw_qc_smap_clear(hw_qc_smap *m) {
 
 // Stream ids are bounded by the stream limits the endpoint grants, so the peer cannot pick them
 // to collide; a multiplicative hash is enough.
-static size_t smap_hash(uint64_t id, size_t cap) {
-	return (size_t)((id * 0x9e3779b97f4a7c15ull) >> 32) & (cap - 1);
+static inline size_t smap_hash_mask(uint64_t id, size_t mask) {
+	return (size_t)((id * 0x9e3779b97f4a7c15ull) >> 32) & mask;
 }
 
 hw_qc_stream *hw_qc_smap_get(const hw_qc_smap *m, uint64_t id) {
-	if (!m->cap) return NULL;
-	for (size_t i = smap_hash(id, m->cap);; i = (i + 1) & (m->cap - 1)) {
-		hw_qc_stream *s = m->slot[i];
+	if (HW_UNLIKELY(!m->cap)) return NULL;
+	size_t mask = m->cap - 1;
+	hw_qc_stream *const *slots = m->slot;
+	for (size_t i = smap_hash_mask(id, mask);; i = (i + 1) & mask) {
+		hw_qc_stream *s = slots[i];
 		if (!s) return NULL;
 		if (s->id == id) return s;
 	}
 }
 
-static int smap_insert(hw_qc_stream **slot, size_t cap, hw_qc_stream *s) {
-	size_t i = smap_hash(s->id, cap);
+static inline int smap_insert(hw_qc_stream **slot, size_t mask, hw_qc_stream *s) {
+	size_t i = smap_hash_mask(s->id, mask);
 	while (slot[i]) {
 		if (slot[i]->id == s->id) return 1;
-		i = (i + 1) & (cap - 1);
+		i = (i + 1) & mask;
 	}
 	slot[i] = s;
 	return 0;
@@ -577,8 +674,9 @@ int hw_qc_smap_put(hw_qc_smap *m, hw_qc_stream *s) {
 			slot = calloc(cap, sizeof(*slot));
 			if (!slot) return -1;
 		}
+		size_t new_mask = cap - 1;
 		for (size_t i = 0; i < m->cap; i++) {
-			if (m->slot[i]) smap_insert(slot, cap, m->slot[i]);
+			if (m->slot[i]) smap_insert(slot, new_mask, m->slot[i]);
 		}
 		size_t old_bytes = m->cap * sizeof(*m->slot);
 		if (old_bytes <= 4096) {
@@ -589,26 +687,27 @@ int hw_qc_smap_put(hw_qc_smap *m, hw_qc_stream *s) {
 		m->slot = slot;
 		m->cap = cap;
 	}
-	if (smap_insert(m->slot, m->cap, s) == 0) m->count++;
+	if (smap_insert(m->slot, m->cap - 1, s) == 0) m->count++;
 	return 0;
 }
 
 void hw_qc_smap_remove(hw_qc_smap *m, uint64_t id) {
 	if (!m->cap) return;
 	size_t mask = m->cap - 1;
-	size_t i = smap_hash(id, m->cap);
-	while (m->slot[i] && m->slot[i]->id != id) i = (i + 1) & mask;
-	if (!m->slot[i]) return;
-	m->slot[i] = NULL;
+	hw_qc_stream **slots = m->slot;
+	size_t i = smap_hash_mask(id, mask);
+	while (slots[i] && slots[i]->id != id) i = (i + 1) & mask;
+	if (!slots[i]) return;
+	slots[i] = NULL;
 	m->count--;
 	// Backward shift: pull later entries of the run into the hole when their home allows.
-	for (size_t j = (i + 1) & mask; m->slot[j]; j = (j + 1) & mask) {
-		size_t home = smap_hash(m->slot[j]->id, m->cap);
+	for (size_t j = (i + 1) & mask; slots[j]; j = (j + 1) & mask) {
+		size_t home = smap_hash_mask(slots[j]->id, mask);
 		// The entry at j may move to i when i lies cyclically in [home, j).
 		int movable = (j > i) ? (home <= i || home > j) : (home <= i && home > j);
 		if (movable) {
-			m->slot[i] = m->slot[j];
-			m->slot[j] = NULL;
+			slots[i] = slots[j];
+			slots[j] = NULL;
 			i = j;
 		}
 	}

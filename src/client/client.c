@@ -32,8 +32,10 @@
 #define CLIENT_HOST_MAX     HW_WISP_HOST_MAX // the longest hostname a server takes in a CONNECT
 #define CLIENT_STACK_FRAME  256              // small frames avoid touching sbuf
 #define CLIENT_QFREE_MAX    64               // recycled zero-payload qevent nodes
-#define CLIENT_QFREE_DATA   8                // recycled payload-carrying qevent nodes
+#define CLIENT_QFREE_DATA   32               // recycled payload-carrying qevent nodes
 #define CLIENT_QFREE_DCAP   (256 * 1024)     // max recycled payload buffer size
+#define CLIENT_QFREE_DBYTES (1024 * 1024)    // total byte cap across recycled payload nodes
+#define CLIENT_WQ_COALESCE  (64 * 1024)      // coalesce send_all behind a small wq tail into one send()
 #define TIMER_FOREVER       UINT64_MAX
 
 typedef struct cstream {
@@ -108,6 +110,7 @@ struct hw_client {
 	size_t qfree_n;
 	qevent *qfree_data; // recycled payload-bearing qevent nodes
 	size_t qfree_data_n;
+	size_t qfree_data_bytes;
 	// Every qevent alive, queued or handed out, counts against a budget: the server decides how
 	// much arrives while a call waits for something else, so it must not decide how much is kept.
 	size_t queue_bytes;
@@ -207,8 +210,14 @@ static int wq_flush(hw_client *c, int nonblock) {
 }
 
 // Write all of data, blocking, behind what is left of an earlier frame: frames never interleave.
-static int send_all(hw_client *c, const uint8_t *data, size_t len) {
-	if (wq_flush(c, 0) != 0) return HW_ERR_CLOSED;
+static inline int send_all(hw_client *c, const uint8_t *data, size_t len) {
+	size_t wq_avail = hw_buf_avail(&c->wq);
+	if (wq_avail != 0) {
+		if (wq_avail + len <= CLIENT_WQ_COALESCE && hw_buf_append(&c->wq, data, len) == 0) {
+			return wq_flush(c, 0);
+		}
+		if (wq_flush(c, 0) != 0) return HW_ERR_CLOSED;
+	}
 	return write_some(c, data, len, 0) < 0 ? HW_ERR_CLOSED : 0;
 }
 
@@ -216,6 +225,19 @@ static int send_all(hw_client *c, const uint8_t *data, size_t len) {
 // payload copy always enters hw_ws_mask_copy at offset 0 (its aligned SIMD fast path).
 static inline void frame_mask_parts(uint8_t *out, const uint8_t *hdr, size_t hdr_len, const uint8_t *payload,
                                     size_t len, const uint8_t mask[4]) {
+	if (hdr_len == HW_WISP_HEADER_LEN) {
+		uint32_t h4, m4;
+		memcpy(&h4, hdr, 4);
+		memcpy(&m4, mask, 4);
+		h4 ^= m4;
+		memcpy(out, &h4, 4);
+		out[4] = (uint8_t)(hdr[4] ^ mask[0]);
+		if (len) {
+			uint8_t rmask[4] = {mask[1], mask[2], mask[3], mask[0]};
+			hw_ws_mask_copy(out + HW_WISP_HEADER_LEN, payload, len, rmask, 0);
+		}
+		return;
+	}
 	for (size_t i = 0; i < hdr_len; i++) out[i] = (uint8_t)(hdr[i] ^ mask[i & 3]);
 	if (len) {
 		size_t rot = hdr_len & 3;
@@ -239,9 +261,11 @@ static int frame_build(hw_client *c, uint8_t opcode, const uint8_t *hdr, size_t 
 	uint8_t mask[4];
 	uint32_t m = rng_next(c);
 	memcpy(mask, &m, 4);
-	hw_buf_clear(&c->sbuf);
-	if (hw_buf_reserve(&c->sbuf, HW_WS_MAX_HEADER + total) != 0) return HW_ERR_NOMEM;
-	uint8_t *p = hw_buf_tail(&c->sbuf);
+	size_t need = HW_WS_MAX_HEADER + total;
+	c->sbuf.off = 0;
+	c->sbuf.len = 0;
+	if (c->sbuf.cap < need && hw_buf_reserve(&c->sbuf, need) != 0) return HW_ERR_NOMEM;
+	uint8_t *p = c->sbuf.data;
 	size_t hl = hw_ws_write_header(p, 1, opcode, total, mask);
 	frame_mask_parts(p + hl, hdr, hdr_len, payload, len, mask);
 	*out_len = hl + total;
@@ -281,6 +305,12 @@ static cstream *stream_find(hw_client *c, uint32_t id) {
 }
 
 static void stream_forget(hw_client *c, uint32_t id) {
+	if (c->last_sidx < c->nstreams && c->streams[c->last_sidx].id == id) {
+		c->streams[c->last_sidx] = c->streams[c->nstreams - 1];
+		c->nstreams--;
+		if (c->last_sidx >= c->nstreams) c->last_sidx = 0;
+		return;
+	}
 	for (size_t i = 0; i < c->nstreams; i++) {
 		if (c->streams[i].id == id) {
 			c->streams[i] = c->streams[c->nstreams - 1];
@@ -341,15 +371,18 @@ static int lane_pick(const hw_client *c) {
 	return best;
 }
 
-// Wait until the socket is readable or the timer runs out. 1 ready, 0 time is up, <0 error.
-static int wait_readable(hw_client *c, const ctimer *t) {
+// Wait until the socket is readable or timeout_ms runs out. 1 ready, 0 time is up, <0 error.
+static int wait_readable(hw_client *c, const ctimer *t, int left_ms) {
 	// The socket is blocking (hw_connect_tcp clears O_NONBLOCK), so an unbounded wait can go
 	// straight to recv(2) without a poll(2) syscall.
 	if (t->deadline == TIMER_FOREVER) return 1;
 	struct pollfd pfd = {.fd = c->fd, .events = POLLIN};
 	for (;;) {
-		int r = poll(&pfd, 1, timer_left(t));
-		if (r < 0 && errno == EINTR) continue;
+		int r = poll(&pfd, 1, left_ms);
+		if (r < 0 && errno == EINTR) {
+			left_ms = timer_left(t);
+			continue;
+		}
 		if (r < 0) return HW_ERR_IO;
 		return r > 0;
 	}
@@ -439,8 +472,9 @@ static int read_message(hw_client *c, ctimer *t, const uint8_t **data, size_t *l
 			return HW_ERR_PROTOCOL;
 		}
 
-		if (t->has_read && timer_left(t) == 0) return 0;
-		int ready = wait_readable(c, t);
+		int left_ms = t->deadline == TIMER_FOREVER ? -1 : timer_left(t);
+		if (t->has_read && left_ms == 0) return 0;
+		int ready = wait_readable(c, t, left_ms);
 		if (ready <= 0) return ready;
 		if (hw_buf_reserve(&c->rbuf, CLIENT_READ_CHUNK) != 0) return HW_ERR_NOMEM;
 		ssize_t n = recv(c->fd, hw_buf_tail(&c->rbuf), hw_buf_room(&c->rbuf), 0);
@@ -506,6 +540,16 @@ static int packet_to_event(hw_client *c, const uint8_t *msg, size_t len, hw_clie
 	}
 }
 
+static size_t qevent_alloc_cap(size_t size) {
+	// Round small payload capacities to power-of-2 classes (min 64 B) up to 16 KiB so slightly
+	// varying packet sizes reuse recycled nodes instead of missing first-fit and calling malloc.
+	if (size <= 64) return 64;
+	if (size <= 16384) {
+		return (size_t)1 << (sizeof(size_t) * 8 - (unsigned)__builtin_clzll((unsigned long long)(size - 1)));
+	}
+	return size;
+}
+
 // Copy an event so that it outlives the read buffer using a single allocation (or a recycled
 // node from the bounded freelist). Returns 0 and *out, HW_ERR_NOMEM, or HW_ERR_TOOBIG when the
 // copy would take the queue past its budget.
@@ -535,15 +579,17 @@ static int qevent_new(hw_client *c, const hw_client_event *ev, qevent **out) {
 			if (cand->cap >= size && cand->cap <= size * 2 + 1024) {
 				*prev = cand->next;
 				c->qfree_data_n--;
+				c->qfree_data_bytes -= cand->cap;
 				q = cand;
 				break;
 			}
 			prev = &cand->next;
 		}
 		if (!q) {
-			q = malloc(sizeof(*q) + size);
+			size_t cap = qevent_alloc_cap(size);
+			q = malloc(sizeof(*q) + cap);
 			if (!q) return HW_ERR_NOMEM;
-			q->cap = size;
+			q->cap = cap;
 		}
 		uint8_t *buf = (uint8_t *)(q + 1);
 		memcpy(buf, ev->data, size);
@@ -569,10 +615,12 @@ static void qevent_free(hw_client *c, qevent *q) {
 			c->qfree_n++;
 			return;
 		}
-	} else if (q->cap <= CLIENT_QFREE_DCAP && c->qfree_data_n < CLIENT_QFREE_DATA) {
+	} else if (q->cap <= CLIENT_QFREE_DCAP && c->qfree_data_n < CLIENT_QFREE_DATA &&
+	           c->qfree_data_bytes + q->cap <= CLIENT_QFREE_DBYTES) {
 		q->next = c->qfree_data;
 		c->qfree_data = q;
 		c->qfree_data_n++;
+		c->qfree_data_bytes += q->cap;
 		return;
 	}
 	free(q);
@@ -642,15 +690,22 @@ static int pump_one(hw_client *c, ctimer *t) {
 // goes only if it can go at once: the event the caller was just handed may point into the
 // session's receive queue, and a WebTransport send that has to wait for room receives, which can
 // move that queue. Then it is owed, and the next call into the client sends it (credit_flush).
-static void credit_grant(hw_client *c, cstream *s, int can_wait) {
+static void credit_grant_opt(hw_client *c, cstream *s, int can_wait, int flush) {
 	uint8_t pkt[HW_WISP_HEADER_LEN + 8];
 	size_t n = hw_wisp_build_credit(pkt, s->id, s->taken + c->credit);
 	int r;
-	if (c->wt && !can_wait) {
-		r = c->closed ? HW_ERR_CLOSED : hw_wtc_send(c->wt, s->lane, pkt, n, 0, 0); // a deadline already past
+	if (c->wt) {
+		if (!can_wait) {
+			r = c->closed ? HW_ERR_CLOSED : hw_wtc_send_opt(c->wt, s->lane, pkt, n, 0, 0, flush);
+		} else if (c->closed) {
+			r = HW_ERR_CLOSED;
+		} else {
+			ctimer t = timer_start(c->timeout_ms);
+			r = hw_wtc_send_opt(c->wt, s->lane, pkt, n, 0, t.deadline, flush);
+		}
 		if (r == HW_ERR_CLOSED) c->closed = 1;
 	} else {
-		r = send_packet_lane(c, s->lane, pkt, n);
+		r = send_frame(c, HW_WS_BINARY, pkt, n, NULL, 0);
 	}
 	if (r == HW_ERR_TIMEOUT) {
 		s->owed = 1;
@@ -668,17 +723,63 @@ static void credit_take(hw_client *c, uint32_t id, size_t n, int can_wait) {
 	if (!s || s->type == HW_STREAM_UDP) return;
 	s->taken += n;
 	if (c->credit_manual || s->taken - s->granted_at < c->credit / 2) return;
-	credit_grant(c, s, can_wait);
+	credit_grant_opt(c, s, can_wait, 1);
 }
 
 // The grants that could not go when they were due. Called where no event the client handed out
-// is still valid, so the send may wait for room.
+// is still valid, so the send may wait for room. Coalesces multiple owed grants into one flush.
 static void credit_flush(hw_client *c) {
 	if (!c->credit_owed) return;
 	c->credit_owed = 0;
-	for (size_t i = 0; i < c->nstreams && !c->closed; i++) {
-		if (c->streams[i].owed) credit_grant(c, &c->streams[i], 1);
+	if (c->wt) {
+		int queued = 0;
+		for (size_t i = 0; i < c->nstreams && !c->closed; i++) {
+			if (c->streams[i].owed) {
+				credit_grant_opt(c, &c->streams[i], 1, 0);
+				queued = 1;
+			}
+		}
+		if (queued && !c->closed) hw_wtc_flush(c->wt);
+		return;
 	}
+	size_t owed_n = 0;
+	for (size_t i = 0; i < c->nstreams; i++) owed_n += (size_t)(c->streams[i].owed != 0);
+	if (owed_n == 0) return;
+	if (owed_n == 1) {
+		for (size_t i = 0; i < c->nstreams && !c->closed; i++) {
+			if (c->streams[i].owed) {
+				credit_grant_opt(c, &c->streams[i], 1, 1);
+				break;
+			}
+		}
+		return;
+	}
+	const size_t pkt_len = HW_WISP_HEADER_LEN + 8;
+	const size_t frame_len = HW_WS_MAX_HEADER + pkt_len;
+	hw_buf_clear(&c->sbuf);
+	if (hw_buf_reserve(&c->sbuf, owed_n * frame_len) != 0) {
+		for (size_t i = 0; i < c->nstreams && !c->closed; i++) {
+			if (c->streams[i].owed) credit_grant_opt(c, &c->streams[i], 1, 1);
+		}
+		return;
+	}
+	uint8_t *out = hw_buf_tail(&c->sbuf);
+	size_t off = 0;
+	for (size_t i = 0; i < c->nstreams; i++) {
+		cstream *s = &c->streams[i];
+		if (!s->owed) continue;
+		uint8_t pkt[HW_WISP_HEADER_LEN + 8];
+		hw_wisp_build_credit(pkt, s->id, s->taken + c->credit);
+		uint8_t mask[4];
+		uint32_t m = rng_next(c);
+		memcpy(mask, &m, 4);
+		size_t hl = hw_ws_write_header(out + off, 1, HW_WS_BINARY, pkt_len, mask);
+		frame_mask_parts(out + off + hl, pkt, pkt_len, NULL, 0, mask);
+		off += hl + pkt_len;
+		s->owed = 0;
+		s->granted_at = s->taken;
+	}
+	if (off) (void)send_all(c, out, off);
 }
 
 // ---------------------------------------------------------------------------------- handshake
@@ -733,7 +834,8 @@ static int do_upgrade(hw_client *c, const hw_client_opts *o, ctimer *t, char *er
 			snprintf(err, err_cap, "bad upgrade response: %s", shown);
 			return -1;
 		}
-		int ready = timer_left(t) ? wait_readable(c, t) : 0;
+		int left_ms = timer_left(t);
+		int ready = left_ms ? wait_readable(c, t, left_ms) : 0;
 		if (ready <= 0) {
 			snprintf(err, err_cap, "upgrade timed out");
 			return -1;
@@ -990,6 +1092,7 @@ int hw_client_lanes(const hw_client *c) {
 }
 
 int hw_client_stream_lane(const hw_client *c, uint32_t stream_id) {
+	if (c->last_sidx < c->nstreams && c->streams[c->last_sidx].id == stream_id) return c->streams[c->last_sidx].lane;
 	for (size_t i = 0; i < c->nstreams; i++) {
 		if (c->streams[i].id == stream_id) return c->streams[i].lane;
 	}
@@ -1072,17 +1175,20 @@ static int data_send(hw_client *c, cstream *s, const void *data, size_t len, int
 	uint32_t id = s->id;
 	int counted = s->type != HW_STREAM_UDP;
 	uint8_t hdr[HW_WISP_HEADER_LEN];
-	hw_wisp_write_header(hdr, HW_WISP_DATA, id);
+	hdr[0] = HW_WISP_DATA;
+	hw_put_le32(hdr + 1, id);
+	size_t total = sizeof(hdr) + len;
 	if (c->wt) {
 		// The session takes whole packets: header and payload in one piece.
-		hw_buf_clear(&c->sbuf);
-		if (hw_buf_reserve(&c->sbuf, sizeof(hdr) + len) != 0) return HW_ERR_NOMEM;
-		uint8_t *p = hw_buf_tail(&c->sbuf);
+		c->sbuf.off = 0;
+		c->sbuf.len = 0;
+		if (c->sbuf.cap < total && hw_buf_reserve(&c->sbuf, total) != 0) return HW_ERR_NOMEM;
+		uint8_t *p = c->sbuf.data;
 		memcpy(p, hdr, sizeof(hdr));
 		if (len) memcpy(p + sizeof(hdr), data, len);
 		int unreliable = s->type == HW_STREAM_UDP;
 		int r = c->closed ? HW_ERR_CLOSED
-		                  : hw_wtc_send(c->wt, s->lane, p, sizeof(hdr) + len, unreliable,
+		                  : hw_wtc_send(c->wt, s->lane, p, total, unreliable,
 		                                nonblock ? 0 : timer_start(c->timeout_ms).deadline);
 		if (r == HW_ERR_CLOSED) c->closed = 1;
 		// The wait may have received, and a CLOSE among it forgets the stream: look it up again.
@@ -1097,7 +1203,7 @@ static int data_send(hw_client *c, cstream *s, const void *data, size_t len, int
 	int r = frame_build(c, HW_WS_BINARY, hdr, sizeof(hdr), data, len, &n);
 	if (r != 0) return r;
 	if (counted) s->remaining--;
-	const uint8_t *frame = hw_buf_tail(&c->sbuf);
+	const uint8_t *frame = c->sbuf.data;
 	if (!nonblock) return send_all(c, frame, n);
 	long long w = write_some(c, frame, n, 1);
 	if (w < 0) return (int)w;
@@ -1163,6 +1269,10 @@ int hw_client_try_send(hw_client *c, uint32_t stream_id, const void *data, size_
 
 int hw_client_window(const hw_client *c, uint32_t stream_id, uint32_t *packets) {
 	if (c->closed) return HW_ERR_CLOSED;
+	if (c->last_sidx < c->nstreams && c->streams[c->last_sidx].id == stream_id) {
+		*packets = c->streams[c->last_sidx].type == HW_STREAM_UDP ? UINT32_MAX : c->streams[c->last_sidx].remaining;
+		return 0;
+	}
 	for (size_t i = 0; i < c->nstreams; i++) {
 		if (c->streams[i].id != stream_id) continue;
 		*packets = c->streams[i].type == HW_STREAM_UDP ? UINT32_MAX : c->streams[i].remaining;

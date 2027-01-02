@@ -76,10 +76,25 @@ hw_base64_encode_avx512vbmi_asm:
 	jae		.Lb64_512_loop192
 
 .Lb64_512_check64:
+	cmpq		$112, %rsi		/* 96 + 16 safe unmasked read slack */
+	jb		.Lb64_512_check48u
+	vmovdqu64	0(%rdi), %zmm0
+	vmovdqu64	48(%rdi), %zmm1
+	vpermb		%zmm0, %zmm4, %zmm0
+	vpermb		%zmm1, %zmm4, %zmm1
+	vpmultishiftqb	%zmm0, %zmm6, %zmm0
+	vpmultishiftqb	%zmm1, %zmm6, %zmm1
+	vpermb		%zmm5, %zmm0, %zmm0
+	vpermb		%zmm5, %zmm1, %zmm1
+	vmovdqu64	%zmm0, 0(%rdx)
+	vmovdqu64	%zmm1, 64(%rdx)
+	addq		$96, %rdi
+	addq		$128, %rdx
+	subq		$96, %rsi
+
+.Lb64_512_check48u:
 	cmpq		$64, %rsi
 	jb		.Lb64_512_tail48
-	.p2align 5
-.Lb64_512_loop48u:
 	vmovdqu64	0(%rdi), %zmm0
 	vpermb		%zmm0, %zmm4, %zmm0
 	vpmultishiftqb	%zmm0, %zmm6, %zmm0
@@ -89,7 +104,7 @@ hw_base64_encode_avx512vbmi_asm:
 	addq		$64, %rdx
 	subq		$48, %rsi
 	cmpq		$64, %rsi
-	jae		.Lb64_512_loop48u
+	jae		.Lb64_512_check48u
 
 .Lb64_512_tail48:
 	cmpq		$48, %rsi
@@ -136,7 +151,97 @@ hw_base64_encode_avx512bw_asm:
 	vmovdqa64	.Lb64_bw_c51(%rip), %zmm9
 	vmovdqa64	.Lb64_bw_c25(%rip), %zmm10
 	vmovdqa64	.Lb64_bw_lut(%rip), %zmm11
+	vmovdqa64	.Lb64_bw_one(%rip), %zmm12
 
+	cmpq		$196, %rsi		/* 4 * 48 + 4 safe 16B read slack */
+	jb		.Lb64_bw_check48
+
+	.p2align 5
+.Lb64_bw_loop192:
+	vmovdqu		0(%rdi), %xmm0
+	vinserti32x4	$1, 12(%rdi), %zmm0, %zmm0
+	vinserti32x4	$2, 24(%rdi), %zmm0, %zmm0
+	vinserti32x4	$3, 36(%rdi), %zmm0, %zmm0
+	vmovdqu		48(%rdi), %xmm13
+	vinserti32x4	$1, 60(%rdi), %zmm13, %zmm13
+	vinserti32x4	$2, 72(%rdi), %zmm13, %zmm13
+	vinserti32x4	$3, 84(%rdi), %zmm13, %zmm13
+	vmovdqu		96(%rdi), %xmm14
+	vinserti32x4	$1, 108(%rdi), %zmm14, %zmm16
+	vinserti32x4	$2, 120(%rdi), %zmm16, %zmm16
+	vinserti32x4	$3, 132(%rdi), %zmm16, %zmm16
+	vmovdqu		144(%rdi), %xmm15
+	vinserti32x4	$1, 156(%rdi), %zmm15, %zmm19
+	vinserti32x4	$2, 168(%rdi), %zmm19, %zmm19
+	vinserti32x4	$3, 180(%rdi), %zmm19, %zmm19
+
+	vpshufb		%zmm4, %zmm0, %zmm0
+	vpshufb		%zmm4, %zmm13, %zmm13
+	vpshufb		%zmm4, %zmm16, %zmm16
+	vpshufb		%zmm4, %zmm19, %zmm19
+
+	vpandd		%zmm5, %zmm0, %zmm1
+	vpandd		%zmm7, %zmm0, %zmm2
+	vpandd		%zmm5, %zmm13, %zmm14
+	vpandd		%zmm7, %zmm13, %zmm15
+	vpandd		%zmm5, %zmm16, %zmm17
+	vpandd		%zmm7, %zmm16, %zmm18
+	vpandd		%zmm5, %zmm19, %zmm20
+	vpandd		%zmm7, %zmm19, %zmm21
+
+	vpmulhuw	%zmm6, %zmm1, %zmm1
+	vpmullw		%zmm8, %zmm2, %zmm2
+	vpmulhuw	%zmm6, %zmm14, %zmm14
+	vpmullw		%zmm8, %zmm15, %zmm15
+	vpmulhuw	%zmm6, %zmm17, %zmm17
+	vpmullw		%zmm8, %zmm18, %zmm18
+	vpmulhuw	%zmm6, %zmm20, %zmm20
+	vpmullw		%zmm8, %zmm21, %zmm21
+
+	vpord		%zmm2, %zmm1, %zmm1
+	vpord		%zmm15, %zmm14, %zmm14
+	vpord		%zmm18, %zmm17, %zmm17
+	vpord		%zmm21, %zmm20, %zmm20
+
+	vpsubusb	%zmm9, %zmm1, %zmm0
+	vpsubusb	%zmm9, %zmm14, %zmm13
+	vpsubusb	%zmm9, %zmm17, %zmm16
+	vpsubusb	%zmm9, %zmm20, %zmm19
+
+	vpcmpgtb	%zmm10, %zmm1, %k1
+	vpcmpgtb	%zmm10, %zmm14, %k2
+	vpcmpgtb	%zmm10, %zmm17, %k3
+	vpcmpgtb	%zmm10, %zmm20, %k4
+
+	vpaddb		%zmm12, %zmm0, %zmm0{%k1}
+	vpaddb		%zmm12, %zmm13, %zmm13{%k2}
+	vpaddb		%zmm12, %zmm16, %zmm16{%k3}
+	vpaddb		%zmm12, %zmm19, %zmm19{%k4}
+
+	vpshufb		%zmm0, %zmm11, %zmm0
+	vpshufb		%zmm13, %zmm11, %zmm13
+	vpshufb		%zmm16, %zmm11, %zmm16
+	vpshufb		%zmm19, %zmm11, %zmm19
+
+	vpaddb		%zmm0, %zmm1, %zmm1
+	vpaddb		%zmm13, %zmm14, %zmm14
+	vpaddb		%zmm16, %zmm17, %zmm17
+	vpaddb		%zmm19, %zmm20, %zmm20
+
+	vmovdqu64	%zmm1, 0(%rdx)
+	vmovdqu64	%zmm14, 64(%rdx)
+	vmovdqu64	%zmm17, 128(%rdx)
+	vmovdqu64	%zmm20, 192(%rdx)
+
+	addq		$192, %rdi
+	addq		$256, %rdx
+	subq		$192, %rsi
+	cmpq		$196, %rsi
+	jae		.Lb64_bw_loop192
+
+.Lb64_bw_check48:
+	cmpq		$52, %rsi
+	jb		.Lb64_bw_done
 	.p2align 5
 .Lb64_bw_loop:
 	vmovdqu		0(%rdi), %xmm0
@@ -153,7 +258,7 @@ hw_base64_encode_avx512bw_asm:
 
 	vpsubusb	%zmm9, %zmm1, %zmm0
 	vpcmpgtb	%zmm10, %zmm1, %k1
-	vpaddb		.Lb64_bw_one(%rip), %zmm0, %zmm0{%k1}
+	vpaddb		%zmm12, %zmm0, %zmm0{%k1}
 	vpshufb		%zmm0, %zmm11, %zmm0
 	vpaddb		%zmm0, %zmm1, %zmm1
 
@@ -164,6 +269,8 @@ hw_base64_encode_avx512bw_asm:
 	subq		$48, %rsi
 	cmpq		$52, %rsi
 	jae		.Lb64_bw_loop
+
+.Lb64_bw_done:
 
 	movq	%rdi, %rax
 	subq	%r8, %rax
@@ -197,8 +304,52 @@ hw_base64_encode_avx2_asm:
 	vmovdqa	.Lb64_avx2_c25(%rip), %ymm10
 	vmovdqa	.Lb64_avx2_lut(%rip), %ymm11
 
+	cmpq	$52, %rsi		/* 2 * 24 + 4 safe 16B read slack */
+	jb	.Lb64_256_check24
+
 	.p2align 5
-.Lb64_256_loop:
+.Lb64_256_loop48:
+	vmovdqu		0(%rdi), %xmm0
+	vinserti128	$1, 12(%rdi), %ymm0, %ymm0
+	vmovdqu		24(%rdi), %xmm3
+	vinserti128	$1, 36(%rdi), %ymm3, %ymm3
+	vpshufb		%ymm4, %ymm0, %ymm0
+	vpshufb		%ymm4, %ymm3, %ymm3
+
+	vpand		%ymm5, %ymm0, %ymm1
+	vpand		%ymm7, %ymm0, %ymm2
+	vpand		%ymm5, %ymm3, %ymm12
+	vpand		%ymm7, %ymm3, %ymm13
+	vpmulhuw	%ymm6, %ymm1, %ymm1
+	vpmullw		%ymm8, %ymm2, %ymm2
+	vpmulhuw	%ymm6, %ymm12, %ymm12
+	vpmullw		%ymm8, %ymm13, %ymm13
+	vpor		%ymm2, %ymm1, %ymm1
+	vpor		%ymm13, %ymm12, %ymm12
+
+	vpsubusb	%ymm9, %ymm1, %ymm0
+	vpcmpgtb	%ymm10, %ymm1, %ymm2
+	vpsubusb	%ymm9, %ymm12, %ymm3
+	vpcmpgtb	%ymm10, %ymm12, %ymm13
+	vpsubb		%ymm2, %ymm0, %ymm0
+	vpsubb		%ymm13, %ymm3, %ymm3
+	vpshufb		%ymm0, %ymm11, %ymm0
+	vpshufb		%ymm3, %ymm11, %ymm3
+	vpaddb		%ymm0, %ymm1, %ymm1
+	vpaddb		%ymm3, %ymm12, %ymm12
+
+	vmovdqu		%ymm1, 0(%rdx)
+	vmovdqu		%ymm12, 32(%rdx)
+
+	addq		$48, %rdi
+	addq		$64, %rdx
+	subq		$48, %rsi
+	cmpq		$52, %rsi
+	jae		.Lb64_256_loop48
+
+.Lb64_256_check24:
+	cmpq	$28, %rsi
+	jb	.Lb64_256_done
 	vmovdqu		0(%rdi), %xmm0
 	vinserti128	$1, 12(%rdi), %ymm0, %ymm0
 	vpshufb		%ymm4, %ymm0, %ymm0
@@ -216,12 +367,9 @@ hw_base64_encode_avx2_asm:
 	vpaddb		%ymm0, %ymm1, %ymm1
 
 	vmovdqu		%ymm1, 0(%rdx)
-
 	addq		$24, %rdi
-	addq		$32, %rdx
-	subq		$24, %rsi
-	cmpq		$28, %rsi
-	jae		.Lb64_256_loop
+
+.Lb64_256_done:
 
 	movq	%rdi, %rax
 	subq	%r8, %rax
@@ -248,8 +396,6 @@ hw_base64_decode_avx512vbmi_asm:
 	jb	.Lb64d_512_zero
 
 	movq		%rdi, %r8
-	movabsq		$0x0000ffffffffffff, %rax
-	kmovq		%rax, %k1		/* 48-byte store mask */
 
 	vmovdqa64	.Lb64d_vbmi_lut0(%rip), %zmm4
 	vmovdqa64	.Lb64d_vbmi_lut1(%rip), %zmm5
@@ -258,7 +404,7 @@ hw_base64_decode_avx512vbmi_asm:
 	vmovdqa64	.Lb64d_mul2(%rip), %zmm8	/* 0x00011000 */
 
 	cmpq		$256, %rsi
-	jb		.Lb64d_512_loop64
+	jb		.Lb64d_512_check128
 
 	.p2align 5
 .Lb64d_512_loop256:
@@ -304,13 +450,60 @@ hw_base64_decode_avx512vbmi_asm:
 	vmovdqu64	%zmm1, 0(%rdx)
 	vmovdqu64	%zmm11, 48(%rdx)
 	vmovdqu64	%zmm14, 96(%rdx)
-	vmovdqu8	%zmm17, 144(%rdx){%k1}
-
+	/* Full unmasked 64B store on interior iterations (rsi >= 284 guarantees >= 21B slack). */
+	cmpq		$512, %rsi
+	jb		.Lb64d_512_store_tail
+	vmovdqu64	%zmm17, 144(%rdx)
 	addq		$256, %rdi
 	addq		$192, %rdx
 	subq		$256, %rsi
-	cmpq		$256, %rsi
-	jae		.Lb64d_512_loop256
+	jmp		.Lb64d_512_loop256
+.Lb64d_512_store_tail:
+	cmpq		$284, %rsi
+	jb		.Lb64d_512_store_last
+	vmovdqu64	%zmm17, 144(%rdx)
+	addq		$256, %rdi
+	addq		$192, %rdx
+	subq		$256, %rsi
+	jmp		.Lb64d_512_check128
+.Lb64d_512_store_last:
+	vmovdqu64	%ymm17, 144(%rdx)
+	vextracti32x4	$2, %zmm17, %xmm17
+	vmovdqu64	%xmm17, 176(%rdx)
+	addq		$256, %rdi
+	addq		$192, %rdx
+	subq		$256, %rsi
+
+.Lb64d_512_check128:
+	cmpq		$128, %rsi
+	jb		.Lb64d_512_loop64
+	vmovdqu64	0(%rdi), %zmm0
+	vmovdqu64	64(%rdi), %zmm10
+	vmovdqa64	%zmm0, %zmm1
+	vmovdqa64	%zmm10, %zmm11
+	vpermi2b	%zmm5, %zmm4, %zmm1
+	vpermi2b	%zmm5, %zmm4, %zmm11
+	vpternlogd	$0xfe, %zmm1, %zmm10, %zmm0
+	vpord		%zmm11, %zmm0, %zmm0
+	vpmovb2m	%zmm0, %k2
+	kortestq	%k2, %k2
+	jnz		.Lb64d_512_done
+
+	vpmaddubsw	%zmm7, %zmm1, %zmm1
+	vpmaddubsw	%zmm7, %zmm11, %zmm11
+	vpmaddwd	%zmm8, %zmm1, %zmm1
+	vpmaddwd	%zmm8, %zmm11, %zmm11
+	vpermb		%zmm1, %zmm6, %zmm1
+	vpermb		%zmm11, %zmm6, %zmm11
+
+	vmovdqu64	%zmm1, 0(%rdx)
+	vmovdqu		%ymm11, 48(%rdx)
+	vextracti32x4	$2, %zmm11, %xmm11
+	vmovdqu		%xmm11, 80(%rdx)
+
+	addq		$128, %rdi
+	addq		$96, %rdx
+	subq		$128, %rsi
 
 .Lb64d_512_loop64:
 	cmpq		$64, %rsi
@@ -326,7 +519,9 @@ hw_base64_decode_avx512vbmi_asm:
 	vpmaddubsw	%zmm7, %zmm1, %zmm1
 	vpmaddwd	%zmm8, %zmm1, %zmm1
 	vpermb		%zmm1, %zmm6, %zmm1
-	vmovdqu8	%zmm1, 0(%rdx){%k1}
+	vmovdqu		%ymm1, 0(%rdx)
+	vextracti32x4	$2, %zmm1, %xmm1
+	vmovdqu		%xmm1, 32(%rdx)
 
 	addq		$64, %rdi
 	addq		$48, %rdx
@@ -367,7 +562,119 @@ hw_base64_decode_avx512bw_asm:
 	vmovdqa64	.Lb64d_bw_c2f(%rip), %zmm10
 	vmovdqa64	.Lb64d_bw_pack(%rip), %zmm11
 	vmovdqa64	.Lb64d_bw_neg1(%rip), %zmm12
+	vmovdqa64	.Lb64d_bw_dpack(%rip), %zmm13
 
+	cmpq		$256, %rsi
+	jb		.Lb64d_bw_check64
+
+	.p2align 5
+.Lb64d_bw_loop256:
+	vmovdqu64	0(%rdi), %zmm0
+	vmovdqu64	64(%rdi), %zmm14
+	vmovdqu64	128(%rdi), %zmm18
+	vmovdqu64	192(%rdi), %zmm22
+
+	vpsrlw		$4, %zmm0, %zmm1
+	vpsrlw		$4, %zmm14, %zmm15
+	vpsrlw		$4, %zmm18, %zmm19
+	vpsrlw		$4, %zmm22, %zmm23
+
+	vpandd		%zmm9, %zmm1, %zmm1
+	vpandd		%zmm9, %zmm15, %zmm15
+	vpandd		%zmm9, %zmm19, %zmm19
+	vpandd		%zmm9, %zmm23, %zmm23
+	/* Mula uses vptestmb ((lut_hi & lut_lo) != 0 => invalid), so lo MUST mask off bit 7. */
+	vpandd		%zmm9, %zmm0, %zmm2
+	vpandd		%zmm9, %zmm14, %zmm16
+	vpandd		%zmm9, %zmm18, %zmm20
+	vpandd		%zmm9, %zmm22, %zmm24
+
+	vpshufb		%zmm2, %zmm4, %zmm2
+	vpshufb		%zmm1, %zmm5, %zmm3
+	vpshufb		%zmm16, %zmm4, %zmm16
+	vpshufb		%zmm15, %zmm5, %zmm17
+	vpshufb		%zmm20, %zmm4, %zmm20
+	vpshufb		%zmm19, %zmm5, %zmm21
+	vpshufb		%zmm24, %zmm4, %zmm24
+	vpshufb		%zmm23, %zmm5, %zmm25
+
+	vptestmb	%zmm3, %zmm2, %k1
+	vptestmb	%zmm17, %zmm16, %k2
+	vptestmb	%zmm21, %zmm20, %k3
+	vptestmb	%zmm25, %zmm24, %k4
+	korq		%k2, %k1, %k1
+	korq		%k4, %k3, %k3
+	kortestq	%k3, %k1
+	jnz		.Lb64d_bw_done
+
+	vpcmpeqb	%zmm10, %zmm0, %k1
+	vpcmpeqb	%zmm10, %zmm14, %k2
+	vpcmpeqb	%zmm10, %zmm18, %k3
+	vpcmpeqb	%zmm10, %zmm22, %k4
+	vpaddb		%zmm12, %zmm1, %zmm1{%k1}
+	vpaddb		%zmm12, %zmm15, %zmm15{%k2}
+	vpaddb		%zmm12, %zmm19, %zmm19{%k3}
+	vpaddb		%zmm12, %zmm23, %zmm23{%k4}
+
+	vpshufb		%zmm1, %zmm6, %zmm1
+	vpshufb		%zmm15, %zmm6, %zmm15
+	vpshufb		%zmm19, %zmm6, %zmm19
+	vpshufb		%zmm23, %zmm6, %zmm23
+
+	vpaddb		%zmm1, %zmm0, %zmm0
+	vpaddb		%zmm15, %zmm14, %zmm14
+	vpaddb		%zmm19, %zmm18, %zmm18
+	vpaddb		%zmm23, %zmm22, %zmm22
+
+	vpmaddubsw	%zmm7, %zmm0, %zmm0
+	vpmaddubsw	%zmm7, %zmm14, %zmm14
+	vpmaddubsw	%zmm7, %zmm18, %zmm18
+	vpmaddubsw	%zmm7, %zmm22, %zmm22
+
+	vpmaddwd	%zmm8, %zmm0, %zmm0
+	vpmaddwd	%zmm8, %zmm14, %zmm14
+	vpmaddwd	%zmm8, %zmm18, %zmm18
+	vpmaddwd	%zmm8, %zmm22, %zmm22
+
+	vpshufb		%zmm11, %zmm0, %zmm0
+	vpshufb		%zmm11, %zmm14, %zmm14
+	vpshufb		%zmm11, %zmm18, %zmm18
+	vpshufb		%zmm11, %zmm22, %zmm22
+
+	vpermd		%zmm0, %zmm13, %zmm0
+	vpermd		%zmm14, %zmm13, %zmm14
+	vpermd		%zmm18, %zmm13, %zmm18
+	vpermd		%zmm22, %zmm13, %zmm22
+
+	vmovdqu64	%zmm0, 0(%rdx)
+	vmovdqu64	%zmm14, 48(%rdx)
+	vmovdqu64	%zmm18, 96(%rdx)
+	cmpq		$512, %rsi
+	jb		.Lb64d_bw_store_tail
+	vmovdqu64	%zmm22, 144(%rdx)
+	addq		$256, %rdi
+	addq		$192, %rdx
+	subq		$256, %rsi
+	jmp		.Lb64d_bw_loop256
+.Lb64d_bw_store_tail:
+	cmpq		$284, %rsi
+	jb		.Lb64d_bw_store_last
+	vmovdqu64	%zmm22, 144(%rdx)
+	addq		$256, %rdi
+	addq		$192, %rdx
+	subq		$256, %rsi
+	jmp		.Lb64d_bw_check64
+.Lb64d_bw_store_last:
+	vmovdqu64	%ymm22, 144(%rdx)
+	vextracti32x4	$2, %zmm22, %xmm22
+	vmovdqu64	%xmm22, 176(%rdx)
+	addq		$256, %rdi
+	addq		$192, %rdx
+	subq		$256, %rsi
+
+.Lb64d_bw_check64:
+	cmpq		$64, %rsi
+	jb		.Lb64d_bw_done
 	.p2align 5
 .Lb64d_bw_loop:
 	vmovdqu64	0(%rdi), %zmm0
@@ -389,18 +696,11 @@ hw_base64_decode_avx512bw_asm:
 	vpmaddubsw	%zmm7, %zmm0, %zmm0
 	vpmaddwd	%zmm8, %zmm0, %zmm0
 	vpshufb		%zmm11, %zmm0, %zmm0
+	vpermd		%zmm0, %zmm13, %zmm0
 
-	vextracti32x4	$1, %zmm0, %xmm1
-	vextracti32x4	$2, %zmm0, %xmm2
-	vextracti32x4	$3, %zmm0, %xmm3
-	vmovq		%xmm0, 0(%rdx)
-	vpextrd		$2, %xmm0, 8(%rdx)
-	vmovq		%xmm1, 12(%rdx)
-	vpextrd		$2, %xmm1, 20(%rdx)
-	vmovq		%xmm2, 24(%rdx)
-	vpextrd		$2, %xmm2, 32(%rdx)
-	vmovq		%xmm3, 36(%rdx)
-	vpextrd		$2, %xmm3, 44(%rdx)
+	vmovdqu		%ymm0, 0(%rdx)
+	vextracti32x4	$2, %zmm0, %xmm0
+	vmovdqu		%xmm0, 32(%rdx)
 
 	addq		$64, %rdi
 	addq		$48, %rdx
@@ -443,8 +743,70 @@ hw_base64_decode_avx2_asm:
 	vmovdqa	.Lb64d_avx2_c2f(%rip), %ymm10
 	vmovdqa	.Lb64d_avx2_pack(%rip), %ymm11
 
+	cmpq	$64, %rsi
+	jb	.Lb64d_256_check32
+
 	.p2align 5
-.Lb64d_256_loop:
+.Lb64d_256_loop64:
+	vmovdqu		0(%rdi), %ymm0
+	vmovdqu		32(%rdi), %ymm12
+	vpsrlw		$4, %ymm0, %ymm1
+	vpsrlw		$4, %ymm12, %ymm13
+	vpand		%ymm9, %ymm1, %ymm1
+	vpand		%ymm9, %ymm13, %ymm13
+
+	/* Note: lut_lo needs & 0x0f only because bits 4..6 don't hurt, wait:
+	 * on AVX2 vpshufb zeroes output if bit 7 is set, and bit 7 is INVALID (0x10 bit in lut_hi)!
+	 * Wait: verify in lut_lo: 0x00 in vpshufb & lut_hi == 0, whereas vptest checks (a & b) != 0!
+	 * SO AVX2 Mula MUST keep vpand 0x0f for lo because 0 & lut_hi == 0 would look VALID! */
+	vpand		%ymm9, %ymm0, %ymm2
+	vpand		%ymm9, %ymm12, %ymm14
+	vpshufb		%ymm2, %ymm4, %ymm2
+	vpshufb		%ymm1, %ymm5, %ymm3
+	vpshufb		%ymm14, %ymm4, %ymm14
+	vpshufb		%ymm13, %ymm5, %ymm15
+	vpand		%ymm3, %ymm2, %ymm2
+	vpand		%ymm15, %ymm14, %ymm14
+	vpor		%ymm14, %ymm2, %ymm2
+	vptest		%ymm2, %ymm2
+	jnz		.Lb64d_256_done
+
+	vpcmpeqb	%ymm10, %ymm0, %ymm2
+	vpcmpeqb	%ymm10, %ymm12, %ymm14
+	vpaddb		%ymm2, %ymm1, %ymm1
+	vpaddb		%ymm14, %ymm13, %ymm13
+	vpshufb		%ymm1, %ymm6, %ymm1
+	vpshufb		%ymm13, %ymm6, %ymm13
+	vpaddb		%ymm1, %ymm0, %ymm0
+	vpaddb		%ymm13, %ymm12, %ymm12
+
+	vpmaddubsw	%ymm7, %ymm0, %ymm0
+	vpmaddubsw	%ymm7, %ymm12, %ymm12
+	vpmaddwd	%ymm8, %ymm0, %ymm0
+	vpmaddwd	%ymm8, %ymm12, %ymm12
+	vpshufb		%ymm11, %ymm0, %ymm0
+	vpshufb		%ymm11, %ymm12, %ymm12
+
+	vextracti128	$1, %ymm0, %xmm1
+	vextracti128	$1, %ymm12, %xmm13
+	vmovq		%xmm0, 0(%rdx)
+	vpextrd		$2, %xmm0, 8(%rdx)
+	vmovq		%xmm1, 12(%rdx)
+	vpextrd		$2, %xmm1, 20(%rdx)
+	vmovq		%xmm12, 24(%rdx)
+	vpextrd		$2, %xmm12, 32(%rdx)
+	vmovq		%xmm13, 36(%rdx)
+	vpextrd		$2, %xmm13, 44(%rdx)
+
+	addq		$64, %rdi
+	addq		$48, %rdx
+	subq		$64, %rsi
+	cmpq		$64, %rsi
+	jae		.Lb64d_256_loop64
+
+.Lb64d_256_check32:
+	cmpq	$32, %rsi
+	jb	.Lb64d_256_done
 	vmovdqu		0(%rdi), %ymm0
 	vpsrlw		$4, %ymm0, %ymm1
 	vpand		%ymm9, %ymm1, %ymm1		/* hi = (in >> 4) & 0x0f */
@@ -470,10 +832,6 @@ hw_base64_decode_avx2_asm:
 	vpextrd		$2, %xmm1, 20(%rdx)
 
 	addq		$32, %rdi
-	addq		$24, %rdx
-	subq		$32, %rsi
-	cmpq		$32, %rsi
-	jae		.Lb64d_256_loop
 
 .Lb64d_256_done:
 	movq	%rdi, %rax
@@ -604,6 +962,9 @@ hw_base64_decode_avx2_asm:
 	.rept 4
 	.byte  2,  1,  0,  6,  5,  4, 10,  9,  8, 14, 13, 12, -1, -1, -1, -1
 	.endr
+	.p2align 6
+.Lb64d_bw_dpack:
+	.long  0,  1,  2,  4,  5,  6,  8,  9, 10, 12, 13, 14,  0,  0,  0,  0
 
 	.p2align 5
 .Lb64d_avx2_lut_lo:

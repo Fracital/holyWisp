@@ -1249,6 +1249,7 @@ static void test_tool_parent_dd_filter(void) {
 	fflush(stdout);
 }
 
+#ifdef HW_WITH_LUAU_UPSTREAM
 static int ps_test_read_varint(const uint8_t *buf, size_t len, size_t *pos, uint32_t *out) {
 	uint32_t v = 0;
 	unsigned shift = 0;
@@ -1263,6 +1264,7 @@ static int ps_test_read_varint(const uint8_t *buf, size_t len, size_t *pos, uint
 	}
 	return -1;
 }
+#endif
 
 static size_t ps_test_zstd_decompress(uint8_t *dst, size_t dst_cap, const uint8_t *src, size_t src_len) {
 	void *dl = hw_sys_dlopen("libzstd.so.1");
@@ -1284,12 +1286,14 @@ static size_t ps_test_zstd_decompress(uint8_t *dst, size_t dst_cap, const uint8_
 	return is_err ? 0 : n;
 }
 
+#ifdef HW_WITH_LUAU_UPSTREAM
 static int ps_test_find_key_after_prop(const uint8_t *buf, size_t len, uint8_t prop_idx, const uint8_t key[16]) {
 	for (size_t i = 0; i + 17 <= len; i++) {
 		if (buf[i] == prop_idx && memcmp(buf + i + 1, key, 16) == 0) return 1;
 	}
 	return 0;
 }
+#endif
 
 static void test_protected_string_case47_and_dict(const char *base_dir) {
 	char schema_path[320], place_path[320], err[256] = "";

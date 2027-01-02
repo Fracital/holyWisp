@@ -59,6 +59,7 @@ hw_http_head_end_avx512bw_asm:
 	leaq	-256(%rdi, %rsi), %r11	/* %r11 = last256 = data + len - 256 */
 	.p2align 5
 .Lhs5_loop256:
+	/* Single load per 64B (zero -2 cross-line splits) + hoisted parallel kmovq. */
 	vpcmpeqb (%r9), %zmm5, %k1
 	vpcmpeqb 64(%r9), %zmm5, %k2
 	vpcmpeqb 128(%r9), %zmm5, %k3
@@ -66,34 +67,35 @@ hw_http_head_end_avx512bw_asm:
 
 	kmovq	%k1, %rax		/* m0 */
 	kmovq	%k2, %rdx		/* m1 */
+	kmovq	%k3, %r8		/* m2 */
 	movq	%rax, %rcx
 	shlq	$2, %rcx
 	shrq	$62, %r10
 	orq	%r10, %rcx
 	andq	%rax, %rcx		/* hit0 */
 
-	movq	%rdx, %r8
-	shlq	$2, %r8
 	shrq	$62, %rax
-	orq	%rax, %r8
-	andq	%rdx, %r8		/* hit1 */
-	orq	%r8, %rcx
+	movq	%rdx, %r10
+	shlq	$2, %r10
+	orq	%rax, %r10
+	andq	%rdx, %r10		/* hit1 */
+	orq	%r10, %rcx
 
-	kmovq	%k3, %rax		/* m2 */
-	movq	%rax, %r8
-	shlq	$2, %r8
 	shrq	$62, %rdx
-	orq	%rdx, %r8
-	andq	%rax, %r8		/* hit2 */
-	orq	%r8, %rcx
+	kmovq	%k4, %rax		/* m3 */
+	movq	%r8, %r10
+	shlq	$2, %r10
+	orq	%rdx, %r10
+	andq	%r8, %r10		/* hit2 */
+	orq	%r10, %rcx
 
-	kmovq	%k4, %r10		/* m3 (next iter's prev) */
-	movq	%r10, %r8
-	shlq	$2, %r8
-	shrq	$62, %rax
-	orq	%rax, %r8
-	andq	%r10, %r8		/* hit3 */
-	orq	%r8, %rcx
+	shrq	$62, %r8
+	movq	%rax, %r10
+	shlq	$2, %r10
+	orq	%r8, %r10
+	andq	%rax, %r10		/* hit3 */
+	orq	%r10, %rcx
+	movq	%rax, %r10		/* next iter's prev = m3 */
 
 	testq	%rcx, %rcx
 	jnz	.Lhs5_hit256
@@ -171,7 +173,6 @@ hw_http_head_end_avx512bw_asm:
 	shlq	$63, %rax
 	orq	%rax, %rdx
 
-	/* Chunk 0 */
 	kmovq	%k1, %r8
 	movq	%r8, %rax
 	shldq	$2, %rdx, %rax
@@ -190,7 +191,7 @@ hw_http_head_end_avx512bw_asm:
 	andq	%rdx, %rax
 	jnz	.Lhs5_v0
 .Lhs5_hit256_1:
-	kmovq	%k2, %rdx		/* m1; %r8 still holds m0 */
+	kmovq	%k2, %rdx
 	movq	%rdx, %rax
 	shldq	$2, %r8, %rax
 	andq	%rdx, %rax
@@ -208,7 +209,7 @@ hw_http_head_end_avx512bw_asm:
 	andq	%r8, %rax
 	jnz	.Lhs5_v1
 .Lhs5_hit256_2:
-	kmovq	%k3, %r8		/* m2; %rdx still holds m1 */
+	kmovq	%k3, %r8
 	movq	%r8, %rax
 	shldq	$2, %rdx, %rax
 	andq	%r8, %rax
@@ -226,7 +227,6 @@ hw_http_head_end_avx512bw_asm:
 	andq	%rdx, %rax
 	jnz	.Lhs5_v2
 .Lhs5_hit256_3:
-	/* %r10 already holds m3; %r8 holds m2 */
 	movq	%r10, %rax
 	shldq	$2, %r8, %rax
 	andq	%r10, %rax
@@ -295,23 +295,39 @@ hw_http_find_crlf_clean_avx512bw_asm:
 	jb	.Lfc_zero
 
 	movl	$0x0d, %eax
-	vpbroadcastb %eax, %zmm0	/* '\r' */
-	movl	$0x0a, %eax
-	vpbroadcastb %eax, %zmm1	/* '\n' */
-	vpxorq	%zmm2, %zmm2, %zmm2	/* '\0' */
-
+	vpbroadcastb %eax, %zmm3	/* max special byte ('\r' = 0x0d) */
 	movq	%rdi, %r9
 	movq	%rsi, %r8		/* remaining bytes */
+
+	cmpq	$64, %r8
+	jb	.Lfc_tail
+
+	cmpq	$256, %r8
+	jb	.Lfc_loop64
+
+	.p2align 5
+.Lfc_loop256:
+	/* Fast single-compare superset test: byte <= 0x0d catches '\0', '\n', '\r' in 1 op. */
+	vpcmpub	$5, (%r9), %zmm3, %k1		/* 0x0d >= byte <=> byte <= 0x0d */
+	vpcmpub	$5, 64(%r9), %zmm3, %k2
+	vpcmpub	$5, 128(%r9), %zmm3, %k3
+	vpcmpub	$5, 192(%r9), %zmm3, %k4
+	korq	%k2, %k1, %k5
+	korq	%k4, %k3, %k6
+	kortestq %k6, %k5
+	jnz	.Lfc_hit256
+	addq	$256, %r9
+	subq	$256, %r8
+	cmpq	$256, %r8
+	jae	.Lfc_loop256
 
 .Lfc_loop64:
 	cmpq	$64, %r8
 	jb	.Lfc_tail
-	vpcmpeqb (%r9), %zmm0, %k1
-	vpcmpeqb (%r9), %zmm1, %k2
-	vpcmpeqb (%r9), %zmm2, %k3
-	korq	%k2, %k1, %k1
-	kortestq %k3, %k1
-	jnz	.Lfc_hit
+	vpcmpub	$5, (%r9), %zmm3, %k1
+	kortestq %k1, %k1
+	jnz	.Lfc_hit64
+.Lfc_next64:
 	addq	$64, %r9
 	subq	$64, %r8
 	jmp	.Lfc_loop64
@@ -324,16 +340,152 @@ hw_http_find_crlf_clean_avx512bw_asm:
 	movq	$-1, %rax
 	shrq	%cl, %rax
 	kmovq	%rax, %k7
-	vpcmpeqb (%r9), %zmm0, %k1{%k7}
-	vpcmpeqb (%r9), %zmm1, %k2{%k7}
-	vpcmpeqb (%r9), %zmm2, %k3{%k7}
-	korq	%k2, %k1, %k1
-	kortestq %k3, %k1
+	vpcmpub	$5, (%r9), %zmm3, %k1{%k7}
+	kortestq %k1, %k1
 	jz	.Lfc_fail
-
-.Lfc_hit:
+	/* Cold exact verification on tail */
+	vmovdqu8 (%r9), %zmm4{%k7}{z}
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm1
+	vpxorq	%zmm2, %zmm2, %zmm2
+	vpcmpeqb %zmm4, %zmm3, %k1{%k7}
+	vpcmpeqb %zmm4, %zmm1, %k2{%k7}
+	vpcmpeqb %zmm4, %zmm2, %k3{%k7}
+	korq	%k2, %k1, %k1
 	korq	%k3, %k1, %k1
 	kmovq	%k1, %rax
+	testq	%rax, %rax
+	jz	.Lfc_fail
+	jmp	.Lfc_check_pos
+
+.Lfc_hit256:
+	/* Exact verification of the first chunk with a byte <= 0x0d. */
+	kortestq %k1, %k1
+	jnz	.Lfc_v256_0
+	kortestq %k2, %k2
+	jnz	.Lfc_v256_1
+	kortestq %k3, %k3
+	jnz	.Lfc_v256_2
+	jmp	.Lfc_v256_3
+
+.Lfc_v256_0:
+	vmovdqu64 (%r9), %zmm4
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm1
+	vpxorq	%zmm2, %zmm2, %zmm2
+	vpcmpeqb %zmm4, %zmm3, %k5
+	vpcmpeqb %zmm4, %zmm1, %k6
+	vpcmpeqb %zmm4, %zmm2, %k7
+	korq	%k6, %k5, %k5
+	korq	%k7, %k5, %k5
+	kmovq	%k5, %rax
+	testq	%rax, %rax
+	jnz	.Lfc_check_pos
+	kortestq %k2, %k2
+	jnz	.Lfc_v256_1
+	kortestq %k3, %k3
+	jnz	.Lfc_v256_2
+	kortestq %k4, %k4
+	jnz	.Lfc_v256_3
+	addq	$256, %r9
+	subq	$256, %r8
+	cmpq	$256, %r8
+	jae	.Lfc_loop256
+	jmp	.Lfc_loop64
+
+.Lfc_v256_1:
+	addq	$64, %r9
+	subq	$64, %r8
+	vmovdqu64 (%r9), %zmm4
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm1
+	vpxorq	%zmm2, %zmm2, %zmm2
+	vpcmpeqb %zmm4, %zmm3, %k5
+	vpcmpeqb %zmm4, %zmm1, %k6
+	vpcmpeqb %zmm4, %zmm2, %k7
+	korq	%k6, %k5, %k5
+	korq	%k7, %k5, %k5
+	kmovq	%k5, %rax
+	testq	%rax, %rax
+	jnz	.Lfc_check_pos
+	kortestq %k3, %k3
+	jnz	.Lfc_v256_2a
+	kortestq %k4, %k4
+	jnz	.Lfc_v256_3a
+	addq	$192, %r9
+	subq	$192, %r8
+	cmpq	$256, %r8
+	jae	.Lfc_loop256
+	jmp	.Lfc_loop64
+
+.Lfc_v256_2:
+	addq	$64, %r9
+	subq	$64, %r8
+.Lfc_v256_2a:
+	addq	$64, %r9
+	subq	$64, %r8
+	vmovdqu64 (%r9), %zmm4
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm1
+	vpxorq	%zmm2, %zmm2, %zmm2
+	vpcmpeqb %zmm4, %zmm3, %k5
+	vpcmpeqb %zmm4, %zmm1, %k6
+	vpcmpeqb %zmm4, %zmm2, %k7
+	korq	%k6, %k5, %k5
+	korq	%k7, %k5, %k5
+	kmovq	%k5, %rax
+	testq	%rax, %rax
+	jnz	.Lfc_check_pos
+	kortestq %k4, %k4
+	jnz	.Lfc_v256_3b
+	addq	$128, %r9
+	subq	$128, %r8
+	cmpq	$256, %r8
+	jae	.Lfc_loop256
+	jmp	.Lfc_loop64
+
+.Lfc_v256_3:
+	addq	$64, %r9
+	subq	$64, %r8
+.Lfc_v256_3a:
+	addq	$64, %r9
+	subq	$64, %r8
+.Lfc_v256_3b:
+	addq	$64, %r9
+	subq	$64, %r8
+	vmovdqu64 (%r9), %zmm4
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm1
+	vpxorq	%zmm2, %zmm2, %zmm2
+	vpcmpeqb %zmm4, %zmm3, %k5
+	vpcmpeqb %zmm4, %zmm1, %k6
+	vpcmpeqb %zmm4, %zmm2, %k7
+	korq	%k6, %k5, %k5
+	korq	%k7, %k5, %k5
+	kmovq	%k5, %rax
+	testq	%rax, %rax
+	jnz	.Lfc_check_pos
+	addq	$64, %r9
+	subq	$64, %r8
+	cmpq	$256, %r8
+	jae	.Lfc_loop256
+	jmp	.Lfc_loop64
+
+.Lfc_hit64:
+	vmovdqu64 (%r9), %zmm4
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm1
+	vpxorq	%zmm2, %zmm2, %zmm2
+	vpcmpeqb %zmm4, %zmm3, %k1
+	vpcmpeqb %zmm4, %zmm1, %k2
+	vpcmpeqb %zmm4, %zmm2, %k3
+	korq	%k2, %k1, %k1
+	korq	%k3, %k1, %k1
+	kmovq	%k1, %rax
+	testq	%rax, %rax
+	jz	.Lfc_next64
+
+.Lfc_check_pos:
 	bsfq	%rax, %rcx
 	addq	%rcx, %r9		/* pointer to first special byte */
 	subq	%rdi, %r9		/* %r9 = pos */
@@ -371,11 +523,45 @@ hw_http_check_rline_avx512bw_asm:
 	movl	$0x7f, %eax
 	vpbroadcastb %eax, %zmm1
 
+	cmpq	$64, %rsi
+	jb	.Lrl_tail
+
+	cmpq	$256, %rsi
+	jb	.Lrl_loop64
+
+	.p2align 5
+.Lrl_loop256:
+	vmovdqu64 (%rdi), %zmm2
+	vmovdqu64 64(%rdi), %zmm3
+	vmovdqu64 128(%rdi), %zmm4
+	vmovdqu64 192(%rdi), %zmm5
+	vpcmpub	$6, %zmm2, %zmm0, %k1
+	vpcmpeqb %zmm2, %zmm1, %k2
+	vpcmpub	$6, %zmm3, %zmm0, %k3
+	vpcmpeqb %zmm3, %zmm1, %k4
+	vpcmpub	$6, %zmm4, %zmm0, %k5
+	vpcmpeqb %zmm4, %zmm1, %k6
+	korq	%k2, %k1, %k1
+	korq	%k4, %k3, %k3
+	vpcmpub	$6, %zmm5, %zmm0, %k2
+	vpcmpeqb %zmm5, %zmm1, %k4
+	korq	%k6, %k5, %k5
+	korq	%k4, %k2, %k2
+	korq	%k3, %k1, %k1
+	korq	%k5, %k2, %k2
+	kortestq %k2, %k1
+	jnz	.Lrl_bad
+	addq	$256, %rdi
+	subq	$256, %rsi
+	cmpq	$256, %rsi
+	jae	.Lrl_loop256
+
 .Lrl_loop64:
 	cmpq	$64, %rsi
 	jb	.Lrl_tail
-	vpcmpub	$6, (%rdi), %zmm0, %k1	/* 0x20 > byte <=> byte < 0x20 */
-	vpcmpeqb (%rdi), %zmm1, %k2	/* byte == 0x7f */
+	vmovdqu64 (%rdi), %zmm2
+	vpcmpub	$6, %zmm2, %zmm0, %k1	/* 0x20 > byte <=> byte < 0x20 */
+	vpcmpeqb %zmm2, %zmm1, %k2	/* byte == 0x7f */
 	kortestq %k1, %k2
 	jnz	.Lrl_bad
 	addq	$64, %rdi
@@ -425,14 +611,59 @@ hw_http_check_token_avx512bw_asm:
 	movl	$0x0f, %eax
 	vpbroadcastb %eax, %zmm6
 
+	cmpq	$64, %rsi
+	jb	.Ltk_tail
+
+	cmpq	$256, %rsi
+	jb	.Ltk_loop64
+
+	.p2align 5
+.Ltk_loop256:
+	vmovdqu64 (%rdi), %zmm0
+	vmovdqu64 64(%rdi), %zmm7
+	vmovdqu64 128(%rdi), %zmm10
+	vmovdqu64 192(%rdi), %zmm13
+
+	vpsrlw	$4, %zmm0, %zmm1
+	vpsrlw	$4, %zmm7, %zmm8
+	vpsrlw	$4, %zmm10, %zmm11
+	vpsrlw	$4, %zmm13, %zmm14
+
+	vpandd	%zmm6, %zmm1, %zmm1
+	vpandd	%zmm6, %zmm8, %zmm8
+	vpandd	%zmm6, %zmm11, %zmm11
+	vpandd	%zmm6, %zmm14, %zmm14
+
+	/* vpshufb zeroes output if bit 7 of index is set -> vptestnmb flags >= 0x80 invalid. */
+	vpshufb	%zmm0, %zmm4, %zmm2
+	vpshufb	%zmm1, %zmm5, %zmm3
+	vpshufb	%zmm7, %zmm4, %zmm9
+	vpshufb	%zmm8, %zmm5, %zmm8
+	vpshufb	%zmm10, %zmm4, %zmm12
+	vpshufb	%zmm11, %zmm5, %zmm11
+	vpshufb	%zmm13, %zmm4, %zmm15
+	vpshufb	%zmm14, %zmm5, %zmm14
+
+	vptestnmb %zmm3, %zmm2, %k1
+	vptestnmb %zmm8, %zmm9, %k2
+	vptestnmb %zmm11, %zmm12, %k3
+	vptestnmb %zmm14, %zmm15, %k4
+	korq	%k2, %k1, %k1
+	korq	%k4, %k3, %k3
+	kortestq %k3, %k1
+	jnz	.Ltk_bad
+	addq	$256, %rdi
+	subq	$256, %rsi
+	cmpq	$256, %rsi
+	jae	.Ltk_loop256
+
 .Ltk_loop64:
 	cmpq	$64, %rsi
 	jb	.Ltk_tail
 	vmovdqu64 (%rdi), %zmm0
 	vpsrlw	$4, %zmm0, %zmm1
-	vpandd	%zmm6, %zmm0, %zmm2
 	vpandd	%zmm6, %zmm1, %zmm1
-	vpshufb	%zmm2, %zmm4, %zmm2
+	vpshufb	%zmm0, %zmm4, %zmm2
 	vpshufb	%zmm1, %zmm5, %zmm3
 	vptestnmb %zmm3, %zmm2, %k1
 	kortestq %k1, %k1
@@ -451,9 +682,8 @@ hw_http_check_token_avx512bw_asm:
 	kmovq	%rax, %k7
 	vmovdqu8 (%rdi), %zmm0{%k7}{z}
 	vpsrlw	$4, %zmm0, %zmm1
-	vpandd	%zmm6, %zmm0, %zmm2
 	vpandd	%zmm6, %zmm1, %zmm1
-	vpshufb	%zmm2, %zmm4, %zmm2
+	vpshufb	%zmm0, %zmm4, %zmm2
 	vpshufb	%zmm1, %zmm5, %zmm3
 	vptestnmb %zmm3, %zmm2, %k1{%k7}
 	kortestq %k1, %k1
@@ -499,8 +729,9 @@ hw_http_head_end_avx2_asm:
 	jb	.Lhs_check64
 
 	leaq	-128(%rdi, %rsi), %r11	/* %r11 = last128 = data + len - 128 */
-	.p2align 4
+	.p2align 5
 .Lhs_loop128:
+	/* Dual-load vpor tree keeps zero loop-carried dep and one vpmovmskb per 128B. */
 	vmovdqu	(%r9), %ymm0
 	vmovdqu	-2(%r9), %ymm1
 	vpcmpeqb %ymm5, %ymm0, %ymm0
@@ -540,7 +771,7 @@ hw_http_head_end_avx2_asm:
 	leaq	-64(%rdi, %rsi), %r11	/* %r11 = last64 = data + len - 64 */
 	cmpq	%r11, %r9
 	ja	.Lhs_check32
-	.p2align 4
+	.p2align 5
 .Lhs_loop64:
 	vmovdqu	(%r9), %ymm0
 	vmovdqu	-2(%r9), %ymm1
