@@ -1612,11 +1612,16 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 	for (size_t i = 0; i < head->header_count; i++) {
 		size_t nl = head->headers[i].name_len;
 		if (hw_thttp_header_stripped(head->headers[i].name, nl)) continue;
-		if (spoof_ad && ((nl == 6 && strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
-		                 (nl == 7 && strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
+		if (spoof_ad && ((nl == 6 && ((unsigned char)head->headers[i].name[0] | 0x20u) == 'o' &&
+		                  strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
+		                 (nl == 7 && ((unsigned char)head->headers[i].name[0] | 0x20u) == 'r' &&
+		                  strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
 			continue;
 		}
-		if (nl == 17 && strncasecmp(head->headers[i].name, "X-Forwarded-Proto", 17) == 0) has_xfp = 1;
+		if (nl == 17 && ((unsigned char)head->headers[i].name[0] | 0x20u) == 'x' &&
+		    strncasecmp(head->headers[i].name, "X-Forwarded-Proto", 17) == 0) {
+			has_xfp = 1;
+		}
 		blob_len += nl + 1 + head->headers[i].val_len + 1;
 	}
 	size_t ad_origin_len = 0;
@@ -1637,8 +1642,10 @@ hw_thttp_req *thttp_submit(hw_thttp *t, hw_loop *loop, const char *host, uint16_
 		size_t nl = head->headers[i].name_len;
 		size_t vl = head->headers[i].val_len;
 		if (hw_thttp_header_stripped(head->headers[i].name, nl)) continue;
-		if (spoof_ad && ((nl == 6 && strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
-		                 (nl == 7 && strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
+		if (spoof_ad && ((nl == 6 && ((unsigned char)head->headers[i].name[0] | 0x20u) == 'o' &&
+		                  strncasecmp(head->headers[i].name, "Origin", 6) == 0) ||
+		                 (nl == 7 && ((unsigned char)head->headers[i].name[0] | 0x20u) == 'r' &&
+		                  strncasecmp(head->headers[i].name, "Referer", 7) == 0))) {
 			continue;
 		}
 		char *nc = bp;

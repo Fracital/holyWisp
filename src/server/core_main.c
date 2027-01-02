@@ -127,12 +127,16 @@ static int build_stats_json(const core_state *st, char *out, size_t cap) {
 	                 "\"ktls_tx\":%llu,\"ktls_rx\":%llu,\"ktls_available\":%s,"
 	                 "\"ktls_tx_errno\":%d,\"ktls_rx_errno\":%d,"
 	                 "\"bytes_rx\":%llu,\"bytes_tx\":%llu,\"wt_ready\":%s}\n",
-	                 (long long)up, (unsigned long long)atomic_load(&st->http_reqs),
-	                 (unsigned long long)atomic_load(&st->ws_conns), (unsigned long long)atomic_load(&st->tls_conns),
-	                 (unsigned long long)atomic_load(&st->tls_ok), (unsigned long long)atomic_load(&st->tls_fail),
-	                 (unsigned long long)atomic_load(&st->ktls_tx), (unsigned long long)atomic_load(&st->ktls_rx),
+	                 (long long)up, (unsigned long long)atomic_load_explicit(&st->http_reqs, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->ws_conns, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->tls_conns, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->tls_ok, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->tls_fail, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->ktls_tx, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->ktls_rx, memory_order_relaxed),
 	                 st->ktls_available ? "true" : "false", st->ktls_tx_errno, st->ktls_rx_errno,
-	                 (unsigned long long)atomic_load(&st->bytes_rx), (unsigned long long)atomic_load(&st->bytes_tx),
+	                 (unsigned long long)atomic_load_explicit(&st->bytes_rx, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->bytes_tx, memory_order_relaxed),
 	                 st->wt_ready ? "true" : "false");
 	return (n > 0 && (size_t)n < cap) ? n : -1;
 }

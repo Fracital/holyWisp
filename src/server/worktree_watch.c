@@ -640,7 +640,7 @@ int hw_worktree_watch_poll_once(hw_worktree_watch *w) {
 
 static void *watch_thread_main(void *arg) {
 	hw_worktree_watch *w = (hw_worktree_watch *)arg;
-	while (!atomic_load(&w->stopping)) {
+	while (!atomic_load_explicit(&w->stopping, memory_order_relaxed)) {
 		struct pollfd pfds[2];
 		int nfds = 0;
 		if (w->wake_pipe[0] >= 0) {
@@ -676,7 +676,7 @@ static void *watch_thread_main(void *arg) {
 			struct timespec ts = {0, (long)timeout_ms * 1000000L};
 			nanosleep(&ts, NULL);
 		}
-		if (atomic_load(&w->stopping)) break;
+		if (atomic_load_explicit(&w->stopping, memory_order_relaxed)) break;
 		(void)hw_worktree_watch_poll_once(w);
 	}
 	return NULL;
@@ -689,7 +689,7 @@ int hw_worktree_watch_start(hw_worktree_watch *w) {
 		pthread_mutex_unlock(&w->mu);
 		return 0;
 	}
-	atomic_store(&w->stopping, 0);
+	atomic_store_explicit(&w->stopping, 0, memory_order_relaxed);
 	if (pthread_create(&w->thr, NULL, watch_thread_main, w) != 0) {
 		pthread_mutex_unlock(&w->mu);
 		return -1;
@@ -706,7 +706,7 @@ void hw_worktree_watch_stop(hw_worktree_watch *w) {
 		pthread_mutex_unlock(&w->mu);
 		return;
 	}
-	atomic_store(&w->stopping, 1);
+	atomic_store_explicit(&w->stopping, 1, memory_order_release);
 	if (w->wake_pipe[1] >= 0) {
 		char b = 1;
 		ssize_t wn = write(w->wake_pipe[1], &b, 1);

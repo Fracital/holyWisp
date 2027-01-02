@@ -182,8 +182,12 @@ static void init_ad_hash(void) {
 }
 
 static int hostlist_contains_exact(const hw_hostlist *dst, const char *cmp, size_t clen) {
+	unsigned char c0 = clen ? ((unsigned char)cmp[0] | 0x20u) : 0u;
 	for (int i = 0; i < dst->count; i++) {
-		if (dst->len[i] == clen && strncasecmp(dst->pool + dst->off[i], cmp, clen) == 0) return 1;
+		if (dst->len[i] == clen && (clen == 0 || ((unsigned char)dst->pool[dst->off[i]] | 0x20u) == c0) &&
+		    strncasecmp(dst->pool + dst->off[i], cmp, clen) == 0) {
+			return 1;
+		}
 	}
 	return 0;
 }

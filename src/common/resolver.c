@@ -187,7 +187,8 @@ static void deliver_cb(hw_loop *loop, void *ud) {
 		key_put(r, req->key);
 	}
 	pthread_mutex_unlock(&r->lock);
-	if (!atomic_load(&req->cancelled)) req->cb(loop, req->gai_err, req->gai_err ? NULL : &req->res, req->ud);
+	if (!atomic_load_explicit(&req->cancelled, memory_order_relaxed))
+		req->cb(loop, req->gai_err, req->gai_err ? NULL : &req->res, req->ud);
 	req_free(req);
 }
 
@@ -252,7 +253,7 @@ static void *worker_loop(hw_resolver *r) {
 		// them at once would otherwise keep every thread busy with names nobody wants. Its
 		// delivery task still runs, to free it. (Cancelled a moment later, it is looked up and
 		// the answer dropped, as before.)
-		if (atomic_load(&req->cancelled)) {
+		if (atomic_load_explicit(&req->cancelled, memory_order_relaxed)) {
 			req->gai_err = EAI_AGAIN;
 		} else {
 			resolve_one(r, req);
@@ -438,5 +439,5 @@ hw_resolve_req *hw_resolve(hw_resolver *r, hw_loop *loop, const char *host, uint
 }
 
 void hw_resolve_cancel(hw_resolve_req *req) {
-	if (req) atomic_store(&req->cancelled, 1);
+	if (req) atomic_store_explicit(&req->cancelled, 1, memory_order_relaxed);
 }

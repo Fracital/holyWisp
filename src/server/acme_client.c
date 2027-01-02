@@ -1063,15 +1063,16 @@ static int acme_http_request(hw_acme_client *c, const char *method, const char *
 				vlen--;
 			}
 			while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t')) vlen--;
-			if (klen == 12 && strncasecmp(line, "Replay-Nonce", 12) == 0 && vlen > 0 &&
-			    vlen < sizeof(resp->replay_nonce)) {
+			if (klen == 12 && ((unsigned char)line[0] | 0x20u) == 'r' && strncasecmp(line, "Replay-Nonce", 12) == 0 &&
+			    vlen > 0 && vlen < sizeof(resp->replay_nonce)) {
 				memcpy(resp->replay_nonce, v, vlen);
 				resp->replay_nonce[vlen] = '\0';
-			} else if (klen == 8 && strncasecmp(line, "Location", 8) == 0 && vlen > 0 &&
-			           vlen < sizeof(resp->location)) {
+			} else if (klen == 8 && ((unsigned char)line[0] | 0x20u) == 'l' &&
+			           strncasecmp(line, "Location", 8) == 0 && vlen > 0 && vlen < sizeof(resp->location)) {
 				memcpy(resp->location, v, vlen);
 				resp->location[vlen] = '\0';
-			} else if (klen == 14 && strncasecmp(line, "Content-Length", 14) == 0 && vlen > 0 && vlen < 32) {
+			} else if (klen == 14 && ((unsigned char)line[0] | 0x20u) == 'c' &&
+			           strncasecmp(line, "Content-Length", 14) == 0 && vlen > 0 && vlen < 32) {
 				char num[32];
 				memcpy(num, v, vlen);
 				num[vlen] = '\0';
@@ -1081,8 +1082,9 @@ static int acme_http_request(hw_acme_client *c, const char *method, const char *
 					has_clen = 1;
 					clen = (size_t)parsed;
 				}
-			} else if (klen == 17 && strncasecmp(line, "Transfer-Encoding", 17) == 0 && vlen >= 7 &&
-			           strncasecmp(v, "chunked", 7) == 0) {
+			} else if (klen == 17 && ((unsigned char)line[0] | 0x20u) == 't' &&
+			           strncasecmp(line, "Transfer-Encoding", 17) == 0 && vlen >= 7 &&
+			           ((unsigned char)v[0] | 0x20u) == 'c' && strncasecmp(v, "chunked", 7) == 0) {
 				is_chunked = 1;
 			}
 		}
