@@ -1539,7 +1539,7 @@ uint16_t hw_tls_edge_bridge_https_port(const hw_tls_edge_bridge *b) {
 
 void hw_tls_edge_bridge_stop(hw_tls_edge_bridge *b) {
 	if (!b) return;
-	atomic_store(&b->stop_req, 1);
+	atomic_store_explicit(&b->stop_req, 1, memory_order_release);
 	for (int i = 0; i < b->nworkers; i++) {
 		eb_worker *w = &b->workers[i];
 		if (w->wake_fd >= 0) {

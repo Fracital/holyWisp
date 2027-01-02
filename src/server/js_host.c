@@ -2200,7 +2200,7 @@ static void host_ws_close(void *host_ctx, uint64_t ws_id, uint16_t code) {
 	if (!ws) return;
 	uint8_t cb[2] = {(uint8_t)((code >> 8) & 0xffu), (uint8_t)(code & 0xffu)};
 	(void)ws_send_masked_frame(ws, 0x8u, cb, 2);
-	atomic_store(&ws->closing, 1);
+	atomic_store_explicit(&ws->closing, 1, memory_order_release);
 	shutdown(ws->fd, SHUT_RDWR);
 	if (ws->thr_started) {
 		if (pthread_equal(pthread_self(), ws->thr)) {

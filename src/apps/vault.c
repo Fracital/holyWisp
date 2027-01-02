@@ -173,7 +173,7 @@ void vault_req_origin(const vault_state *st, const hw_app_http_req *req, char ou
 int vault_resp_json(hw_app_http_resp *resp, int status, const char *json, size_t len) {
 	if (!resp) return -1;
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	if (json && len > 0) {
 		if (hw_app_http_resp_set_body(resp, json, len) != 0) return -1;
 	} else {
@@ -1002,7 +1002,7 @@ static int vault_handle_css(vault_state *st, const hw_app_http_req *req, hw_app_
 		return -1;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/css; charset=utf-8");
+	memcpy(resp->content_type, "text/css; charset=utf-8", sizeof("text/css; charset=utf-8"));
 	if (has_valid_invite) {
 		vault_add_hdr(resp, "Cache-Control: private, no-store");
 	} else {
@@ -1853,7 +1853,7 @@ static int vault_handle_icon(vault_state *st, const hw_app_http_req *req, hw_app
 		if (n > 0 && (size_t)n < sizeof(path) && stat(path, &sb) == 0 && S_ISREG(sb.st_mode) && now >= sb.st_mtime &&
 		    (now - sb.st_mtime) < VAULT_ICON_MISS_TTL_SEC) {
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+			memcpy(resp->content_type, "image/png", sizeof("image/png"));
 			vault_add_hdr(resp, "Cache-Control: public, max-age=3600");
 			if (is_head) {
 				resp->body_len = 0;
@@ -1870,7 +1870,7 @@ static int vault_handle_icon(vault_state *st, const hw_app_http_req *req, hw_app
 		vault_add_hdr(resp, "Cache-Control: public, max-age=604800");
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+	memcpy(resp->content_type, "image/png", sizeof("image/png"));
 	if (is_head) {
 		resp->body_len = 0;
 		return 1;
@@ -2034,7 +2034,7 @@ int vault_invite_handle_http(vault_state *st, const hw_app_http_req *req, hw_app
 	vault_add_hdr(resp, loc_hdr);
 	vault_add_hdr(resp, "Cache-Control: private, no-store");
 	resp->status = 302;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+	memcpy(resp->content_type, "text/plain; charset=utf-8", sizeof("text/plain; charset=utf-8"));
 	resp->body_len = 0;
 	return 1;
 }
@@ -2243,7 +2243,7 @@ static int vault_handle_app_id(vault_state *st, const hw_app_http_req *req, hw_a
 	}
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/fido.trusted-apps+json");
+	memcpy(resp->content_type, "application/fido.trusted-apps+json", sizeof("application/fido.trusted-apps+json"));
 	vault_add_hdr(resp, "Cache-Control: public, max-age=3600");
 	int rc = hw_app_http_resp_set_body(resp, hw_buf_head(&b), hw_buf_avail(&b));
 	hw_buf_free(&b);

@@ -1233,7 +1233,7 @@ hw_redis_sub *hw_redis_sub_start(const hw_redis_config *cfg, const char *channel
 
 void hw_redis_sub_stop(hw_redis_sub *sub) {
 	if (!sub) return;
-	atomic_store(&sub->stop, 1);
+	atomic_store_explicit(&sub->stop, 1, memory_order_release);
 	uint8_t byte = 1;
 	ssize_t ignored = write(sub->wake_fds[1], &byte, 1);
 	(void)ignored;

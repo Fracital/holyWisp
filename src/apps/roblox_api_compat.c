@@ -491,7 +491,7 @@ static void add_compat_headers(hw_app_http_resp *resp) {
 
 static int resp_send_json(hw_app_http_resp *resp, int status, const hw_buf *b, int is_head) {
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	add_compat_headers(resp);
 	if (is_head) return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
 	return hw_app_http_resp_set_body(resp, b->data, b->len) == 0 ? 1 : -1;
@@ -499,7 +499,7 @@ static int resp_send_json(hw_app_http_resp *resp, int status, const hw_buf *b, i
 
 static int resp_send_static_json(hw_app_http_resp *resp, int status, const char *json, int is_head) {
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	add_compat_headers(resp);
 	if (is_head) return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
 	return hw_app_http_resp_set_body(resp, json, strlen(json)) == 0 ? 1 : -1;
@@ -507,7 +507,7 @@ static int resp_send_static_json(hw_app_http_resp *resp, int status, const char 
 
 static int resp_send_static_html(hw_app_http_resp *resp, int status, const char *html, int is_head) {
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+	memcpy(resp->content_type, "text/html; charset=utf-8", sizeof("text/html; charset=utf-8"));
 	add_compat_headers(resp);
 	if (is_head) return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
 	return hw_app_http_resp_set_body(resp, html, strlen(html)) == 0 ? 1 : -1;
@@ -10138,7 +10138,7 @@ static int handle_user_sponsorship(compat_state *st, const hw_app_http_req *req,
 	}
 	if (rc == 0) {
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+		memcpy(resp->content_type, "text/html; charset=utf-8", sizeof("text/html; charset=utf-8"));
 		add_compat_headers(resp);
 		if (is_head) {
 			rc = hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;

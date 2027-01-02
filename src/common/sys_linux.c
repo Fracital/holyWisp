@@ -1241,7 +1241,7 @@ void *hw_sys_thread_begin(const char *name) {
 		if (pthread_attr_getstack(&a, &addr, &size) == 0) g_t_stack_lo = (uintptr_t)addr;
 		pthread_attr_destroy(&a);
 	}
-	if (!atomic_load(&g_crash_on)) return NULL;
+	if (!atomic_load_explicit(&g_crash_on, memory_order_relaxed)) return NULL;
 	crash_stack *cs = malloc(sizeof(*cs));
 	void *mem = mmap(NULL, CRASH_ALT_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (!cs || mem == MAP_FAILED) {
@@ -1542,7 +1542,7 @@ int hw_sys_crash_init(const char *version) {
 		if ((cur.sa_flags & SA_SIGINFO) || cur.sa_handler != SIG_DFL) continue; // someone else's
 		sigaction(sigs[i], &sa, NULL);
 	}
-	atomic_store(&g_crash_on, 1);
+	atomic_store_explicit(&g_crash_on, 1, memory_order_release);
 	return 0;
 }
 

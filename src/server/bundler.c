@@ -1826,7 +1826,7 @@ int hw_bundle_dev(const hw_bundle_opts *opts_in, char *err, size_t err_cap) {
 	opts.port = port;
 	HW_INFO("dev", "watching %s with live HMR at http://127.0.0.1:%u/", root, (unsigned)port);
 	int rc = hw_bundle_preview(&opts, err, err_cap);
-	atomic_store(&wctx.stop, 1);
+	atomic_store_explicit(&wctx.stop, 1, memory_order_release);
 	if (wt_started) pthread_join(wt, NULL);
 	hw_dev_hmr_free(hmr);
 	return rc;

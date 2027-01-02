@@ -54,7 +54,7 @@ hw_dev_hmr *hw_dev_hmr_new(void) {
 
 void hw_dev_hmr_free(hw_dev_hmr *h) {
 	if (!h) return;
-	atomic_store(&h->stopping, 1);
+	atomic_store_explicit(&h->stopping, 1, memory_order_release);
 	pthread_mutex_lock(&h->mu);
 	pthread_cond_broadcast(&h->cv);
 	pthread_mutex_unlock(&h->mu);

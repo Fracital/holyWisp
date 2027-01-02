@@ -2127,7 +2127,7 @@ static int sync_relay_error_resp(hw_app_http_resp *resp, const char *msg) {
 		return hw_app_http_resp_set_json(resp, 200, "{\"error\":\"internal error\"}\n");
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	int rc = hw_app_http_resp_set_body(resp, sb.data, sb.len);
 	sb_free(&sb);
 	return rc;
@@ -2324,7 +2324,7 @@ static int handle_sync_relay(const stomp_state *st, const hw_app_http_req *req, 
 			return 1;
 		}
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		if (hw_app_http_resp_set_body(resp, json.data, json.len) != 0) {
 			sb_free(&json);
 			sync_relay_error_resp(resp, "out of memory");
@@ -2436,7 +2436,7 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 			return 1;
 		}
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+		memcpy(resp->content_type, "application/octet-stream", sizeof("application/octet-stream"));
 		if (acc.buf && acc.len > 0 && hw_app_http_resp_set_body(resp, acc.buf, acc.len) != 0) {
 			free(acc.buf);
 			hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"oom\"}\n");
