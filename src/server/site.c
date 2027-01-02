@@ -1763,9 +1763,14 @@ static int unity_precompressed_type(const char *path, const char **mime_out, con
 	};
 #undef UTYPE
 	size_t len = strlen(path);
+	if (len <= 6) return 0;
+	unsigned char last = (unsigned char)path[len - 1];
+	if (last >= 'A' && last <= 'Z') last = (unsigned char)(last + 32);
+	if (last != 'r' && last != 'z') return 0;
 	for (size_t i = 0; i < HW_ARRAY_LEN(table); i++) {
 		size_t slen = table[i].suffix_len;
-		if (len > slen && strcasecmp(path + len - slen, table[i].suffix) == 0) {
+		if (len > slen && (unsigned char)table[i].suffix[slen - 1] == last &&
+		    strcasecmp(path + len - slen, table[i].suffix) == 0) {
 			*mime_out = table[i].mime;
 			*enc_out = table[i].enc;
 			return 1;

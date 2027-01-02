@@ -1875,6 +1875,12 @@ static int str_ends_with_ci(const char *s, const char *suffix) {
 	size_t slen = strlen(s);
 	size_t suflen = strlen(suffix);
 	if (slen < suflen) return 0;
+	if (suflen == 0) return 1;
+	unsigned char a = (unsigned char)s[slen - 1];
+	unsigned char b = (unsigned char)suffix[suflen - 1];
+	if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+	if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+	if (a != b) return 0;
 	return strcasecmp(s + slen - suflen, suffix) == 0;
 }
 
