@@ -568,6 +568,68 @@ typedef struct {
 // k[i - j], or times s[i - j + 5] = 5 k[i - j + 5] where i - j is negative (2^130 = 5 mod p).
 // Every lane of a, k and s is below 2^32; s[0] is not read.
 #if !defined(__aarch64__) && !defined(__ARM_NEON) && !defined(__ARM_NEON__)
+#if defined(__x86_64__) && defined(__SSE2__)
+#include <emmintrin.h>
+typedef uint64_t u64x2 __attribute__((vector_size(16)));
+static inline __attribute__((always_inline)) void poly_mul_sse2_acc(u64x2 *lo, u64x2 *hi, const u64x4 *x,
+                                                                    const u64x4 *y) {
+	u64x2 xlo = __builtin_shufflevector(*x, *x, 0, 1);
+	u64x2 xhi = __builtin_shufflevector(*x, *x, 2, 3);
+	u64x2 ylo = __builtin_shufflevector(*y, *y, 0, 1);
+	u64x2 yhi = __builtin_shufflevector(*y, *y, 2, 3);
+	*lo += (u64x2)_mm_mul_epu32((__m128i)xlo, (__m128i)ylo);
+	*hi += (u64x2)_mm_mul_epu32((__m128i)xhi, (__m128i)yhi);
+}
+static inline __attribute__((always_inline)) void poly_mul_generic(u64x4 d[5], const u64x4 a[5], const u64x4 k[5],
+                                                                   const u64x4 s[5]) {
+	// Direct SSE2 pmuludq emits 50 multiplies (vs 150 when GCC misses POLY_LO32 masking)
+	// on baseline x86-64 CPUs without AVX2 (including frvr's QEMU Virtual CPU 2.5+).
+	// Accumulate in 128-bit halves to avoid AVX-ABI warnings without -mavx.
+	u64x2 lo = {0, 0}, hi = {0, 0};
+	poly_mul_sse2_acc(&lo, &hi, &a[0], &k[0]);
+	poly_mul_sse2_acc(&lo, &hi, &a[1], &s[4]);
+	poly_mul_sse2_acc(&lo, &hi, &a[2], &s[3]);
+	poly_mul_sse2_acc(&lo, &hi, &a[3], &s[2]);
+	poly_mul_sse2_acc(&lo, &hi, &a[4], &s[1]);
+	d[0] = __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+
+	lo = (u64x2){0, 0};
+	hi = (u64x2){0, 0};
+	poly_mul_sse2_acc(&lo, &hi, &a[0], &k[1]);
+	poly_mul_sse2_acc(&lo, &hi, &a[1], &k[0]);
+	poly_mul_sse2_acc(&lo, &hi, &a[2], &s[4]);
+	poly_mul_sse2_acc(&lo, &hi, &a[3], &s[3]);
+	poly_mul_sse2_acc(&lo, &hi, &a[4], &s[2]);
+	d[1] = __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+
+	lo = (u64x2){0, 0};
+	hi = (u64x2){0, 0};
+	poly_mul_sse2_acc(&lo, &hi, &a[0], &k[2]);
+	poly_mul_sse2_acc(&lo, &hi, &a[1], &k[1]);
+	poly_mul_sse2_acc(&lo, &hi, &a[2], &k[0]);
+	poly_mul_sse2_acc(&lo, &hi, &a[3], &s[4]);
+	poly_mul_sse2_acc(&lo, &hi, &a[4], &s[3]);
+	d[2] = __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+
+	lo = (u64x2){0, 0};
+	hi = (u64x2){0, 0};
+	poly_mul_sse2_acc(&lo, &hi, &a[0], &k[3]);
+	poly_mul_sse2_acc(&lo, &hi, &a[1], &k[2]);
+	poly_mul_sse2_acc(&lo, &hi, &a[2], &k[1]);
+	poly_mul_sse2_acc(&lo, &hi, &a[3], &k[0]);
+	poly_mul_sse2_acc(&lo, &hi, &a[4], &s[4]);
+	d[3] = __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+
+	lo = (u64x2){0, 0};
+	hi = (u64x2){0, 0};
+	poly_mul_sse2_acc(&lo, &hi, &a[0], &k[4]);
+	poly_mul_sse2_acc(&lo, &hi, &a[1], &k[3]);
+	poly_mul_sse2_acc(&lo, &hi, &a[2], &k[2]);
+	poly_mul_sse2_acc(&lo, &hi, &a[3], &k[1]);
+	poly_mul_sse2_acc(&lo, &hi, &a[4], &k[0]);
+	d[4] = __builtin_shufflevector(lo, hi, 0, 1, 2, 3);
+}
+#else
 static inline __attribute__((always_inline)) void poly_mul_generic(u64x4 d[5], const u64x4 a[5], const u64x4 k[5],
                                                                    const u64x4 s[5]) {
 	u64x4 a0 = POLY_LO32(a[0]), a1 = POLY_LO32(a[1]), a2 = POLY_LO32(a[2]), a3 = POLY_LO32(a[3]);
@@ -580,6 +642,7 @@ static inline __attribute__((always_inline)) void poly_mul_generic(u64x4 d[5], c
 	d[3] = a0 * k3 + a1 * k2 + a2 * k1 + a3 * k0 + a4 * s4;
 	d[4] = a0 * k4 + a1 * k3 + a2 * k2 + a3 * k1 + a4 * k0;
 }
+#endif
 #endif
 
 typedef void (*poly_mul_fn)(u64x4 d[5], const u64x4 a[5], const u64x4 k[5], const u64x4 s[5]);
