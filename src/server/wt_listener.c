@@ -796,8 +796,9 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 							safe_target = 0;
 						}
 					}
-					if (safe_target &&
-					    snprintf(internal_fallback, sizeof(internal_fallback), "%s.internal", target) > 0) {
+					if (safe_target) {
+						memcpy(internal_fallback, target, tlen);
+						memcpy(internal_fallback + tlen, ".internal", 10u);
 						mapped_host = internal_fallback;
 					}
 				}

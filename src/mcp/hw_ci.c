@@ -160,26 +160,45 @@ int hw_ci_verify_signature(const char *secret, const void *body, size_t body_len
 const hw_ci_repo *hw_ci_find_repo(const char *name_or_slug) {
 	if (!name_or_slug || !name_or_slug[0]) return NULL;
 	const char *lookup = name_or_slug;
-	if (strcasecmp(name_or_slug, "cantseegravity") == 0 ||
-	    strcasecmp(name_or_slug, "Fracital/CantSeeGravity") == 0) {
-		lookup = "Fracital/Darkmatter";
-	} else if (strcasecmp(name_or_slug, "@sysce/ultraviolet") == 0 ||
-	           strcasecmp(name_or_slug, "Ultraviolet2") == 0 ||
-	           strcasecmp(name_or_slug, "UltravioletV2") == 0 ||
-	           strcasecmp(name_or_slug, "UltravioletV4") == 0 ||
-	           strcasecmp(name_or_slug, "Fracital/Ultraviolet2") == 0 ||
-	           strcasecmp(name_or_slug, "Fracital/UltravioletV2") == 0 ||
-	           strcasecmp(name_or_slug, "uv") == 0) {
-		lookup = "Fracital/UltravioletV4";
-	} else if (strcasecmp(name_or_slug, "uv-app") == 0 ||
-	           strcasecmp(name_or_slug, "uv-fracital") == 0 ||
-	           strcasecmp(name_or_slug, "Ultraviolet-App") == 0 ||
-	           strcasecmp(name_or_slug, "UltravioletV4-App") == 0) {
-		lookup = "Fracital/UltravioletV4-App";
+	unsigned char c0 = (unsigned char)name_or_slug[0];
+	if (c0 >= 'A' && c0 <= 'Z') c0 = (unsigned char)(c0 + 32);
+	switch (c0) {
+	case 'c':
+		if (strcasecmp(name_or_slug, "cantseegravity") == 0) lookup = "Fracital/Darkmatter";
+		break;
+	case 'f':
+		if (strcasecmp(name_or_slug, "Fracital/CantSeeGravity") == 0) {
+			lookup = "Fracital/Darkmatter";
+		} else if (strcasecmp(name_or_slug, "Fracital/Ultraviolet2") == 0 ||
+		           strcasecmp(name_or_slug, "Fracital/UltravioletV2") == 0) {
+			lookup = "Fracital/UltravioletV4";
+		}
+		break;
+	case '@':
+		if (strcasecmp(name_or_slug, "@sysce/ultraviolet") == 0) lookup = "Fracital/UltravioletV4";
+		break;
+	case 'u':
+		if (strcasecmp(name_or_slug, "Ultraviolet2") == 0 || strcasecmp(name_or_slug, "UltravioletV2") == 0 ||
+		    strcasecmp(name_or_slug, "UltravioletV4") == 0 || strcasecmp(name_or_slug, "uv") == 0) {
+			lookup = "Fracital/UltravioletV4";
+		} else if (strcasecmp(name_or_slug, "uv-app") == 0 || strcasecmp(name_or_slug, "uv-fracital") == 0 ||
+		           strcasecmp(name_or_slug, "Ultraviolet-App") == 0 ||
+		           strcasecmp(name_or_slug, "UltravioletV4-App") == 0) {
+			lookup = "Fracital/UltravioletV4-App";
+		}
+		break;
+	default:
+		break;
 	}
+	unsigned char l0 = (unsigned char)lookup[0];
+	if (l0 >= 'A' && l0 <= 'Z') l0 = (unsigned char)(l0 + 32);
 	for (size_t i = 0; i < g_pinned_repo_count; i++) {
-		if (strcasecmp(g_pinned_repos[i].full_name, lookup) == 0 ||
-		    strcasecmp(g_pinned_repos[i].slug, lookup) == 0) {
+		unsigned char f0 = (unsigned char)g_pinned_repos[i].full_name[0];
+		if (f0 >= 'A' && f0 <= 'Z') f0 = (unsigned char)(f0 + 32);
+		unsigned char s0 = (unsigned char)g_pinned_repos[i].slug[0];
+		if (s0 >= 'A' && s0 <= 'Z') s0 = (unsigned char)(s0 + 32);
+		if ((f0 == l0 && strcasecmp(g_pinned_repos[i].full_name, lookup) == 0) ||
+		    (s0 == l0 && strcasecmp(g_pinned_repos[i].slug, lookup) == 0)) {
 			return &g_pinned_repos[i];
 		}
 	}
