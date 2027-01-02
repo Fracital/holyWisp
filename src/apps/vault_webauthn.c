@@ -90,19 +90,26 @@ static int wa_b64_decode(const char *in, size_t in_len, uint8_t *out, size_t out
 	if (!in || !out) return -1;
 	if (in_len > (WA_MAX_B64_DECODE_LEN / 3U) * 4U + 16U) return -1;
 
+	int has_ws = 0;
+	for (size_t i = 0; i < in_len; i++) {
+		char c = in[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			has_ws = 1;
+			break;
+		}
+	}
+	if (!has_ws) {
+		return vault_b64url_decode(in, in_len, out, out_cap, out_len);
+	}
+
 	char *norm = malloc(in_len + 1);
 	if (!norm) return -1;
 	size_t n = 0;
 	for (size_t i = 0; i < in_len; i++) {
 		char c = in[i];
 		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
-		if (c == '+')
-			c = '-';
-		else if (c == '/')
-			c = '_';
 		norm[n++] = c;
 	}
-	while (n > 0 && norm[n - 1] == '=') n--;
 	norm[n] = '\0';
 
 	int rc = vault_b64url_decode(norm, n, out, out_cap, out_len);
@@ -153,21 +160,26 @@ static int wa_hex_encode(const uint8_t *in, size_t len, char *out, size_t out_ca
 }
 
 #ifdef HW_HAVE_OPENSSL
-static int wa_hex_nibble(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
+static const int8_t WA_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static int wa_hex_decode(const char *hex, size_t hex_len, uint8_t *out, size_t out_cap, size_t *out_len) {
 	if (!hex || !out || (hex_len % 2U) != 0) return -1;
 	size_t n = hex_len / 2U;
 	if (n > out_cap) return -1;
 	for (size_t i = 0; i < n; i++) {
-		int hi = wa_hex_nibble(hex[i * 2U]);
-		int lo = wa_hex_nibble(hex[i * 2U + 1U]);
-		if (hi < 0 || lo < 0) return -1;
+		int hi = WA_HEX_VAL[(unsigned char)hex[i * 2U]];
+		int lo = WA_HEX_VAL[(unsigned char)hex[i * 2U + 1U]];
+		if ((hi | lo) < 0) return -1;
 		out[i] = (uint8_t)((hi << 4) | lo);
 	}
 	if (out_len) *out_len = n;

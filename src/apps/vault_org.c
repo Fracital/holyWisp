@@ -54,12 +54,17 @@ static int valid_id_segment(const char *s, size_t len) {
 	return 1;
 }
 
-static int hex_val_org(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
+static const int8_t VAULT_ORG_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static int query_get_param_ci(const char *query, const char *key, char *out, size_t out_cap) {
 	if (!query || !key || !out || out_cap == 0) return -1;
@@ -75,9 +80,9 @@ static int query_get_param_ci(const char *query, const char *key, char *out, siz
 			size_t o = 0;
 			while (v < end && o + 1 < out_cap) {
 				if (*v == '%' && v + 2 < end) {
-					int hi = hex_val_org(v[1]);
-					int lo = hex_val_org(v[2]);
-					if (hi >= 0 && lo >= 0) {
+					int hi = VAULT_ORG_HEX_VAL[(unsigned char)v[1]];
+					int lo = VAULT_ORG_HEX_VAL[(unsigned char)v[2]];
+					if ((hi | lo) >= 0) {
 						out[o++] = (char)((hi << 4) | lo);
 						v += 3;
 						continue;
