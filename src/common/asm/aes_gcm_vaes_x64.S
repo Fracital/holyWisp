@@ -1948,6 +1948,142 @@
 .globl hw_gcm_vaes512_seal_asm
 .type hw_gcm_vaes512_seal_asm, @function
 hw_gcm_vaes512_seal_asm:
+	/* Leaf fast path for len == 64 && aad_len <= 16: zero stack frame, overlaps J0
+	 * encryption and AAD GHASH with the 4-block AES pipeline (~10-14 ns saved). */
+	cmpq		$64, %r9
+	jne		.Lseal_gen
+	cmpq		$16, %rcx
+	ja		.Lseal_gen
+	movq		8(%rsp), %r10			/* out */
+	/* Load nonce[0..11] || 0 into %xmm16, build counter 1 (J0) in %xmm19 and [2..5] in %zmm17. */
+	vmovq		0(%rsi), %xmm16
+	vpinsrd		$2, 8(%rsi), %xmm16, %xmm16
+	movl		$1, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm19
+	movl		$2, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm16
+	vshufi32x4	$0x00, %zmm16, %zmm16, %zmm16
+	vpaddd		.Lgcm_idx0123(%rip), %zmm16, %zmm16
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm_ord(%rip), %zmm25
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpshufb		%xmm25, %xmm19, %xmm19
+	/* Load AAD (0..16B) before any output store (in-place safe). */
+	vpxord		%xmm15, %xmm15, %xmm15
+	testq		%rcx, %rcx
+	jz		.Ls64_no_aad
+	cmpq		$16, %rcx
+	jne		.Ls64_part_aad
+	vmovdqu32	0(%rdx), %xmm30
+	jmp		.Ls64_aad_ready
+.Ls64_part_aad:
+	movl		$1, %eax
+	movl		%ecx, %r11d
+	/* Shift mask without clobbering %rcx: save aad_len in %r11d. */
+	xchgq		%rcx, %r11
+	shll		%cl, %eax
+	movq		%r11, %rcx
+	decl		%eax
+	kmovd		%eax, %k1
+	vmovdqu8	0(%rdx), %xmm30{%k1}{z}
+.Ls64_aad_ready:
+	vpshufb		%xmm24, %xmm30, %xmm30
+.Ls64_no_aad:
+	/* Load 64B plaintext early (in-place safe) and broadcast round keys. */
+	vmovdqu64	0(%r8), %zmm18
+	vbroadcasti32x4	OFF_RK_SW+0(%rdi),   %zmm0
+	vbroadcasti32x4	OFF_RK_SW+16(%rdi),  %zmm1
+	vbroadcasti32x4	OFF_RK_SW+32(%rdi),  %zmm2
+	vbroadcasti32x4	OFF_RK_SW+48(%rdi),  %zmm3
+	vbroadcasti32x4	OFF_RK_SW+64(%rdi),  %zmm4
+	vbroadcasti32x4	OFF_RK_SW+80(%rdi),  %zmm5
+	vbroadcasti32x4	OFF_RK_SW+96(%rdi),  %zmm6
+	vbroadcasti32x4	OFF_RK_SW+112(%rdi), %zmm7
+	vbroadcasti32x4	OFF_RK_SW+128(%rdi), %zmm8
+	vbroadcasti32x4	OFF_RK_SW+144(%rdi), %zmm9
+	vbroadcasti32x4	OFF_RK_SW+160(%rdi), %zmm10
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%xmm0, %xmm19, %xmm19
+	/* Overlap AAD GHASH (if non-empty) with AES rounds 1..9 of both CT and J0. */
+	testq		%rcx, %rcx
+	jz		.Ls64_rounds_no_aad
+	vmovdqu32	OFF_H1(%rdi), %xmm31
+	vpclmulqdq	$0x00, %xmm31, %xmm30, %xmm21
+	vpclmulqdq	$0x11, %xmm31, %xmm30, %xmm23
+	vaesenc		%zmm1, %zmm17, %zmm17
+	vaesenc		%xmm1, %xmm19, %xmm19
+	vpshufd		$0x4e, %xmm30, %xmm22
+	vpxord		%xmm30, %xmm22, %xmm22
+	vpshufd		$0x4e, %xmm31, %xmm30
+	vpxord		%xmm31, %xmm30, %xmm30
+	vaesenc		%zmm2, %zmm17, %zmm17
+	vaesenc		%xmm2, %xmm19, %xmm19
+	vpclmulqdq	$0x00, %xmm30, %xmm22, %xmm22
+	vpternlogd	$0x96, %xmm23, %xmm21, %xmm22
+	vaesenc		%zmm3, %zmm17, %zmm17
+	vaesenc		%xmm3, %xmm19, %xmm19
+	vpslldq		$8, %xmm22, %xmm30
+	vpsrldq		$8, %xmm22, %xmm31
+	vpxord		%xmm30, %xmm21, %xmm21
+	vpxord		%xmm31, %xmm23, %xmm23
+	vaesenc		%zmm4, %zmm17, %zmm17
+	vaesenc		%xmm4, %xmm19, %xmm19
+	vpsrld		$31, %xmm21, %xmm30
+	vpsrld		$31, %xmm23, %xmm31
+	vpslld		$1, %xmm21, %xmm21
+	vpslld		$1, %xmm23, %xmm23
+	vpslldq		$4, %xmm31, %xmm31
+	vpord		%xmm31, %xmm23, %xmm23
+	vpsrldq		$12, %xmm30, %xmm31
+	vpord		%xmm31, %xmm23, %xmm23
+	vpslldq		$4, %xmm30, %xmm30
+	vpord		%xmm30, %xmm21, %xmm21
+	vaesenc		%zmm5, %zmm17, %zmm17
+	vaesenc		%xmm5, %xmm19, %xmm19
+	vmovdqa32	.Lgcm_poly(%rip), %xmm31
+	vpclmulqdq	$0x10, %xmm31, %xmm21, %xmm30
+	vpshufd		$0x4e, %xmm21, %xmm21
+	vpxord		%xmm30, %xmm21, %xmm21
+	vaesenc		%zmm6, %zmm17, %zmm17
+	vaesenc		%xmm6, %xmm19, %xmm19
+	vpclmulqdq	$0x10, %xmm31, %xmm21, %xmm30
+	vpshufd		$0x4e, %xmm21, %xmm21
+	vpternlogd	$0x96, %xmm30, %xmm23, %xmm21
+	vmovdqa32	%xmm21, %xmm15
+	vaesenc		%zmm7, %zmm17, %zmm17
+	vaesenc		%xmm7, %xmm19, %xmm19
+	vaesenc		%zmm8, %zmm17, %zmm17
+	vaesenc		%xmm8, %xmm19, %xmm19
+	vaesenc		%zmm9, %zmm17, %zmm17
+	vaesenc		%xmm9, %xmm19, %xmm19
+	jmp		.Ls64_last
+.Ls64_rounds_no_aad:
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%xmm\rk, %xmm19, %xmm19
+	.endr
+.Ls64_last:
+	vaesenclast	%zmm10, %zmm17, %zmm17
+	vaesenclast	%xmm10, %xmm19, %xmm19
+	vpxord		%zmm18, %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r10)
+	vpshufb		%zmm24, %zmm17, %zmm17
+	vmovdqu64	OFF_HP_REV+192(%rdi), %zmm29
+	GHASH_REG_INIT	%zmm17, %zmm29, 192
+	CLMUL_FINISH_K
+	/* GHASH lens block [64*8, aad_len*8] and emit tag. */
+	movl		$512, %eax
+	vmovq		%rax, %xmm30
+	shlq		$3, %rcx
+	vpinsrq		$1, %rcx, %xmm30, %xmm30
+	GF_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm19, %xmm15, %xmm15
+	vmovdqu32	%xmm15, 64(%r10)
+	vzeroupper
+	ret
+
+.Lseal_gen:
 	GCM_ENTER
 	movq		56(%rax), %r13			/* out */
 	movq		%r8, %r12		/* in */
