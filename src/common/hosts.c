@@ -448,6 +448,17 @@ uint64_t hw_hosts_version(const hw_hosts *h) {
 	return atomic_load_explicit(&h->version, memory_order_relaxed);
 }
 
+static char *hosts_put_u64(char *dst, uint64_t v) {
+	char tmp[20];
+	int n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	while (n > 0) *dst++ = tmp[--n];
+	return dst;
+}
+
 char *hw_hosts_to_json(const hw_hosts *h, size_t *len_out) {
 	if (!h) return NULL;
 	hw_buf b;
@@ -459,10 +470,31 @@ char *hw_hosts_to_json(const hw_hosts *h, size_t *len_out) {
 	pthread_rwlock_rdlock((pthread_rwlock_t *)&h->rw);
 	for (size_t i = 0; i < h->count; i++) {
 		char item[512];
-		int n = snprintf(item, sizeof(item), "%s{\"host\":\"%s\",\"ip\":\"%s\",\"source\":\"%s\"}", i ? "," : "",
-		                 h->entries[i].host, h->entries[i].ip, source_name(h->entries[i].source));
-		if (n > 0 && (size_t)n < sizeof(item)) {
-			if (hw_buf_append(&b, item, (size_t)n) != 0) {
+		const char *host = h->entries[i].host;
+		const char *ip = h->entries[i].ip;
+		const char *src = source_name(h->entries[i].source);
+		size_t hlen = strlen(host);
+		size_t ilen = strlen(ip);
+		size_t slen = strlen(src);
+		size_t need = (i ? 1u : 0u) + 9u + hlen + 8u + ilen + 12u + slen + 2u;
+		if (need < sizeof(item)) {
+			char *d = item;
+			if (i) *d++ = ',';
+			memcpy(d, "{\"host\":\"", 9);
+			d += 9;
+			memcpy(d, host, hlen);
+			d += hlen;
+			memcpy(d, "\",\"ip\":\"", 8);
+			d += 8;
+			memcpy(d, ip, ilen);
+			d += ilen;
+			memcpy(d, "\",\"source\":\"", 12);
+			d += 12;
+			memcpy(d, src, slen);
+			d += slen;
+			*d++ = '"';
+			*d++ = '}';
+			if (hw_buf_append(&b, item, (size_t)(d - item)) != 0) {
 				pthread_rwlock_unlock((pthread_rwlock_t *)&h->rw);
 				hw_buf_free(&b);
 				return NULL;
@@ -471,13 +503,21 @@ char *hw_hosts_to_json(const hw_hosts *h, size_t *len_out) {
 	}
 	uint64_t ver = atomic_load_explicit(&h->version, memory_order_relaxed);
 	pthread_rwlock_unlock((pthread_rwlock_t *)&h->rw);
-	char tail[64];
-	int tn = snprintf(tail, sizeof(tail), "],\"version\":%llu}\n", (unsigned long long)ver);
-	if (tn < 0 || hw_buf_append(&b, tail, (size_t)tn) != 0) {
+	char tail[40];
+	memcpy(tail, "],\"version\":", 12);
+	char *te = hosts_put_u64(tail + 12, ver);
+	*te++ = '}';
+	*te++ = '\n';
+	if (hw_buf_append(&b, tail, (size_t)(te - tail)) != 0) {
 		hw_buf_free(&b);
 		return NULL;
 	}
 	size_t n = hw_buf_avail(&b);
+	if (b.off == 0 && hw_buf_append_u8(&b, '\0') == 0) {
+		char *out = (char *)b.data;
+		if (len_out) *len_out = n;
+		return out;
+	}
 	char *out = malloc(n + 1);
 	if (!out) {
 		hw_buf_free(&b);

@@ -897,24 +897,72 @@ static int is_head_word(const char *s) {
 	return 1;
 }
 
+static char *ws_put_u16(char *dst, uint16_t v) {
+	char tmp[5];
+	int n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10u));
+		v = (uint16_t)(v / 10u);
+	} while (v != 0);
+	while (n > 0) *dst++ = tmp[--n];
+	return dst;
+}
+
 size_t hw_http_write_upgrade(char *out, size_t cap, const char *host, uint16_t port, const char *path,
                              const char key[25], const char *protocol, const char *extra) {
 	if (!is_head_word(host) || !is_head_word(path)) return 0;
 	if (protocol && *protocol && !is_head_word(protocol)) return 0;
-	char proto_line[128] = "";
-	if (protocol && *protocol) snprintf(proto_line, sizeof(proto_line), "Sec-WebSocket-Protocol: %s\r\n", protocol);
-	int n = snprintf(out, cap,
-	                 "GET %s HTTP/1.1\r\n"
-	                 "Host: %s:%u\r\n"
-	                 "Upgrade: websocket\r\n"
-	                 "Connection: Upgrade\r\n"
-	                 "Sec-WebSocket-Key: %s\r\n"
-	                 "Sec-WebSocket-Version: 13\r\n"
-	                 "%s%s"
-	                 "\r\n",
-	                 path, host, port, key, proto_line, extra ? extra : "");
-	if (n < 0 || (size_t)n >= cap) return 0;
-	return (size_t)n;
+	static const char s_get[] = "GET ";
+	static const char s_ver[] = " HTTP/1.1\r\nHost: ";
+	static const char s_hdr[] = "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ";
+	static const char s_wsver[] = "\r\nSec-WebSocket-Version: 13\r\n";
+	static const char s_proto[] = "Sec-WebSocket-Protocol: ";
+	char pbuf[6];
+	char *pe = ws_put_u16(pbuf, port);
+	size_t port_len = (size_t)(pe - pbuf);
+	size_t path_len = strlen(path);
+	size_t host_len = strlen(host);
+	size_t key_len = strlen(key);
+	size_t proto_len = (protocol && *protocol) ? strlen(protocol) : 0;
+	size_t extra_len = extra ? strlen(extra) : 0;
+	size_t proto_total = proto_len ? (sizeof(s_proto) - 1) + proto_len + 2u : 0u;
+	size_t need = (sizeof(s_get) - 1) + path_len + (sizeof(s_ver) - 1) + host_len + 1u + port_len +
+	              (sizeof(s_hdr) - 1) + key_len + (sizeof(s_wsver) - 1) + proto_total + extra_len + 2u;
+	if (need >= cap) return 0;
+	char *d = out;
+	memcpy(d, s_get, sizeof(s_get) - 1);
+	d += sizeof(s_get) - 1;
+	memcpy(d, path, path_len);
+	d += path_len;
+	memcpy(d, s_ver, sizeof(s_ver) - 1);
+	d += sizeof(s_ver) - 1;
+	memcpy(d, host, host_len);
+	d += host_len;
+	*d++ = ':';
+	memcpy(d, pbuf, port_len);
+	d += port_len;
+	memcpy(d, s_hdr, sizeof(s_hdr) - 1);
+	d += sizeof(s_hdr) - 1;
+	memcpy(d, key, key_len);
+	d += key_len;
+	memcpy(d, s_wsver, sizeof(s_wsver) - 1);
+	d += sizeof(s_wsver) - 1;
+	if (proto_len) {
+		memcpy(d, s_proto, sizeof(s_proto) - 1);
+		d += sizeof(s_proto) - 1;
+		memcpy(d, protocol, proto_len);
+		d += proto_len;
+		*d++ = '\r';
+		*d++ = '\n';
+	}
+	if (extra_len) {
+		memcpy(d, extra, extra_len);
+		d += extra_len;
+	}
+	*d++ = '\r';
+	*d++ = '\n';
+	*d = '\0';
+	return (size_t)(d - out);
 }
 
 int hw_http_parse_upgrade_response(const uint8_t *data, size_t len, const char *expected_accept, char *protocol,
