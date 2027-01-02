@@ -1787,7 +1787,7 @@ static int parse_site_directive_args(nx_parse_ctx *ctx, const char *file, int li
 
 	memset(&srv->site_spec, 0, sizeof(srv->site_spec));
 	srv->site_spec.configured = 1;
-	snprintf(srv->site_spec.preset, sizeof(srv->site_spec.preset), "auto");
+	memcpy(srv->site_spec.preset, "auto", sizeof("auto"));
 	srv->site_spec.prebake_lightningcss = 1;
 	srv->site_spec.prebake_minify = 1;
 	srv->site_spec.safari_compat = 1;
@@ -1799,7 +1799,7 @@ static int parse_site_directive_args(nx_parse_ctx *ctx, const char *file, int li
 			return -1;
 		}
 		copy_str(srv->site_spec.git_url, sizeof(srv->site_spec.git_url), args[0]);
-		snprintf(srv->site_spec.git_branch, sizeof(srv->site_spec.git_branch), "main");
+		memcpy(srv->site_spec.git_branch, "main", sizeof("main"));
 		srv->site_spec.git_interval_s = 30;
 		if (gopts) derive_repo_cache_dir(args[0], gopts->repo_dir, sizeof(gopts->repo_dir));
 
@@ -2443,7 +2443,7 @@ static int parse_listen_directive(hw_nginx_server *srv, char args[][512], int ar
 	char *end = NULL;
 	long bare_port = strtol(args[0], &end, 10);
 	if (end != args[0] && *end == '\0' && bare_port >= 1 && bare_port <= 65535) {
-		snprintf(ls->addr, sizeof(ls->addr), "0.0.0.0");
+		memcpy(ls->addr, "0.0.0.0", sizeof("0.0.0.0"));
 		ls->port = (uint16_t)bare_port;
 	} else {
 		if (parse_host_port(args[0], 80, ls->addr, sizeof(ls->addr), &ls->port) != 0) {
@@ -3233,25 +3233,58 @@ static int parse_include_directive(nx_parse_ctx *ctx, const char *cur_file, int 
 // ---- Compile parsed Nginx config into hw_site_table + hw_upstream_table -----------------------
 
 static void apply_header_to_site(hw_site *site, const hw_nginx_header *h) {
-	if (strcasecmp(h->name, "Strict-Transport-Security") == 0) {
-		copy_str(site->hsts, sizeof(site->hsts), h->value);
-	} else if (strcasecmp(h->name, "Content-Security-Policy") == 0) {
-		copy_str(site->csp, sizeof(site->csp), h->value);
-	} else if (strcasecmp(h->name, "X-Frame-Options") == 0) {
-		copy_str(site->x_frame_options, sizeof(site->x_frame_options), h->value);
-	} else if (strcasecmp(h->name, "X-Content-Type-Options") == 0) {
-		copy_str(site->x_content_type_options, sizeof(site->x_content_type_options), h->value);
-	} else if (strcasecmp(h->name, "Referrer-Policy") == 0) {
-		copy_str(site->referrer_policy, sizeof(site->referrer_policy), h->value);
-	} else if (strcasecmp(h->name, "Cross-Origin-Opener-Policy") == 0) {
-		copy_str(site->coop, sizeof(site->coop), h->value);
-	} else if (strcasecmp(h->name, "Cross-Origin-Embedder-Policy") == 0) {
-		copy_str(site->coep, sizeof(site->coep), h->value);
-	} else if (strcasecmp(h->name, "Cross-Origin-Resource-Policy") == 0) {
-		copy_str(site->corp, sizeof(site->corp), h->value);
-	} else if (strcasecmp(h->name, "Access-Control-Allow-Origin") == 0) {
-		copy_str(site->cors_origin, sizeof(site->cors_origin), h->value);
-	} else if (site->header_count < HW_SITE_MAX_HEADERS) {
+	if (!h->name[0]) return;
+	switch ((unsigned char)h->name[0] | 0x20u) {
+	case 's':
+		if (strcasecmp(h->name, "Strict-Transport-Security") == 0) {
+			copy_str(site->hsts, sizeof(site->hsts), h->value);
+			return;
+		}
+		break;
+	case 'c':
+		if (strcasecmp(h->name, "Content-Security-Policy") == 0) {
+			copy_str(site->csp, sizeof(site->csp), h->value);
+			return;
+		}
+		if (strcasecmp(h->name, "Cross-Origin-Opener-Policy") == 0) {
+			copy_str(site->coop, sizeof(site->coop), h->value);
+			return;
+		}
+		if (strcasecmp(h->name, "Cross-Origin-Embedder-Policy") == 0) {
+			copy_str(site->coep, sizeof(site->coep), h->value);
+			return;
+		}
+		if (strcasecmp(h->name, "Cross-Origin-Resource-Policy") == 0) {
+			copy_str(site->corp, sizeof(site->corp), h->value);
+			return;
+		}
+		break;
+	case 'x':
+		if (strcasecmp(h->name, "X-Frame-Options") == 0) {
+			copy_str(site->x_frame_options, sizeof(site->x_frame_options), h->value);
+			return;
+		}
+		if (strcasecmp(h->name, "X-Content-Type-Options") == 0) {
+			copy_str(site->x_content_type_options, sizeof(site->x_content_type_options), h->value);
+			return;
+		}
+		break;
+	case 'r':
+		if (strcasecmp(h->name, "Referrer-Policy") == 0) {
+			copy_str(site->referrer_policy, sizeof(site->referrer_policy), h->value);
+			return;
+		}
+		break;
+	case 'a':
+		if (strcasecmp(h->name, "Access-Control-Allow-Origin") == 0) {
+			copy_str(site->cors_origin, sizeof(site->cors_origin), h->value);
+			return;
+		}
+		break;
+	default:
+		break;
+	}
+	if (site->header_count < HW_SITE_MAX_HEADERS) {
 		hw_site_header *dst = &site->headers[site->header_count++];
 		copy_str(dst->name, sizeof(dst->name), h->name);
 		copy_str(dst->value, sizeof(dst->value), h->value);
@@ -3270,7 +3303,8 @@ static int compile_location_to_route(hw_site *site, const hw_nginx_location *loc
 	copy_str(rt->pattern, sizeof(rt->pattern), loc->pattern);
 	int extra_hdr_count = 0;
 	for (int h = 0; h < loc->add_header_count; h++) {
-		if (strcasecmp(loc->add_headers[h].name, "Cache-Control") == 0) {
+		if (((unsigned char)loc->add_headers[h].name[0] | 0x20u) == 'c' &&
+		    strcasecmp(loc->add_headers[h].name, "Cache-Control") == 0) {
 			copy_str(rt->cache_control, sizeof(rt->cache_control), loc->add_headers[h].value);
 		} else if (extra_hdr_count < HW_SITE_MAX_HEADERS) {
 			extra_hdr_count++;
@@ -3280,7 +3314,10 @@ static int compile_location_to_route(hw_site *site, const hw_nginx_location *loc
 		rt->headers = calloc((size_t)extra_hdr_count, sizeof(*rt->headers));
 		if (!rt->headers) return -1;
 		for (int h = 0; h < loc->add_header_count && rt->header_count < extra_hdr_count; h++) {
-			if (strcasecmp(loc->add_headers[h].name, "Cache-Control") == 0) continue;
+			if (((unsigned char)loc->add_headers[h].name[0] | 0x20u) == 'c' &&
+			    strcasecmp(loc->add_headers[h].name, "Cache-Control") == 0) {
+				continue;
+			}
 			hw_site_header *dst = &rt->headers[rt->header_count++];
 			copy_str(dst->name, sizeof(dst->name), loc->add_headers[h].name);
 			copy_str(dst->value, sizeof(dst->value), loc->add_headers[h].value);
@@ -3478,8 +3515,8 @@ static int compile_tables(nx_parse_ctx *ctx) {
 		const hw_nginx_server *srv = &cfg->servers[i];
 		hw_site *site = &st->sites[i];
 		site->root_fd = -1;
-		snprintf(site->error_404, sizeof(site->error_404), "404.html");
-		snprintf(site->x_content_type_options, sizeof(site->x_content_type_options), "nosniff");
+		memcpy(site->error_404, "404.html", sizeof("404.html"));
+		memcpy(site->x_content_type_options, "nosniff", sizeof("nosniff"));
 		site->prebake_lightningcss = 1;
 		site->prebake_minify = 1;
 		site->prebake_compress = 1;
@@ -3699,7 +3736,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 
 		// COOP/COEP shorthand (1 = require-corp, 2 = credentialless)
 		if (srv->coop_coep) {
-			snprintf(site->coop, sizeof(site->coop), "same-origin");
+			memcpy(site->coop, "same-origin", sizeof("same-origin"));
 			snprintf(site->coep, sizeof(site->coep), "%s", srv->coop_coep == 2 ? "credentialless" : "require-corp");
 		}
 		// Simple CORS toggle (`cors on;` or `cors <origin>;`)
