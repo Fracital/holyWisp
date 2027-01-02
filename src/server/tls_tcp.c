@@ -42,14 +42,18 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 #define TLS_TCP_TAG "tls-tcp"
 
 typedef struct sni_ctx_entry {
 	char sni[256];
+	size_t sni_len;
+	uint64_t sni_hash;
 	SSL_CTX *ssl_ctx;            // NULL for negative-cache entry
 	hw_cached_cert *cached_cert; // optional parsed P-256 cert for QUIC/H3 SNI cache seeding
 	uint64_t expires_at_ms;
+	_Atomic uint64_t access_seq;
 	struct sni_ctx_entry *lru_prev;
 	struct sni_ctx_entry *lru_next;
 	struct sni_ctx_entry *hash_next;
@@ -78,7 +82,8 @@ struct hw_tls_tcp_ctx {
 	const char *alpn_list[16];
 	size_t alpn_count;
 
-	pthread_mutex_t mu;
+	pthread_rwlock_t rw;
+	_Atomic uint64_t lru_clock;
 	sni_ctx_entry **buckets;
 	size_t bucket_count;
 	sni_ctx_entry *lru_head;
@@ -153,8 +158,20 @@ uint64_t hw_tls_tcp_openssl_fallbacks(void) {
 
 // ---- Helpers ---------------------------------------------------------------------------------
 
-static uint64_t sni_hash(const char *s) {
-	return hw_hash_bytes(s, strlen(s));
+static void copy_str_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strlen(src);
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+static uint64_t sni_hash_n(const char *s, size_t len) {
+	return hw_hash_bytes(s, len);
 }
 
 static size_t next_pow2(size_t n) {
@@ -163,42 +180,71 @@ static size_t next_pow2(size_t n) {
 	return p;
 }
 
+// 0 = invalid DNS SNI byte, otherwise normalized lowercase byte.
+static const unsigned char g_sni_lower_lut[256] = {
+    ['-'] = '-', ['.'] = '.', ['0'] = '0', ['1'] = '1', ['2'] = '2', ['3'] = '3', ['4'] = '4', ['5'] = '5', ['6'] = '6',
+    ['7'] = '7', ['8'] = '8', ['9'] = '9', ['A'] = 'a', ['B'] = 'b', ['C'] = 'c', ['D'] = 'd', ['E'] = 'e', ['F'] = 'f',
+    ['G'] = 'g', ['H'] = 'h', ['I'] = 'i', ['J'] = 'j', ['K'] = 'k', ['L'] = 'l', ['M'] = 'm', ['N'] = 'n', ['O'] = 'o',
+    ['P'] = 'p', ['Q'] = 'q', ['R'] = 'r', ['S'] = 's', ['T'] = 't', ['U'] = 'u', ['V'] = 'v', ['W'] = 'w', ['X'] = 'x',
+    ['Y'] = 'y', ['Z'] = 'z', ['a'] = 'a', ['b'] = 'b', ['c'] = 'c', ['d'] = 'd', ['e'] = 'e', ['f'] = 'f', ['g'] = 'g',
+    ['h'] = 'h', ['i'] = 'i', ['j'] = 'j', ['k'] = 'k', ['l'] = 'l', ['m'] = 'm', ['n'] = 'n', ['o'] = 'o', ['p'] = 'p',
+    ['q'] = 'q', ['r'] = 'r', ['s'] = 's', ['t'] = 't', ['u'] = 'u', ['v'] = 'v', ['w'] = 'w', ['x'] = 'x', ['y'] = 'y',
+    ['z'] = 'z',
+};
+
 // Strict RFC 1035/6066 DNS hostname normalization to prevent Redis keyspace injection.
-static int normalize_sni(const char *in, char out[256]) {
+// Single-pass with LUT (no pre-strlen).
+static int normalize_sni(const char *in, char out[256], size_t *out_len) {
 	if (!in || !*in) return -1;
-	size_t n = strlen(in);
-	while (n > 0 && in[n - 1] == '.') n--;
-	if (n == 0 || n >= 254) return -1;
+	size_t i = 0;
 	size_t label_len = 0;
-	for (size_t i = 0; i < n; i++) {
-		unsigned char ch = (unsigned char)in[i];
-		if (ch == '.') {
-			if (label_len == 0 || out[i - 1] == '-') return -1;
+	for (; in[i] != '\0'; i++) {
+		unsigned char mapped = g_sni_lower_lut[(unsigned char)in[i]];
+		if (!mapped) return -1;
+		if (mapped == '.') {
+			// Trailing dot(s) are stripped after loop; reject empty or hyphen-terminated labels.
+			if (label_len == 0 || (i > 0 && out[i - 1] == '-')) {
+				// Allow consecutive trailing dots only if the remainder of the string is all dots.
+				if (label_len == 0) {
+					size_t j = i;
+					while (in[j] == '.') j++;
+					if (in[j] == '\0') break;
+				}
+				return -1;
+			}
+			if (i >= 254) return -1;
 			out[i] = '.';
 			label_len = 0;
-		} else if (isalnum(ch) || ch == '-') {
-			if (label_len == 0 && ch == '-') return -1;
-			if (++label_len > 63) return -1;
-			out[i] = (char)tolower(ch);
 		} else {
-			return -1;
+			if (i >= 254) return -1;
+			if (label_len == 0 && mapped == '-') return -1;
+			if (++label_len > 63) return -1;
+			out[i] = (char)mapped;
 		}
 	}
-	if (label_len == 0 || out[n - 1] == '-') return -1;
-	out[n] = '\0';
+	while (i > 0 && out[i - 1] == '.') i--;
+	if (i == 0 || i >= 254 || out[i - 1] == '-') return -1;
+	out[i] = '\0';
+	if (out_len) *out_len = i;
 	return 0;
 }
 
-static int format_redis_key(const char *pattern, const char *sni, char *out, size_t cap) {
+static int format_redis_key(const char *pattern, const char *sni, size_t sni_len, char *out, size_t cap) {
 	const char *pct = strstr(pattern, "%s");
-	int n;
 	if (pct) {
 		size_t pre = (size_t)(pct - pattern);
-		n = snprintf(out, cap, "%.*s%s%s", (int)pre, pattern, sni, pct + 2);
-	} else {
-		n = snprintf(out, cap, "%s%s", pattern, sni);
+		size_t post = strlen(pct + 2);
+		if (pre + sni_len + post + 1 > cap) return -1;
+		memcpy(out, pattern, pre);
+		memcpy(out + pre, sni, sni_len);
+		memcpy(out + pre + sni_len, pct + 2, post + 1);
+		return 0;
 	}
-	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	size_t pre = strlen(pattern);
+	if (pre + sni_len + 1 > cap) return -1;
+	memcpy(out, pattern, pre);
+	memcpy(out + pre, sni, sni_len + 1);
+	return 0;
 }
 
 // Encode a comma-separated ALPN protocol list (e.g. "h2,http/1.1") into TLS wire format.
@@ -246,7 +292,11 @@ static char *read_pem_file_all(const char *path, size_t *out_len) {
 	if (!path || !*path) return NULL;
 	FILE *f = fopen(path, "rb");
 	if (!f) return NULL;
+	struct stat st;
 	size_t cap = 4096;
+	if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (off_t)(1u << 20)) {
+		cap = (size_t)st.st_size;
+	}
 	size_t len = 0;
 	char *buf = malloc(cap + 1);
 	if (!buf) {
@@ -343,11 +393,9 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 	size_t key_len = strlen(key);
 	size_t i = 0;
 	while (i < len) {
-		if (json[i] != '"') {
-			i++;
-			continue;
-		}
-		size_t kstart = i + 1;
+		const char *q = memchr(json + i, '"', len - i);
+		if (!q) return NULL;
+		size_t kstart = (size_t)(q - json) + 1;
 		size_t k = kstart;
 		while (k < len && json[k] != '"') {
 			if (json[k] == '\\' && k + 1 < len) {
@@ -373,6 +421,33 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 			if (!buf) return NULL;
 			size_t n = 0;
 			while (i < len && json[i] != '"') {
+				// Copy contiguous unescaped spans with memcpy.
+				size_t span_start = i;
+				while (i < len && json[i] != '"' && json[i] != '\\') i++;
+				size_t span = i - span_start;
+				if (span > 0) {
+					if (n + span + 4 >= cap) {
+						size_t ncap = cap;
+						while (ncap <= n + span + 4) {
+							if (ncap > (1u << 20)) {
+								free(buf);
+								return NULL;
+							}
+							ncap *= 2;
+						}
+						char *nb = realloc(buf, ncap);
+						if (!nb) {
+							free(buf);
+							return NULL;
+						}
+						buf = nb;
+						cap = ncap;
+					}
+					memcpy(buf + n, json + span_start, span);
+					n += span;
+				}
+				if (i >= len || json[i] == '"') break;
+				// json[i] == '\\'
 				if (n + 4 >= cap) {
 					if (cap > (1u << 20)) {
 						free(buf);
@@ -386,66 +461,62 @@ static char *json_extract_string(const char *json, size_t len, const char *key, 
 					}
 					buf = nb;
 				}
-				if (json[i] == '\\') {
-					i++;
-					if (i >= len) {
+				i++;
+				if (i >= len) {
+					free(buf);
+					return NULL;
+				}
+				char esc = json[i++];
+				switch (esc) {
+				case '"':
+					buf[n++] = '"';
+					break;
+				case '\\':
+					buf[n++] = '\\';
+					break;
+				case '/':
+					buf[n++] = '/';
+					break;
+				case 'b':
+					buf[n++] = '\b';
+					break;
+				case 'f':
+					buf[n++] = '\f';
+					break;
+				case 'n':
+					buf[n++] = '\n';
+					break;
+				case 'r':
+					buf[n++] = '\r';
+					break;
+				case 't':
+					buf[n++] = '\t';
+					break;
+				case 'u': {
+					if (i + 4 > len) {
 						free(buf);
 						return NULL;
 					}
-					char esc = json[i++];
-					switch (esc) {
-					case '"':
-						buf[n++] = '"';
-						break;
-					case '\\':
-						buf[n++] = '\\';
-						break;
-					case '/':
-						buf[n++] = '/';
-						break;
-					case 'b':
-						buf[n++] = '\b';
-						break;
-					case 'f':
-						buf[n++] = '\f';
-						break;
-					case 'n':
-						buf[n++] = '\n';
-						break;
-					case 'r':
-						buf[n++] = '\r';
-						break;
-					case 't':
-						buf[n++] = '\t';
-						break;
-					case 'u': {
-						if (i + 4 > len) {
-							free(buf);
-							return NULL;
-						}
-						int h0 = hex_val(json[i]);
-						int h1 = hex_val(json[i + 1]);
-						int h2 = hex_val(json[i + 2]);
-						int h3 = hex_val(json[i + 3]);
-						if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) {
-							free(buf);
-							return NULL;
-						}
-						unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
-						i += 4;
-						if (cp < 0x80) {
-							buf[n++] = (char)cp;
-						} else {
-							buf[n++] = '?';
-						}
-						break;
-					}
-					default:
+					int h0 = hex_val(json[i]);
+					int h1 = hex_val(json[i + 1]);
+					int h2 = hex_val(json[i + 2]);
+					int h3 = hex_val(json[i + 3]);
+					if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) {
 						free(buf);
 						return NULL;
 					}
-				} else {
-					buf[n++] = json[i++];
+					unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+					i += 4;
+					if (cp < 0x80) {
+						buf[n++] = (char)cp;
+					} else {
+						buf[n++] = '?';
+					}
+					break;
+				}
+				default:
+					free(buf);
+					return NULL;
 				}
 			}
 			if (i >= len || json[i] != '"') {
@@ -742,7 +813,7 @@ static void sni_lru_push_front(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 
 static void sni_entry_remove_locked(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 	sni_lru_unlink(ctx, e);
-	size_t idx = (size_t)(sni_hash(e->sni) & (ctx->bucket_count - 1));
+	size_t idx = (size_t)(e->sni_hash & (ctx->bucket_count - 1));
 	sni_ctx_entry **pp = &ctx->buckets[idx];
 	while (*pp) {
 		if (*pp == e) {
@@ -758,30 +829,38 @@ static void sni_entry_remove_locked(hw_tls_tcp_ctx *ctx, sni_ctx_entry *e) {
 	atomic_store_explicit(&ctx->atomic_count, ctx->count, memory_order_relaxed);
 }
 
-static sni_ctx_entry *sni_entry_find_locked(hw_tls_tcp_ctx *ctx, const char *sni) {
-	size_t idx = (size_t)(sni_hash(sni) & (ctx->bucket_count - 1));
+static sni_ctx_entry *sni_entry_find_locked(const hw_tls_tcp_ctx *ctx, const char *sni, size_t sni_len, uint64_t hash) {
+	size_t idx = (size_t)(hash & (ctx->bucket_count - 1));
 	for (sni_ctx_entry *e = ctx->buckets[idx]; e; e = e->hash_next) {
-		if (strcmp(e->sni, sni) == 0) return e;
+		if (e->sni_hash == hash && e->sni_len == sni_len && memcmp(e->sni, sni, sni_len) == 0) return e;
 	}
 	return NULL;
 }
 
-static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_CTX *sctx, hw_cached_cert *cc,
-                                 uint64_t expires_at_ms) {
-	sni_ctx_entry *existing = sni_entry_find_locked(ctx, norm_sni);
+static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, size_t sni_len, uint64_t hash,
+                                 SSL_CTX *sctx, hw_cached_cert *cc, uint64_t expires_at_ms) {
+	sni_ctx_entry *existing = sni_entry_find_locked(ctx, norm_sni, sni_len, hash);
 	if (existing) sni_entry_remove_locked(ctx, existing);
 
-	while (ctx->count >= ctx->sni_cache_max && ctx->lru_tail) {
-		// Prefer evicting non-pinned dynamic entries (expires_at_ms != 0) so static per-vhost
-		// SNI certs (expires_at_ms == 0) are never pushed out by dynamic SNI/BYOD churn.
-		sni_ctx_entry *victim = ctx->lru_tail;
-		for (sni_ctx_entry *cur = ctx->lru_tail; cur; cur = cur->lru_prev) {
-			if (cur->expires_at_ms != 0) {
-				victim = cur;
-				break;
+	while (ctx->count >= ctx->sni_cache_max && ctx->lru_head) {
+		// Prefer evicting the least-recently-used non-pinned dynamic entry (expires_at_ms != 0)
+		// so static per-vhost SNI certs (expires_at_ms == 0) are never pushed out by churn.
+		sni_ctx_entry *victim_dyn = NULL;
+		uint64_t victim_dyn_seq = UINT64_MAX;
+		sni_ctx_entry *victim_any = ctx->lru_head;
+		uint64_t victim_any_seq = atomic_load_explicit(&ctx->lru_head->access_seq, memory_order_relaxed);
+		for (sni_ctx_entry *cur = ctx->lru_head; cur; cur = cur->lru_next) {
+			uint64_t seq = atomic_load_explicit(&cur->access_seq, memory_order_relaxed);
+			if (seq < victim_any_seq) {
+				victim_any_seq = seq;
+				victim_any = cur;
+			}
+			if (cur->expires_at_ms != 0 && seq < victim_dyn_seq) {
+				victim_dyn_seq = seq;
+				victim_dyn = cur;
 			}
 		}
-		sni_entry_remove_locked(ctx, victim);
+		sni_entry_remove_locked(ctx, victim_dyn ? victim_dyn : victim_any);
 	}
 
 	sni_ctx_entry *ne = calloc(1, sizeof(*ne));
@@ -789,14 +868,18 @@ static void sni_cache_put_locked(hw_tls_tcp_ctx *ctx, const char *norm_sni, SSL_
 		if (sctx) SSL_CTX_free(sctx);
 		return;
 	}
-	snprintf(ne->sni, sizeof(ne->sni), "%s", norm_sni);
+	memcpy(ne->sni, norm_sni, sni_len + 1);
+	ne->sni_len = sni_len;
+	ne->sni_hash = hash;
 	ne->ssl_ctx = sctx; // cache takes ownership of sctx's ref
 	if (cc) {
 		hw_cached_cert_ref(cc);
 		ne->cached_cert = cc;
 	}
 	ne->expires_at_ms = expires_at_ms;
-	size_t idx = (size_t)(sni_hash(ne->sni) & (ctx->bucket_count - 1));
+	uint64_t seq = atomic_fetch_add_explicit(&ctx->lru_clock, 1, memory_order_relaxed) + 1;
+	atomic_init(&ne->access_seq, seq);
+	size_t idx = (size_t)(hash & (ctx->bucket_count - 1));
 	ne->hash_next = ctx->buckets[idx];
 	ctx->buckets[idx] = ne;
 	sni_lru_push_front(ctx, ne);
@@ -815,33 +898,52 @@ static int sni_lookup_cert_and_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni, hw_
 		return 0;
 	}
 	char norm[256];
-	if (normalize_sni(raw_sni, norm) != 0) return 0;
+	size_t norm_len = 0;
+	if (normalize_sni(raw_sni, norm, &norm_len) != 0) return 0;
+	uint64_t norm_hash = sni_hash_n(norm, norm_len);
 
-	uint64_t now = hw_now_ms();
-	pthread_mutex_lock(&ctx->mu);
+	// Shared read lock: concurrent TLS handshakes across all workers scale without write-lock
+	// contention on warm cache hits.
+	uint64_t now = 0;
+	int have_now = 0;
+	int expired_hit = 0;
+
+	pthread_rwlock_rdlock(&ctx->rw);
 	hw_acme_client *acme = ctx->acme;
 	hw_tls_tcp_sni_seed_cb seed_cb = ctx->on_sni_seed;
 	void *seed_ud = ctx->on_sni_seed_ud;
-	sni_ctx_entry *e = sni_entry_find_locked(ctx, norm);
+	sni_ctx_entry *e = sni_entry_find_locked(ctx, norm, norm_len, norm_hash);
 	if (!e) {
-		const char *dot = strchr(norm, '.');
-		if (dot && dot != norm && strchr(dot + 1, '.') != NULL) {
-			char wild[260];
-			int wn = snprintf(wild, sizeof(wild), "*%s", dot);
-			if (wn > 0 && (size_t)wn < sizeof(wild)) {
-				e = sni_entry_find_locked(ctx, wild);
+		const char *dot = memchr(norm, '.', norm_len);
+		if (dot && dot != norm && memchr(dot + 1, '.', norm_len - (size_t)(dot + 1 - norm)) != NULL) {
+			size_t dlen = norm_len - (size_t)(dot - norm);
+			if (dlen + 1 < 256) {
+				char wild[260];
+				wild[0] = '*';
+				memcpy(wild + 1, dot, dlen + 1);
+				size_t wlen = dlen + 1;
+				e = sni_entry_find_locked(ctx, wild, wlen, sni_hash_n(wild, wlen));
 			}
 		}
 	}
 	if (e) {
+		if (e->expires_at_ms != 0) {
+			now = hw_now_ms();
+			have_now = 1;
+		}
 		if (e->expires_at_ms == 0 || now < e->expires_at_ms) {
-			sni_lru_unlink(ctx, e);
-			sni_lru_push_front(ctx, e);
+			if (atomic_load_explicit(&ctx->atomic_count, memory_order_relaxed) >= ctx->sni_cache_max) {
+				uint64_t cur_clk = atomic_load_explicit(&ctx->lru_clock, memory_order_relaxed);
+				if (atomic_load_explicit(&e->access_seq, memory_order_relaxed) != cur_clk) {
+					uint64_t next_clk = atomic_fetch_add_explicit(&ctx->lru_clock, 1, memory_order_relaxed) + 1;
+					atomic_store_explicit(&e->access_seq, next_clk, memory_order_relaxed);
+				}
+			}
 			SSL_CTX *hit = e->ssl_ctx;
 			if (hit && out_sctx) SSL_CTX_up_ref(hit);
 			hw_cached_cert *hit_cc = e->cached_cert;
 			if (hit_cc && (out_cc || seed_cb)) hw_cached_cert_ref(hit_cc);
-			pthread_mutex_unlock(&ctx->mu);
+			pthread_rwlock_unlock(&ctx->rw);
 			if (seed_cb && hit_cc) seed_cb(seed_ud, norm, hit_cc);
 			if (out_cc) {
 				*out_cc = hit_cc;
@@ -851,11 +953,20 @@ static int sni_lookup_cert_and_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni, hw_
 			if (out_sctx) *out_sctx = hit;
 			return (hit || hit_cc) ? 1 : 0;
 		}
-		sni_entry_remove_locked(ctx, e);
+		expired_hit = 1;
 	}
-	pthread_mutex_unlock(&ctx->mu);
+	pthread_rwlock_unlock(&ctx->rw);
 
-	// Cache miss: query Redis / hw_cert_cache outside the mutex.
+	if (expired_hit) {
+		pthread_rwlock_wrlock(&ctx->rw);
+		sni_ctx_entry *xe = sni_entry_find_locked(ctx, norm, norm_len, norm_hash);
+		if (xe && xe->expires_at_ms != 0 && now >= xe->expires_at_ms) {
+			sni_entry_remove_locked(ctx, xe);
+		}
+		pthread_rwlock_unlock(&ctx->rw);
+	}
+
+	// Cache miss: query Redis / hw_cert_cache outside the lock.
 	if (!ctx->redis && !ctx->cert_cache) {
 		if (acme) (void)hw_acme_client_enqueue(acme, norm);
 		return 0;
@@ -867,7 +978,7 @@ static int sni_lookup_cert_and_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni, hw_
 
 	if (ctx->redis) {
 		char key[384];
-		if (format_redis_key(ctx->redis_key_pattern, norm, key, sizeof(key)) == 0) {
+		if (format_redis_key(ctx->redis_key_pattern, norm, norm_len, key, sizeof(key)) == 0) {
 			char *blob = NULL;
 			size_t blen = 0;
 			int rc = hw_redis_get(ctx->redis, key, &blob, &blen);
@@ -905,23 +1016,26 @@ static int sni_lookup_cert_and_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni, hw_
 	// get instant trusted TLS without burning per-subdomain ACME rate limits.
 	int used_wildcard = 0;
 	if (!fetched && ctx->redis) {
-		const char *dot = strchr(norm, '.');
-		if (dot && dot[1] && strchr(dot + 1, '.')) {
-			char wild[256];
-			char wkey[384];
-			int wn = snprintf(wild, sizeof(wild), "*.%s", dot + 1);
-			if (wn > 0 && (size_t)wn < sizeof(wild) &&
-			    format_redis_key(ctx->redis_key_pattern, wild, wkey, sizeof(wkey)) == 0) {
-				char *blob = NULL;
-				size_t blen = 0;
-				int rc = hw_redis_get(ctx->redis, wkey, &blob, &blen);
-				if (rc == 1 && blob) {
-					fetched = build_ssl_ctx_from_blob(ctx, blob, blen);
-					if (fetched) {
-						used_wildcard = 1;
-						parsed_cc = hw_cert_parse_blob(blob, blen);
+		const char *dot = memchr(norm, '.', norm_len);
+		if (dot && dot[1] && memchr(dot + 1, '.', norm_len - (size_t)(dot + 1 - norm))) {
+			size_t dlen = norm_len - (size_t)(dot - norm);
+			if (dlen + 1 < 256) {
+				char wild[256];
+				char wkey[384];
+				wild[0] = '*';
+				memcpy(wild + 1, dot, dlen + 1);
+				if (format_redis_key(ctx->redis_key_pattern, wild, dlen + 1, wkey, sizeof(wkey)) == 0) {
+					char *blob = NULL;
+					size_t blen = 0;
+					int rc = hw_redis_get(ctx->redis, wkey, &blob, &blen);
+					if (rc == 1 && blob) {
+						fetched = build_ssl_ctx_from_blob(ctx, blob, blen);
+						if (fetched) {
+							used_wildcard = 1;
+							parsed_cc = hw_cert_parse_blob(blob, blen);
+						}
+						free(blob);
 					}
-					free(blob);
 				}
 			}
 		}
@@ -941,15 +1055,15 @@ static int sni_lookup_cert_and_ctx(hw_tls_tcp_ctx *ctx, const char *raw_sni, hw_
 		}
 	}
 
-	now = hw_now_ms();
+	if (!have_now) now = hw_now_ms();
 	uint64_t ttl_ms = (uint64_t)(fetched ? ctx->sni_cache_ttl_s : ctx->sni_neg_ttl_s) * 1000ULL;
 
 	if (fetched && out_sctx) SSL_CTX_up_ref(fetched);
 	if (parsed_cc && out_cc) hw_cached_cert_ref(parsed_cc);
 
-	pthread_mutex_lock(&ctx->mu);
-	sni_cache_put_locked(ctx, norm, fetched, parsed_cc, now + ttl_ms);
-	pthread_mutex_unlock(&ctx->mu);
+	pthread_rwlock_wrlock(&ctx->rw);
+	sni_cache_put_locked(ctx, norm, norm_len, norm_hash, fetched, parsed_cc, now + ttl_ms);
+	pthread_rwlock_unlock(&ctx->rw);
 
 	if (seed_cb && parsed_cc) seed_cb(seed_ud, norm, parsed_cc);
 	if (out_cc) *out_cc = parsed_cc;
@@ -1030,7 +1144,8 @@ hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 		free(ctx);
 		return NULL;
 	}
-	pthread_mutex_init(&ctx->mu, NULL);
+	pthread_rwlock_init(&ctx->rw, NULL);
+	atomic_init(&ctx->lru_clock, 0);
 
 	if (cfg.cert_file && cfg.cert_file[0] && cfg.key_file && cfg.key_file[0]) {
 		ctx->default_ctx = SSL_CTX_new(TLS_server_method());
@@ -1093,10 +1208,10 @@ hw_tls_tcp_ctx *hw_tls_tcp_ctx_new(const hw_tls_tcp_config *cfg_in) {
 
 void hw_tls_tcp_ctx_free(hw_tls_tcp_ctx *ctx) {
 	if (!ctx) return;
-	pthread_mutex_lock(&ctx->mu);
+	pthread_rwlock_wrlock(&ctx->rw);
 	while (ctx->lru_head) sni_entry_remove_locked(ctx, ctx->lru_head);
-	pthread_mutex_unlock(&ctx->mu);
-	pthread_mutex_destroy(&ctx->mu);
+	pthread_rwlock_unlock(&ctx->rw);
+	pthread_rwlock_destroy(&ctx->rw);
 	free(ctx->buckets);
 	hw_cached_cert_unref(ctx->default_cached_cert);
 	if (ctx->default_ctx) SSL_CTX_free(ctx->default_ctx);
@@ -1108,16 +1223,18 @@ int hw_tls_tcp_ctx_add_sni_pem(hw_tls_tcp_ctx *ctx, const char *sni, const char 
                                const char *key_pem, size_t key_len) {
 	if (!ctx || !sni) return -1;
 	char norm[256];
-	if (normalize_sni(sni, norm) != 0) return -1;
+	size_t norm_len = 0;
+	if (normalize_sni(sni, norm, &norm_len) != 0) return -1;
 
 	SSL_CTX *sctx = build_ssl_ctx_from_pem(ctx, cert_pem, cert_len, key_pem, key_len);
 	if (!sctx) return -1;
 	hw_cached_cert *cc = parse_p256_cached_cert_pem(cert_pem, cert_len, key_pem, key_len);
 
-	pthread_mutex_lock(&ctx->mu);
+	uint64_t hash = sni_hash_n(norm, norm_len);
+	pthread_rwlock_wrlock(&ctx->rw);
 	// expires_at_ms == 0 marks a pinned static/injected SNI entry that does not expire on TTL.
-	sni_cache_put_locked(ctx, norm, sctx, cc, 0);
-	pthread_mutex_unlock(&ctx->mu);
+	sni_cache_put_locked(ctx, norm, norm_len, hash, sctx, cc, 0);
+	pthread_rwlock_unlock(&ctx->rw);
 	hw_cached_cert_unref(cc);
 	return 0;
 }
@@ -1126,7 +1243,8 @@ int hw_tls_tcp_ctx_add_sni_cert_file(hw_tls_tcp_ctx *ctx, const char *sni, const
                                      const char *key_path) {
 	if (!ctx || !sni || !cert_path || !cert_path[0] || !key_path || !key_path[0]) return -1;
 	char norm[256];
-	if (normalize_sni(sni, norm) != 0) return -1;
+	size_t norm_len = 0;
+	if (normalize_sni(sni, norm, &norm_len) != 0) return -1;
 
 	SSL_CTX *sctx = SSL_CTX_new(TLS_server_method());
 	if (!sctx) return -1;
@@ -1151,43 +1269,48 @@ int hw_tls_tcp_ctx_add_sni_cert_file(hw_tls_tcp_ctx *ctx, const char *sni, const
 	if (k_pem != c_pem) free(k_pem);
 	free(c_pem);
 
-	pthread_mutex_lock(&ctx->mu);
+	uint64_t hash = sni_hash_n(norm, norm_len);
+	pthread_rwlock_wrlock(&ctx->rw);
 	// expires_at_ms == 0 marks a pinned static SNI entry that does not expire on TTL.
-	sni_cache_put_locked(ctx, norm, sctx, cc, 0);
-	pthread_mutex_unlock(&ctx->mu);
+	sni_cache_put_locked(ctx, norm, norm_len, hash, sctx, cc, 0);
+	pthread_rwlock_unlock(&ctx->rw);
 	hw_cached_cert_unref(cc);
 	return 0;
 }
 
 void hw_tls_tcp_ctx_invalidate_sni(hw_tls_tcp_ctx *ctx, const char *sni) {
 	if (!ctx) return;
-	pthread_mutex_lock(&ctx->mu);
 	if (!sni || strcmp(sni, "*") == 0) {
+		pthread_rwlock_wrlock(&ctx->rw);
 		while (ctx->lru_head) sni_entry_remove_locked(ctx, ctx->lru_head);
+		pthread_rwlock_unlock(&ctx->rw);
 	} else {
 		char norm[256];
-		if (normalize_sni(sni, norm) == 0) {
-			sni_ctx_entry *e = sni_entry_find_locked(ctx, norm);
+		size_t norm_len = 0;
+		if (normalize_sni(sni, norm, &norm_len) == 0) {
+			uint64_t hash = sni_hash_n(norm, norm_len);
+			pthread_rwlock_wrlock(&ctx->rw);
+			sni_ctx_entry *e = sni_entry_find_locked(ctx, norm, norm_len, hash);
 			if (e) sni_entry_remove_locked(ctx, e);
+			pthread_rwlock_unlock(&ctx->rw);
 		}
 	}
-	pthread_mutex_unlock(&ctx->mu);
 }
 
 void hw_tls_tcp_ctx_set_acme(hw_tls_tcp_ctx *ctx, hw_acme_client *acme) {
 	if (!ctx) return;
-	pthread_mutex_lock(&ctx->mu);
+	pthread_rwlock_wrlock(&ctx->rw);
 	ctx->acme = acme;
 	atomic_store_explicit(&ctx->acme_set, acme != NULL ? 1 : 0, memory_order_release);
-	pthread_mutex_unlock(&ctx->mu);
+	pthread_rwlock_unlock(&ctx->rw);
 }
 
 void hw_tls_tcp_ctx_set_sni_seed_cb(hw_tls_tcp_ctx *ctx, hw_tls_tcp_sni_seed_cb cb, void *ud) {
 	if (!ctx) return;
-	pthread_mutex_lock(&ctx->mu);
+	pthread_rwlock_wrlock(&ctx->rw);
 	ctx->on_sni_seed = cb;
 	ctx->on_sni_seed_ud = ud;
-	pthread_mutex_unlock(&ctx->mu);
+	pthread_rwlock_unlock(&ctx->rw);
 }
 
 SSL_CTX *hw_tls_tcp_ctx_default_ssl_ctx(hw_tls_tcp_ctx *ctx) {
@@ -1216,7 +1339,7 @@ static int drive_native_handshake(hw_tls_tcp_conn *c) {
 	if (rc == 0) {
 		c->handshake_done = 1;
 		const char *peer_sni = hw_tls13_tcp_server_name(c->native);
-		if (peer_sni && *peer_sni) snprintf(c->sni, sizeof(c->sni), "%s", peer_sni);
+		if (peer_sni && *peer_sni) copy_str_trunc(c->sni, sizeof(c->sni), peer_sni);
 		atomic_fetch_add_explicit(&g_native_handshakes, 1, memory_order_relaxed);
 		int ktx = hw_tls13_tcp_ktls_tx_enabled(c->native);
 		int krx = hw_tls13_tcp_ktls_rx_enabled(c->native);
@@ -1336,7 +1459,7 @@ static int select_server_engine(hw_tls_tcp_conn *c) {
 		return attach_openssl_server(c, NULL);
 	}
 	c->native_cert = cc;
-	if (info.has_sni) snprintf(c->sni, sizeof(c->sni), "%s", info.sni);
+	if (info.has_sni) copy_str_trunc(c->sni, sizeof(c->sni), info.sni);
 	return 1; // native selected
 }
 
@@ -1392,9 +1515,12 @@ hw_tls_tcp_conn *hw_tls_tcp_client_connect(hw_tls_tcp_ctx *ctx, int fd, const ch
 		return NULL;
 	}
 	if (sni && *sni) {
-		struct in_addr v4;
-		struct in6_addr v6;
-		int is_ip = (inet_pton(AF_INET, sni, &v4) == 1 || inet_pton(AF_INET6, sni, &v6) == 1);
+		int is_ip = 0;
+		if ((unsigned)(sni[0] - '0') <= 9 || strchr(sni, ':') != NULL) {
+			struct in_addr v4;
+			struct in6_addr v6;
+			is_ip = (inet_pton(AF_INET, sni, &v4) == 1 || inet_pton(AF_INET6, sni, &v6) == 1);
+		}
 		if (!is_ip && SSL_set_tlsext_host_name(c->ssl, sni) != 1) {
 			SSL_free(c->ssl);
 			free(c);
@@ -1410,7 +1536,7 @@ hw_tls_tcp_conn *hw_tls_tcp_client_connect(hw_tls_tcp_ctx *ctx, int fd, const ch
 				}
 			}
 		}
-		snprintf(c->sni, sizeof(c->sni), "%s", sni);
+		copy_str_trunc(c->sni, sizeof(c->sni), sni);
 	}
 	SSL_set_connect_state(c->ssl);
 	c->fd = fd;
@@ -1444,7 +1570,7 @@ int hw_tls_tcp_handshake(hw_tls_tcp_conn *c) {
 		c->handshake_done = 1;
 		if (!c->is_client) {
 			const char *peer_sni = SSL_get_servername(c->ssl, TLSEXT_NAMETYPE_host_name);
-			if (peer_sni && *peer_sni) snprintf(c->sni, sizeof(c->sni), "%s", peer_sni);
+			if (peer_sni && *peer_sni) copy_str_trunc(c->sni, sizeof(c->sni), peer_sni);
 			if (hw_tls_tcp_ktls_send(c)) {
 				c->ktls_tx_counted = 1;
 				uint64_t active = atomic_fetch_add_explicit(&g_ktls_tx_active, 1, memory_order_relaxed) + 1;

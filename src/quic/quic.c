@@ -212,8 +212,184 @@ static void addr_set(struct sockaddr_storage *dst, socklen_t *dst_len, const str
 	*dst_len = len;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define HW_QC_NOINLINE __attribute__((noinline))
+#else
+#define HW_QC_NOINLINE
+#endif
+
+// ---- Hot-path inline mirrors (eliminate cross-TU calls when LTO is OFF) ----------------------
+// Each mirrors its exported definition in quic_recovery.c, quic_wire.c, quic_stream.c or
+// quic_frame.c; those symbols remain exported for tests and external callers.
+
+static inline uint64_t qc_rtt_pto(const hw_qc_rtt *r) {
+	return r->smoothed + HW_MAX(4 * r->var, (uint64_t)HW_QC_GRANULARITY_US);
+}
+
+static inline uint64_t qc_rtt_loss_delay(const hw_qc_rtt *r, unsigned shift) {
+	uint64_t d = HW_MAX(r->latest, r->smoothed);
+	d += d >> shift;
+	return HW_MAX(d, (uint64_t)HW_QC_GRANULARITY_US);
+}
+
+static inline size_t qc_pn_len(uint64_t pn, int64_t largest_acked) {
+	uint64_t unacked;
+	if (largest_acked < 0) {
+		unacked = pn + 1;
+	} else {
+		unacked = pn > (uint64_t)largest_acked ? pn - (uint64_t)largest_acked : 1;
+	}
+	return 1u + (size_t)(unacked > 0x80u) + (size_t)(unacked > 0x8000u) + (size_t)(unacked > 0x800000u);
+}
+
+static inline void qc_cc_remove(hw_qc_cc *c, uint64_t bytes) {
+	c->in_flight = c->in_flight > bytes ? c->in_flight - bytes : 0;
+}
+
+static inline void qc_cc_on_sent(hw_qc_cc *c, uint64_t bytes) {
+	c->in_flight += bytes;
+	if (c->in_flight >= c->cwnd) c->b.cwnd_limited_round = 1;
+}
+
+static inline void qc_cc_on_acked(hw_qc_cc *c, uint64_t bytes, uint64_t time_sent, int limited) {
+	qc_cc_remove(c, bytes);
+	if (HW_LIKELY(c->bbr)) {
+		c->rs.acked += bytes;
+		return;
+	}
+	if (limited) return;
+	if (c->in_recovery_valid && time_sent <= c->recovery_start) return;
+	if (c->cwnd >= (256ull << 20)) return;
+	if (c->cwnd < c->ssthresh) {
+		c->cwnd += bytes;
+		c->pacer_fast = 0;
+		return;
+	}
+	c->ca_acked += bytes;
+	if (c->ca_acked >= c->cwnd) {
+		c->ca_acked -= c->cwnd;
+		c->cwnd += c->mds;
+		c->pacer_fast = 0;
+	}
+}
+
+static inline void qc_rs_on_sent(hw_qc_cc *c, hw_qc_sent *s, uint64_t now) {
+	if (c->in_flight == 0) c->first_sent_time = c->delivered_time = now;
+	s->delivered = c->delivered;
+	s->delivered_time = c->delivered_time;
+	s->first_sent_time = c->first_sent_time;
+	s->rs_app_limited = c->app_limited != 0;
+	s->tx_in_flight = c->in_flight + s->size;
+}
+
+static inline void qc_rs_on_acked(hw_qc_cc *c, const hw_qc_sent *s, uint64_t now) {
+	c->delivered += s->size;
+	c->delivered_time = now;
+	if (!c->rs.has || s->delivered >= c->rs.prior_delivered) {
+		c->rs.has = 1;
+		c->rs.prior_delivered = s->delivered;
+		c->rs.is_app_limited = s->rs_app_limited;
+		c->rs.send_elapsed = s->time > s->first_sent_time ? s->time - s->first_sent_time : 0;
+		c->rs.ack_elapsed = now > s->delivered_time ? now - s->delivered_time : 0;
+		c->rs.tx_in_flight = s->tx_in_flight;
+		c->first_sent_time = s->time;
+	}
+}
+
+static inline void qc_pacer_on_sent(hw_qc_cc *c, uint64_t bytes) {
+	c->tokens = c->tokens > bytes ? c->tokens - bytes : 0;
+}
+
+static inline void qc_ranges_add_one(hw_qc_ranges *s, uint64_t pn) {
+	if (HW_LIKELY(s->n > 0)) {
+		hw_qc_range *last = &s->r[s->n - 1];
+		if (HW_LIKELY(last->hi == pn)) {
+			last->hi = pn + 1;
+			return;
+		}
+	}
+	hw_qc_ranges_add(s, pn, pn + 1);
+}
+
+static inline int qc_sendbuf_pending(const hw_qc_sendbuf *b) {
+	if (HW_LIKELY(b->sent < b->end)) return 1;
+	if (HW_UNLIKELY(b->lost.n)) return 1;
+	return b->fin && (!b->fin_sent || b->fin_lost) && !b->fin_acked;
+}
+
+static inline void qc_sendbuf_runs(const hw_qc_sendbuf *b, uint64_t off, size_t len, const uint8_t **p1, size_t *len1,
+                                   const uint8_t **p2, size_t *len2) {
+	size_t pos = b->cap ? (size_t)(off & (b->cap - 1)) : 0;
+	size_t first = HW_MIN(len, b->cap - pos);
+	*p1 = b->buf + pos;
+	*len1 = first;
+	*p2 = b->buf;
+	*len2 = len - first;
+}
+
+static inline void qc_sendbuf_sent(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
+	if (HW_UNLIKELY(b->lost.n)) {
+		hw_qc_sendbuf_sent(b, off, len, fin);
+		return;
+	}
+	if (off + len > b->sent) b->sent = off + len;
+	if (fin) {
+		b->fin_sent = 1;
+		b->fin_lost = 0;
+	}
+}
+
+static inline void qc_recvbuf_advance(hw_qc_recvbuf *b, size_t n) {
+	b->off += n;
+	if (HW_UNLIKELY(b->have.n && b->have.r[0].lo < b->off)) hw_qc_recvbuf_advance(b, 0);
+}
+
+static inline size_t qc_recvbuf_peek(const hw_qc_recvbuf *b, const uint8_t **p) {
+	if (HW_LIKELY(!b->have.n)) return 0;
+	return hw_qc_recvbuf_peek(b, p);
+}
+
+static inline size_t qc_sendbuf_ack(hw_qc_sendbuf *b, uint64_t off, size_t len, int fin) {
+	if (HW_LIKELY(!b->lost.n && !b->acked.n && off == b->base)) {
+		uint64_t hi = off + len;
+		if (HW_UNLIKELY(off >= hi)) {
+			if (fin) b->fin_acked = 1;
+			return 0;
+		}
+		if (HW_LIKELY(hi < b->end || b->cap <= 16384)) {
+			if (fin) b->fin_acked = 1;
+			b->base = hi;
+			return len;
+		}
+	}
+	return hw_qc_sendbuf_ack(b, off, len, fin);
+}
+
+static inline hw_qc_stream *qc_smap_get(const hw_qc_smap *m, uint64_t id) {
+	if (HW_UNLIKELY(!m->cap)) return NULL;
+	size_t mask = m->cap - 1;
+	hw_qc_stream *const *slots = m->slot;
+	for (size_t i = (size_t)((id * 0x9e3779b97f4a7c15ull) >> 32) & mask;; i = (i + 1) & mask) {
+		hw_qc_stream *s = slots[i];
+		if (!s) return NULL;
+		if (s->id == id) return s;
+	}
+}
+
+static inline size_t qc_put_stream_header(uint8_t *p, size_t room, uint64_t id, uint64_t off, size_t len, int fin) {
+	if (HW_UNLIKELY(room < len || room - len < 25)) {
+		return hw_qc_put_stream_header(p, room, id, off, len, fin);
+	}
+	uint8_t *q = p;
+	*q++ = (uint8_t)(HW_QC_F_STREAM | (off ? 0x04 : 0) | 0x02 | (fin ? 0x01 : 0));
+	q = hw_qc_vput(q, id);
+	if (off) q = hw_qc_vput(q, off);
+	q = hw_qc_vput(q, len);
+	return (size_t)(q - p);
+}
+
 static uint64_t pto_base(const hw_quic_conn *q) {
-	return hw_qc_rtt_pto(&q->rtt);
+	return qc_rtt_pto(&q->rtt);
 }
 
 static int stream_local(const hw_quic_conn *q, uint64_t id) {
@@ -346,10 +522,18 @@ static hw_qc_stream *stream_new(hw_quic_conn *q, uint64_t id) {
 // The stream a frame from the peer names. Opens it, and every lower one of its kind, when it is
 // the peer's to open and new. NULL with *err 0 for a stream that existed and is gone (frames
 // for it are ignored), NULL with *err set for a connection error.
-static hw_qc_stream *stream_for_peer(hw_quic_conn *q, uint64_t id, uint64_t *err) {
+static hw_qc_stream *stream_for_peer_cached(hw_quic_conn *q, uint64_t id, uint64_t *err, hw_qc_stream **last_s) {
 	*err = 0;
-	hw_qc_stream *s = hw_qc_smap_get(&q->streams, id);
-	if (s) return s->freed ? NULL : s;
+	hw_qc_stream *s;
+	if (last_s && *last_s && (*last_s)->id == id) {
+		s = *last_s;
+		return s->freed ? NULL : s;
+	}
+	s = qc_smap_get(&q->streams, id);
+	if (s) {
+		if (last_s) *last_s = s;
+		return s->freed ? NULL : s;
+	}
 	int type = (id & 2) ? 1 : 0;
 	uint64_t idx = id >> 2;
 	if (stream_local(q, id)) {
@@ -369,11 +553,16 @@ static hw_qc_stream *stream_for_peer(hw_quic_conn *q, uint64_t id, uint64_t *err
 		}
 		q->next_peer[type] = i + 1;
 	}
+	if (last_s) *last_s = s;
 	return s;
 }
 
+static hw_qc_stream *stream_for_peer(hw_quic_conn *q, uint64_t id, uint64_t *err) {
+	return stream_for_peer_cached(q, id, err, NULL);
+}
+
 static int stream_send_pending(const hw_qc_stream *s) {
-	return s->has_send && !s->tx_reset && hw_qc_sendbuf_pending(&s->sb);
+	return s->has_send && !s->tx_reset && qc_sendbuf_pending(&s->sb);
 }
 
 static uint64_t stream_write_room(const hw_quic_conn *q, const hw_qc_stream *s, int *why) {
@@ -614,9 +803,10 @@ static int cid_ours(const hw_quic_conn *q, const uint8_t *cid, size_t len) {
 		uint64_t want;
 		memcpy(&want, cid, 8);
 		for (size_t i = 0; i < HW_QC_OUR_CIDS; i++) {
+			if (!q->ours[i].active) continue;
 			uint64_t have;
 			memcpy(&have, q->ours[i].cid, 8);
-			if (q->ours[i].active && have == want) return 1;
+			if (have == want) return 1;
 		}
 		return 0;
 	}
@@ -638,7 +828,7 @@ static void retire_queue(hw_quic_conn *q, uint64_t seq) {
 	q->retire_q[q->retire_n++] = seq;
 }
 
-static void handle_new_cid(hw_quic_conn *q, const hw_qc_frame *f) {
+HW_QC_NOINLINE static void handle_new_cid(hw_quic_conn *q, const hw_qc_frame *f) {
 	if (q->peer_scid_len == 0) {
 		conn_error(q, HW_QUIC_PROTOCOL_VIOLATION, f->type, "NEW_CONNECTION_ID to a zero-length CID");
 		return;
@@ -705,7 +895,8 @@ static void handle_new_cid(hw_quic_conn *q, const hw_qc_frame *f) {
 	if (used > HW_QC_PEER_CID_LIMIT) conn_error(q, HW_QC_CONNECTION_ID_LIMIT, f->type, "connection ID limit");
 }
 
-static void handle_retire_cid(hw_quic_conn *q, const hw_qc_frame *f, const uint8_t *dcid, size_t dcid_len) {
+HW_QC_NOINLINE static void handle_retire_cid(hw_quic_conn *q, const hw_qc_frame *f, const uint8_t *dcid,
+                                            size_t dcid_len) {
 	if (f->value >= q->our_next_seq) {
 		conn_error(q, HW_QUIC_PROTOCOL_VIOLATION, f->type, "RETIRE_CONNECTION_ID of an unissued sequence");
 		return;
@@ -759,7 +950,7 @@ static int tp_build(hw_quic_conn *q) {
 	return q->tp_len ? 0 : -1;
 }
 
-static void tp_apply(hw_quic_conn *q) {
+HW_QC_NOINLINE static void tp_apply(hw_quic_conn *q) {
 	if (q->peer_tp_applied) return;
 	size_t len = 0;
 	const uint8_t *p = hw_tls_peer_transport_params(q->tls, &len);
@@ -817,11 +1008,11 @@ static void frame_acked_cached(hw_quic_conn *q, hw_qc_space *sp, const hw_qc_fre
 		if (last_s && *last_s && (*last_s)->id == r->id) {
 			s = *last_s;
 		} else {
-			s = hw_qc_smap_get(&q->streams, r->id);
+			s = qc_smap_get(&q->streams, r->id);
 			if (last_s && s) *last_s = s;
 		}
 		if (!s || s->tx_reset || s->freed) break;
-		size_t freed = hw_qc_sendbuf_ack(&s->sb, r->off, r->len, r->fin);
+		size_t freed = qc_sendbuf_ack(&s->sb, r->off, r->len, r->fin);
 		if (freed) {
 			q->tx_buffered -= freed;
 			q->writable_check = 1;
@@ -919,11 +1110,15 @@ static void cc_init(hw_quic_conn *q) {
 static void pmtu_result(hw_quic_conn *q, int passed);
 
 static void packet_resolve(hw_quic_conn *q, hw_qc_space *sp, hw_qc_sent *s, int acked, hw_qc_stream **last_s) {
-	if ((s->flags & HW_QC_SENT_PMTU) && q->pmtu_probe && hw_qc_ring_get(&sp->ring, q->pmtu_pn) == s) {
+	if (HW_UNLIKELY((s->flags & HW_QC_SENT_PMTU) && q->pmtu_probe && hw_qc_ring_get(&sp->ring, q->pmtu_pn) == s)) {
 		pmtu_result(q, acked);
 	}
-	for (uint16_t i = 0; i < s->nframes; i++) {
-		const hw_qc_frec *r = hw_qc_ring_frame(&sp->ring, s->frame0 + i);
+	hw_qc_frec *fr = sp->ring.fr;
+	size_t fmask = sp->ring.fcap - 1;
+	uint64_t f0 = s->frame0;
+	uint16_t nf = s->nframes;
+	for (uint16_t i = 0; i < nf; i++) {
+		const hw_qc_frec *r = &fr[(f0 + i) & fmask];
 		if (acked) {
 			frame_acked_cached(q, sp, r, last_s);
 		} else {
@@ -932,15 +1127,15 @@ static void packet_resolve(hw_quic_conn *q, hw_qc_space *sp, hw_qc_sent *s, int 
 	}
 	if (s->flags & HW_QC_SENT_ACK_ELICITING) sp->ae_in_flight--;
 	if (acked) {
-		if (s->flags & HW_QC_SENT_IN_FLIGHT) {
+		if (HW_LIKELY(s->flags & HW_QC_SENT_IN_FLIGHT)) {
 			if (s->flags & HW_QC_SENT_LIMITED) q->stats.acked_limited += s->size;
-			hw_qc_rs_on_acked(&q->cc, s, q->now);
-			hw_qc_cc_on_acked(&q->cc, s->size, s->time, (s->flags & HW_QC_SENT_LIMITED) != 0);
+			qc_rs_on_acked(&q->cc, s, q->now);
+			qc_cc_on_acked(&q->cc, s->size, s->time, (s->flags & HW_QC_SENT_LIMITED) != 0);
 		}
 		s->flags |= HW_QC_SENT_ACKED;
 	} else {
 		if (s->flags & HW_QC_SENT_IN_FLIGHT) {
-			hw_qc_cc_remove(&q->cc, s->size);
+			qc_cc_remove(&q->cc, s->size);
 			q->stats.packets_lost++;
 		}
 		s->flags |= HW_QC_SENT_LOST;
@@ -1003,41 +1198,47 @@ static void pmtu_bh_acked(hw_quic_conn *q, uint64_t largest_size, uint64_t top_p
 // spurious: packets sent since the returned time are kept. Two PTOs cover a reordering delay
 // that the adaptive thresholds have not caught up with yet, and the peer's ACK delay.
 static uint64_t lost_keep_since(const hw_quic_conn *q) {
-	uint64_t keep = 2 * (hw_qc_rtt_pto(&q->rtt) + q->peer_max_ack_delay);
+	uint64_t keep = 2 * (qc_rtt_pto(&q->rtt) + q->peer_max_ack_delay);
 	return q->now > keep ? q->now - keep : 0;
 }
 
 static void detect_lost(hw_quic_conn *q, int spi) {
 	hw_qc_space *sp = &q->sp[spi];
 	sp->loss_time = 0;
-	if (sp->largest_acked < 0) return;
+	if (HW_UNLIKELY(sp->largest_acked < 0)) return;
 	uint64_t now = q->now;
-	uint64_t delay = hw_qc_rtt_loss_delay(&q->rtt, q->time_shift);
+	uint64_t delay = qc_rtt_loss_delay(&q->rtt, q->time_shift);
 	uint64_t largest = (uint64_t)sp->largest_acked;
 	uint64_t latest_lost = 0, run_start = 0, run_end = 0, nlost = 0, first_lost = 0, last_lost = 0;
 	int run = 0, persistent = 0;
-	uint64_t pc_dur = (hw_qc_rtt_pto(&q->rtt) + q->peer_max_ack_delay) * HW_QC_PERSISTENT_FACTOR;
+	uint64_t pc_dur = (qc_rtt_pto(&q->rtt) + q->peer_max_ack_delay) * HW_QC_PERSISTENT_FACTOR;
+	hw_qc_sent *pk = sp->ring.pk;
+	size_t mask = sp->ring.pcap - 1;
+	uint64_t ring_base = sp->ring.base;
+	uint64_t ring_next = sp->ring.next;
 	// Lost packets are kept in the ring a while (lost_keep_since), so its base can be far
 	// behind; what is resolved from there on is skipped once, not on every ACK.
-	uint64_t pn = HW_MAX(sp->ring.base, sp->scan_from);
-	while (pn < sp->ring.next && (hw_qc_ring_get(&sp->ring, pn)->flags & (HW_QC_SENT_ACKED | HW_QC_SENT_LOST))) pn++;
+	uint64_t pn = HW_MAX(ring_base, sp->scan_from);
+	while (pn < ring_next && (pk[pn & mask].flags & (HW_QC_SENT_ACKED | HW_QC_SENT_LOST))) pn++;
 	sp->scan_from = pn;
-	for (; pn <= largest && pn < sp->ring.next; pn++) {
-		hw_qc_sent *s = hw_qc_ring_get(&sp->ring, pn);
-		if (s->flags & HW_QC_SENT_ACKED) {
+	uint64_t stop = largest < ring_next ? largest + 1 : ring_next;
+	for (; pn < stop; pn++) {
+		hw_qc_sent *s = &pk[pn & mask];
+		uint8_t flags = s->flags;
+		if (flags & HW_QC_SENT_ACKED) {
 			run = 0;
 			continue;
 		}
-		if (s->flags & HW_QC_SENT_LOST) continue;
+		if (flags & HW_QC_SENT_LOST) continue;
 		if (s->time + delay <= now || largest >= pn + q->pkt_threshold) {
-			if (s->flags & HW_QC_SENT_IN_FLIGHT) {
+			if (flags & HW_QC_SENT_IN_FLIGHT) {
 				if (!nlost++) first_lost = pn;
 				last_lost = pn;
 				if (s->time > latest_lost) latest_lost = s->time;
 				hw_qc_cc_on_lost(&q->cc, s, pn);
 				if (spi == HW_QC_SP_APP && s->size > HW_QUIC_MIN_DGRAM) pmtu_bh_lost(q, pn, s->size);
 			}
-			if (s->flags & HW_QC_SENT_ACK_ELICITING) {
+			if (flags & HW_QC_SENT_ACK_ELICITING) {
 				if (!run) {
 					run = 1;
 					run_start = s->time;
@@ -1053,16 +1254,27 @@ static void detect_lost(hw_quic_conn *q, int spi) {
 			if (!sp->loss_time || t < sp->loss_time) sp->loss_time = t;
 		}
 	}
-	if (nlost) {
+	if (HW_UNLIKELY(nlost)) {
 		hw_qc_cc_congestion_event(&q->cc, latest_lost, nlost, now);
 		// Stamp what this call declared lost with the period it now belongs to: in
 		// [first_lost, last_lost], the packets lost in flight that no earlier call stamped.
-		for (uint64_t i = first_lost; i <= last_lost; i++) {
-			hw_qc_sent *s = hw_qc_ring_get(&sp->ring, i);
-			if (s && (s->flags & (HW_QC_SENT_LOST | HW_QC_SENT_ACKED | HW_QC_SENT_IN_FLIGHT | HW_QC_SENT_STAMPED)) ==
-			             (HW_QC_SENT_LOST | HW_QC_SENT_IN_FLIGHT)) {
+		if (first_lost == last_lost) {
+			hw_qc_sent *s = &pk[first_lost & mask];
+			if ((s->flags & (HW_QC_SENT_LOST | HW_QC_SENT_ACKED | HW_QC_SENT_IN_FLIGHT | HW_QC_SENT_STAMPED)) ==
+			    (HW_QC_SENT_LOST | HW_QC_SENT_IN_FLIGHT)) {
 				s->loss_epoch = q->cc.epoch;
 				s->flags |= HW_QC_SENT_STAMPED;
+			}
+		} else {
+			uint64_t lo_s = first_lost >= ring_base ? first_lost : ring_base;
+			uint64_t hi_s = last_lost < ring_next ? last_lost : ring_next - 1;
+			for (uint64_t i = lo_s; i <= hi_s; i++) {
+				hw_qc_sent *s = &pk[i & mask];
+				if ((s->flags & (HW_QC_SENT_LOST | HW_QC_SENT_ACKED | HW_QC_SENT_IN_FLIGHT | HW_QC_SENT_STAMPED)) ==
+				    (HW_QC_SENT_LOST | HW_QC_SENT_IN_FLIGHT)) {
+					s->loss_epoch = q->cc.epoch;
+					s->flags |= HW_QC_SENT_STAMPED;
+				}
 			}
 		}
 		if (persistent) hw_qc_cc_persistent(&q->cc);
@@ -1134,48 +1346,70 @@ static int ack_next_open(hw_quic_conn *q, hw_qc_ring *r, uint64_t pn, uint64_t l
 
 static void on_ack(hw_quic_conn *q, int spi, const hw_qc_frame *f) {
 	hw_qc_space *sp = &q->sp[spi];
-	if (f->ack_largest >= sp->ring.next) {
+	if (HW_UNLIKELY(f->ack_largest >= sp->ring.next)) {
 		conn_error(q, HW_QUIC_PROTOCOL_VIOLATION, HW_QC_F_ACK, "ACK of an unsent packet");
 		return;
 	}
 	if ((int64_t)f->ack_largest > sp->largest_acked) sp->largest_acked = (int64_t)f->ack_largest;
-	hw_qc_ack_iter it;
-	hw_qc_ack_iter_init(&it, f);
+	hw_qc_ack_iter it = {
+	    .p = f->ack_ranges,
+	    .end = f->ack_ranges + f->ack_ranges_len,
+	    .hi = f->ack_largest,
+	    .lo = f->ack_largest - f->ack_first,
+	    .left = f->ack_count,
+	};
 	int newly = 0, ae_newly = 0;
 	uint64_t largest_time = 0;
 	int largest_newly = 0;
 	uint64_t acked_size = 0, top_pn = 0, top_size = 0; // 1-RTT: for black hole detection
 	hw_qc_stream *last_s = NULL;
-	do {
-		uint64_t lo = HW_MAX(it.lo, sp->ring.base);
-		if (it.hi < lo) continue;
-		uint64_t hi = HW_MIN(it.hi, sp->ring.next - 1);
-		uint64_t pn;
-		for (uint64_t top = hi; ack_next_open(q, &sp->ring, top, lo, &pn); top = pn - 1) {
-			hw_qc_sent *s = hw_qc_ring_get(&sp->ring, pn);
-			if (s->size > acked_size) acked_size = s->size;
-			if (!top_size) {
-				top_pn = pn; // the walk goes down from the largest
-				top_size = s->size;
-			}
-			if (s->flags & HW_QC_SENT_LOST) {
-				on_spurious(q, sp, s, pn, f->ack_largest); // lost in flight: sent_open says no other
-			} else {
-				if (pn == f->ack_largest) {
-					largest_newly = 1;
-					largest_time = s->time;
+	hw_qc_sent *pk = sp->ring.pk;
+	size_t mask = sp->ring.pcap - 1;
+	uint64_t ring_base = sp->ring.base;
+	uint64_t ring_last = sp->ring.next - 1;
+	for (;;) {
+		uint64_t lo = HW_MAX(it.lo, ring_base);
+		if (it.hi >= lo) {
+			uint64_t hi = HW_MIN(it.hi, ring_last);
+			uint64_t top = hi;
+			for (;;) {
+				hw_qc_sent *s = &pk[top & mask];
+				uint64_t pn;
+				if (HW_LIKELY(sent_open(s))) {
+					q->ack_steps++;
+					pn = top;
+				} else if (!ack_next_open(q, &sp->ring, top, lo, &pn)) {
+					break;
+				} else {
+					s = &pk[pn & mask];
 				}
-				if (s->flags & HW_QC_SENT_ACK_ELICITING) ae_newly = 1;
-				if (spi == HW_QC_SP_APP && ((s->flags & HW_QC_SENT_PHASE) ? 1 : 0) == q->tx_phase &&
-				    pn >= q->tx_phase_first_pn) {
-					q->tx_phase_acked = 1;
+				if (s->size > acked_size) acked_size = s->size;
+				if (!top_size) {
+					top_pn = pn; // the walk goes down from the largest
+					top_size = s->size;
 				}
-				newly = 1;
-				packet_resolve(q, sp, s, 1, &last_s);
+				if (HW_UNLIKELY(s->flags & HW_QC_SENT_LOST)) {
+					on_spurious(q, sp, s, pn, f->ack_largest); // lost in flight: sent_open says no other
+				} else {
+					if (pn == f->ack_largest) {
+						largest_newly = 1;
+						largest_time = s->time;
+					}
+					if (s->flags & HW_QC_SENT_ACK_ELICITING) ae_newly = 1;
+					if (HW_UNLIKELY(spi == HW_QC_SP_APP && ((s->flags & HW_QC_SENT_PHASE) ? 1 : 0) == q->tx_phase &&
+					                pn >= q->tx_phase_first_pn)) {
+						q->tx_phase_acked = 1;
+					}
+					newly = 1;
+					packet_resolve(q, sp, s, 1, &last_s);
+				}
+				if (pn == lo) break;
+				top = pn - 1;
 			}
-			if (pn == lo) break;
 		}
-	} while (hw_qc_ack_iter_next(&it));
+		if (HW_LIKELY(!it.left)) break;
+		if (!hw_qc_ack_iter_next(&it)) break;
+	}
 	if (spi == HW_QC_SP_APP) pmtu_bh_acked(q, acked_size, top_pn, top_size, 0);
 	if (!newly) return;
 	uint64_t rtt_sample = 0;
@@ -1294,14 +1528,14 @@ static void stream_deliver(hw_quic_conn *q, hw_qc_stream *s, const uint8_t *dire
 	size_t n = dlen;
 	for (;;) {
 		if (n) {
-			hw_qc_recvbuf_advance(rb, n);
+			qc_recvbuf_advance(rb, n);
 			int fin = rb->final != HW_QC_NONE && rb->off == rb->final && !s->fin_delivered;
 			if (fin) s->fin_delivered = 1;
 			if (q->cb.stream_data) q->cb.stream_data(q->cb.ud, s->id, p, n, fin);
 			if (q->state >= HW_QC_ST_CLOSING) return;
 		}
-		n = hw_qc_recvbuf_peek(rb, &p);
-		if (!n) break;
+		n = qc_recvbuf_peek(rb, &p);
+		if (HW_LIKELY(!n)) break;
 	}
 	if (!s->fin_delivered && rb->final != HW_QC_NONE && rb->off == rb->final) {
 		s->fin_delivered = 1;
@@ -1348,9 +1582,9 @@ typedef struct {
 	int refused;
 } rx_info;
 
-static void handle_stream(hw_quic_conn *q, const hw_qc_frame *f, rx_info *ri) {
+static void handle_stream_cached(hw_quic_conn *q, const hw_qc_frame *f, rx_info *ri, hw_qc_stream **last_s) {
 	uint64_t err;
-	hw_qc_stream *s = stream_for_peer(q, f->stream_id, &err);
+	hw_qc_stream *s = stream_for_peer_cached(q, f->stream_id, &err, last_s);
 	if (err) {
 		conn_error(q, err, f->type, "STREAM");
 		return;
@@ -1392,7 +1626,11 @@ static void handle_stream(hw_quic_conn *q, const hw_qc_frame *f, rx_info *ri) {
 	stream_deliver(q, s, direct, dlen);
 }
 
-static void handle_reset_stream(hw_quic_conn *q, const hw_qc_frame *f) {
+static void handle_stream(hw_quic_conn *q, const hw_qc_frame *f, rx_info *ri) {
+	handle_stream_cached(q, f, ri, NULL);
+}
+
+HW_QC_NOINLINE static void handle_reset_stream(hw_quic_conn *q, const hw_qc_frame *f) {
 	uint64_t err;
 	hw_qc_stream *s = stream_for_peer(q, f->stream_id, &err);
 	if (err) {
@@ -1424,7 +1662,7 @@ static void handle_reset_stream(hw_quic_conn *q, const hw_qc_frame *f) {
 	stream_maybe_free(q, s);
 }
 
-static void handle_stop_sending(hw_quic_conn *q, const hw_qc_frame *f) {
+HW_QC_NOINLINE static void handle_stop_sending(hw_quic_conn *q, const hw_qc_frame *f) {
 	uint64_t err;
 	hw_qc_stream *s = stream_for_peer(q, f->stream_id, &err);
 	if (err) {
@@ -1441,7 +1679,7 @@ static void handle_stop_sending(hw_quic_conn *q, const hw_qc_frame *f) {
 	if (q->cb.stream_stop) q->cb.stream_stop(q->cb.ud, s->id, f->error);
 }
 
-static void after_tls(hw_quic_conn *q) {
+HW_QC_NOINLINE static void after_tls(hw_quic_conn *q) {
 	if (q->state >= HW_QC_ST_CLOSING) return;
 	tp_apply(q);
 	if (q->state >= HW_QC_ST_CLOSING) return;
@@ -1469,7 +1707,7 @@ static void after_tls(hw_quic_conn *q) {
 
 static int space_can_send(const hw_quic_conn *q, int spi);
 
-static void handshake_resend(hw_quic_conn *q) {
+HW_QC_NOINLINE static void handshake_resend(hw_quic_conn *q) {
 	if (q->hs_resends >= HW_QC_HS_RESENDS) return;
 	int any = 0;
 	for (int spi = HW_QC_SP_INITIAL; spi <= HW_QC_SP_HANDSHAKE; spi++) {
@@ -1481,7 +1719,7 @@ static void handshake_resend(hw_quic_conn *q) {
 	if (any) q->hs_resends++;
 }
 
-static void handle_crypto(hw_quic_conn *q, int spi, const hw_qc_frame *f, rx_info *ri) {
+HW_QC_NOINLINE static void handle_crypto(hw_quic_conn *q, int spi, const hw_qc_frame *f, rx_info *ri) {
 	hw_qc_space *sp = &q->sp[spi];
 	hw_qc_recvbuf *rb = &sp->crypto_rx;
 	if (q->is_server && spi == HW_QC_SP_INITIAL && f->len && f->offset + f->len <= rb->off && !q->handshake_complete) {
@@ -1525,7 +1763,7 @@ static void handle_path_response(hw_quic_conn *q, const hw_qc_frame *f) {
 	}
 }
 
-static void handle_close_frame(hw_quic_conn *q, const hw_qc_frame *f) {
+HW_QC_NOINLINE static void handle_close_frame(hw_quic_conn *q, const hw_qc_frame *f) {
 	if (q->state >= HW_QC_ST_CLOSING) return;
 	q->state = HW_QC_ST_DRAINING;
 	q->close_error = f->error;
@@ -1535,7 +1773,7 @@ static void handle_close_frame(hw_quic_conn *q, const hw_qc_frame *f) {
 	q->close_deadline = q->now + 3 * pto_base(q);
 }
 
-static void handle_handshake_done(hw_quic_conn *q) {
+HW_QC_NOINLINE static void handle_handshake_done(hw_quic_conn *q) {
 	if (q->handshake_confirmed) return;
 	q->handshake_confirmed = 1;
 	q->pmtu_next = q->now + pto_base(q); // as the server's: the session's first packets go first
@@ -1556,7 +1794,7 @@ static int frame_allowed(const hw_quic_conn *q, int spi, uint64_t type) {
 	return 1;
 }
 
-static void handle_frame(hw_quic_conn *q, int spi, const hw_qc_frame *f, rx_info *ri) {
+HW_QC_NOINLINE static void handle_frame(hw_quic_conn *q, int spi, const hw_qc_frame *f, rx_info *ri) {
 	uint64_t err;
 	hw_qc_stream *s;
 	switch (f->type) {
@@ -1652,14 +1890,15 @@ static void handle_frame(hw_quic_conn *q, int spi, const hw_qc_frame *f, rx_info
 
 static void frames_process(hw_quic_conn *q, int spi, const uint8_t *p, size_t len, rx_info *ri) {
 	const uint8_t *end = p + len;
-	if (!len) {
+	if (HW_UNLIKELY(!len)) {
 		conn_error(q, HW_QUIC_PROTOCOL_VIOLATION, 0, "packet without frames");
 		return;
 	}
+	hw_qc_stream *last_s = NULL;
 	while (p < end) {
 		hw_qc_frame f;
 		size_t n = hw_qc_frame_parse(p, end, &f);
-		if (!n) {
+		if (HW_UNLIKELY(!n)) {
 			conn_error(q, HW_QUIC_FRAME_ENCODING_ERROR, f.type == UINT64_MAX ? 0 : f.type, "frame encoding");
 			return;
 		}
@@ -1667,11 +1906,11 @@ static void frames_process(hw_quic_conn *q, int spi, const uint8_t *p, size_t le
 		if (HW_LIKELY(spi == HW_QC_SP_APP && f.type == HW_QC_F_STREAM)) {
 			ri->ae = 1;
 			ri->nonprobing = 1;
-			handle_stream(q, &f, ri);
-			if (q->state >= HW_QC_ST_CLOSING) return;
+			handle_stream_cached(q, &f, ri, &last_s);
+			if (HW_UNLIKELY(q->state >= HW_QC_ST_CLOSING)) return;
 			continue;
 		}
-		if (!frame_allowed(q, spi, f.type)) {
+		if (HW_UNLIKELY(!frame_allowed(q, spi, f.type))) {
 			conn_error(q, HW_QUIC_PROTOCOL_VIOLATION, f.type, "frame not allowed here");
 			return;
 		}
@@ -1684,13 +1923,13 @@ static void frames_process(hw_quic_conn *q, int spi, const uint8_t *p, size_t le
 			ri->nonprobing = 1;
 		}
 		handle_frame(q, spi, &f, ri);
-		if (q->state >= HW_QC_ST_CLOSING) return;
+		if (HW_UNLIKELY(q->state >= HW_QC_ST_CLOSING)) return;
 	}
 }
 
 // ---- Receiving: packets ----------------------------------------------------------------------
 
-static void handle_retry(hw_quic_conn *q, const hw_qw_hdr *h, const uint8_t *pkt, size_t len) {
+HW_QC_NOINLINE static void handle_retry(hw_quic_conn *q, const hw_qw_hdr *h, const uint8_t *pkt, size_t len) {
 	if (q->is_server || q->retried || q->got_server_scid) return;
 	if (!h->token_len || !cid_ours(q, h->dcid, h->dcid_len)) return;
 	if (cid_eq(h->scid, h->scid_len, q->odcid, q->odcid_len)) return;
@@ -1713,7 +1952,8 @@ static void handle_retry(hw_quic_conn *q, const hw_qw_hdr *h, const uint8_t *pkt
 	if (sp->crypto_tx.sent) hw_qc_sendbuf_lost(&sp->crypto_tx, 0, (size_t)sp->crypto_tx.sent, 0);
 }
 
-static void handle_version_negotiation(hw_quic_conn *q, const hw_qw_hdr *h, const uint8_t *pkt, size_t len) {
+HW_QC_NOINLINE static void handle_version_negotiation(hw_quic_conn *q, const hw_qw_hdr *h, const uint8_t *pkt,
+                                                     size_t len) {
 	if (q->is_server || q->got_server_scid || q->retried) return;
 	if (!cid_ours(q, h->dcid, h->dcid_len)) return;
 	size_t off = 7 + (size_t)h->dcid_len + h->scid_len;
@@ -1759,7 +1999,7 @@ static int open_short(hw_quic_conn *q, uint8_t *pkt, size_t plen, size_t pn_offs
 	return hw_qw_unprotect_masked(k, mask, pkt, plen, pn_offset, sp->largest_rx, pn, payload, payload_len, &kp);
 }
 
-static void rx_phase_advance(hw_quic_conn *q, uint64_t pn) {
+HW_QC_NOINLINE static void rx_phase_advance(hw_quic_conn *q, uint64_t pn) {
 	hw_qc_space *sp = &q->sp[HW_QC_SP_APP];
 	q->rx_prev = sp->rx;
 	q->has_rx_prev = 1;
@@ -1781,60 +2021,61 @@ static void rx_phase_advance(hw_quic_conn *q, uint64_t pn) {
 // One packet of a datagram. Returns 1 when it decrypted (duplicates too), 0 when dropped.
 static int packet_input(hw_quic_conn *q, const hw_qw_hdr *h, uint8_t *pkt, size_t plen, size_t dgram_len, int *migrate,
                         rx_info *ri_out) {
-	if (h->type != HW_QW_SHORT && h->version != HW_QUIC_VERSION_1) {
-		if (h->version == 0) handle_version_negotiation(q, h, pkt, plen);
-		return 0;
+	int spi;
+	if (HW_LIKELY(h->type == HW_QW_SHORT)) {
+		if (HW_UNLIKELY(!cid_ours(q, h->dcid, h->dcid_len))) return 0;
+		spi = HW_QC_SP_APP;
+		if (HW_UNLIKELY(q->is_server && !q->handshake_complete)) return 0;
+	} else {
+		if (h->version != HW_QUIC_VERSION_1) {
+			if (h->version == 0) handle_version_negotiation(q, h, pkt, plen);
+			return 0;
+		}
+		if (h->type == HW_QW_RETRY) {
+			handle_retry(q, h, pkt, plen);
+			return 0;
+		}
+		if (h->type == HW_QW_0RTT) return 0;
+		int ok_dcid = cid_ours(q, h->dcid, h->dcid_len);
+		if (!ok_dcid && q->is_server) ok_dcid = cid_eq(h->dcid, h->dcid_len, q->client_dcid, q->client_dcid_len);
+		if (!ok_dcid) return 0;
+		spi = h->type == HW_QW_INITIAL ? HW_QC_SP_INITIAL : HW_QC_SP_HANDSHAKE;
+		if (spi == HW_QC_SP_INITIAL && q->is_server && dgram_len < HW_QUIC_MIN_DGRAM) return 0;
+		if (!q->is_server && q->got_server_scid && !cid_eq(h->scid, h->scid_len, q->peer_scid, q->peer_scid_len)) {
+			return 0;
+		}
 	}
-	if (h->type == HW_QW_RETRY) {
-		handle_retry(q, h, pkt, plen);
-		return 0;
-	}
-	if (h->type == HW_QW_0RTT) return 0;
-	int ok_dcid = cid_ours(q, h->dcid, h->dcid_len);
-	if (!ok_dcid && q->is_server && h->type != HW_QW_SHORT) {
-		ok_dcid = cid_eq(h->dcid, h->dcid_len, q->client_dcid, q->client_dcid_len);
-	}
-	if (!ok_dcid) return 0;
-	int spi = h->type == HW_QW_INITIAL     ? HW_QC_SP_INITIAL
-	          : h->type == HW_QW_HANDSHAKE ? HW_QC_SP_HANDSHAKE
-	                                       : HW_QC_SP_APP;
 	hw_qc_space *sp = &q->sp[spi];
-	if (!sp->has_rx || sp->discarded) return 0;
-	if (spi == HW_QC_SP_APP && q->is_server && !q->handshake_complete) return 0;
-	if (spi == HW_QC_SP_INITIAL && q->is_server && dgram_len < HW_QUIC_MIN_DGRAM) return 0;
-	if (!q->is_server && spi != HW_QC_SP_APP && q->got_server_scid &&
-	    !cid_eq(h->scid, h->scid_len, q->peer_scid, q->peer_scid_len)) {
-		return 0;
-	}
+	if (HW_UNLIKELY(!sp->has_rx || sp->discarded)) return 0;
 	// Too short for a header-protection sample: not a packet, rather than one that failed.
-	if (h->pn_offset > plen || plen - h->pn_offset < 4 + 16) return 0;
+	if (HW_UNLIKELY(h->pn_offset > plen || plen - h->pn_offset < 4 + 16)) return 0;
 	uint64_t pn;
 	uint8_t *payload;
 	size_t payload_len;
 	int which = 0, kp;
-	int r = spi == HW_QC_SP_APP
+	int r = HW_LIKELY(spi == HW_QC_SP_APP)
 	            ? open_short(q, pkt, plen, h->pn_offset, &pn, &payload, &payload_len, &which)
 	            : hw_qw_unprotect(&sp->rx, pkt, plen, h->pn_offset, sp->largest_rx, &pn, &payload, &payload_len, &kp);
-	if (r < 0) {
+	if (HW_UNLIKELY(r < 0)) {
 		if (++q->auth_failures > HW_QC_AEAD_INTEGRITY_LIMIT) {
 			conn_error(q, HW_QUIC_AEAD_LIMIT_REACHED, 0, "AEAD integrity limit");
 		}
 		return 0;
 	}
-	if (pkt[0] & (h->type == HW_QW_SHORT ? 0x18 : 0x0c)) {
+	if (HW_UNLIKELY(pkt[0] & (h->type == HW_QW_SHORT ? 0x18 : 0x0c))) {
 		conn_error(q, HW_QUIC_PROTOCOL_VIOLATION, 0, "reserved header bits");
 		return 1;
 	}
-	if (which == 2) rx_phase_advance(q, pn);
-	if ((int64_t)pn <= sp->largest_rx && hw_qc_ranges_contains(&sp->seen, pn)) return 1;
-	if (!q->is_server && !q->got_server_scid && spi == HW_QC_SP_INITIAL) {
+	if (HW_UNLIKELY(which == 2)) rx_phase_advance(q, pn);
+	if (HW_UNLIKELY((int64_t)pn <= sp->largest_rx && hw_qc_ranges_contains(&sp->seen, pn))) return 1;
+	if (HW_UNLIKELY(!q->is_server && !q->got_server_scid && spi == HW_QC_SP_INITIAL)) {
 		q->got_server_scid = 1;
 		q->peer_scid_len = h->scid_len;
 		memcpy(q->peer_scid, h->scid, h->scid_len);
 		q->peers[0].len = h->scid_len;
 		memcpy(q->peers[0].cid, h->scid, h->scid_len);
 	}
-	if (q->is_server && spi == HW_QC_SP_HANDSHAKE) {
+	if (HW_UNLIKELY(q->is_server && spi == HW_QC_SP_HANDSHAKE)) {
 		// RFC 9001 4.9.1, RFC 9000 8.1: a Handshake packet validates the client's address.
 		space_discard(q, HW_QC_SP_INITIAL);
 		q->path_validated = 1;
@@ -1847,15 +2088,15 @@ static int packet_input(hw_quic_conn *q, const hw_qw_hdr *h, uint8_t *pkt, size_
 	ri.dcid = h->dcid;
 	ri.dcid_len = h->dcid_len;
 	frames_process(q, spi, payload, payload_len, &ri);
-	if (q->state >= HW_QC_ST_CLOSING) return 1;
-	if (sp->discarded) return 1; // HANDSHAKE_DONE discarded this very space
-	if (ri.refused) {
+	if (HW_UNLIKELY(q->state >= HW_QC_ST_CLOSING)) return 1;
+	if (HW_UNLIKELY(sp->discarded)) return 1; // HANDSHAKE_DONE discarded this very space
+	if (HW_UNLIKELY(ri.refused)) {
 		// Not acknowledged, as if lost: the peer declares it so and sends its frames again.
 		q->rx_refused++;
 		return 1;
 	}
-	hw_qc_ranges_add(&sp->recv, pn, pn + 1);
-	hw_qc_ranges_add(&sp->seen, pn, pn + 1);
+	qc_ranges_add_one(&sp->recv, pn);
+	qc_ranges_add_one(&sp->seen, pn);
 	int64_t prev = sp->largest_rx;
 	if ((int64_t)pn > sp->largest_rx) {
 		sp->largest_rx = (int64_t)pn;
@@ -1881,7 +2122,7 @@ static int packet_input(hw_quic_conn *q, const hw_qw_hdr *h, uint8_t *pkt, size_
 	return 1;
 }
 
-static int stateless_reset_match(const hw_quic_conn *q, const uint8_t *d, size_t len) {
+HW_QC_NOINLINE static int stateless_reset_match(const hw_quic_conn *q, const uint8_t *d, size_t len) {
 	if (len < 21 || (d[0] & 0x80)) return 0;
 	const uint8_t *tail = d + len - HW_QUIC_RESET_LEN;
 	int hit = 0;
@@ -1902,7 +2143,8 @@ static void pmtu_restart(hw_quic_conn *q) {
 	pmtu_bh_clear(q);
 }
 
-static void path_migrate(hw_quic_conn *q, const struct sockaddr *from, socklen_t from_len, size_t dgram_len) {
+HW_QC_NOINLINE static void path_migrate(hw_quic_conn *q, const struct sockaddr *from, socklen_t from_len,
+                                         size_t dgram_len) {
 	int ip_changed = !addr_eq(from, &q->peer, 1);
 	if (q->path_validated) {
 		q->old_peer = q->peer;
@@ -1997,10 +2239,22 @@ int hw_quic_input_us(hw_quic_conn *q, uint8_t *dgram, size_t len, const struct s
 	q->stats.bytes_received += len;
 	for (size_t off = 0; off < len && q->state < HW_QC_ST_CLOSING;) {
 		hw_qw_hdr h;
-		if (hw_qw_parse(dgram + off, len - off, HW_QUIC_CID_LEN, &h) < 0) break;
+		size_t rem = len - off;
+		uint8_t *pkt = dgram + off;
+		if (HW_LIKELY(rem >= 1 + HW_QUIC_CID_LEN && (pkt[0] & 0xc0u) == 0x40u)) {
+			h.type = HW_QW_SHORT;
+			h.version = HW_QUIC_VERSION_1;
+			h.dcid = pkt + 1;
+			h.dcid_len = HW_QUIC_CID_LEN;
+			h.pn_offset = 1 + HW_QUIC_CID_LEN;
+			h.packet_len = rem;
+			any |= packet_input(q, &h, pkt, rem, len, &migrate, &ri);
+			break;
+		}
+		if (hw_qw_parse(pkt, rem, HW_QUIC_CID_LEN, &h) < 0) break;
 		size_t plen = h.packet_len;
-		if (!plen || plen > len - off) break;
-		any |= packet_input(q, &h, dgram + off, plen, len, &migrate, &ri);
+		if (!plen || plen > rem) break;
+		any |= packet_input(q, &h, pkt, plen, len, &migrate, &ri);
 		off += plen;
 	}
 	if (!any) {
@@ -2079,7 +2333,7 @@ static size_t pkt_header(hw_quic_conn *q, int spi, uint8_t *p, size_t room, pkt_
 	hw_qc_space *sp = &q->sp[spi];
 	const hw_qc_peer_cid *d = peer_cid_cur(q);
 	uint64_t pn = sp->ring.next;
-	size_t pn_len = hw_qw_pn_len(pn, sp->largest_acked);
+	size_t pn_len = qc_pn_len(pn, sp->largest_acked);
 	size_t need;
 	if (spi == HW_QC_SP_APP) {
 		need = 1 + d->len + pn_len;
@@ -2140,15 +2394,16 @@ static int ack_wanted(const hw_qc_space *sp, uint64_t now) {
 	return sp->ack_now || sp->ae_unacked >= 2 || (sp->ae_unacked && sp->ack_deadline <= now);
 }
 
-static int app_ctl_pending(const hw_quic_conn *q) {
-	if (q->hsd_pending || q->response_pending || q->challenge_pending || q->ctl_max_data || q->ctl_data_blocked) {
+static inline int app_ctl_pending(const hw_quic_conn *q) {
+	if (HW_UNLIKELY(q->hsd_pending | q->response_pending | q->challenge_pending | q->ctl_max_data |
+	                q->ctl_data_blocked | q->ctl_max_streams[0] | q->ctl_max_streams[1] | q->ctl_sb_bidi |
+	                q->ctl_sb_uni | q->ping_pending)) {
 		return 1;
 	}
-	if (q->ctl_max_streams[0] || q->ctl_max_streams[1] || q->ctl_sb_bidi || q->ctl_sb_uni) return 1;
-	if (q->retire_n || q->ctl_head || q->ping_pending) return 1;
-	if (q->inject_len && q->inject_spi == HW_QC_SP_APP) return 1;
+	if (HW_UNLIKELY(q->retire_n || q->ctl_head)) return 1;
+	if (HW_UNLIKELY(q->inject_len && q->inject_spi == HW_QC_SP_APP)) return 1;
 	for (size_t i = 0; i < HW_QC_OUR_CIDS; i++) {
-		if (q->ours[i].active && q->ours[i].ncid_pending) return 1;
+		if (HW_UNLIKELY(q->ours[i].active && q->ours[i].ncid_pending)) return 1;
 	}
 	return 0;
 }
@@ -2157,7 +2412,7 @@ static int app_ctl_pending(const hw_quic_conn *q) {
 static int space_ae_pending(const hw_quic_conn *q, int spi) {
 	const hw_qc_space *sp = &q->sp[spi];
 	if (sp->probes) return 1;
-	if (hw_qc_sendbuf_pending(&sp->crypto_tx)) return 1;
+	if (qc_sendbuf_pending(&sp->crypto_tx)) return 1;
 	if (q->inject_len && q->inject_spi == spi) return 1;
 	if (spi != HW_QC_SP_APP) return 0;
 	return app_ctl_pending(q) || q->send_cur || q->dq_n;
@@ -2170,7 +2425,7 @@ static int space_can_send(const hw_quic_conn *q, int spi) {
 	return 1;
 }
 
-static void put_crypto(hw_quic_conn *q, pkt_build *b) {
+HW_QC_NOINLINE static void put_crypto(hw_quic_conn *q, pkt_build *b) {
 	hw_qc_sendbuf *cb = &q->sp[b->spi].crypto_tx;
 	while (!frames_full(b)) {
 		uint64_t off;
@@ -2235,8 +2490,8 @@ static void pkt_put_stream_data(pkt_build *b, const hw_qc_sendbuf *sb, uint64_t 
 	if (!len) return;
 	const uint8_t *p[2];
 	size_t n[2];
-	hw_qc_sendbuf_runs(sb, off, len, &p[0], &n[0], &p[1], &n[1]);
-	if (b->npieces + 2 > PKT_PIECES_MAX) {
+	qc_sendbuf_runs(sb, off, len, &p[0], &n[0], &p[1], &n[1]);
+	if (HW_UNLIKELY(b->npieces + 2 > PKT_PIECES_MAX)) {
 		hw_qc_sendbuf_copy(sb, off, len, pkt_cur(b));
 	} else {
 		size_t at = b->payload_len;
@@ -2256,14 +2511,14 @@ static int pkt_took(pkt_build *b, size_t n) {
 }
 
 // Tests: the injected frames, in the space they were meant for.
-static void put_inject(hw_quic_conn *q, pkt_build *b) {
+HW_QC_NOINLINE static void put_inject(hw_quic_conn *q, pkt_build *b) {
 	if (!q->inject_len || q->inject_spi != b->spi || q->inject_len > b->room) return;
 	memcpy(pkt_cur(b), q->inject, q->inject_len);
 	pkt_put(b, q->inject_len, 1);
 	q->inject_len = 0;
 }
 
-static void put_app_ctl(hw_quic_conn *q, pkt_build *b) {
+HW_QC_NOINLINE static void put_app_ctl(hw_quic_conn *q, pkt_build *b) {
 	if (q->hsd_pending && b->room >= 1) {
 		*pkt_cur(b) = HW_QC_F_HANDSHAKE_DONE;
 		pkt_put(b, 1, 1);
@@ -2378,12 +2633,12 @@ static void put_streams(hw_quic_conn *q, pkt_build *b) {
 			len = max;
 			fin = 0;
 		}
-		size_t h = hw_qc_put_stream_header(pkt_cur(b), b->room, s->id, off, len, fin);
-		if (!h) return;
+		size_t h = qc_put_stream_header(pkt_cur(b), b->room, s->id, off, len, fin);
+		if (HW_UNLIKELY(!h)) return;
 		pkt_put(b, h, 1);
 		pkt_put_stream_data(b, &s->sb, off, len);
 		uint64_t sent_before = s->sb.sent;
-		hw_qc_sendbuf_sent(&s->sb, off, len, fin);
+		qc_sendbuf_sent(&s->sb, off, len, fin);
 		q->tx_unsent -= (size_t)(s->sb.sent - sent_before);
 		rec_frame(q, b, HW_QC_R_STREAM, s->id, off, len, fin);
 		// Round robin: the next frame is the next stream's.
@@ -2392,7 +2647,7 @@ static void put_streams(hw_quic_conn *q, pkt_build *b) {
 	}
 }
 
-static void put_close(hw_quic_conn *q, pkt_build *b) {
+HW_QC_NOINLINE static void put_close(hw_quic_conn *q, pkt_build *b) {
 	int app = q->close_app;
 	uint64_t err = q->close_error;
 	const char *reason = q->close_reason;
@@ -2417,7 +2672,7 @@ static int build_space(hw_quic_conn *q, int spi, uint8_t *p, size_t room, int al
 	if (!closing && allow_ae) {
 		if (spi == HW_QC_SP_APP) {
 			ctl_pending = app_ctl_pending(q);
-			ae = sp->probes || hw_qc_sendbuf_pending(&sp->crypto_tx) || ctl_pending || q->send_cur || q->dq_n;
+			ae = sp->probes || qc_sendbuf_pending(&sp->crypto_tx) || ctl_pending || q->send_cur || q->dq_n;
 		} else {
 			ae = space_ae_pending(q, spi);
 		}
@@ -2446,7 +2701,7 @@ static int build_space(hw_quic_conn *q, int spi, uint8_t *p, size_t room, int al
 		}
 	}
 	if (ae) {
-		if (HW_UNLIKELY(hw_qc_sendbuf_pending(&sp->crypto_tx))) put_crypto(q, b);
+		if (HW_UNLIKELY(qc_sendbuf_pending(&sp->crypto_tx))) put_crypto(q, b);
 		if (HW_UNLIKELY(spi != HW_QC_SP_APP)) put_inject(q, b);
 		if (spi == HW_QC_SP_APP) {
 			if (HW_UNLIKELY(ctl_pending)) put_app_ctl(q, b);
@@ -2511,8 +2766,8 @@ static size_t pkt_finish(hw_quic_conn *q, pkt_build *b, size_t pad_to_total) {
 	rec->below = sp->ring.next;
 	sp->ring.next++;
 	if (flags & HW_QC_SENT_IN_FLIGHT) {
-		hw_qc_rs_on_sent(&q->cc, rec, q->now);
-		hw_qc_cc_on_sent(&q->cc, n);
+		qc_rs_on_sent(&q->cc, rec, q->now);
+		qc_cc_on_sent(&q->cc, n);
 		if (q->cc.in_flight * 2 < q->cc.cwnd) rec->flags |= HW_QC_SENT_LIMITED;
 	} else {
 		rec->rs_app_limited = 0;
@@ -2526,7 +2781,7 @@ static size_t pkt_finish(hw_quic_conn *q, pkt_build *b, size_t pad_to_total) {
 		sp->ae_in_flight++;
 		sp->ack_only_run = 0;
 		if (sp->probes) sp->probes--;
-		hw_qc_pacer_on_sent(&q->cc, n);
+		qc_pacer_on_sent(&q->cc, n);
 		if (q->idle_restart) {
 			q->last_activity = q->now;
 			q->idle_restart = 0;
@@ -2540,8 +2795,8 @@ static size_t pkt_finish(hw_quic_conn *q, pkt_build *b, size_t pad_to_total) {
 
 // A PATH_RESPONSE to an address that is not the path (a peer probing a new one), alone in a
 // datagram padded within 3x of what that address sent.
-static size_t output_probe_response(hw_quic_conn *q, uint8_t *out, size_t cap, struct sockaddr_storage *to,
-                                    socklen_t *to_len) {
+HW_QC_NOINLINE static size_t output_probe_response(hw_quic_conn *q, uint8_t *out, size_t cap,
+                                                   struct sockaddr_storage *to, socklen_t *to_len) {
 	q->probe_pending = 0;
 	if (!space_can_send(q, HW_QC_SP_APP)) return 0;
 	hw_qc_space *sp = &q->sp[HW_QC_SP_APP];
@@ -2608,7 +2863,8 @@ static int pmtu_due(const hw_quic_conn *q, size_t cap) {
 // A PING padded to the candidate size, alone in a datagram. The record keeps neither IN_FLIGHT
 // nor ACK_ELICITING: the probe is answered by its own ACK or by pmtu_deadline, never by the
 // congestion controller or the PTO.
-static size_t output_pmtu_probe(hw_quic_conn *q, uint8_t *out, struct sockaddr_storage *to, socklen_t *to_len) {
+HW_QC_NOINLINE static size_t output_pmtu_probe(hw_quic_conn *q, uint8_t *out, struct sockaddr_storage *to,
+                                               socklen_t *to_len) {
 	hw_qc_space *sp = &q->sp[HW_QC_SP_APP];
 	size_t size = (size_t)pmtu_candidate(q);
 	if (hw_qc_ring_reserve(&sp->ring, 1) < 0) return 0;
@@ -2637,11 +2893,78 @@ size_t hw_quic_output(hw_quic_conn *q, uint8_t *out, size_t cap, struct sockaddr
 	return hw_quic_output_us(q, out, cap, to, to_len, now_ms * 1000);
 }
 
+static size_t hw_quic_output_us_slow(hw_quic_conn *q, uint8_t *out, size_t cap, struct sockaddr_storage *to,
+                                     socklen_t *to_len);
+
 size_t hw_quic_output_us(hw_quic_conn *q, uint8_t *out, size_t cap, struct sockaddr_storage *to, socklen_t *to_len,
                          uint64_t now_us) {
 	q->now = now_us;
 	q->out_alone = 0;
-	conn_gc(q);
+	if (HW_UNLIKELY(q->free_pending)) conn_gc(q);
+	if (HW_UNLIKELY(q->state != HW_QC_ST_ACTIVE || !q->sp[HW_QC_SP_INITIAL].discarded ||
+	                !q->sp[HW_QC_SP_HANDSHAKE].discarded || q->probe_pending || q->pmtu_probe ||
+	                (now_us >= q->pmtu_next && pmtu_due(q, cap)))) {
+		return hw_quic_output_us_slow(q, out, cap, to, to_len);
+	}
+	size_t dmax = (size_t)HW_MIN((uint64_t)cap, q->mds);
+	if (HW_UNLIKELY(q->sp[HW_QC_SP_APP].probes && q->pto_count >= HW_QC_PMTU_BH_PTOS && dmax > HW_QUIC_MIN_DGRAM)) {
+		dmax = HW_QUIC_MIN_DGRAM;
+	}
+	if (HW_UNLIKELY(q->is_server && !q->path_validated)) {
+		uint64_t left = 3 * q->amp_rx > q->amp_tx ? 3 * q->amp_rx - q->amp_tx : 0;
+		if (left < dmax) dmax = (size_t)left;
+	}
+	if (HW_UNLIKELY(dmax < 64)) return 0;
+	if (HW_UNLIKELY(q->pacer_wait && now_us >= q->pacer_wait)) {
+		hw_qc_pacer_on_late(&q->cc, now_us - q->pacer_wait);
+	}
+	int cc_ok = hw_qc_cc_can_send(&q->cc);
+	int pace_ok = 1;
+	if (cc_ok) {
+		uint64_t t;
+		if (HW_LIKELY(q->cc.pacer_fast && now_us == q->cc.last_refill && q->cc.tokens >= q->cc.mds)) {
+			t = now_us;
+		} else {
+			t = hw_qc_pacer_next(&q->cc, &q->rtt, now_us);
+		}
+		if (t > now_us) {
+			pace_ok = 0;
+			q->pacer_wait = t;
+		} else {
+			q->pacer_wait = 0;
+		}
+	} else {
+		q->pacer_wait = 0;
+	}
+	hw_qc_space *app = &q->sp[HW_QC_SP_APP];
+	int allow = app->probes > 0 || (cc_ok && pace_ok);
+	pkt_build b;
+	if (!space_can_send(q, HW_QC_SP_APP) || !build_space(q, HW_QC_SP_APP, out, dmax, allow, &b)) {
+		if (!(cc_ok && pace_ok)) {
+			if (!space_ae_pending(q, HW_QC_SP_APP)) q->pacer_wait = 0;
+		} else {
+			q->pacer_wait = 0;
+			if (!q->blk_head) hw_qc_cc_app_limited(&q->cc);
+		}
+		return 0;
+	}
+	size_t total = pkt_finish(q, &b, b.challenge ? HW_MIN((size_t)HW_QUIC_MIN_DGRAM, dmax) : 0);
+	if (HW_UNLIKELY(!total)) return 0;
+	if (HW_UNLIKELY(q->hs_discard_pending)) {
+		q->hs_discard_pending = 0;
+		space_discard(q, HW_QC_SP_HANDSHAKE);
+	}
+	if (HW_UNLIKELY(q->is_server && !q->path_validated)) q->amp_tx += total;
+	q->stats.bytes_sent += total;
+	q->last_sent = now_us;
+	if (HW_UNLIKELY(!peer_validated(q))) q->pto_anchor = now_us;
+	*to = q->peer;
+	*to_len = q->peer_len;
+	return total;
+}
+
+HW_QC_NOINLINE static size_t hw_quic_output_us_slow(hw_quic_conn *q, uint8_t *out, size_t cap,
+                                                    struct sockaddr_storage *to, socklen_t *to_len) {
 	if (q->state >= HW_QC_ST_DRAINING) return 0;
 	if (q->probe_pending) {
 		size_t n = output_probe_response(q, out, cap, to, to_len);
@@ -3095,7 +3418,7 @@ int64_t hw_quic_stream_open(hw_quic_conn *q, int bidi) {
 
 int64_t hw_quic_stream_write(hw_quic_conn *q, uint64_t id, const uint8_t *data, size_t len, int fin) {
 	if (q->state >= HW_QC_ST_CLOSING) return -1;
-	hw_qc_stream *s = hw_qc_smap_get(&q->streams, id);
+	hw_qc_stream *s = qc_smap_get(&q->streams, id);
 	if (!s || s->freed || !s->has_send || s->tx_reset || s->sb.fin) return -1;
 	int why;
 	uint64_t room = stream_write_room(q, s, &why);
@@ -3123,7 +3446,7 @@ int64_t hw_quic_stream_write(hw_quic_conn *q, uint64_t id, const uint8_t *data, 
 }
 
 void hw_quic_stream_consumed(hw_quic_conn *q, uint64_t id, size_t n) {
-	hw_qc_stream *s = hw_qc_smap_get(&q->streams, id);
+	hw_qc_stream *s = qc_smap_get(&q->streams, id);
 	uint64_t m = n;
 	if (s && s->has_recv && !s->freed) {
 		uint64_t room = s->rb.off - s->rx_consumed;

@@ -978,10 +978,10 @@ static int pacer_fine(const hw_qc_cc *c) {
 }
 
 static uint64_t pacer_rate(const hw_qc_cc *c, const hw_qc_rtt *r) {
+	if (HW_LIKELY(c->bbr && c->b.pacing_rate)) return c->b.pacing_rate;
 	uint64_t floor = pacer_fine(c) ? (c->tick_us ? c->tick_us : 1u) : (uint64_t)HW_QC_GRANULARITY_US;
 	uint64_t srtt = HW_MAX(r->smoothed, floor);
 	if (c->bbr) {
-		if (c->b.pacing_rate) return c->b.pacing_rate;
 		// No bandwidth sample yet: the startup gain over the window and the RTT there is.
 		return c->cwnd * (c->b.v2 ? BBR2_STARTUP_GAIN : BBR_HIGH_GAIN) / BBR_UNIT * 1000000 / srtt;
 	}
@@ -1138,13 +1138,15 @@ void hw_qc_ring_trim(hw_qc_ring *r, uint64_t keep_since) {
 	while (base < next) {
 		const hw_qc_sent *s = &pk[base & mask];
 		uint8_t flags = s->flags;
-		if (!(flags & HW_QC_SENT_ACKED)) {
-			// A packet nothing waits for (ACK-only, not in flight) may be forgotten once the ring
-			// is long: the peer never has to acknowledge those.
-			if (!((flags & HW_QC_SENT_LOST) && s->time < keep_since) &&
-			    ((flags & HW_QC_SENT_IN_FLIGHT) || next - base <= HW_QC_SENT_RING_MAX)) {
-				break;
-			}
+		if (HW_LIKELY(flags & HW_QC_SENT_ACKED)) {
+			base++;
+			continue;
+		}
+		// A packet nothing waits for (ACK-only, not in flight) may be forgotten once the ring
+		// is long: the peer never has to acknowledge those.
+		if (!((flags & HW_QC_SENT_LOST) && s->time < keep_since) &&
+		    ((flags & HW_QC_SENT_IN_FLIGHT) || next - base <= HW_QC_SENT_RING_MAX)) {
+			break;
 		}
 		base++;
 	}

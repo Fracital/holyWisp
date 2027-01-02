@@ -706,42 +706,50 @@ static size_t sig_to_wnaf(int8_t *out, const uint32_t *k, size_t nl, int w) {
 }
 
 // Fast unrolled P-256 CIOS Montgomery multiply: p = {-1,-1,-1,0,0,0,1,-1}, n0inv = 1.
+// All accumulators stay in scalar locals (zero linear-memory stack frame).
 static void ec_p256_mul(uint32_t r[8], const uint32_t a[8], const uint32_t b[8]) {
-	uint32_t t[10] = {0};
+	uint64_t b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4], b5 = b[5], b6 = b[6], b7 = b[7];
+	uint64_t t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0, t6 = 0, t7 = 0, t8 = 0, t9 = 0;
 	for (size_t i = 0; i < 8u; i++) {
 		uint64_t ai = a[i], c, u;
-		u = (uint64_t)t[0] + ai * b[0]; t[0] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[1] + ai * b[1] + c; t[1] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[2] + ai * b[2] + c; t[2] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[3] + ai * b[3] + c; t[3] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[4] + ai * b[4] + c; t[4] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[5] + ai * b[5] + c; t[5] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[6] + ai * b[6] + c; t[6] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[7] + ai * b[7] + c; t[7] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[8] + c; t[8] = (uint32_t)u; t[9] = (uint32_t)(u >> 32);
+		u = t0 + ai * b0;     t0 = (uint32_t)u; c = u >> 32;
+		u = t1 + ai * b1 + c; t1 = (uint32_t)u; c = u >> 32;
+		u = t2 + ai * b2 + c; t2 = (uint32_t)u; c = u >> 32;
+		u = t3 + ai * b3 + c; t3 = (uint32_t)u; c = u >> 32;
+		u = t4 + ai * b4 + c; t4 = (uint32_t)u; c = u >> 32;
+		u = t5 + ai * b5 + c; t5 = (uint32_t)u; c = u >> 32;
+		u = t6 + ai * b6 + c; t6 = (uint32_t)u; c = u >> 32;
+		u = t7 + ai * b7 + c; t7 = (uint32_t)u; c = u >> 32;
+		u = t8 + c;           t8 = (uint32_t)u; t9 = u >> 32;
 
-		uint64_t m = t[0];
+		uint64_t m = t0;
 		uint64_t mp = (m << 32) - m;
-		c = m;
-		u = (uint64_t)t[1] + mp + c; t[0] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[2] + mp + c; t[1] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[3] + c;      t[2] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[4] + c;      t[3] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[5] + c;      t[4] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[6] + m + c;  t[5] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[7] + mp + c; t[6] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[8] + c;      t[7] = (uint32_t)u;
-		t[8] = t[9] + (uint32_t)(u >> 32);
+		t0 = t1;
+		t1 = t2;
+		u = t3 + m;       t2 = (uint32_t)u; c = u >> 32;
+		u = t4 + c;       t3 = (uint32_t)u; c = u >> 32;
+		u = t5 + c;       t4 = (uint32_t)u; c = u >> 32;
+		u = t6 + m + c;   t5 = (uint32_t)u; c = u >> 32;
+		u = t7 + mp + c;  t6 = (uint32_t)u; c = u >> 32;
+		u = t8 + c;       t7 = (uint32_t)u;
+		t8 = t9 + (u >> 32);
 	}
-	uint32_t diff[8];
-	uint64_t borrow = 0;
-	for (size_t j = 0; j < 8u; j++) {
-		uint64_t d = (uint64_t)t[j] - (uint64_t)ec_p256.p[j] - borrow;
-		diff[j] = (uint32_t)d;
-		borrow = (d >> 63) & 1u;
+	uint64_t borrow = 0, d;
+	d = t0 - 0xffffffffull;          uint32_t d0 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t1 - 0xffffffffull - borrow; uint32_t d1 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t2 - 0xffffffffull - borrow; uint32_t d2 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t3 - borrow;                 uint32_t d3 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t4 - borrow;                 uint32_t d4 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t5 - borrow;                 uint32_t d5 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t6 - 1ull - borrow;          uint32_t d6 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t7 - 0xffffffffull - borrow; uint32_t d7 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	if (t8 | (borrow ^ 1u)) {
+		r[0] = d0; r[1] = d1; r[2] = d2; r[3] = d3;
+		r[4] = d4; r[5] = d5; r[6] = d6; r[7] = d7;
+	} else {
+		r[0] = (uint32_t)t0; r[1] = (uint32_t)t1; r[2] = (uint32_t)t2; r[3] = (uint32_t)t3;
+		r[4] = (uint32_t)t4; r[5] = (uint32_t)t5; r[6] = (uint32_t)t6; r[7] = (uint32_t)t7;
 	}
-	uint32_t mask = 0u - (uint32_t)(t[8] | (borrow ^ 1u));
-	for (size_t j = 0; j < 8u; j++) r[j] = (diff[j] & mask) | (t[j] & ~mask);
 }
 
 static void ec_mont_mul_generic(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, uint32_t n0inv,
@@ -766,51 +774,66 @@ static void ec_mont_mul_generic(uint32_t *r, const uint32_t *a, const uint32_t *
 }
 
 // Fast unrolled P-384 CIOS Montgomery multiply: p = {-1,0,0,-1,-2,-1,...,-1}, n0inv = 1, zero muls in reduction.
+// All accumulators stay in scalar locals (zero linear-memory stack frame).
 static void ec_p384_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
-	uint32_t t[14] = {0};
+	uint64_t b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4], b5 = b[5];
+	uint64_t b6 = b[6], b7 = b[7], b8 = b[8], b9 = b[9], b10 = b[10], b11 = b[11];
+	uint64_t t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0;
+	uint64_t t6 = 0, t7 = 0, t8 = 0, t9 = 0, t10 = 0, t11 = 0, t12 = 0, t13 = 0;
 	for (size_t i = 0; i < 12u; i++) {
 		uint64_t ai = a[i], c, u;
-		u = (uint64_t)t[0] + ai * b[0];       t[0] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[1] + ai * b[1] + c;   t[1] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[2] + ai * b[2] + c;   t[2] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[3] + ai * b[3] + c;   t[3] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[4] + ai * b[4] + c;   t[4] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[5] + ai * b[5] + c;   t[5] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[6] + ai * b[6] + c;   t[6] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[7] + ai * b[7] + c;   t[7] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[8] + ai * b[8] + c;   t[8] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[9] + ai * b[9] + c;   t[9] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[10] + ai * b[10] + c; t[10] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[11] + ai * b[11] + c; t[11] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[12] + c; t[12] = (uint32_t)u; t[13] = (uint32_t)(u >> 32);
+		u = t0 + ai * b0;       t0 = (uint32_t)u;   c = u >> 32;
+		u = t1 + ai * b1 + c;   t1 = (uint32_t)u;   c = u >> 32;
+		u = t2 + ai * b2 + c;   t2 = (uint32_t)u;   c = u >> 32;
+		u = t3 + ai * b3 + c;   t3 = (uint32_t)u;   c = u >> 32;
+		u = t4 + ai * b4 + c;   t4 = (uint32_t)u;   c = u >> 32;
+		u = t5 + ai * b5 + c;   t5 = (uint32_t)u;   c = u >> 32;
+		u = t6 + ai * b6 + c;   t6 = (uint32_t)u;   c = u >> 32;
+		u = t7 + ai * b7 + c;   t7 = (uint32_t)u;   c = u >> 32;
+		u = t8 + ai * b8 + c;   t8 = (uint32_t)u;   c = u >> 32;
+		u = t9 + ai * b9 + c;   t9 = (uint32_t)u;   c = u >> 32;
+		u = t10 + ai * b10 + c; t10 = (uint32_t)u;  c = u >> 32;
+		u = t11 + ai * b11 + c; t11 = (uint32_t)u;  c = u >> 32;
+		u = t12 + c;            t12 = (uint32_t)u;  t13 = u >> 32;
 
-		uint64_t m = t[0];
+		uint64_t m = t0;
 		uint64_t mp = (m << 32) - m;
 		uint64_t mp2 = mp - m;
-		c = m;
-		u = (uint64_t)t[1] + c;       t[0] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[2] + c;       t[1] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[3] + mp + c;  t[2] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[4] + mp2 + c; t[3] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[5] + mp + c;  t[4] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[6] + mp + c;  t[5] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[7] + mp + c;  t[6] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[8] + mp + c;  t[7] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[9] + mp + c;  t[8] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[10] + mp + c; t[9] = (uint32_t)u;  c = u >> 32;
-		u = (uint64_t)t[11] + mp + c; t[10] = (uint32_t)u; c = u >> 32;
-		u = (uint64_t)t[12] + c;      t[11] = (uint32_t)u;
-		t[12] = t[13] + (uint32_t)(u >> 32);
+		u = t1 + m;         t0 = (uint32_t)u;  c = u >> 32;
+		u = t2 + c;         t1 = (uint32_t)u;  c = u >> 32;
+		u = t3 + mp + c;    t2 = (uint32_t)u;  c = u >> 32;
+		u = t4 + mp2 + c;   t3 = (uint32_t)u;  c = u >> 32;
+		u = t5 + mp + c;    t4 = (uint32_t)u;  c = u >> 32;
+		u = t6 + mp + c;    t5 = (uint32_t)u;  c = u >> 32;
+		u = t7 + mp + c;    t6 = (uint32_t)u;  c = u >> 32;
+		u = t8 + mp + c;    t7 = (uint32_t)u;  c = u >> 32;
+		u = t9 + mp + c;    t8 = (uint32_t)u;  c = u >> 32;
+		u = t10 + mp + c;   t9 = (uint32_t)u;  c = u >> 32;
+		u = t11 + mp + c;   t10 = (uint32_t)u; c = u >> 32;
+		u = t12 + c;        t11 = (uint32_t)u;
+		t12 = t13 + (u >> 32);
 	}
-	uint32_t diff[12];
-	uint64_t borrow = 0;
-	for (size_t j = 0; j < 12u; j++) {
-		uint64_t d = (uint64_t)t[j] - (uint64_t)ec_p384.p[j] - borrow;
-		diff[j] = (uint32_t)d;
-		borrow = (d >> 63) & 1u;
+	uint64_t borrow = 0, d;
+	d = t0 - 0xffffffffull;           uint32_t d0 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t1 - borrow;                  uint32_t d1 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t2 - borrow;                  uint32_t d2 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t3 - 0xffffffffull - borrow;  uint32_t d3 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t4 - 0xfffffffeull - borrow;  uint32_t d4 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t5 - 0xffffffffull - borrow;  uint32_t d5 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t6 - 0xffffffffull - borrow;  uint32_t d6 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t7 - 0xffffffffull - borrow;  uint32_t d7 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t8 - 0xffffffffull - borrow;  uint32_t d8 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t9 - 0xffffffffull - borrow;  uint32_t d9 = (uint32_t)d;  borrow = (d >> 63) & 1u;
+	d = t10 - 0xffffffffull - borrow; uint32_t d10 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	d = t11 - 0xffffffffull - borrow; uint32_t d11 = (uint32_t)d; borrow = (d >> 63) & 1u;
+	if (t12 | (borrow ^ 1u)) {
+		r[0] = d0; r[1] = d1; r[2] = d2; r[3] = d3; r[4] = d4; r[5] = d5;
+		r[6] = d6; r[7] = d7; r[8] = d8; r[9] = d9; r[10] = d10; r[11] = d11;
+	} else {
+		r[0] = (uint32_t)t0; r[1] = (uint32_t)t1; r[2] = (uint32_t)t2; r[3] = (uint32_t)t3;
+		r[4] = (uint32_t)t4; r[5] = (uint32_t)t5; r[6] = (uint32_t)t6; r[7] = (uint32_t)t7;
+		r[8] = (uint32_t)t8; r[9] = (uint32_t)t9; r[10] = (uint32_t)t10; r[11] = (uint32_t)t11;
 	}
-	uint32_t mask = 0u - (uint32_t)(t[12] | (borrow ^ 1u));
-	for (size_t j = 0; j < 12u; j++) r[j] = (diff[j] & mask) | (t[j] & ~mask);
 }
 
 static void ec_fp_mul(const ec_curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) {
@@ -1369,7 +1392,8 @@ int hw_sig_verify_ecdsa_digest(uint8_t key_type, const hw_sig_pubkey *pk, const 
 // RSA (PKCS#1 v1.5 and PSS, up to 4096-bit)
 // ===========================================================================
 
-static int rsa_modexp(const hw_sig_pubkey *pk, const uint8_t *sig, size_t sig_len, uint8_t *em_out, size_t *mod_bits_out) {
+int hw_sig_rsa_modexp(const hw_sig_pubkey *pk, const uint8_t *sig, size_t sig_len, uint8_t *em_out,
+                      size_t *mod_bits_out) {
 	if (!pk || !pk->key || !pk->e || pk->key_type != HW_SIG_KEY_RSA) return HW_SIG_ERR_INVALID;
 	// Strip leading zeros on modulus if caller passed one.
 	const uint8_t *n_bytes = pk->key;
@@ -1452,7 +1476,7 @@ int hw_sig_verify_rsa_pkcs1_digest(const hw_sig_pubkey *pk, int hash_alg, const 
 	uint8_t em[512];
 	uint8_t expected[512];
 	size_t mod_bits = 0;
-	int rc = rsa_modexp(pk, sig, sig_len, em, &mod_bits);
+	int rc = hw_sig_rsa_modexp(pk, sig, sig_len, em, &mod_bits);
 	if (rc != HW_SIG_OK) return rc;
 
 	size_t k = sig_len;
@@ -1502,7 +1526,7 @@ int hw_sig_verify_rsa_pss_digest(const hw_sig_pubkey *pk, int hash_alg, size_t s
 
 	uint8_t em_raw[512];
 	size_t mod_bits = 0;
-	int rc = rsa_modexp(pk, sig, sig_len, em_raw, &mod_bits);
+	int rc = hw_sig_rsa_modexp(pk, sig, sig_len, em_raw, &mod_bits);
 	if (rc != HW_SIG_OK) return rc;
 
 	size_t em_bits = mod_bits - 1u;

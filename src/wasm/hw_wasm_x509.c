@@ -18,9 +18,10 @@ static void x509_zero(void *p, size_t n) {
 }
 
 static int x509_eq(const uint8_t *a, const uint8_t *b, size_t n) {
-	uint32_t diff = 0;
-	for (size_t i = 0; i < n; i++) diff |= (uint32_t)(a[i] ^ b[i]);
-	return diff == 0;
+	for (size_t i = 0; i < n; i++) {
+		if (a[i] != b[i]) return 0;
+	}
+	return 1;
 }
 
 static int x509_oid_eq(const uint8_t *oid, size_t oid_len, const uint8_t *expected, size_t exp_len) {
@@ -51,32 +52,33 @@ typedef struct der_tlv {
 } der_tlv;
 
 static int der_read(const uint8_t *buf, size_t len, size_t *pos, der_tlv *out) {
-	if (*pos >= len) return -1;
-	size_t start = *pos;
-	uint8_t tag = buf[(*pos)++];
+	size_t p = *pos;
+	if (p + 2u > len) return -1;
+	size_t start = p;
+	uint8_t tag = buf[p++];
 	// Reject high-tag-number form (unused in X.509 certificates).
 	if ((tag & 0x1fu) == 0x1fu) return -1;
-	if (*pos >= len) return -1;
-	uint8_t lb = buf[(*pos)++];
+	uint8_t lb = buf[p++];
 	size_t vlen = 0;
 	if (lb < 0x80u) {
 		vlen = lb;
 	} else {
 		size_t n = (size_t)(lb & 0x7fu);
 		// Reject indefinite length (0x80) and > 4 byte lengths.
-		if (n == 0 || n > 4u || *pos + n > len) return -1;
+		if (n == 0 || n > 4u || p + n > len) return -1;
 		// Require minimal big-endian length encoding (no leading 0x00).
-		if (buf[*pos] == 0x00u) return -1;
-		for (size_t i = 0; i < n; i++) vlen = (vlen << 8) | (size_t)buf[(*pos)++];
+		if (buf[p] == 0x00u) return -1;
+		for (size_t i = 0; i < n; i++) vlen = (vlen << 8) | (size_t)buf[p++];
 		if (vlen < 0x80u) return -1;
 	}
-	if (vlen > len - *pos) return -1;
+	if (vlen > len - p) return -1;
 	out->tag = tag;
 	out->raw = buf + start;
-	out->val = buf + *pos;
+	out->val = buf + p;
 	out->val_len = vlen;
-	*pos += vlen;
-	out->raw_len = *pos - start;
+	p += vlen;
+	out->raw_len = p - start;
+	*pos = p;
 	return 0;
 }
 
@@ -121,38 +123,17 @@ static int der_parse_bool(const der_tlv *t, int *out) {
 // Known OIDs
 // ===========================================================================
 
-// Hash OIDs
-static const uint8_t oid_sha256[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01};
-static const uint8_t oid_sha384[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02};
-static const uint8_t oid_sha512[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03};
+// Shared OID prefixes (prefix-dispatched below for smaller .rodata/.code and faster matching).
+static const uint8_t oid_sha_prefix[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02};
+static const uint8_t oid_pkcs1_prefix[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01};
+static const uint8_t oid_ecdsa_prefix[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03};
 
 // Public key OIDs
-static const uint8_t oid_rsa_enc[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
-static const uint8_t oid_rsassa_pss[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a};
 static const uint8_t oid_ec_pub[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
 static const uint8_t oid_secp256r1[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
 static const uint8_t oid_secp384r1[] = {0x2b, 0x81, 0x04, 0x00, 0x22};
 static const uint8_t oid_secp521r1[] = {0x2b, 0x81, 0x04, 0x00, 0x23};
 static const uint8_t oid_ed25519[] = {0x2b, 0x65, 0x70};
-
-// Signature algorithm OIDs
-static const uint8_t oid_sha256_rsa[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b};
-static const uint8_t oid_sha384_rsa[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c};
-static const uint8_t oid_sha512_rsa[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d};
-static const uint8_t oid_ecdsa_sha256[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02};
-static const uint8_t oid_ecdsa_sha384[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03};
-static const uint8_t oid_ecdsa_sha512[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04};
-static const uint8_t oid_mgf1[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08};
-
-// Extension OIDs (id-ce = 2.5.29.*)
-static const uint8_t oid_ext_key_usage[] = {0x55, 0x1d, 0x0f};        // 2.5.29.15
-static const uint8_t oid_ext_san[] = {0x55, 0x1d, 0x11};              // 2.5.29.17
-static const uint8_t oid_ext_basic_constr[] = {0x55, 0x1d, 0x13};     // 2.5.29.19
-static const uint8_t oid_ext_name_constr[] = {0x55, 0x1d, 0x1e};      // 2.5.29.30
-static const uint8_t oid_ext_cert_policies[] = {0x55, 0x1d, 0x20};    // 2.5.29.32 (non-blocking if critical? still skip/policy)
-static const uint8_t oid_ext_eku[] = {0x55, 0x1d, 0x25};              // 2.5.29.37
-static const uint8_t oid_ext_ski[] = {0x55, 0x1d, 0x0e};              // 2.5.29.14
-static const uint8_t oid_ext_aki[] = {0x55, 0x1d, 0x23};              // 2.5.29.35
 
 // EKU OIDs
 static const uint8_t oid_kp_server_auth[] = {0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01};
@@ -167,11 +148,13 @@ static int parse_hash_alg_id(const der_tlv *seq, uint8_t *out_hash) {
 	size_t pos = 0;
 	der_tlv oid;
 	if (der_read(seq->val, seq->val_len, &pos, &oid) != 0 || oid.tag != 0x06u) return -1;
-	if (x509_oid_eq(oid.val, oid.val_len, oid_sha256, sizeof(oid_sha256)))
+	if (oid.val_len != 9u || !x509_eq(oid.val, oid_sha_prefix, 8u)) return -1;
+	uint8_t last = oid.val[8u];
+	if (last == 0x01u)
 		*out_hash = HW_SIG_HASH_SHA256;
-	else if (x509_oid_eq(oid.val, oid.val_len, oid_sha384, sizeof(oid_sha384)))
+	else if (last == 0x02u)
 		*out_hash = HW_SIG_HASH_SHA384;
-	else if (x509_oid_eq(oid.val, oid.val_len, oid_sha512, sizeof(oid_sha512)))
+	else if (last == 0x03u)
 		*out_hash = HW_SIG_HASH_SHA512;
 	else
 		return -1;
@@ -206,7 +189,7 @@ static int parse_pss_params(const der_tlv *seq, hw_sig_x509_alg *out) {
 			if (der_read_exact(ctx.val, ctx.val_len, 0x30u, &mseq) != 0) return -1;
 			size_t mp = 0;
 			if (der_read(mseq.val, mseq.val_len, &mp, &moid) != 0 || moid.tag != 0x06u) return -1;
-			if (!x509_oid_eq(moid.val, moid.val_len, oid_mgf1, sizeof(oid_mgf1))) return -1;
+			if (moid.val_len != 9u || !x509_eq(moid.val, oid_pkcs1_prefix, 8u) || moid.val[8u] != 0x08u) return -1;
 			if (der_read(mseq.val, mseq.val_len, &mp, &mhseq) != 0 || mp != mseq.val_len) return -1;
 			if (parse_hash_alg_id(&mhseq, &mgf_hash) != 0) return -1;
 		} else if (ctx.tag == 0xa2u) {
@@ -235,32 +218,31 @@ static int parse_sig_alg(const der_tlv *seq, hw_sig_x509_alg *out) {
 	der_tlv oid;
 	if (der_read(seq->val, seq->val_len, &pos, &oid) != 0 || oid.tag != 0x06u) return HW_X509_ERR_PARSE;
 
-	if (x509_oid_eq(oid.val, oid.val_len, oid_sha256_rsa, sizeof(oid_sha256_rsa))) {
-		out->kind = HW_SIG_ALG_RSA_PKCS1;
-		out->hash_alg = HW_SIG_HASH_SHA256;
-	} else if (x509_oid_eq(oid.val, oid.val_len, oid_sha384_rsa, sizeof(oid_sha384_rsa))) {
-		out->kind = HW_SIG_ALG_RSA_PKCS1;
-		out->hash_alg = HW_SIG_HASH_SHA384;
-	} else if (x509_oid_eq(oid.val, oid.val_len, oid_sha512_rsa, sizeof(oid_sha512_rsa))) {
-		out->kind = HW_SIG_ALG_RSA_PKCS1;
-		out->hash_alg = HW_SIG_HASH_SHA512;
-	} else if (x509_oid_eq(oid.val, oid.val_len, oid_ecdsa_sha256, sizeof(oid_ecdsa_sha256))) {
-		out->kind = HW_SIG_ALG_ECDSA;
-		out->hash_alg = HW_SIG_HASH_SHA256;
-	} else if (x509_oid_eq(oid.val, oid.val_len, oid_ecdsa_sha384, sizeof(oid_ecdsa_sha384))) {
-		out->kind = HW_SIG_ALG_ECDSA;
-		out->hash_alg = HW_SIG_HASH_SHA384;
-	} else if (x509_oid_eq(oid.val, oid.val_len, oid_ecdsa_sha512, sizeof(oid_ecdsa_sha512))) {
-		out->kind = HW_SIG_ALG_ECDSA;
-		out->hash_alg = HW_SIG_HASH_SHA512;
+	if (oid.val_len == 9u && x509_eq(oid.val, oid_pkcs1_prefix, 8u)) {
+		uint8_t last = oid.val[8u];
+		if (last == 0x0au) {
+			der_tlv params;
+			if (der_read(seq->val, seq->val_len, &pos, &params) != 0 || pos != seq->val_len) return HW_X509_ERR_PARSE;
+			if (parse_pss_params(&params, out) != 0) return HW_X509_ERR_UNSUPPORTED;
+			return HW_X509_OK;
+		}
+		if (last >= 0x0bu && last <= 0x0du) {
+			out->kind = HW_SIG_ALG_RSA_PKCS1;
+			out->hash_alg = (uint8_t)(last - 0x0au); // 1=SHA256, 2=SHA384, 3=SHA512
+		} else {
+			return HW_X509_ERR_UNSUPPORTED;
+		}
+	} else if (oid.val_len == 8u && x509_eq(oid.val, oid_ecdsa_prefix, 7u)) {
+		uint8_t last = oid.val[7u];
+		if (last >= 0x02u && last <= 0x04u) {
+			out->kind = HW_SIG_ALG_ECDSA;
+			out->hash_alg = (uint8_t)(last - 0x01u); // 1=SHA256, 2=SHA384, 3=SHA512
+		} else {
+			return HW_X509_ERR_UNSUPPORTED;
+		}
 	} else if (x509_oid_eq(oid.val, oid.val_len, oid_ed25519, sizeof(oid_ed25519))) {
 		if (pos != seq->val_len) return HW_X509_ERR_PARSE;
 		out->kind = HW_SIG_ALG_ED25519;
-		return HW_X509_OK;
-	} else if (x509_oid_eq(oid.val, oid.val_len, oid_rsassa_pss, sizeof(oid_rsassa_pss))) {
-		der_tlv params;
-		if (der_read(seq->val, seq->val_len, &pos, &params) != 0 || pos != seq->val_len) return HW_X509_ERR_PARSE;
-		if (parse_pss_params(&params, out) != 0) return HW_X509_ERR_UNSUPPORTED;
 		return HW_X509_OK;
 	} else {
 		return HW_X509_ERR_UNSUPPORTED;
@@ -292,8 +274,9 @@ static int parse_spki(const der_tlv *spki, hw_sig_pubkey *out) {
 	der_tlv oid;
 	if (der_read(alg.val, alg.val_len, &ap, &oid) != 0 || oid.tag != 0x06u) return HW_X509_ERR_PARSE;
 
-	int is_rsa = x509_oid_eq(oid.val, oid.val_len, oid_rsa_enc, sizeof(oid_rsa_enc));
-	int is_pss = x509_oid_eq(oid.val, oid.val_len, oid_rsassa_pss, sizeof(oid_rsassa_pss));
+	int is_pkcs1 = (oid.val_len == 9u && x509_eq(oid.val, oid_pkcs1_prefix, 8u));
+	int is_rsa = is_pkcs1 && oid.val[8u] == 0x01u;
+	int is_pss = is_pkcs1 && oid.val[8u] == 0x0au;
 	if (is_rsa || is_pss) {
 		der_tlv rsa_seq, n_int, e_int;
 		if (der_read_exact(kb, kl, 0x30u, &rsa_seq) != 0) return HW_X509_ERR_PARSE;
@@ -360,13 +343,11 @@ static int parse_spki(const der_tlv *spki, hw_sig_pubkey *out) {
 // Time parsing (UTCTime & GeneralizedTime -> Unix epoch milliseconds)
 // ===========================================================================
 
-static int parse_digits(const uint8_t *p, size_t n, uint32_t *out) {
-	uint32_t v = 0;
-	for (size_t i = 0; i < n; i++) {
-		if (p[i] < '0' || p[i] > '9') return -1;
-		v = v * 10u + (uint32_t)(p[i] - '0');
-	}
-	*out = v;
+static int parse_2d(const uint8_t *p, uint32_t *out) {
+	uint32_t d0 = (uint32_t)(p[0] - '0');
+	uint32_t d1 = (uint32_t)(p[1] - '0');
+	if (d0 > 9u || d1 > 9u) return -1;
+	*out = d0 * 10u + d1;
 	return 0;
 }
 
@@ -393,21 +374,21 @@ static int parse_asn1_time(const der_tlv *t, uint64_t *out_ms) {
 		// UTCTime: YYMMDDHHMMSSZ (RFC 5280 4.1.2.5.1)
 		if (t->val_len != 13u || p[12] != 'Z') return -1;
 		uint32_t yy = 0;
-		if (parse_digits(p, 2, &yy) != 0 || parse_digits(p + 2, 2, &mon) != 0 || parse_digits(p + 4, 2, &day) != 0 ||
-		    parse_digits(p + 6, 2, &hour) != 0 || parse_digits(p + 8, 2, &min) != 0 ||
-		    parse_digits(p + 10, 2, &sec) != 0) {
-			return -1;
-		}
+		if (parse_2d(p, &yy) != 0) return -1;
 		year = (yy >= 50u) ? (1900u + yy) : (2000u + yy);
+		p += 2u;
 	} else if (t->tag == 0x18u) {
 		// GeneralizedTime: YYYYMMDDHHMMSSZ
 		if (t->val_len != 15u || p[14] != 'Z') return -1;
-		if (parse_digits(p, 4, &year) != 0 || parse_digits(p + 4, 2, &mon) != 0 || parse_digits(p + 6, 2, &day) != 0 ||
-		    parse_digits(p + 8, 2, &hour) != 0 || parse_digits(p + 10, 2, &min) != 0 ||
-		    parse_digits(p + 12, 2, &sec) != 0) {
-			return -1;
-		}
+		uint32_t hi = 0, lo = 0;
+		if (parse_2d(p, &hi) != 0 || parse_2d(p + 2u, &lo) != 0) return -1;
+		year = hi * 100u + lo;
+		p += 4u;
 	} else {
+		return -1;
+	}
+	if (parse_2d(p, &mon) != 0 || parse_2d(p + 2u, &day) != 0 || parse_2d(p + 4u, &hour) != 0 ||
+	    parse_2d(p + 6u, &min) != 0 || parse_2d(p + 8u, &sec) != 0) {
 		return -1;
 	}
 	if (mon < 1u || mon > 12u || hour > 23u || min > 59u || sec > 59u) return -1;
@@ -447,7 +428,9 @@ static int parse_extensions(const der_tlv *ext_seq, hw_x509_cert *c) {
 		}
 		if (val.tag != 0x04u || ep != ext.val_len) return HW_X509_ERR_PARSE;
 
-		if (x509_oid_eq(oid.val, oid.val_len, oid_ext_basic_constr, sizeof(oid_ext_basic_constr))) {
+		uint8_t id_ce = (oid.val_len == 3u && oid.val[0] == 0x55u && oid.val[1] == 0x1du) ? oid.val[2] : 0u;
+		switch (id_ce) {
+		case 0x13u: { // 2.5.29.19 BasicConstraints
 			if (c->has_basic_constraints) return HW_X509_ERR_PARSE;
 			der_tlv bc;
 			if (der_read_exact(val.val, val.val_len, 0x30u, &bc) != 0) return HW_X509_ERR_PARSE;
@@ -471,7 +454,9 @@ static int parse_extensions(const der_tlv *ext_seq, hw_x509_cert *c) {
 				}
 				if (bp != bc.val_len) return HW_X509_ERR_PARSE;
 			}
-		} else if (x509_oid_eq(oid.val, oid.val_len, oid_ext_key_usage, sizeof(oid_ext_key_usage))) {
+			break;
+		}
+		case 0x0fu: { // 2.5.29.15 KeyUsage
 			if (c->has_key_usage) return HW_X509_ERR_PARSE;
 			der_tlv bs;
 			if (der_read_exact(val.val, val.val_len, 0x03u, &bs) != 0 || bs.val_len < 2u || bs.val[0] > 7u) {
@@ -487,7 +472,9 @@ static int parse_extensions(const der_tlv *ext_seq, hw_x509_cert *c) {
 				}
 			}
 			c->key_usage = ku;
-		} else if (x509_oid_eq(oid.val, oid.val_len, oid_ext_eku, sizeof(oid_ext_eku))) {
+			break;
+		}
+		case 0x25u: { // 2.5.29.37 ExtKeyUsage
 			if (c->has_eku) return HW_X509_ERR_PARSE;
 			der_tlv es;
 			if (der_read_exact(val.val, val.val_len, 0x30u, &es) != 0) return HW_X509_ERR_PARSE;
@@ -501,14 +488,18 @@ static int parse_extensions(const der_tlv *ext_seq, hw_x509_cert *c) {
 					c->eku_server_auth = 1;
 				}
 			}
-		} else if (x509_oid_eq(oid.val, oid.val_len, oid_ext_san, sizeof(oid_ext_san))) {
+			break;
+		}
+		case 0x11u: { // 2.5.29.17 SubjectAltName
 			if (c->has_san) return HW_X509_ERR_PARSE;
 			der_tlv sseq;
 			if (der_read_exact(val.val, val.val_len, 0x30u, &sseq) != 0) return HW_X509_ERR_PARSE;
 			c->has_san = 1;
 			c->san_val = sseq.val;
 			c->san_val_len = sseq.val_len;
-		} else if (x509_oid_eq(oid.val, oid.val_len, oid_ext_name_constr, sizeof(oid_ext_name_constr))) {
+			break;
+		}
+		case 0x1eu: { // 2.5.29.30 NameConstraints
 			if (c->has_name_constraints) return HW_X509_ERR_PARSE;
 			der_tlv nc;
 			if (der_read_exact(val.val, val.val_len, 0x30u, &nc) != 0) return HW_X509_ERR_PARSE;
@@ -527,12 +518,16 @@ static int parse_extensions(const der_tlv *ext_seq, hw_x509_cert *c) {
 					return HW_X509_ERR_PARSE;
 				}
 			}
-		} else if (x509_oid_eq(oid.val, oid.val_len, oid_ext_cert_policies, sizeof(oid_ext_cert_policies)) ||
-		           x509_oid_eq(oid.val, oid.val_len, oid_ext_ski, sizeof(oid_ext_ski)) ||
-		           x509_oid_eq(oid.val, oid.val_len, oid_ext_aki, sizeof(oid_ext_aki))) {
+			break;
+		}
+		case 0x20u: // 2.5.29.32 CertificatePolicies
+		case 0x0eu: // 2.5.29.14 SubjectKeyIdentifier
+		case 0x23u: // 2.5.29.35 AuthorityKeyIdentifier
 			// Recognized extensions that do not constrain TLS serverAuth validation here.
-		} else if (critical) {
-			return HW_X509_ERR_CRITICAL_EXT;
+			break;
+		default:
+			if (critical) return HW_X509_ERR_CRITICAL_EXT;
+			break;
 		}
 	}
 	return HW_X509_OK;
@@ -542,7 +537,7 @@ static int parse_extensions(const der_tlv *ext_seq, hw_x509_cert *c) {
 // Public certificate parser & SPKI helpers
 // ===========================================================================
 
-int hw_x509_parse(const uint8_t *der, size_t der_len, hw_x509_cert *out) {
+static int x509_parse_ex(const uint8_t *der, size_t der_len, hw_x509_cert *out, int hash_dns) {
 	if (!der || der_len == 0 || !out) return HW_X509_ERR_PARSE;
 	x509_zero(out, sizeof(*out));
 	out->der = der;
@@ -595,7 +590,7 @@ int hw_x509_parse(const uint8_t *der, size_t der_len, hw_x509_cert *out) {
 	if (der_read(tbs.val, tbs.val_len, &tp, &issuer) != 0 || issuer.tag != 0x30u) return HW_X509_ERR_PARSE;
 	out->issuer_der = issuer.raw;
 	out->issuer_der_len = issuer.raw_len;
-	hw_sig_sha256(issuer.raw, issuer.raw_len, out->issuer_sha256);
+	if (hash_dns) hw_sig_sha256(issuer.raw, issuer.raw_len, out->issuer_sha256);
 
 	// validity
 	der_tlv validity, nb, na;
@@ -615,7 +610,7 @@ int hw_x509_parse(const uint8_t *der, size_t der_len, hw_x509_cert *out) {
 	if (der_read(tbs.val, tbs.val_len, &tp, &subject) != 0 || subject.tag != 0x30u) return HW_X509_ERR_PARSE;
 	out->subject_der = subject.raw;
 	out->subject_der_len = subject.raw_len;
-	hw_sig_sha256(subject.raw, subject.raw_len, out->subject_sha256);
+	if (hash_dns) hw_sig_sha256(subject.raw, subject.raw_len, out->subject_sha256);
 
 	// subjectPublicKeyInfo
 	der_tlv spki;
@@ -645,9 +640,13 @@ int hw_x509_parse(const uint8_t *der, size_t der_len, hw_x509_cert *out) {
 	return HW_X509_OK;
 }
 
+int hw_x509_parse(const uint8_t *der, size_t der_len, hw_x509_cert *out) {
+	return x509_parse_ex(der, der_len, out, 1);
+}
+
 int hw_x509_extract_spki(const uint8_t *der, size_t der_len, const uint8_t **spki_out, size_t *spki_len_out) {
 	hw_x509_cert c;
-	int rc = hw_x509_parse(der, der_len, &c);
+	int rc = x509_parse_ex(der, der_len, &c, 0);
 	if (rc != HW_X509_OK) return rc;
 	if (spki_out) *spki_out = c.spki_der;
 	if (spki_len_out) *spki_len_out = c.spki_der_len;
@@ -1001,9 +1000,12 @@ static int verify_chain_impl(const uint8_t *const *certs, const size_t *cert_len
 	if (num_certs > HW_X509_MAX_CHAIN) return HW_X509_ERR_CHAIN_DEPTH;
 
 	hw_x509_cert chain[HW_X509_MAX_CHAIN];
+	uint8_t self_issued[HW_X509_MAX_CHAIN];
 	for (size_t i = 0; i < num_certs; i++) {
-		int rc = hw_x509_parse(certs[i], cert_lens[i], &chain[i]);
+		int rc = x509_parse_ex(certs[i], cert_lens[i], &chain[i], 0);
 		if (rc != HW_X509_OK) return rc;
+		self_issued[i] = (uint8_t)(chain[i].issuer_der_len == chain[i].subject_der_len &&
+		                           x509_eq(chain[i].issuer_der, chain[i].subject_der, chain[i].issuer_der_len));
 	}
 
 	const hw_x509_cert *leaf = &chain[0];
@@ -1020,6 +1022,12 @@ static int verify_chain_impl(const uint8_t *const *certs, const size_t *cert_len
 
 	// 2. Verify each adjacent link leaf <- inter_1 <- ... <- top_sent.
 	// Note: intermediates_below counts non-self-issued CA certs strictly between the issuer and leaf.
+	size_t non_self_prefix[HW_X509_MAX_CHAIN + 1u];
+	non_self_prefix[0] = 0;
+	non_self_prefix[1] = 0; // leaf never counts toward pathLenConstraint
+	for (size_t i = 1u; i < num_certs; i++) {
+		non_self_prefix[i + 1u] = non_self_prefix[i] + (self_issued[i] ? 0u : 1u);
+	}
 	for (size_t i = 0; i + 1u < num_certs; i++) {
 		const hw_x509_cert *child = &chain[i];
 		const hw_x509_cert *issuer = &chain[i + 1u];
@@ -1031,14 +1039,7 @@ static int verify_chain_impl(const uint8_t *const *certs, const size_t *cert_len
 		rc = check_time(issuer, now_ms);
 		if (rc != HW_X509_OK) return rc;
 		// Self-issued intermediates do not count toward pathLenConstraint (RFC 5280 6.1.4(k)).
-		size_t below = 0;
-		for (size_t j = 1u; j < i + 1u; j++) {
-			if (chain[j].issuer_der_len != chain[j].subject_der_len ||
-			    !x509_eq(chain[j].issuer_der, chain[j].subject_der, chain[j].subject_der_len)) {
-				below++;
-			}
-		}
-		rc = check_issuer_constraints(issuer, leaf, host, host_len, below);
+		rc = check_issuer_constraints(issuer, leaf, host, host_len, non_self_prefix[i + 1u]);
 		if (rc != HW_X509_OK) return rc;
 		rc = verify_cert_sig_with_key(child, &issuer->pubkey);
 		if (rc != HW_X509_OK) return rc;
@@ -1049,16 +1050,12 @@ static int verify_chain_impl(const uint8_t *const *certs, const size_t *cert_len
 	for (size_t idx = num_certs; idx > 0; idx--) {
 		const hw_x509_cert *top = &chain[idx - 1u];
 		// Count non-self-issued intermediates strictly between top and leaf (for root pathLenConstraint).
-		size_t root_below = 0;
-		for (size_t j = 1u; j < idx; j++) {
-			if (chain[j].issuer_der_len != chain[j].subject_der_len ||
-			    !x509_eq(chain[j].issuer_der, chain[j].subject_der, chain[j].subject_der_len)) {
-				root_below++;
-			}
-		}
+		size_t root_below = non_self_prefix[idx];
 		if (use_builtin_roots) {
+			uint8_t subj_hash[32], iss_hash[32];
+			hw_sig_sha256(top->subject_der, top->subject_der_len, subj_hash);
 			// 3a. Direct match: top itself is a trusted root (subject + key match).
-			int pos = hw_wasm_roots_find_subject(top->subject_sha256, 0);
+			int pos = hw_wasm_roots_find_subject(subj_hash, 0);
 			while (pos >= 0) {
 				uint8_t ktype = 0;
 				const uint8_t *k = NULL, *e = NULL;
@@ -1069,10 +1066,15 @@ static int verify_chain_impl(const uint8_t *const *certs, const size_t *cert_len
 					if (leaf_pk_out) *leaf_pk_out = leaf->pubkey;
 					return HW_X509_OK;
 				}
-				pos = hw_wasm_roots_find_subject(top->subject_sha256, pos + 1);
+				pos = hw_wasm_roots_find_subject(subj_hash, pos + 1);
 			}
 			// 3b. Issuer match: top is signed by a trusted root.
-			pos = hw_wasm_roots_find_subject(top->issuer_sha256, 0);
+			if (self_issued[idx - 1u]) {
+				__builtin_memcpy(iss_hash, subj_hash, 32u);
+			} else {
+				hw_sig_sha256(top->issuer_der, top->issuer_der_len, iss_hash);
+			}
+			pos = hw_wasm_roots_find_subject(iss_hash, 0);
 			while (pos >= 0) {
 				hw_sig_pubkey root_pk;
 				x509_zero(&root_pk, sizeof(root_pk));
@@ -1086,12 +1088,12 @@ static int verify_chain_impl(const uint8_t *const *certs, const size_t *cert_len
 						return HW_X509_OK;
 					}
 				}
-				pos = hw_wasm_roots_find_subject(top->issuer_sha256, pos + 1);
+				pos = hw_wasm_roots_find_subject(iss_hash, pos + 1);
 			}
 		} else if (custom_roots && custom_root_lens) {
 			for (size_t r = 0; r < num_roots; r++) {
 				hw_x509_cert root;
-				if (hw_x509_parse(custom_roots[r], custom_root_lens[r], &root) != HW_X509_OK) continue;
+				if (x509_parse_ex(custom_roots[r], custom_root_lens[r], &root, 0) != HW_X509_OK) continue;
 				if (top->issuer_der_len != root.subject_der_len ||
 				    !x509_eq(top->issuer_der, root.subject_der, root.subject_der_len)) {
 					continue;

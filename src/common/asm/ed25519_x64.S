@@ -100,12 +100,12 @@
 .endm
 
 /*
- * 4-lane 5x51-bit multiplication mod 2^255 - 19 using AVX-512 IFMA.
+ * 4-lane 5x51-bit multiplication mod 2^255 - 19 using AVX-512 IFMA, without trailing carry.
  * Inputs:  a in %ymm0..%ymm4, b in %ymm5..%ymm9 (each limb < 2^52)
- * Output:  a*b in %ymm0..%ymm4 (each limb < 2^51 + 10260 << 2^52)
+ * Output:  a*b in %ymm0..%ymm4 (each limb < 267 * 2^52 < 2^61)
  * Clobbers: %ymm10..%ymm29
  */
-.macro FE5X4_MUL_REGS
+.macro FE5X4_MUL_NOCARRY
 	vpxorq	%ymm10, %ymm10, %ymm10
 	vpxorq	%ymm11, %ymm11, %ymm11
 	vpxorq	%ymm12, %ymm12, %ymm12
@@ -126,41 +126,17 @@
 	vpxorq	%ymm26, %ymm26, %ymm26
 	vpxorq	%ymm27, %ymm27, %ymm27
 
-	/* i = 0 */
-	vpmadd52luq %ymm5, %ymm0, %ymm10
-	vpmadd52huq %ymm5, %ymm0, %ymm19
-	vpmadd52luq %ymm6, %ymm0, %ymm11
-	vpmadd52huq %ymm6, %ymm0, %ymm20
-	vpmadd52luq %ymm7, %ymm0, %ymm12
-	vpmadd52huq %ymm7, %ymm0, %ymm21
-	vpmadd52luq %ymm8, %ymm0, %ymm13
-	vpmadd52huq %ymm8, %ymm0, %ymm22
-	vpmadd52luq %ymm9, %ymm0, %ymm14
-	vpmadd52huq %ymm9, %ymm0, %ymm23
-
-	/* i = 1 */
-	vpmadd52luq %ymm5, %ymm1, %ymm11
-	vpmadd52huq %ymm5, %ymm1, %ymm20
-	vpmadd52luq %ymm6, %ymm1, %ymm12
-	vpmadd52huq %ymm6, %ymm1, %ymm21
-	vpmadd52luq %ymm7, %ymm1, %ymm13
-	vpmadd52huq %ymm7, %ymm1, %ymm22
-	vpmadd52luq %ymm8, %ymm1, %ymm14
-	vpmadd52huq %ymm8, %ymm1, %ymm23
-	vpmadd52luq %ymm9, %ymm1, %ymm15
-	vpmadd52huq %ymm9, %ymm1, %ymm24
-
-	/* i = 2 */
-	vpmadd52luq %ymm5, %ymm2, %ymm12
-	vpmadd52huq %ymm5, %ymm2, %ymm21
-	vpmadd52luq %ymm6, %ymm2, %ymm13
-	vpmadd52huq %ymm6, %ymm2, %ymm22
-	vpmadd52luq %ymm7, %ymm2, %ymm14
-	vpmadd52huq %ymm7, %ymm2, %ymm23
-	vpmadd52luq %ymm8, %ymm2, %ymm15
-	vpmadd52huq %ymm8, %ymm2, %ymm24
-	vpmadd52luq %ymm9, %ymm2, %ymm16
-	vpmadd52huq %ymm9, %ymm2, %ymm25
+	/* i = 4 (high limbs first) */
+	vpmadd52luq %ymm5, %ymm4, %ymm14
+	vpmadd52huq %ymm5, %ymm4, %ymm23
+	vpmadd52luq %ymm6, %ymm4, %ymm15
+	vpmadd52huq %ymm6, %ymm4, %ymm24
+	vpmadd52luq %ymm7, %ymm4, %ymm16
+	vpmadd52huq %ymm7, %ymm4, %ymm25
+	vpmadd52luq %ymm8, %ymm4, %ymm17
+	vpmadd52huq %ymm8, %ymm4, %ymm26
+	vpmadd52luq %ymm9, %ymm4, %ymm18
+	vpmadd52huq %ymm9, %ymm4, %ymm27
 
 	/* i = 3 */
 	vpmadd52luq %ymm5, %ymm3, %ymm13
@@ -174,59 +150,95 @@
 	vpmadd52luq %ymm9, %ymm3, %ymm17
 	vpmadd52huq %ymm9, %ymm3, %ymm26
 
-	/* i = 4 */
-	vpmadd52luq %ymm5, %ymm4, %ymm14
-	vpmadd52huq %ymm5, %ymm4, %ymm23
-	vpmadd52luq %ymm6, %ymm4, %ymm15
-	vpmadd52huq %ymm6, %ymm4, %ymm24
-	vpmadd52luq %ymm7, %ymm4, %ymm16
-	vpmadd52huq %ymm7, %ymm4, %ymm25
-	vpmadd52luq %ymm8, %ymm4, %ymm17
-	vpmadd52huq %ymm8, %ymm4, %ymm26
-	vpmadd52luq %ymm9, %ymm4, %ymm18
-	vpmadd52huq %ymm9, %ymm4, %ymm27
+	/* i = 2 */
+	vpmadd52luq %ymm5, %ymm2, %ymm12
+	vpmadd52huq %ymm5, %ymm2, %ymm21
+	vpmadd52luq %ymm6, %ymm2, %ymm13
+	vpmadd52huq %ymm6, %ymm2, %ymm22
+	vpmadd52luq %ymm7, %ymm2, %ymm14
+	vpmadd52huq %ymm7, %ymm2, %ymm23
+	vpmadd52luq %ymm8, %ymm2, %ymm15
+	vpmadd52huq %ymm8, %ymm2, %ymm24
+	vpmadd52luq %ymm9, %ymm2, %ymm16
+	vpmadd52huq %ymm9, %ymm2, %ymm25
 
-	/* Fold t[k] = (L[k] + 2*H[k]) + 19*(L[k+5] + 2*H[k+5]). */
+	/* i = 1 */
+	vpmadd52luq %ymm5, %ymm1, %ymm11
+	vpmadd52huq %ymm5, %ymm1, %ymm20
+	vpmadd52luq %ymm6, %ymm1, %ymm12
+	vpmadd52huq %ymm6, %ymm1, %ymm21
+	vpmadd52luq %ymm7, %ymm1, %ymm13
+	vpmadd52huq %ymm7, %ymm1, %ymm22
+	vpmadd52luq %ymm8, %ymm1, %ymm14
+	vpmadd52huq %ymm8, %ymm1, %ymm23
+	vpmadd52luq %ymm9, %ymm1, %ymm15
+	vpmadd52huq %ymm9, %ymm1, %ymm24
+
+	/* i = 0 */
+	vpmadd52luq %ymm5, %ymm0, %ymm10
+	vpmadd52huq %ymm5, %ymm0, %ymm19
+	vpmadd52luq %ymm6, %ymm0, %ymm11
+	vpmadd52huq %ymm6, %ymm0, %ymm20
+	vpmadd52luq %ymm7, %ymm0, %ymm12
+	vpmadd52huq %ymm7, %ymm0, %ymm21
+	vpmadd52luq %ymm8, %ymm0, %ymm13
+	vpmadd52huq %ymm8, %ymm0, %ymm22
+	vpmadd52luq %ymm9, %ymm0, %ymm14
+	vpmadd52huq %ymm9, %ymm0, %ymm23
+
+	/* Fold t[k] = (L[k] + 2*H[k-1]) + 19*(L[k+5] + 2*H[k+4]).
+	 * Shift+add *19 = (x<<4) + (x<<1) + x? Actually vpmullq is 1 uop/3cy on Zen4!
+	 * Use vpmullq into independent dst regs and start ymm27 first. */
+	vpaddq	%ymm27, %ymm27, %ymm27
+	vpaddq	%ymm22, %ymm22, %ymm22
+	vpaddq	%ymm22, %ymm14, %ymm4
+	vpmullq	%ymm30, %ymm27, %ymm27
+	vpaddq	%ymm27, %ymm4, %ymm4
+
+	vpaddq	%ymm26, %ymm26, %ymm26
+	vpaddq	%ymm26, %ymm18, %ymm18
+	vpaddq	%ymm21, %ymm21, %ymm21
+	vpaddq	%ymm21, %ymm13, %ymm3
+	vpmullq	%ymm30, %ymm18, %ymm18
+	vpaddq	%ymm18, %ymm3, %ymm3
+
+	vpaddq	%ymm25, %ymm25, %ymm25
+	vpaddq	%ymm25, %ymm17, %ymm17
+	vpaddq	%ymm20, %ymm20, %ymm20
+	vpaddq	%ymm20, %ymm12, %ymm2
+	vpmullq	%ymm30, %ymm17, %ymm17
+	vpaddq	%ymm17, %ymm2, %ymm2
+
+	vpaddq	%ymm24, %ymm24, %ymm24
+	vpaddq	%ymm24, %ymm16, %ymm16
+	vpaddq	%ymm19, %ymm19, %ymm19
+	vpaddq	%ymm19, %ymm11, %ymm1
+	vpmullq	%ymm30, %ymm16, %ymm16
+	vpaddq	%ymm16, %ymm1, %ymm1
+
 	vpaddq	%ymm23, %ymm23, %ymm23
 	vpaddq	%ymm23, %ymm15, %ymm15
 	vpmullq	%ymm30, %ymm15, %ymm15
 	vpaddq	%ymm15, %ymm10, %ymm0
+.endm
 
-	vpaddq	%ymm24, %ymm24, %ymm24
-	vpaddq	%ymm24, %ymm16, %ymm16
-	vpmullq	%ymm30, %ymm16, %ymm16
-	vpaddq	%ymm19, %ymm19, %ymm19
-	vpaddq	%ymm19, %ymm11, %ymm1
-	vpaddq	%ymm16, %ymm1, %ymm1
-
-	vpaddq	%ymm25, %ymm25, %ymm25
-	vpaddq	%ymm25, %ymm17, %ymm17
-	vpmullq	%ymm30, %ymm17, %ymm17
-	vpaddq	%ymm20, %ymm20, %ymm20
-	vpaddq	%ymm20, %ymm12, %ymm2
-	vpaddq	%ymm17, %ymm2, %ymm2
-
-	vpaddq	%ymm26, %ymm26, %ymm26
-	vpaddq	%ymm26, %ymm18, %ymm18
-	vpmullq	%ymm30, %ymm18, %ymm18
-	vpaddq	%ymm21, %ymm21, %ymm21
-	vpaddq	%ymm21, %ymm13, %ymm3
-	vpaddq	%ymm18, %ymm3, %ymm3
-
-	vpaddq	%ymm27, %ymm27, %ymm27
-	vpmullq	%ymm30, %ymm27, %ymm27
-	vpaddq	%ymm22, %ymm22, %ymm22
-	vpaddq	%ymm22, %ymm14, %ymm4
-	vpaddq	%ymm27, %ymm4, %ymm4
-
+/*
+ * 4-lane 5x51-bit multiplication mod 2^255 - 19 using AVX-512 IFMA.
+ * Inputs:  a in %ymm0..%ymm4, b in %ymm5..%ymm9 (each limb < 2^52)
+ * Output:  a*b in %ymm0..%ymm4 (each limb < 2^51 + 10260 << 2^52)
+ * Clobbers: %ymm10..%ymm29
+ */
+.macro FE5X4_MUL_REGS
+	FE5X4_MUL_NOCARRY
 	FE5X4_CARRY_04
 .endm
 
 /*
- * 4-lane 5x51-bit squaring mod 2^255 - 19 using AVX-512 IFMA.
+ * 4-lane 5x51-bit squaring mod 2^255 - 19 using AVX-512 IFMA, without trailing carry.
  * Input/Output: a in %ymm0..%ymm4 (preserves %ymm5..%ymm9).
+ * Output limbs < 229 * 2^52 < 2^60.
  */
-.macro FE5X4_SQR_REGS
+.macro FE5X4_SQR_NOCARRY
 	vpxorq	%ymm10, %ymm10, %ymm10
 	vpxorq	%ymm11, %ymm11, %ymm11
 	vpxorq	%ymm12, %ymm12, %ymm12
@@ -247,75 +259,63 @@
 	vpxorq	%ymm26, %ymm26, %ymm26
 	vpxorq	%ymm27, %ymm27, %ymm27
 
-	vpmadd52luq %ymm1, %ymm0, %ymm11
-	vpmadd52huq %ymm1, %ymm0, %ymm20
-	vpmadd52luq %ymm2, %ymm0, %ymm12
-	vpmadd52huq %ymm2, %ymm0, %ymm21
-	vpmadd52luq %ymm3, %ymm0, %ymm13
-	vpmadd52huq %ymm3, %ymm0, %ymm22
-	vpmadd52luq %ymm4, %ymm0, %ymm14
-	vpmadd52huq %ymm4, %ymm0, %ymm23
-
-	vpmadd52luq %ymm2, %ymm1, %ymm13
-	vpmadd52huq %ymm2, %ymm1, %ymm22
-	vpmadd52luq %ymm3, %ymm1, %ymm14
-	vpmadd52huq %ymm3, %ymm1, %ymm23
-	vpmadd52luq %ymm4, %ymm1, %ymm15
-	vpmadd52huq %ymm4, %ymm1, %ymm24
-
-	vpmadd52luq %ymm3, %ymm2, %ymm15
-	vpmadd52huq %ymm3, %ymm2, %ymm24
-	vpmadd52luq %ymm4, %ymm2, %ymm16
-	vpmadd52huq %ymm4, %ymm2, %ymm25
-
 	vpmadd52luq %ymm4, %ymm3, %ymm17
 	vpmadd52huq %ymm4, %ymm3, %ymm26
 
-	vpaddq	%ymm11, %ymm11, %ymm11
-	vpaddq	%ymm12, %ymm12, %ymm12
-	vpaddq	%ymm13, %ymm13, %ymm13
-	vpaddq	%ymm14, %ymm14, %ymm14
-	vpaddq	%ymm15, %ymm15, %ymm15
-	vpaddq	%ymm16, %ymm16, %ymm16
+	vpmadd52luq %ymm4, %ymm2, %ymm16
+	vpmadd52huq %ymm4, %ymm2, %ymm25
+	vpmadd52luq %ymm3, %ymm2, %ymm15
+	vpmadd52huq %ymm3, %ymm2, %ymm24
+
+	vpmadd52luq %ymm4, %ymm1, %ymm15
+	vpmadd52huq %ymm4, %ymm1, %ymm24
+	vpmadd52luq %ymm3, %ymm1, %ymm14
+	vpmadd52huq %ymm3, %ymm1, %ymm23
+	vpmadd52luq %ymm2, %ymm1, %ymm13
+	vpmadd52huq %ymm2, %ymm1, %ymm22
+
+	vpmadd52luq %ymm4, %ymm0, %ymm14
+	vpmadd52huq %ymm4, %ymm0, %ymm23
+	vpmadd52luq %ymm3, %ymm0, %ymm13
+	vpmadd52huq %ymm3, %ymm0, %ymm22
+	vpmadd52luq %ymm2, %ymm0, %ymm12
+	vpmadd52huq %ymm2, %ymm0, %ymm21
+	vpmadd52luq %ymm1, %ymm0, %ymm11
+	vpmadd52huq %ymm1, %ymm0, %ymm20
+
 	vpaddq	%ymm17, %ymm17, %ymm17
+	vpaddq	%ymm16, %ymm16, %ymm16
+	vpaddq	%ymm15, %ymm15, %ymm15
+	vpaddq	%ymm14, %ymm14, %ymm14
+	vpaddq	%ymm13, %ymm13, %ymm13
+	vpaddq	%ymm12, %ymm12, %ymm12
+	vpaddq	%ymm11, %ymm11, %ymm11
 
-	vpaddq	%ymm20, %ymm20, %ymm20
-	vpaddq	%ymm21, %ymm21, %ymm21
-	vpaddq	%ymm22, %ymm22, %ymm22
-	vpaddq	%ymm23, %ymm23, %ymm23
-	vpaddq	%ymm24, %ymm24, %ymm24
-	vpaddq	%ymm25, %ymm25, %ymm25
 	vpaddq	%ymm26, %ymm26, %ymm26
+	vpaddq	%ymm25, %ymm25, %ymm25
+	vpaddq	%ymm24, %ymm24, %ymm24
+	vpaddq	%ymm23, %ymm23, %ymm23
+	vpaddq	%ymm22, %ymm22, %ymm22
+	vpaddq	%ymm21, %ymm21, %ymm21
+	vpaddq	%ymm20, %ymm20, %ymm20
 
-	vpmadd52luq %ymm0, %ymm0, %ymm10
-	vpmadd52huq %ymm0, %ymm0, %ymm19
-	vpmadd52luq %ymm1, %ymm1, %ymm12
-	vpmadd52huq %ymm1, %ymm1, %ymm21
-	vpmadd52luq %ymm2, %ymm2, %ymm14
-	vpmadd52huq %ymm2, %ymm2, %ymm23
-	vpmadd52luq %ymm3, %ymm3, %ymm16
-	vpmadd52huq %ymm3, %ymm3, %ymm25
+	/* Diagonal squares: a4^2 first (feeds t[4] and carry chain). */
 	vpmadd52luq %ymm4, %ymm4, %ymm18
 	vpmadd52huq %ymm4, %ymm4, %ymm27
+	vpmadd52luq %ymm3, %ymm3, %ymm16
+	vpmadd52huq %ymm3, %ymm3, %ymm25
+	vpmadd52luq %ymm2, %ymm2, %ymm14
+	vpmadd52huq %ymm2, %ymm2, %ymm23
+	vpmadd52luq %ymm1, %ymm1, %ymm12
+	vpmadd52huq %ymm1, %ymm1, %ymm21
+	vpmadd52luq %ymm0, %ymm0, %ymm10
+	vpmadd52huq %ymm0, %ymm0, %ymm19
 
-	vpaddq	%ymm23, %ymm23, %ymm23
-	vpaddq	%ymm23, %ymm15, %ymm15
-	vpmullq	%ymm30, %ymm15, %ymm15
-	vpaddq	%ymm15, %ymm10, %ymm0
-
-	vpaddq	%ymm24, %ymm24, %ymm24
-	vpaddq	%ymm24, %ymm16, %ymm16
-	vpmullq	%ymm30, %ymm16, %ymm16
-	vpaddq	%ymm19, %ymm19, %ymm19
-	vpaddq	%ymm19, %ymm11, %ymm1
-	vpaddq	%ymm16, %ymm1, %ymm1
-
-	vpaddq	%ymm25, %ymm25, %ymm25
-	vpaddq	%ymm25, %ymm17, %ymm17
-	vpmullq	%ymm30, %ymm17, %ymm17
-	vpaddq	%ymm20, %ymm20, %ymm20
-	vpaddq	%ymm20, %ymm12, %ymm2
-	vpaddq	%ymm17, %ymm2, %ymm2
+	vpaddq	%ymm27, %ymm27, %ymm27
+	vpmullq	%ymm30, %ymm27, %ymm27
+	vpaddq	%ymm22, %ymm22, %ymm22
+	vpaddq	%ymm22, %ymm14, %ymm4
+	vpaddq	%ymm27, %ymm4, %ymm4
 
 	vpaddq	%ymm26, %ymm26, %ymm26
 	vpaddq	%ymm26, %ymm18, %ymm18
@@ -324,12 +324,32 @@
 	vpaddq	%ymm21, %ymm13, %ymm3
 	vpaddq	%ymm18, %ymm3, %ymm3
 
-	vpaddq	%ymm27, %ymm27, %ymm27
-	vpmullq	%ymm30, %ymm27, %ymm27
-	vpaddq	%ymm22, %ymm22, %ymm22
-	vpaddq	%ymm22, %ymm14, %ymm4
-	vpaddq	%ymm27, %ymm4, %ymm4
+	vpaddq	%ymm25, %ymm25, %ymm25
+	vpaddq	%ymm25, %ymm17, %ymm17
+	vpmullq	%ymm30, %ymm17, %ymm17
+	vpaddq	%ymm20, %ymm20, %ymm20
+	vpaddq	%ymm20, %ymm12, %ymm2
+	vpaddq	%ymm17, %ymm2, %ymm2
 
+	vpaddq	%ymm24, %ymm24, %ymm24
+	vpaddq	%ymm24, %ymm16, %ymm16
+	vpmullq	%ymm30, %ymm16, %ymm16
+	vpaddq	%ymm19, %ymm19, %ymm19
+	vpaddq	%ymm19, %ymm11, %ymm1
+	vpaddq	%ymm16, %ymm1, %ymm1
+
+	vpaddq	%ymm23, %ymm23, %ymm23
+	vpaddq	%ymm23, %ymm15, %ymm15
+	vpmullq	%ymm30, %ymm15, %ymm15
+	vpaddq	%ymm15, %ymm10, %ymm0
+.endm
+
+/*
+ * 4-lane 5x51-bit squaring mod 2^255 - 19 using AVX-512 IFMA.
+ * Input/Output: a in %ymm0..%ymm4 (preserves %ymm5..%ymm9).
+ */
+.macro FE5X4_SQR_REGS
+	FE5X4_SQR_NOCARRY
 	FE5X4_CARRY_04
 .endm
 
@@ -346,57 +366,55 @@
 
 /*
  * Extended twisted Edwards doubling on P = %ymm0..%ymm4 = [X, Y, Z, T].
+ * Inputs may be uncarried (< 267 * 2^52); outputs are uncarried (< 267 * 2^52).
  * Updates P in place in %ymm0..%ymm4.
+ * Expects %r9d = 0xd.
  */
 .macro PT5_DBL
-	/* U = [X, Y, Z, X+Y] */
+	/* U = [X, Y, Z, X+Y] (X+Y < 534 * 2^52 < 2^62) */
 	vpermq	$0x00, %ymm0, %ymm28
 	vpermq	$0x55, %ymm0, %ymm29
-	vpaddq	%ymm29, %ymm28, %ymm28
-	vmovdqa64 %ymm28, %ymm0{%k1}
+	vpaddq	%ymm29, %ymm28, %ymm0{%k1}
 	vpermq	$0x00, %ymm1, %ymm28
 	vpermq	$0x55, %ymm1, %ymm29
-	vpaddq	%ymm29, %ymm28, %ymm28
-	vmovdqa64 %ymm28, %ymm1{%k1}
+	vpaddq	%ymm29, %ymm28, %ymm1{%k1}
 	vpermq	$0x00, %ymm2, %ymm28
 	vpermq	$0x55, %ymm2, %ymm29
-	vpaddq	%ymm29, %ymm28, %ymm28
-	vmovdqa64 %ymm28, %ymm2{%k1}
+	vpaddq	%ymm29, %ymm28, %ymm2{%k1}
 	vpermq	$0x00, %ymm3, %ymm28
 	vpermq	$0x55, %ymm3, %ymm29
-	vpaddq	%ymm29, %ymm28, %ymm28
-	vmovdqa64 %ymm28, %ymm3{%k1}
+	vpaddq	%ymm29, %ymm28, %ymm3{%k1}
 	vpermq	$0x00, %ymm4, %ymm28
 	vpermq	$0x55, %ymm4, %ymm29
-	vpaddq	%ymm29, %ymm28, %ymm28
-	vmovdqa64 %ymm28, %ymm4{%k1}
+	vpaddq	%ymm29, %ymm28, %ymm4{%k1}
 	FE5X4_CARRY_04
 
-	/* S = [A=X^2, B=Y^2, C'=Z^2, E'=(X+Y)^2] */
-	FE5X4_SQR_REGS
+	/* S = [A=X^2, B=Y^2, C'=Z^2, E'=(X+Y)^2], uncarried (< 229 * 2^52) */
+	FE5X4_SQR_NOCARRY
 
-	/* V = [E, G, F, H] = [E', B, B, 0] + 4p - [A+B, A, A+2C', A+B] */
-	movl	$0xd, %eax
-	kmovw	%eax, %k7		/* lanes 0, 2, 3 */
+	/* V = [E, G, F, H] = [E', B, B, 0] + 2048p - [A+B, A, A+2C', A+B] */
+	kmovw	%r9d, %k7		/* lanes 0, 2, 3 (0xd) */
 	.irp p, "0,5,1", "1,6,0", "2,7,0", "3,8,0", "4,9,0"
 	_PT5_DBL_LIMB \p
 	.endr
 	FE5X4_CARRY_04
 
-	/* L = [E, G, F, E], R = [F, H, G, H] */
-	vpermq	$0xde, %ymm0, %ymm5
-	vpermq	$0x24, %ymm0, %ymm0
-	vpermq	$0xde, %ymm1, %ymm6
-	vpermq	$0x24, %ymm1, %ymm1
-	vpermq	$0xde, %ymm2, %ymm7
-	vpermq	$0x24, %ymm2, %ymm2
-	vpermq	$0xde, %ymm3, %ymm8
-	vpermq	$0x24, %ymm3, %ymm3
+	/* L = [E, G, F, E], R = [F, H, G, H] (limb 4 first to overlap carry(t[4])*19 -> ymm0) */
 	vpermq	$0xde, %ymm4, %ymm9
 	vpermq	$0x24, %ymm4, %ymm4
+	vpermq	$0xde, %ymm3, %ymm8
+	vpermq	$0x24, %ymm3, %ymm3
+	vpermq	$0xde, %ymm2, %ymm7
+	vpermq	$0x24, %ymm2, %ymm2
+	vpermq	$0xde, %ymm1, %ymm6
+	vpermq	$0x24, %ymm1, %ymm1
+	vpermq	$0xde, %ymm0, %ymm5
+	vpermq	$0x24, %ymm0, %ymm0
 
-	FE5X4_MUL_REGS
+	FE5X4_MUL_NOCARRY
 .endm
+
+
 
 .macro _PT5_DBL_LIMB s, p, is0
 	vpermq	$0x17, %ymm\s, %ymm\p{%k2}{z}
@@ -405,33 +423,36 @@
 	vpaddq	%ymm11, %ymm11, %ymm11{%k3}	/* [B, B, 2C', B] */
 	vpaddq	%ymm11, %ymm10, %ymm10{%k7}	/* [A+B, A, A+2C', A+B] */
 	.if \is0
-	vpaddq	.Led_4p0(%rip){1to4}, %ymm\p, %ymm\p
+	vpaddq	.Led_2048p0(%rip){1to4}, %ymm\p, %ymm\p
 	.else
-	vpaddq	.Led_4p1(%rip){1to4}, %ymm\p, %ymm\p
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm\p, %ymm\p
 	.endif
 	vpsubq	%ymm10, %ymm\p, %ymm\s
 .endm
 
 /*
  * Extended + cached/duif addition/subtraction.
- * P = %ymm0..%ymm4 = [X1, Y1, Z1, T1].
- * q_ptr = pointer to 160-byte [y-x, y+x, 2dT, 2Z].
+ * P = %ymm0..%ymm4 = [X1, Y1, Z1, T1], uncarried (< 267 * 2^52).
+ * q_ptr = pointer to 160-byte [y-x, y+x, 2dT, 2Z], carried (< 2^52).
  * neg_mask_gpr = 0 (add) or 0xf (sub).
+ * Outputs P in %ymm0..%ymm4 uncarried (< 267 * 2^52).
+ * Expects %r10d = 1, %r11d = 2.
  */
 .macro _PT5_ADD_COMB s, p, t, is0
 	vpermq	$0x7d, %ymm\s, %ymm\p
 	vpermq	$0x28, %ymm\s, %ymm\t
 	.if \is0
-	vpaddq	.Led_2p0(%rip){1to4}, %ymm\p, %ymm\p{%k5}
+	vpaddq	.Led_2048p0(%rip){1to4}, %ymm\p, %ymm\p{%k5}
 	.else
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm\p, %ymm\p{%k5}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm\p, %ymm\p{%k5}
 	.endif
-	vpsubq	%ymm\t, %ymm\p, %ymm\p{%k5}
+	vpsubq	%ymm\t, %ymm\p, %ymm\s{%k5}
 	vpaddq	%ymm\t, %ymm\p, %ymm\s{%k6}
-	vmovdqa64 %ymm\p, %ymm\s{%k5}
 .endm
 
-.macro PT5_ADD_CACHED_CLEAN q_ptr, neg_mask_gpr
+
+
+.macro PT5_ADD_CACHED_CLEAN q_ptr, neg_mask_gpr, may_neg=1
 	/* Extract X1 in %ymm10..%ymm14, build [Y1, Y1, T1, Z1] in %ymm0..%ymm4. */
 	vpermq	$0x00, %ymm0, %ymm10
 	vpermq	$0xb5, %ymm0, %ymm0
@@ -444,21 +465,19 @@
 	vpermq	$0x00, %ymm4, %ymm14
 	vpermq	$0xb5, %ymm4, %ymm4
 
-	movl	$1, %eax
-	kmovw	%eax, %k7
-	vpaddq	.Led_2p0(%rip){1to4}, %ymm0, %ymm0{%k7}
+	kmovw	%r10d, %k7		/* 0x1 */
+	vpaddq	.Led_2048p0(%rip){1to4}, %ymm0, %ymm0{%k7}
 	vpsubq	%ymm10, %ymm0, %ymm0{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm1, %ymm1{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm1, %ymm1{%k7}
 	vpsubq	%ymm11, %ymm1, %ymm1{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm2, %ymm2{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm2, %ymm2{%k7}
 	vpsubq	%ymm12, %ymm2, %ymm2{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm3, %ymm3{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm3, %ymm3{%k7}
 	vpsubq	%ymm13, %ymm3, %ymm3{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm4, %ymm4{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm4, %ymm4{%k7}
 	vpsubq	%ymm14, %ymm4, %ymm4{%k7}
 
-	movl	$2, %eax
-	kmovw	%eax, %k7
+	kmovw	%r11d, %k7		/* 0x2 */
 	vpaddq	%ymm10, %ymm0, %ymm0{%k7}
 	vpaddq	%ymm11, %ymm1, %ymm1{%k7}
 	vpaddq	%ymm12, %ymm2, %ymm2{%k7}
@@ -468,14 +487,16 @@
 
 	/* Load Q = [y-x, y+x, 2dT, 2Z], branchless swap lanes 0/1 if neg. */
 	FE5X4_LOAD_REG \q_ptr
+	.if \may_neg
 	kmovw	\neg_mask_gpr, %k7
 	vpermq	$0xe1, %ymm5, %ymm5{%k7}
 	vpermq	$0xe1, %ymm6, %ymm6{%k7}
 	vpermq	$0xe1, %ymm7, %ymm7{%k7}
 	vpermq	$0xe1, %ymm8, %ymm8{%k7}
 	vpermq	$0xe1, %ymm9, %ymm9{%k7}
+	.endif
 
-	FE5X4_MUL_REGS
+	FE5X4_MUL_NOCARRY
 
 	/* V = [b-a, d+c, d-c, b+a] = pos([b,d,d,b]) +/- op([a,c,c,a]). */
 	_PT5_ADD_COMB 0, 5, 10, 1
@@ -483,34 +504,48 @@
 	_PT5_ADD_COMB 2, 7, 12, 0
 	_PT5_ADD_COMB 3, 8, 13, 0
 	_PT5_ADD_COMB 4, 9, 14, 0
+
+	.if \may_neg
+	/* Preload L/R permute indices in parallel with FE5X4_CARRY_04. */
+	testl	\neg_mask_gpr, \neg_mask_gpr
+	leaq	.Led_perm_pos(%rip), %rax
+	leaq	.Led_perm_neg(%rip), %r8
+	cmovnzq	%r8, %rax
+	vmovdqa64 0(%rax), %ymm15
+	vmovdqa64 32(%rax), %ymm16
 	FE5X4_CARRY_04
-
-	/* Branchless swap lanes 1/2 (G, F) if neg. */
-	kmovw	\neg_mask_gpr, %k7
-	vpermq	$0xd8, %ymm0, %ymm0{%k7}
-	vpermq	$0xd8, %ymm1, %ymm1{%k7}
-	vpermq	$0xd8, %ymm2, %ymm2{%k7}
-	vpermq	$0xd8, %ymm3, %ymm3{%k7}
-	vpermq	$0xd8, %ymm4, %ymm4{%k7}
-
-	/* L = [E, G, F, E], R = [F, H, G, H] */
-	vpermq	$0xde, %ymm0, %ymm5
-	vpermq	$0x24, %ymm0, %ymm0
-	vpermq	$0xde, %ymm1, %ymm6
-	vpermq	$0x24, %ymm1, %ymm1
-	vpermq	$0xde, %ymm2, %ymm7
-	vpermq	$0x24, %ymm2, %ymm2
-	vpermq	$0xde, %ymm3, %ymm8
-	vpermq	$0x24, %ymm3, %ymm3
+	/* Fused branchless swap lanes 1/2 (G, F) if neg + L/R permute (limb 4 first). */
+	vpermq	%ymm4, %ymm16, %ymm9
+	vpermq	%ymm4, %ymm15, %ymm4
+	vpermq	%ymm3, %ymm16, %ymm8
+	vpermq	%ymm3, %ymm15, %ymm3
+	vpermq	%ymm2, %ymm16, %ymm7
+	vpermq	%ymm2, %ymm15, %ymm2
+	vpermq	%ymm1, %ymm16, %ymm6
+	vpermq	%ymm1, %ymm15, %ymm1
+	vpermq	%ymm0, %ymm16, %ymm5
+	vpermq	%ymm0, %ymm15, %ymm0
+	.else
+	FE5X4_CARRY_04
 	vpermq	$0xde, %ymm4, %ymm9
 	vpermq	$0x24, %ymm4, %ymm4
+	vpermq	$0xde, %ymm3, %ymm8
+	vpermq	$0x24, %ymm3, %ymm3
+	vpermq	$0xde, %ymm2, %ymm7
+	vpermq	$0x24, %ymm2, %ymm2
+	vpermq	$0xde, %ymm1, %ymm6
+	vpermq	$0x24, %ymm1, %ymm1
+	vpermq	$0xde, %ymm0, %ymm5
+	vpermq	$0x24, %ymm0, %ymm0
+	.endif
 
-	FE5X4_MUL_REGS
+	FE5X4_MUL_NOCARRY
 .endm
 
 /*
- * Convert P = %ymm0..%ymm4 = [X, Y, Z, T] to cached [Y-X, Y+X, 2dT, 2Z]
- * and store at dst_ptr. Clobbers %ymm5..%ymm29, %k7.
+ * Convert P = %ymm0..%ymm4 = [X, Y, Z, T] (uncarried < 267 * 2^52) to cached
+ * [Y-X, Y+X, 2dT, 2Z] (carried < 2^52) and store at dst_ptr.
+ * Clobbers %ymm5..%ymm29, %k7. Expects %r10d = 1, %r11d = 2.
  */
 .macro PT5_TO_CACHED dst_ptr
 	vpermq	$0x00, %ymm0, %ymm10
@@ -524,21 +559,19 @@
 	vpermq	$0x00, %ymm4, %ymm14
 	vpermq	$0xb5, %ymm4, %ymm4
 
-	movl	$1, %eax
-	kmovw	%eax, %k7
-	vpaddq	.Led_2p0(%rip){1to4}, %ymm0, %ymm0{%k7}
+	kmovw	%r10d, %k7
+	vpaddq	.Led_2048p0(%rip){1to4}, %ymm0, %ymm0{%k7}
 	vpsubq	%ymm10, %ymm0, %ymm0{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm1, %ymm1{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm1, %ymm1{%k7}
 	vpsubq	%ymm11, %ymm1, %ymm1{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm2, %ymm2{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm2, %ymm2{%k7}
 	vpsubq	%ymm12, %ymm2, %ymm2{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm3, %ymm3{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm3, %ymm3{%k7}
 	vpsubq	%ymm13, %ymm3, %ymm3{%k7}
-	vpaddq	.Led_2p1(%rip){1to4}, %ymm4, %ymm4{%k7}
+	vpaddq	.Led_2048p1(%rip){1to4}, %ymm4, %ymm4{%k7}
 	vpsubq	%ymm14, %ymm4, %ymm4{%k7}
 
-	movl	$2, %eax
-	kmovw	%eax, %k7
+	kmovw	%r11d, %k7
 	vpaddq	%ymm10, %ymm0, %ymm0{%k7}
 	vpaddq	%ymm11, %ymm1, %ymm1{%k7}
 	vpaddq	%ymm12, %ymm2, %ymm2{%k7}
@@ -1088,6 +1121,11 @@ hw_ed25519_verify_ifma_core:
 	.endr
 	movq	$1, (OFF_CUR+16)(%rsp)	/* Z_A = 1 */
 
+	/* Pin mask constants in caller-saved GPRs for PT5_DBL / PT5_ADD_CACHED_CLEAN / PT5_TO_CACHED. */
+	movl	$0xd, %r9d
+	movl	$1, %r10d
+	movl	$2, %r11d
+
 	/* Precompute a_odds[0..7] = (1, 3, 5, 7, 9, 11, 13, 15) * (-A) in cached form. */
 	FE5X4_LOAD OFF_CUR
 	leaq	(OFF_AODDS+0)(%rsp), %rdi
@@ -1106,8 +1144,7 @@ hw_ed25519_verify_ifma_core:
 	movl	%ecx, (OFF_CANON+72)(%rsp)
 	FE5X4_LOAD OFF_CUR
 	leaq	OFF_A2(%rsp), %rsi
-	xorl	%edx, %edx		/* neg = 0 */
-	PT5_ADD_CACHED_CLEAN %rsi, %edx
+	PT5_ADD_CACHED_CLEAN %rsi, %edx, 0
 	FE5X4_STORE OFF_CUR
 	movq	(OFF_CANON+64)(%rsp), %rdi
 	PT5_TO_CACHED %rdi
@@ -1125,19 +1162,14 @@ hw_ed25519_verify_ifma_core:
 	FE5X4_STORE OFF_CUR, %ymm0, %ymm0, %ymm0, %ymm0, %ymm0
 	movq	$1, (OFF_CUR+8)(%rsp)	/* Y = 1 */
 	movq	$1, (OFF_CUR+16)(%rsp)	/* Z = 1 */
-
 	testl	%ebx, %ebx
 	js	.Lverify_eq
-
-	/* Keep P in %ymm0..%ymm4 across the loop; save loop vars in r14/r15/rbx/r13. */
 	leaq	.Led_b_odds(%rip), %r13	/* base of 64-entry B_ODDS table */
-	movl	%ebx, (OFF_CANON+80)(%rsp) /* save top */
-
 	FE5X4_LOAD OFF_CUR
+	jmp	.Lskip_dbl
+
 .p2align 4
 .Lwnaf_loop:
-	cmpl	(OFF_CANON+80)(%rsp), %ebx
-	je	.Lskip_dbl
 	PT5_DBL
 .Lskip_dbl:
 	/* Check ws[i] (B digit, wNAF-8). */
@@ -1150,10 +1182,11 @@ hw_ed25519_verify_ifma_core:
 	subq	%rcx, %rax		/* |d| */
 	subq	$1, %rax
 	shrq	$1, %rax		/* idx in 0..63 */
-	imulq	$160, %rax, %rax
+	leaq	(%rax,%rax,4), %rax	/* 5*idx */
+	shlq	$5, %rax		/* 160*idx */
 	leaq	(%r13,%rax), %rdi
 	andl	$0xf, %ecx		/* neg_mask: 0 or 0xf */
-	PT5_ADD_CACHED_CLEAN %rdi, %ecx
+	PT5_ADD_CACHED_CLEAN %rdi, %ecx, 1
 .Lno_b:
 	/* Check wh[i] (A digit, wNAF-5). */
 	movsbq	(%r15,%rbx), %rax
@@ -1165,14 +1198,17 @@ hw_ed25519_verify_ifma_core:
 	subq	%rcx, %rax
 	subq	$1, %rax
 	shrq	$1, %rax		/* idx in 0..7 */
-	imulq	$160, %rax, %rax
+	leaq	(%rax,%rax,4), %rax	/* 5*idx */
+	shlq	$5, %rax		/* 160*idx */
 	leaq	OFF_AODDS(%rsp,%rax), %rdi
 	andl	$0xf, %ecx
-	PT5_ADD_CACHED_CLEAN %rdi, %ecx
+	PT5_ADD_CACHED_CLEAN %rdi, %ecx, 1
 .Lno_a:
 	decl	%ebx
 	jns	.Lwnaf_loop
 
+	/* Carry P so Z_dup < 2^52 before FE5X4_MUL_REGS in .Lverify_eq. */
+	FE5X4_CARRY_04
 	FE5X4_STORE OFF_CUR
 
 .Lverify_eq:
@@ -1256,12 +1292,20 @@ hw_ed25519_verify_ifma_core:
 	.quad 0x000fffffffffffd9
 .Led_2p1:
 	.quad 0x000ffffffffffffe
-.Led_4p0:
-	.quad 0x001fffffffffffb4
-.Led_4p1:
-	.quad 0x001ffffffffffffc
+.Led_2048p0:
+	.quad 0x3fffffffffff6800
+.Led_2048p1:
+	.quad 0x3ffffffffffff800
 .Led_one:
 	.quad 1
+
+.p2align 5
+.Led_perm_pos:
+	.quad 0, 1, 2, 0
+	.quad 2, 3, 1, 3
+.Led_perm_neg:
+	.quad 0, 2, 1, 0
+	.quad 1, 3, 2, 3
 
 .p2align 5
 .Led_k_d:

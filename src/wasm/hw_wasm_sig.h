@@ -98,6 +98,8 @@ int hw_sig_verify_tls13_cv_ctx(uint16_t sig_scheme, const hw_sig_pubkey *pk, con
                                const uint8_t *transcript_hash, size_t hash_len, const uint8_t *sig, size_t sig_len);
 
 // Direct digest-level helpers (useful for unit tests and TLS 1.2 ServerKeyExchange).
+int hw_sig_rsa_modexp(const hw_sig_pubkey *pk, const uint8_t *sig, size_t sig_len, uint8_t *em_out,
+                      size_t *mod_bits_out);
 int hw_sig_verify_ecdsa_digest(uint8_t key_type, const hw_sig_pubkey *pk, const uint8_t *digest, size_t digest_len,
                                const uint8_t *der_sig, size_t der_sig_len);
 int hw_sig_verify_rsa_pkcs1_digest(const hw_sig_pubkey *pk, int hash_alg, const uint8_t *digest, size_t digest_len,

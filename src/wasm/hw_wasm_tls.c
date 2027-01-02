@@ -297,226 +297,18 @@ void hw_dealloc(uint32_t ptr, uint32_t len) {
 }
 
 // ===========================================================================
-// 3. Minimal X.509 DER SPKI RSA (n, e) Extractor & RSA Montgomery ModExp
+// 3. Minimal RSA Constant & Public Buffer Helper
 // ===========================================================================
 
 #define RSA_MAX_BYTES 512u
-#define RSA_MAX_LIMBS (RSA_MAX_BYTES / 4u)
 
-static int der_read_tlv(const uint8_t *buf, uint32_t len, uint32_t *pos, uint8_t *out_tag, const uint8_t **out_val,
-                        uint32_t *out_len) {
-	if (*pos + 2u > len) return -1;
-	uint8_t tag = buf[(*pos)++];
-	uint8_t lb = buf[(*pos)++];
-	uint32_t vlen = 0;
-	if ((lb & 0x80u) == 0u) {
-		vlen = lb;
-	} else {
-		uint32_t nbytes = lb & 0x7fu;
-		if (nbytes == 0u || nbytes > 3u || *pos + nbytes > len) return -1;
-		for (uint32_t i = 0; i < nbytes; i++) vlen = (vlen << 8) | buf[(*pos)++];
-	}
-	if (vlen > len - *pos) return -1;
-	*out_tag = tag;
-	*out_val = buf + *pos;
-	*out_len = vlen;
-	*pos += vlen;
-	return 0;
-}
-
-static int x509_extract_rsa_pub(const uint8_t *der, uint32_t der_len, uint8_t n_out[RSA_MAX_BYTES], uint32_t *n_len_out,
-                                uint8_t e_out[RSA_MAX_BYTES], uint32_t *e_len_out) {
-	static const uint8_t rsa_oid[] = {0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01};
-	uint32_t p0 = 0, clen = 0;
-	uint8_t tag = 0;
-	const uint8_t *val = NULL;
-	if (der_read_tlv(der, der_len, &p0, &tag, &val, &clen) != 0 || tag != 0x30u) return -1;
-	// TBSCertificate
-	uint32_t ptbs = 0, tbs_len = 0;
-	const uint8_t *tbs = NULL;
-	if (der_read_tlv(val, clen, &ptbs, &tag, &tbs, &tbs_len) != 0 || tag != 0x30u) return -1;
-	// Walk TBS fields: optional [0] version, serial, sig, issuer, validity, subject, SPKI
-	uint32_t pos = 0, flen = 0;
-	const uint8_t *fval = NULL;
-	if (der_read_tlv(tbs, tbs_len, &pos, &tag, &fval, &flen) != 0) return -1;
-	if (tag == 0xa0u) {
-		if (der_read_tlv(tbs, tbs_len, &pos, &tag, &fval, &flen) != 0) return -1;
-	}
-	if (tag != 0x02u) return -1; // serialNumber
-	for (int i = 0; i < 4; i++) { // signature, issuer, validity, subject
-		if (der_read_tlv(tbs, tbs_len, &pos, &tag, &fval, &flen) != 0 || tag != 0x30u) return -1;
-	}
-	// subjectPublicKeyInfo
-	if (der_read_tlv(tbs, tbs_len, &pos, &tag, &fval, &flen) != 0 || tag != 0x30u) return -1;
-	uint32_t sp = 0, alen = 0, bklen = 0;
-	const uint8_t *aval = NULL, *bkval = NULL;
-	if (der_read_tlv(fval, flen, &sp, &tag, &aval, &alen) != 0 || tag != 0x30u) return -1;
-	if (alen < sizeof(rsa_oid) || !hw_wasm_ct_equal(aval, rsa_oid, sizeof(rsa_oid))) return -1;
-	if (der_read_tlv(fval, flen, &sp, &tag, &bkval, &bklen) != 0 || tag != 0x03u || bklen < 10u || bkval[0] != 0x00u) {
-		return -1;
-	}
-	// RSAPublicKey SEQUENCE { modulus INTEGER, publicExponent INTEGER }
-	uint32_t rp = 0, rklen = 0;
-	const uint8_t *rkval = NULL;
-	if (der_read_tlv(bkval + 1u, bklen - 1u, &rp, &tag, &rkval, &rklen) != 0 || tag != 0x30u) return -1;
-	uint32_t kp = 0, nlen = 0, elen = 0;
-	const uint8_t *nval = NULL, *eval = NULL;
-	if (der_read_tlv(rkval, rklen, &kp, &tag, &nval, &nlen) != 0 || tag != 0x02u) return -1;
-	if (der_read_tlv(rkval, rklen, &kp, &tag, &eval, &elen) != 0 || tag != 0x02u) return -1;
-	while (nlen > 0 && nval[0] == 0x00u) {
-		nval++;
-		nlen--;
-	}
-	while (elen > 0 && eval[0] == 0x00u) {
-		eval++;
-		elen--;
-	}
-	if (nlen < 64u || nlen > RSA_MAX_BYTES || (nval[nlen - 1u] & 1u) == 0u) return -1;
-	if (elen == 0u || elen > RSA_MAX_BYTES) return -1;
-	__builtin_memcpy(n_out, nval, nlen);
-	*n_len_out = nlen;
-	__builtin_memcpy(e_out, eval, elen);
-	*e_len_out = elen;
-	return 0;
-}
-
-static void bn_from_be(uint32_t *out, uint32_t limbs, const uint8_t *be, uint32_t len) {
-	for (uint32_t i = 0; i < limbs; i++) out[i] = 0;
-	for (uint32_t i = 0; i < len; i++) {
-		uint32_t b = be[len - 1u - i];
-		out[i >> 2] |= b << ((i & 3u) << 3);
-	}
-}
-
-static void bn_to_be(const uint32_t *in, uint8_t *be, uint32_t len) {
-	for (uint32_t i = 0; i < len; i++) {
-		be[len - 1u - i] = (uint8_t)(in[i >> 2] >> ((i & 3u) << 3));
-	}
-}
-
-static int bn_gte(const uint32_t *a, const uint32_t *b, uint32_t limbs) {
-	for (uint32_t i = limbs; i > 0; i--) {
-		if (a[i - 1u] != b[i - 1u]) return a[i - 1u] > b[i - 1u];
+static inline int tls_bytes_eq(const uint8_t *a, const uint8_t *b, uint32_t n) {
+	if (n == 0) return 1;
+	if (a[0] != b[0] || a[n - 1u] != b[n - 1u]) return 0;
+	for (uint32_t i = 1u; i + 1u < n; i++) {
+		if (a[i] != b[i]) return 0;
 	}
 	return 1;
-}
-
-static void bn_sub(uint32_t *a, const uint32_t *b, uint32_t limbs) {
-	uint64_t borrow = 0;
-	for (uint32_t i = 0; i < limbs; i++) {
-		uint64_t d = (uint64_t)a[i] - (uint64_t)b[i] - borrow;
-		a[i] = (uint32_t)d;
-		borrow = (d >> 63) & 1ull;
-	}
-}
-
-// CIOS Montgomery multiplication: r = a * b * R^{-1} mod n (R = 2^(32*limbs)).
-static void bn_mont_mul(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *n, uint32_t n0inv,
-                        uint32_t limbs, uint32_t *t) {
-	for (uint32_t i = 0; i <= limbs + 1u; i++) t[i] = 0;
-	for (uint32_t i = 0; i < limbs; i++) {
-		uint64_t c = 0;
-		uint64_t ai = a[i];
-		for (uint32_t j = 0; j < limbs; j++) {
-			uint64_t u = (uint64_t)t[j] + ai * b[j] + c;
-			t[j] = (uint32_t)u;
-			c = u >> 32;
-		}
-		uint64_t s = (uint64_t)t[limbs] + c;
-		t[limbs] = (uint32_t)s;
-		t[limbs + 1u] = (uint32_t)(s >> 32);
-
-		uint32_t m = t[0] * n0inv;
-		uint64_t u0 = (uint64_t)t[0] + (uint64_t)m * n[0];
-		c = u0 >> 32;
-		for (uint32_t j = 1; j < limbs; j++) {
-			uint64_t u = (uint64_t)t[j] + (uint64_t)m * n[j] + c;
-			t[j - 1u] = (uint32_t)u;
-			c = u >> 32;
-		}
-		s = (uint64_t)t[limbs] + c;
-		t[limbs - 1u] = (uint32_t)s;
-		t[limbs] = t[limbs + 1u] + (uint32_t)(s >> 32);
-	}
-	uint32_t borrow = 0;
-	if (t[limbs] || bn_gte(t, n, limbs)) {
-		uint64_t br = 0;
-		for (uint32_t i = 0; i < limbs; i++) {
-			uint64_t d = (uint64_t)t[i] - (uint64_t)n[i] - br;
-			r[i] = (uint32_t)d;
-			br = (d >> 63) & 1ull;
-		}
-		borrow = (uint32_t)br;
-	}
-	if (!t[limbs] && !bn_gte(t, n, limbs)) {
-		for (uint32_t i = 0; i < limbs; i++) r[i] = t[i];
-	}
-	(void)borrow;
-}
-
-typedef struct {
-	uint32_t n[RSA_MAX_LIMBS];
-	uint32_t r2[RSA_MAX_LIMBS];
-	uint32_t base[RSA_MAX_LIMBS];
-	uint32_t acc[RSA_MAX_LIMBS];
-	uint32_t tmp[RSA_MAX_LIMBS];
-	uint32_t t[RSA_MAX_LIMBS + 2u];
-} rsa_scratch;
-
-static int rsa_modexp_be(rsa_scratch *sc, const uint8_t *msg, uint32_t nlen, const uint8_t *n_be, const uint8_t *e_be,
-                         uint32_t elen, uint8_t *out) {
-	if (nlen < 64u || nlen > RSA_MAX_BYTES || (n_be[nlen - 1u] & 1u) == 0u || elen == 0u) return -1;
-	uint32_t limbs = (nlen + 3u) >> 2;
-	bn_from_be(sc->n, limbs, n_be, nlen);
-	bn_from_be(sc->tmp, limbs, msg, nlen);
-	if (bn_gte(sc->tmp, sc->n, limbs)) return -1;
-	uint32_t inv = 1u;
-	for (int i = 0; i < 5; i++) inv *= 2u - sc->n[0] * inv;
-	uint32_t n0inv = 0u - inv;
-	// r2 = 2^(64*limbs) mod n
-	for (uint32_t i = 0; i < limbs; i++) sc->r2[i] = 0;
-	sc->r2[0] = 1u;
-	uint32_t total_bits = limbs * 64u;
-	for (uint32_t b = 0; b < total_bits; b++) {
-		uint32_t carry = 0;
-		for (uint32_t i = 0; i < limbs; i++) {
-			uint32_t nc = sc->r2[i] >> 31;
-			sc->r2[i] = (sc->r2[i] << 1) | carry;
-			carry = nc;
-		}
-		if (carry || bn_gte(sc->r2, sc->n, limbs)) bn_sub(sc->r2, sc->n, limbs);
-	}
-	bn_mont_mul(sc->base, sc->tmp, sc->r2, sc->n, n0inv, limbs, sc->t);
-	for (uint32_t i = 0; i < limbs; i++) sc->tmp[i] = 0;
-	sc->tmp[0] = 1u;
-	bn_mont_mul(sc->acc, sc->tmp, sc->r2, sc->n, n0inv, limbs, sc->t);
-	int started = 0;
-	for (uint32_t byte_i = 0; byte_i < elen; byte_i++) {
-		uint8_t eb = e_be[byte_i];
-		for (int bit = 7; bit >= 0; bit--) {
-			if (started) {
-				bn_mont_mul(sc->tmp, sc->acc, sc->acc, sc->n, n0inv, limbs, sc->t);
-				__builtin_memcpy(sc->acc, sc->tmp, limbs * sizeof(uint32_t));
-			}
-			if ((eb >> bit) & 1u) {
-				if (!started) {
-					__builtin_memcpy(sc->acc, sc->base, limbs * sizeof(uint32_t));
-					started = 1;
-				} else {
-					bn_mont_mul(sc->tmp, sc->acc, sc->base, sc->n, n0inv, limbs, sc->t);
-					__builtin_memcpy(sc->acc, sc->tmp, limbs * sizeof(uint32_t));
-				}
-			}
-		}
-	}
-	for (uint32_t i = 0; i < limbs; i++) sc->tmp[i] = 0;
-	sc->tmp[0] = 1u;
-	bn_mont_mul(sc->base, sc->acc, sc->tmp, sc->n, n0inv, limbs, sc->t);
-	bn_to_be(sc->base, out, nlen);
-	hw_wasm_wipe(sc->base, limbs * sizeof(uint32_t));
-	hw_wasm_wipe(sc->acc, limbs * sizeof(uint32_t));
-	hw_wasm_wipe(sc->tmp, limbs * sizeof(uint32_t));
-	return 0;
 }
 
 // ===========================================================================
@@ -634,11 +426,6 @@ typedef struct {
 	uint64_t wr_seq;
 	int rd_encrypted;
 	int wr_encrypted;
-	uint32_t rsa_n_len;
-	uint32_t rsa_e_len;
-	uint8_t rsa_n[RSA_MAX_BYTES];
-	uint8_t rsa_e[RSA_MAX_BYTES];
-	rsa_scratch rsa_sc;
 	uint8_t cert_buf[TLS_CERT_BUF_CAP];
 	uint32_t cert_offs[TLS_CERT_MAX_CNT];
 	uint32_t cert_lens[TLS_CERT_MAX_CNT];
@@ -1337,22 +1124,24 @@ static int tls_verify_cert_chain(hw_tls_sess *s, const uint8_t *const *certs, co
 			return -1;
 		}
 	}
-	// If SPKI SHA-256 pin is set, enforce it.
+	// If SPKI SHA-256 pin is set, parse leaf once to enforce the pin and capture leaf_pk.
+	hw_x509_cert leaf;
+	int parsed_leaf = 0;
 	if (s->has_spki_pin) {
 		uint8_t spki_dig[32];
-		if (hw_x509_spki_sha256(certs[0], lens[0], spki_dig) != HW_X509_OK ||
-		    !hw_wasm_ct_equal(spki_dig, s->spki_pin_sha256, 32u)) {
+		if (hw_x509_parse(certs[0], lens[0], &leaf) != HW_X509_OK) {
+			tls_set_err(s, "spki pin mismatch");
+			return -1;
+		}
+		parsed_leaf = 1;
+		hw_sig_sha256(leaf.spki_der, leaf.spki_der_len, spki_dig);
+		if (!hw_wasm_ct_equal(spki_dig, s->spki_pin_sha256, 32u)) {
 			tls_set_err(s, "spki pin mismatch");
 			return -1;
 		}
 	}
-	// Always parse leaf SPKI so TLS 1.3 CertificateVerify can be checked.
-	hw_x509_cert leaf;
-	if (hw_x509_parse(certs[0], lens[0], &leaf) == HW_X509_OK) {
-		s->leaf_pk = leaf.pubkey;
-		s->has_leaf_pk = 1;
-	}
 	// When neither leaf pin nor SPKI pin is set, require full WebPKI chain validation (fail closed!).
+	// hw_x509_verify_chain parses the leaf once and outputs leaf_pk directly.
 	if (!s->has_pin && !s->has_spki_pin) {
 		if (g_now_ms == 0) {
 			tls_set_err(s, "current time unset (call hw_tls_set_now_ms)");
@@ -1365,6 +1154,10 @@ static int tls_verify_cert_chain(hw_tls_sess *s, const uint8_t *const *certs, co
 			return -1;
 		}
 		s->leaf_pk = pk;
+		s->has_leaf_pk = 1;
+	} else if (parsed_leaf || hw_x509_parse(certs[0], lens[0], &leaf) == HW_X509_OK) {
+		// Pinned connection: keep leaf SPKI so TLS 1.3 CertificateVerify / TLS 1.2 SKE/RSA can run.
+		s->leaf_pk = leaf.pubkey;
 		s->has_leaf_pk = 1;
 	}
 	return 0;
@@ -1389,7 +1182,7 @@ static int tls_save_and_verify_cert_list(hw_tls_sess *s, const uint8_t *list, ui
 			// Skip exact duplicate certs (some origins such as fid.agkn.com send [leaf, leaf, inter, root]).
 			int dup = 0;
 			for (uint32_t j = 0; j < count; j++) {
-				if (lens[j] == clen && hw_wasm_ct_equal(ptrs[j], list + pos, clen)) {
+				if (lens[j] == clen && tls_bytes_eq(ptrs[j], list + pos, clen)) {
 					dup = 1;
 					break;
 				}
@@ -1596,9 +1389,18 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 		}
 		s->group = ks_group;
 		hw_wasm_wipe(s->priv, sizeof(s->priv));
-		hw_wasm_wipe(s->p256_priv, sizeof(s->p256_priv));
-		hw_wasm_wipe(s->p384_priv, sizeof(s->p384_priv));
-		hw_wasm_wipe(s->mlkem_dk, sizeof(s->mlkem_dk));
+		if (s->has_p256) {
+			hw_wasm_wipe(s->p256_priv, sizeof(s->p256_priv));
+			s->has_p256 = 0;
+		}
+		if (s->has_p384) {
+			hw_wasm_wipe(s->p384_priv, sizeof(s->p384_priv));
+			s->has_p384 = 0;
+		}
+		if (s->has_mlkem) {
+			hw_wasm_wipe(s->mlkem_dk, sizeof(s->mlkem_dk));
+			s->has_mlkem = 0;
+		}
 
 		if (got_psk && psk_idx == 0u && s->psk_offered && s->psk_cipher == cipher) {
 			// Enforce original trust policy (cert pin, SPKI pin, and now_ms != 0 when unpinned) before resuming.
@@ -1875,9 +1677,7 @@ static int tls12_handle_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_l
 	}
 	if (tls_save_and_verify_cert_list(s, b + 3u, list_len, 0) != 0) return -1;
 	if (tls12_is_rsa_kx(s->cipher)) {
-		if (s->cert_count == 0 ||
-		    x509_extract_rsa_pub(s->cert_buf + s->cert_offs[0], s->cert_lens[0], s->rsa_n, &s->rsa_n_len, s->rsa_e,
-		                         &s->rsa_e_len) != 0) {
+		if (!s->has_leaf_pk || s->leaf_pk.key_type != HW_SIG_KEY_RSA) {
 			tls_set_err(s, "RSA SPKI parse failed");
 			return -1;
 		}
@@ -1967,8 +1767,8 @@ static int tls12_handle_shd(hw_tls_sess *s, const uint8_t *msg, uint32_t body_le
 	uint8_t cke[4u + 2u + RSA_MAX_BYTES];
 	uint32_t cke_len = 0;
 	if (tls12_is_rsa_kx(s->cipher)) {
-		uint32_t k = s->rsa_n_len;
-		if (k < 64u || k > RSA_MAX_BYTES) {
+		uint32_t k = (uint32_t)s->leaf_pk.key_len;
+		if (!s->has_leaf_pk || s->leaf_pk.key_type != HW_SIG_KEY_RSA || k < 128u || k > RSA_MAX_BYTES) {
 			tls_set_err(s, "invalid RSA modulus size");
 			return -1;
 		}
@@ -1995,9 +1795,9 @@ static int tls12_handle_shd(hw_tls_sess *s, const uint8_t *msg, uint32_t body_le
 		cke[3] = (uint8_t)body;
 		cke[4] = (uint8_t)(k >> 8);
 		cke[5] = (uint8_t)k;
-		int rc = rsa_modexp_be(&s->rsa_sc, em, k, s->rsa_n, s->rsa_e, s->rsa_e_len, cke + 6u);
+		int rc = hw_sig_rsa_modexp(&s->leaf_pk, em, k, cke + 6u, NULL);
 		hw_wasm_wipe(em, k);
-		if (rc != 0) {
+		if (rc != HW_SIG_OK) {
 			tls_set_err(s, "RSA modexp failed");
 			return -1;
 		}
@@ -2561,6 +2361,5 @@ void hw_tls_free(uint32_t id) {
 	hw_tls_sess *s = tls_get(id);
 	if (!s) return;
 	tls_wipe_secrets(s);
-	hw_wasm_wipe(&s->rsa_sc, sizeof(s->rsa_sc));
 	s->used = 0;
 }

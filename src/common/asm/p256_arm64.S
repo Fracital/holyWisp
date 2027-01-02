@@ -6,13 +6,16 @@
  * Every function is constant-time: zero secret-dependent branches or memory indexing.
  * Uses base ARMv8-A instructions (mul, umulh, adds, adcs, subs, sbcs, csel, csetm).
  *
- * Key optimizations over generic CIOS:
+ * Key optimizations:
  *   - hw_p256_mont_mul_p_arm64: fully unrolled CIOS using the P-256 prime identity
  *     p + 1 = 2^256 - 2^224 + 2^192 + 2^96 (multiply-free Montgomery reduction: 16 mul/umulh
- *     pairs instead of 28, zero loop overhead, minimal callee-save traffic).
- *   - hw_p256_mont_sqr_p_arm64: dedicated 10-mul symmetric squaring + 4-step multiply-free
- *     P-256 Montgomery reduction (10 mul/umulh pairs instead of 28).
+ *     pairs instead of 28). Batched mul/umulh per step with clean NZCV flag chains and
+ *     compact modulus construction (zero loop overhead, minimal callee-save traffic).
+ *   - hw_p256_mont_sqr_p_arm64: dedicated 10-mul symmetric squaring + fused 4-step
+ *     multiply-free P-256 Montgomery reduction (eliminates 4 serial adc+adds carry merges).
  *   - hw_p256_mont_mul_arm64: fully unrolled 4x CIOS (zero loop/index overhead).
+ *   - hw_p256_mont_add/sub/neg_arm64: hoisted modulus loads overlapping flag chains,
+ *     parallel csel conditional-add in mont_sub, and interleaved zero-check in mont_neg.
  *
  * C declarations:
  *   void hw_p256_mont_mul_arm64(uint64_t r[4], const uint64_t a[4],
@@ -43,12 +46,12 @@
  * Scratch: p0..p3, h0..h3, c (9 regs). */
 .macro P256_CIOS_GEN_STEP a0, a1, a2, a3, m0, m1, m2, m3, bi, m0inv, t0, t1, t2, t3, t4, p0, p1, p2, p3, h0, h1, h2, h3, c
 	mul	\p0, \a0, \bi
-	umulh	\h0, \a0, \bi
 	mul	\p1, \a1, \bi
-	umulh	\h1, \a1, \bi
 	mul	\p2, \a2, \bi
-	umulh	\h2, \a2, \bi
 	mul	\p3, \a3, \bi
+	umulh	\h0, \a0, \bi
+	umulh	\h1, \a1, \bi
+	umulh	\h2, \a2, \bi
 	umulh	\h3, \a3, \bi
 
 	adds	\t0, \t0, \p0
@@ -66,12 +69,12 @@
 	adc	\c, xzr, xzr
 
 	mul	\p0, \bi, \m0
-	umulh	\h0, \bi, \m0
 	mul	\p1, \bi, \m1
-	umulh	\h1, \bi, \m1
 	mul	\p2, \bi, \m2
-	umulh	\h2, \bi, \m2
 	mul	\p3, \bi, \m3
+	umulh	\h0, \bi, \m0
+	umulh	\h1, \bi, \m1
+	umulh	\h2, \bi, \m2
 	umulh	\h3, \bi, \m3
 
 	adds	xzr, \t0, \p0
@@ -93,6 +96,7 @@
  *   q * (p + 1) / 2^64 = [ql, qh, t2, t3]
  * where ql = q << 32, qh = q >> 32, (borrow, t2) = q - ql, t3 = q - qh - borrow.
  * Verified exact for all 64-bit q: eliminates the trailing subs/sbcs/sbc chain.
+ * Batched mul/umulh with clean NZCV flag chains.
  * Inputs:  a0..a3, bi, t0..t4
  * Output:  (t1, t2, t3, t4, t5) -> rotated into caller's accumulator order.
  * Scratch: p0..p3, h0..h3, t5. */
@@ -131,10 +135,11 @@
 	adc	\t5, \t5, xzr
 .endm
 
-/* Multiply-free reduction step for 512-bit SOS squaring mod P-256 prime p.
- * Adds q*(p+1)/2^64 (where q = r0) into (r1, r2, r3, r4), carry into cy.
- * Scratch: ql, qh, qd, qt, cy. */
-.macro P256_REDUCE_P_LIMB r0, r1, r2, r3, r4, ql, qh, qd, qt, cy
+/* Fused multiply-free reduction step for 512-bit SOS squaring mod P-256 prime p.
+ * Adds q*(p+1)/2^64 (where q = r0) into (r1, r2, r3, r4), folding carry directly into r5
+ * via adcs (eliminates separate adc cy + adds r5, r5, cy per step).
+ * Scratch: ql, qh, qd, qt. */
+.macro P256_REDUCE_P_LIMB_FAST r0, r1, r2, r3, r4, r5, ql, qh, qd, qt
 	lsl	\ql, \r0, #32
 	lsr	\qh, \r0, #32
 	subs	\qd, \r0, \ql
@@ -144,7 +149,7 @@
 	adcs	\r2, \r2, \qh
 	adcs	\r3, \r3, \qd
 	adcs	\r4, \r4, \qt
-	adc	\cy, xzr, xzr
+	adcs	\r5, \r5, xzr
 .endm
 
 /* --------------------------------------------------------------------------
@@ -169,12 +174,12 @@ FUNC_START SYM(hw_p256_mont_mul_arm64), 4
 	/* i = 0 (accumulator starts at 0) */
 	ldr	x13, [x2, #0]
 	mul	x19, x5, x13
-	umulh	x24, x5, x13
 	mul	x20, x6, x13
-	umulh	x25, x6, x13
 	mul	x21, x7, x13
-	umulh	x26, x7, x13
 	mul	x22, x8, x13
+	umulh	x24, x5, x13
+	umulh	x25, x6, x13
+	umulh	x26, x7, x13
 	umulh	x27, x8, x13
 
 	adds	x20, x20, x24
@@ -184,12 +189,12 @@ FUNC_START SYM(hw_p256_mont_mul_arm64), 4
 
 	mul	x13, x19, x4			/* q0 */
 	mul	x14, x13, x9
-	umulh	x24, x13, x9
 	mul	x15, x13, x10
-	umulh	x25, x13, x10
 	mul	x16, x13, x11
-	umulh	x26, x13, x11
 	mul	x17, x13, x12
+	umulh	x24, x13, x9
+	umulh	x25, x13, x10
+	umulh	x26, x13, x11
 	umulh	x27, x13, x12
 
 	adds	xzr, x19, x14
@@ -293,11 +298,9 @@ FUNC_START SYM(hw_p256_mont_mul_p_arm64), 4
 
 	/* Constant-time conditional subtract p = { -1, 0xffffffff, 0, 0xffffffff00000001 } */
 	mov	x5, #-1
-	movz	x6, #0xffff
-	movk	x6, #0xffff, lsl #16
-	movz	x8, #0x0001
-	movk	x8, #0xffff, lsl #32
-	movk	x8, #0xffff, lsl #48
+	mov	w6, #-1				/* 0x00000000ffffffff */
+	lsl	x8, x6, #32
+	orr	x8, x8, #1			/* 0xffffffff00000001 */
 
 	subs	x15, x13, x5
 	sbcs	x16, x14, x6
@@ -322,7 +325,7 @@ FUNC_END SYM(hw_p256_mont_mul_p_arm64)
 /* --------------------------------------------------------------------------
  * void hw_p256_mont_sqr_p_arm64(uint64_t r[4], const uint64_t a[4])
  *   x0 = r, x1 = a
- *   Dedicated 10-mul symmetric squaring + 4-step multiply-free P-256 reduction.
+ *   Dedicated 10-mul symmetric squaring + fused 4-step multiply-free P-256 reduction.
  *   Only 10 mul + 10 umulh total (vs 28+28 generic).
  * -------------------------------------------------------------------------- */
 FUNC_START SYM(hw_p256_mont_sqr_p_arm64), 4
@@ -393,32 +396,26 @@ FUNC_START SYM(hw_p256_mont_sqr_p_arm64), 4
 	adcs	x12, x12, x20
 	adc	x13, x13, x21
 
-	/* 4-step multiply-free Montgomery reduction mod p (result in x10..x13, carry in x14) */
-	P256_REDUCE_P_LIMB x6, x7, x8, x9, x10, x19, x20, x21, x23, x22
-	adds	x11, x11, x22
+	/* Fused 4-step multiply-free Montgomery reduction mod p (result in x10..x14) */
+	P256_REDUCE_P_LIMB_FAST x6, x7, x8, x9, x10, x11, x19, x20, x21, x23
 	adcs	x12, x12, xzr
 	adcs	x13, x13, xzr
 	adc	x14, xzr, xzr
 
-	P256_REDUCE_P_LIMB x7, x8, x9, x10, x11, x19, x20, x21, x23, x22
-	adds	x12, x12, x22
+	P256_REDUCE_P_LIMB_FAST x7, x8, x9, x10, x11, x12, x19, x20, x21, x23
 	adcs	x13, x13, xzr
 	adc	x14, x14, xzr
 
-	P256_REDUCE_P_LIMB x8, x9, x10, x11, x12, x19, x20, x21, x23, x22
-	adds	x13, x13, x22
+	P256_REDUCE_P_LIMB_FAST x8, x9, x10, x11, x12, x13, x19, x20, x21, x23
 	adc	x14, x14, xzr
 
-	P256_REDUCE_P_LIMB x9, x10, x11, x12, x13, x19, x20, x21, x23, x22
-	add	x14, x14, x22
+	P256_REDUCE_P_LIMB_FAST x9, x10, x11, x12, x13, x14, x19, x20, x21, x23
 
 	/* Constant-time conditional subtract p */
 	mov	x2, #-1
-	movz	x3, #0xffff
-	movk	x3, #0xffff, lsl #16
-	movz	x5, #0x0001
-	movk	x5, #0xffff, lsl #32
-	movk	x5, #0xffff, lsl #48
+	mov	w3, #-1				/* 0x00000000ffffffff */
+	lsl	x5, x3, #32
+	orr	x5, x5, #1			/* 0xffffffff00000001 */
 
 	subs	x15, x10, x2
 	sbcs	x16, x11, x3
@@ -448,23 +445,23 @@ FUNC_START SYM(hw_p256_mont_add_arm64), 4
 	ldp	x6, x7, [x1, #16]
 	ldp	x8, x9, [x2, #0]
 	ldp	x10, x11, [x2, #16]
+	ldp	x13, x14, [x3, #0]		/* hoisted modulus loads */
+	ldp	x15, x16, [x3, #16]
 	adds	x4, x4, x8
 	adcs	x5, x5, x9
 	adcs	x6, x6, x10
 	adcs	x7, x7, x11
 	adc	x12, xzr, xzr
 
-	ldp	x8, x9, [x3, #0]
-	ldp	x10, x11, [x3, #16]
-	subs	x13, x4, x8
-	sbcs	x14, x5, x9
-	sbcs	x15, x6, x10
-	sbcs	x16, x7, x11
+	subs	x8, x4, x13
+	sbcs	x9, x5, x14
+	sbcs	x10, x6, x15
+	sbcs	x11, x7, x16
 	sbcs	xzr, x12, xzr
-	csel	x4, x13, x4, hs
-	csel	x5, x14, x5, hs
-	csel	x6, x15, x6, hs
-	csel	x7, x16, x7, hs
+	csel	x4, x8, x4, hs
+	csel	x5, x9, x5, hs
+	csel	x6, x10, x6, hs
+	csel	x7, x11, x7, hs
 	stp	x4, x5, [x0, #0]
 	stp	x6, x7, [x0, #16]
 	ret
@@ -479,18 +476,16 @@ FUNC_START SYM(hw_p256_mont_sub_arm64), 4
 	ldp	x6, x7, [x1, #16]
 	ldp	x8, x9, [x2, #0]
 	ldp	x10, x11, [x2, #16]
+	ldp	x13, x14, [x3, #0]		/* hoisted modulus loads */
+	ldp	x15, x16, [x3, #16]
 	subs	x4, x4, x8
 	sbcs	x5, x5, x9
 	sbcs	x6, x6, x10
 	sbcs	x7, x7, x11
-	csetm	x12, lo			/* all-1s if borrow (a < b), else 0 */
-
-	ldp	x8, x9, [x3, #0]
-	ldp	x10, x11, [x3, #16]
-	and	x8, x8, x12
-	and	x9, x9, x12
-	and	x10, x10, x12
-	and	x11, x11, x12
+	csel	x8, x13, xzr, lo		/* parallel select: m if borrow (a < b), else 0 */
+	csel	x9, x14, xzr, lo
+	csel	x10, x15, xzr, lo
+	csel	x11, x16, xzr, lo
 	adds	x4, x4, x8
 	adcs	x5, x5, x9
 	adcs	x6, x6, x10
@@ -507,15 +502,14 @@ FUNC_END SYM(hw_p256_mont_sub_arm64)
 FUNC_START SYM(hw_p256_mont_neg_arm64), 4
 	ldp	x4, x5, [x1, #0]
 	ldp	x6, x7, [x1, #16]
-	orr	x8, x4, x5
-	orr	x9, x6, x7
-	orr	x8, x8, x9		/* 0 iff a == 0 */
-
 	ldp	x9, x10, [x2, #0]
 	ldp	x11, x12, [x2, #16]
 	subs	x9, x9, x4
+	orr	x8, x4, x5			/* orr does not touch NZCV */
 	sbcs	x10, x10, x5
+	orr	x13, x6, x7
 	sbcs	x11, x11, x6
+	orr	x8, x8, x13			/* 0 iff a == 0 */
 	sbc	x12, x12, x7
 
 	cmp	x8, #0

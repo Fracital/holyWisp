@@ -9,6 +9,7 @@
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/loop.h"
+#include "holywisp/smap.h"
 #include "holywisp/sys.h"
 #include "holywisp/warp.h"
 
@@ -54,17 +55,129 @@ static int64_t app_host_wall_sec(void *ud) {
 	return (int64_t)time(NULL);
 }
 
+static void copy_str_n(char *dst, size_t cap, const char *src, size_t n) {
+	if (!dst || cap == 0) return;
+	if (!src || n == 0) {
+		dst[0] = '\0';
+		return;
+	}
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
 static void copy_str(char *dst, size_t cap, const char *src) {
 	if (!dst || cap == 0) return;
 	if (!src) {
 		dst[0] = '\0';
 		return;
 	}
-	size_t n = strlen(src);
-	if (n >= cap) n = cap - 1;
-	memcpy(dst, src, n);
-	dst[n] = '\0';
+	copy_str_n(dst, cap, src, strlen(src));
 }
+
+// ASCII lowercase LUT (matches C-locale tolower for all 256 byte values).
+static const unsigned char g_lower_lut[256] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+    0x40, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+    0x60, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
+    0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+    0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+    0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
+    0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
+    0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf,
+    0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
+    0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef,
+    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+
+enum {
+	RX_CT_DIGIT = 1u << 0,
+	RX_CT_WORD = 1u << 1,
+	RX_CT_SPACE = 1u << 2,
+};
+
+static const unsigned char g_rx_ctype[256] = {
+    ['\t'] = RX_CT_SPACE,
+    ['\n'] = RX_CT_SPACE,
+    ['\v'] = RX_CT_SPACE,
+    ['\f'] = RX_CT_SPACE,
+    ['\r'] = RX_CT_SPACE,
+    [' '] = RX_CT_SPACE,
+    ['0'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['1'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['2'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['3'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['4'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['5'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['6'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['7'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['8'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['9'] = RX_CT_DIGIT | RX_CT_WORD,
+    ['A'] = RX_CT_WORD,
+    ['B'] = RX_CT_WORD,
+    ['C'] = RX_CT_WORD,
+    ['D'] = RX_CT_WORD,
+    ['E'] = RX_CT_WORD,
+    ['F'] = RX_CT_WORD,
+    ['G'] = RX_CT_WORD,
+    ['H'] = RX_CT_WORD,
+    ['I'] = RX_CT_WORD,
+    ['J'] = RX_CT_WORD,
+    ['K'] = RX_CT_WORD,
+    ['L'] = RX_CT_WORD,
+    ['M'] = RX_CT_WORD,
+    ['N'] = RX_CT_WORD,
+    ['O'] = RX_CT_WORD,
+    ['P'] = RX_CT_WORD,
+    ['Q'] = RX_CT_WORD,
+    ['R'] = RX_CT_WORD,
+    ['S'] = RX_CT_WORD,
+    ['T'] = RX_CT_WORD,
+    ['U'] = RX_CT_WORD,
+    ['V'] = RX_CT_WORD,
+    ['W'] = RX_CT_WORD,
+    ['X'] = RX_CT_WORD,
+    ['Y'] = RX_CT_WORD,
+    ['Z'] = RX_CT_WORD,
+    ['_'] = RX_CT_WORD,
+    ['a'] = RX_CT_WORD,
+    ['b'] = RX_CT_WORD,
+    ['c'] = RX_CT_WORD,
+    ['d'] = RX_CT_WORD,
+    ['e'] = RX_CT_WORD,
+    ['f'] = RX_CT_WORD,
+    ['g'] = RX_CT_WORD,
+    ['h'] = RX_CT_WORD,
+    ['i'] = RX_CT_WORD,
+    ['j'] = RX_CT_WORD,
+    ['k'] = RX_CT_WORD,
+    ['l'] = RX_CT_WORD,
+    ['m'] = RX_CT_WORD,
+    ['n'] = RX_CT_WORD,
+    ['o'] = RX_CT_WORD,
+    ['p'] = RX_CT_WORD,
+    ['q'] = RX_CT_WORD,
+    ['r'] = RX_CT_WORD,
+    ['s'] = RX_CT_WORD,
+    ['t'] = RX_CT_WORD,
+    ['u'] = RX_CT_WORD,
+    ['v'] = RX_CT_WORD,
+    ['w'] = RX_CT_WORD,
+    ['x'] = RX_CT_WORD,
+    ['y'] = RX_CT_WORD,
+    ['z'] = RX_CT_WORD,
+};
+
+// Stop-byte LUT for unquoted lexer words (whitespace, delimiters, quotes, escapes).
+static const unsigned char g_lx_word_stop[256] = {
+    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1, ['{'] = 1, ['}'] = 1,
+    [';'] = 1, ['"'] = 1,  ['\''] = 1, ['\\'] = 1,
+};
 
 // ---- Portable bounded regex matcher -----------------------------------------------------------
 
@@ -76,25 +189,24 @@ typedef struct rx_ctx {
 	int depth;
 } rx_ctx;
 
-static int rx_char_eq(unsigned char a, unsigned char b, int caseless) {
-	if (caseless) return tolower(a) == tolower(b);
-	return a == b;
+static inline int rx_char_eq(unsigned char a, unsigned char b, int caseless) {
+	return caseless ? (g_lower_lut[a] == g_lower_lut[b]) : (a == b);
 }
 
-static int rx_match_escape(char esc, unsigned char ch, int caseless) {
+static inline int rx_match_escape(char esc, unsigned char ch, int caseless) {
 	switch (esc) {
 	case 'd':
-		return isdigit(ch) != 0;
+		return (g_rx_ctype[ch] & RX_CT_DIGIT) != 0;
 	case 'D':
-		return isdigit(ch) == 0;
+		return (g_rx_ctype[ch] & RX_CT_DIGIT) == 0;
 	case 'w':
-		return isalnum(ch) != 0 || ch == '_';
+		return (g_rx_ctype[ch] & RX_CT_WORD) != 0;
 	case 'W':
-		return !(isalnum(ch) != 0 || ch == '_');
+		return (g_rx_ctype[ch] & RX_CT_WORD) == 0;
 	case 's':
-		return isspace(ch) != 0;
+		return (g_rx_ctype[ch] & RX_CT_SPACE) != 0;
 	case 'S':
-		return isspace(ch) == 0;
+		return (g_rx_ctype[ch] & RX_CT_SPACE) == 0;
 	default:
 		return rx_char_eq((unsigned char)esc, ch, caseless);
 	}
@@ -120,6 +232,7 @@ static int rx_match_class(const char *p, const char *cend, unsigned char ch, int
 		p++;
 	}
 	if (cend > p && cend[-1] == ']') cend--;
+	unsigned char c = caseless ? g_lower_lut[ch] : ch;
 	int matched = 0;
 	while (p < cend) {
 		if (*p == '\\' && p + 1 < cend) {
@@ -131,12 +244,13 @@ static int rx_match_class(const char *p, const char *cend, unsigned char ch, int
 		if (p + 1 < cend && *p == '-') {
 			p++; // skip '-'
 			unsigned char hi = (unsigned char)*p++;
-			unsigned char c = caseless ? (unsigned char)tolower(ch) : ch;
-			unsigned char l = caseless ? (unsigned char)tolower(lo) : lo;
-			unsigned char h = caseless ? (unsigned char)tolower(hi) : hi;
-			if (c >= l && c <= h) matched = 1;
+			if (caseless) {
+				lo = g_lower_lut[lo];
+				hi = g_lower_lut[hi];
+			}
+			if (c >= lo && c <= hi) matched = 1;
 		} else {
-			if (rx_char_eq(lo, ch, caseless)) matched = 1;
+			if ((caseless ? g_lower_lut[lo] : lo) == c) matched = 1;
 		}
 	}
 	return neg ? !matched : matched;
@@ -167,7 +281,7 @@ static const char *rx_group_end(const char *p, const char *pend) {
 
 static int rx_match_alt(rx_ctx *ctx, const char *pat, const char *pend, size_t tpos, size_t *out_pos);
 
-static int rx_match_atom_once(rx_ctx *ctx, const char *atom, const char *aend, size_t tpos, size_t *out_pos) {
+static inline int rx_match_atom_once(rx_ctx *ctx, const char *atom, const char *aend, size_t tpos, size_t *out_pos) {
 	if (atom >= aend) return 0;
 	if (*atom == '(') {
 		const char *inner = atom + 1;
@@ -195,102 +309,122 @@ static int rx_match_atom_once(rx_ctx *ctx, const char *atom, const char *aend, s
 }
 
 static int rx_match_seq(rx_ctx *ctx, const char *p, const char *pend, size_t tpos, size_t *out_pos) {
-	if (ctx->budget-- <= 0 || ctx->depth > 32) return 0;
-	// Handle repeated ^ / $ anchors iteratively so patterns like "^^^^..." cannot blow the stack.
-	while (p < pend && (*p == '^' || *p == '$')) {
-		if (*p == '^' && tpos != 0) return 0;
-		if (*p == '$' && tpos != ctx->text_len) return 0;
-		p++;
-	}
-	if (p >= pend) {
-		*out_pos = tpos;
-		return 1;
-	}
-
-	// Identify next atom [atom, aend).
-	const char *atom = p;
-	const char *aend;
-	if (*p == '(') {
-		aend = rx_group_end(p, pend);
-	} else if (*p == '[') {
-		aend = rx_class_end(p, pend);
-	} else if (*p == '\\' && p + 1 < pend) {
-		aend = p + 2;
-	} else {
-		aend = p + 1;
-	}
-
-	const char *next = aend;
-	char quant = 0;
-	int lazy = 0;
-	if (next < pend && (*next == '*' || *next == '+' || *next == '?')) {
-		quant = *next++;
-		if (next < pend && *next == '?') {
-			lazy = 1;
-			next++;
+	// Consume anchors and unquantified single-char atoms iteratively (no recursion per literal byte).
+	for (;;) {
+		if (ctx->budget-- <= 0 || ctx->depth > 32) return 0;
+		while (p < pend && (*p == '^' || *p == '$')) {
+			if (*p == '^' && tpos != 0) return 0;
+			if (*p == '$' && tpos != ctx->text_len) return 0;
+			p++;
 		}
-	}
+		if (p >= pend) {
+			*out_pos = tpos;
+			return 1;
+		}
 
-	if (!quant) {
-		size_t after = tpos;
-		ctx->depth++;
-		int ok = rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos);
-		ctx->depth--;
-		return ok;
-	}
+		// Identify next atom [atom, aend).
+		const char *atom = p;
+		const char *aend;
+		if (*p == '(') {
+			aend = rx_group_end(p, pend);
+		} else if (*p == '[') {
+			aend = rx_class_end(p, pend);
+		} else if (*p == '\\' && p + 1 < pend) {
+			aend = p + 2;
+		} else {
+			aend = p + 1;
+		}
 
-	if (quant == '?') {
-		ctx->depth++;
-		int ok = 0;
-		if (lazy) {
-			if (rx_match_seq(ctx, next, pend, tpos, out_pos)) {
-				ok = 1;
+		const char *next = aend;
+		char quant = 0;
+		int lazy = 0;
+		if (next < pend && (*next == '*' || *next == '+' || *next == '?')) {
+			quant = *next++;
+			if (next < pend && *next == '?') {
+				lazy = 1;
+				next++;
+			}
+		}
+
+		if (!quant) {
+			if (*atom != '(') {
+				if (tpos >= ctx->text_len) return 0;
+				unsigned char ch = (unsigned char)ctx->text[tpos];
+				int ok;
+				if (*atom == '.') {
+					ok = 1;
+				} else if (*atom == '[') {
+					ok = rx_match_class(atom, aend, ch, ctx->caseless);
+				} else if (*atom == '\\' && atom + 1 < aend) {
+					ok = rx_match_escape(atom[1], ch, ctx->caseless);
+				} else {
+					ok = rx_char_eq((unsigned char)*atom, ch, ctx->caseless);
+				}
+				if (!ok) return 0;
+				tpos++;
+				p = next;
+				continue;
+			}
+			size_t after = tpos;
+			ctx->depth++;
+			int ok = rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos);
+			ctx->depth--;
+			return ok;
+		}
+
+		if (quant == '?') {
+			ctx->depth++;
+			int ok = 0;
+			if (lazy) {
+				if (rx_match_seq(ctx, next, pend, tpos, out_pos)) {
+					ok = 1;
+				} else {
+					size_t after = tpos;
+					ok = rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos);
+				}
 			} else {
 				size_t after = tpos;
-				ok = rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos);
+				if (rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos)) {
+					ok = 1;
+				} else {
+					ok = rx_match_seq(ctx, next, pend, tpos, out_pos);
+				}
+			}
+			ctx->depth--;
+			return ok;
+		}
+
+		// '*' or '+': collect matched positions up to a bounded cap.
+		size_t positions[256];
+		int npos = 0;
+		size_t cur = tpos;
+		if (quant == '*') positions[npos++] = cur;
+		ctx->depth++;
+		while (npos < (int)HW_ARRAY_LEN(positions) && ctx->budget > 0) {
+			size_t after = cur;
+			if (!rx_match_atom_once(ctx, atom, aend, cur, &after) || after == cur) break;
+			cur = after;
+			positions[npos++] = cur;
+		}
+		int ok = 0;
+		if (lazy) {
+			for (int i = 0; i < npos; i++) {
+				if (rx_match_seq(ctx, next, pend, positions[i], out_pos)) {
+					ok = 1;
+					break;
+				}
 			}
 		} else {
-			size_t after = tpos;
-			if (rx_match_atom_once(ctx, atom, aend, tpos, &after) && rx_match_seq(ctx, next, pend, after, out_pos)) {
-				ok = 1;
-			} else {
-				ok = rx_match_seq(ctx, next, pend, tpos, out_pos);
+			for (int i = npos - 1; i >= 0; i--) {
+				if (rx_match_seq(ctx, next, pend, positions[i], out_pos)) {
+					ok = 1;
+					break;
+				}
 			}
 		}
 		ctx->depth--;
 		return ok;
 	}
-
-	// '*' or '+': collect matched positions up to a bounded cap.
-	size_t positions[256];
-	int npos = 0;
-	size_t cur = tpos;
-	if (quant == '*') positions[npos++] = cur;
-	ctx->depth++;
-	while (npos < (int)HW_ARRAY_LEN(positions) && ctx->budget > 0) {
-		size_t after = cur;
-		if (!rx_match_atom_once(ctx, atom, aend, cur, &after) || after == cur) break;
-		cur = after;
-		positions[npos++] = cur;
-	}
-	int ok = 0;
-	if (lazy) {
-		for (int i = 0; i < npos; i++) {
-			if (rx_match_seq(ctx, next, pend, positions[i], out_pos)) {
-				ok = 1;
-				break;
-			}
-		}
-	} else {
-		for (int i = npos - 1; i >= 0; i--) {
-			if (rx_match_seq(ctx, next, pend, positions[i], out_pos)) {
-				ok = 1;
-				break;
-			}
-		}
-	}
-	ctx->depth--;
-	return ok;
 }
 
 static int rx_match_alt(rx_ctx *ctx, const char *pat, const char *pend, size_t tpos, size_t *out_pos) {
@@ -330,6 +464,194 @@ static int rx_match_alt(rx_ctx *ctx, const char *pat, const char *pend, size_t t
 	return 0;
 }
 
+static int rx_extract_first_lit(const char *pat, size_t plen, unsigned char *out_lit) {
+	if (plen == 0) return 0;
+	// If there is any top-level '|', different branches can start with different bytes.
+	int depth = 0;
+	for (size_t i = 0; i < plen; i++) {
+		char c = pat[i];
+		if (c == '\\' && i + 1 < plen) {
+			i++;
+			continue;
+		}
+		if (c == '[') {
+			const char *ce = rx_class_end(pat + i, pat + plen);
+			i = (size_t)(ce - pat);
+			if (i > 0) i--;
+			continue;
+		}
+		if (c == '(') {
+			depth++;
+		} else if (c == ')') {
+			if (depth > 0) depth--;
+		} else if (c == '|' && depth == 0) {
+			return 0;
+		}
+	}
+	size_t after = 0;
+	unsigned char ch = 0;
+	if (pat[0] == '\\') {
+		if (plen < 2) return 0;
+		char esc = pat[1];
+		if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') return 0;
+		ch = (unsigned char)esc;
+		after = 2;
+	} else {
+		unsigned char c0 = (unsigned char)pat[0];
+		if (c0 == '^' || c0 == '$' || c0 == '.' || c0 == '[' || c0 == '(' || c0 == '|' || c0 == '*' || c0 == '+' ||
+		    c0 == '?') {
+			return 0;
+		}
+		ch = c0;
+		after = 1;
+	}
+	if (after < plen && (pat[after] == '*' || pat[after] == '?')) return 0;
+	*out_lit = ch;
+	return 1;
+}
+
+// Compute conservative [min_len, max_len] (max_len = -1 if unbounded) of a regex branch/pattern.
+// Returns 1 if the pattern has a valid bound; never fails fatally on weird syntax.
+static void rx_calc_alt_bounds(const char *pat, const char *pend, int depth, int *out_min, int *out_max);
+
+static void rx_calc_seq_bounds(const char *p, const char *pend, int depth, int *out_min, int *out_max) {
+	int min_sum = 0;
+	int max_sum = 0;
+	while (p < pend) {
+		if (*p == '^' || *p == '$') {
+			p++;
+			continue;
+		}
+		int amin = 1, amax = 1;
+		const char *aend;
+		if (*p == '(') {
+			aend = rx_group_end(p, pend);
+			if (depth < 16 && aend > p + 1 && aend[-1] == ')') {
+				const char *inner = p + 1;
+				const char *iend = aend - 1;
+				if (inner + 2 <= iend && inner[0] == '?' && inner[1] == ':') inner += 2;
+				rx_calc_alt_bounds(inner, iend, depth + 1, &amin, &amax);
+			} else {
+				amin = 0;
+				amax = -1;
+			}
+		} else if (*p == '[') {
+			aend = rx_class_end(p, pend);
+			amin = 1;
+			amax = 1;
+		} else if (*p == '\\' && p + 1 < pend) {
+			aend = p + 2;
+			amin = 1;
+			amax = 1;
+		} else {
+			aend = p + 1;
+			amin = 1;
+			amax = 1;
+		}
+		p = aend;
+		if (p < pend && (*p == '*' || *p == '+' || *p == '?')) {
+			char q = *p++;
+			if (p < pend && *p == '?') p++;
+			if (q == '*') {
+				amin = 0;
+				amax = -1;
+			} else if (q == '+') {
+				amax = -1;
+			} else {
+				amin = 0;
+			}
+		}
+		min_sum += amin;
+		if (max_sum < 0 || amax < 0) {
+			max_sum = -1;
+		} else {
+			max_sum += amax;
+		}
+	}
+	*out_min = min_sum;
+	*out_max = max_sum;
+}
+
+static void rx_calc_alt_bounds(const char *pat, const char *pend, int depth, int *out_min, int *out_max) {
+	const char *branch = pat;
+	const char *p = pat;
+	int gdepth = 0;
+	int first = 1;
+	int rmin = 0, rmax = 0;
+	while (p <= pend) {
+		if (p < pend && *p == '\\' && p + 1 < pend) {
+			p += 2;
+			continue;
+		}
+		if (p < pend && *p == '[') {
+			p = rx_class_end(p, pend);
+			continue;
+		}
+		if (p < pend && *p == '(') {
+			gdepth++;
+			p++;
+			continue;
+		}
+		if (p < pend && *p == ')') {
+			if (gdepth > 0) gdepth--;
+			p++;
+			continue;
+		}
+		if (p == pend || (*p == '|' && gdepth == 0)) {
+			int bmin = 0, bmax = 0;
+			rx_calc_seq_bounds(branch, p, depth, &bmin, &bmax);
+			if (first) {
+				rmin = bmin;
+				rmax = bmax;
+				first = 0;
+			} else {
+				if (bmin < rmin) rmin = bmin;
+				if (rmax < 0 || bmax < 0) {
+					rmax = -1;
+				} else if (bmax > rmax) {
+					rmax = bmax;
+				}
+			}
+			if (p == pend) break;
+			branch = p + 1;
+		}
+		p++;
+	}
+	*out_min = rmin;
+	*out_max = rmax;
+}
+
+// Returns 1 if `pat[0..plen)` has no top-level '|' and ends with an unescaped '$'.
+static int rx_has_top_end_anchor(const char *pat, size_t plen) {
+	if (plen == 0 || pat[plen - 1] != '$') return 0;
+	// Count preceding backslashes to ensure '$' is not escaped.
+	size_t bs = 0;
+	for (size_t i = plen - 1; i > 0 && pat[i - 1] == '\\'; i--) bs++;
+	if ((bs & 1) != 0) return 0;
+	int gdepth = 0;
+	for (size_t i = 0; i < plen; i++) {
+		char c = pat[i];
+		if (c == '\\' && i + 1 < plen) {
+			i++;
+			continue;
+		}
+		if (c == '[') {
+			const char *ce = rx_class_end(pat + i, pat + plen);
+			i = (size_t)(ce - pat);
+			if (i > 0) i--;
+			continue;
+		}
+		if (c == '(') {
+			gdepth++;
+		} else if (c == ')') {
+			if (gdepth > 0) gdepth--;
+		} else if (c == '|' && gdepth == 0) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
 int hw_nginx_regex_match(const char *pattern, const char *text, int caseless) {
 	if (!pattern || !text) return 0;
 	size_t plen = strlen(pattern);
@@ -345,7 +667,46 @@ int hw_nginx_regex_match(const char *pattern, const char *text, int caseless) {
 	if (plen > 0 && pattern[0] == '^') {
 		return rx_match_alt(&ctx, pattern, pattern + plen, 0, &end_pos);
 	}
-	for (size_t start = 0; start <= tlen && ctx.budget > 0; start++) {
+
+	size_t start_min = 0;
+	size_t start_max = tlen;
+	if (plen > 0 && pattern[plen - 1] == '$' && rx_has_top_end_anchor(pattern, plen)) {
+		int min_len = 0, max_len = -1;
+		rx_calc_alt_bounds(pattern, pattern + plen, 0, &min_len, &max_len);
+		if (min_len > 0 && tlen < (size_t)min_len) return 0;
+		if (min_len > 0) start_max = tlen - (size_t)min_len;
+		if (max_len >= 0 && tlen > (size_t)max_len) start_min = tlen - (size_t)max_len;
+		if (start_min > start_max) return 0;
+		if (start_max - start_min <= 8) {
+			for (size_t start = start_min; start <= start_max && ctx.budget > 0; start++) {
+				if (rx_match_alt(&ctx, pattern, pattern + plen, start, &end_pos)) return 1;
+			}
+			return 0;
+		}
+	}
+
+	unsigned char first_lit = 0;
+	if (rx_extract_first_lit(pattern, plen, &first_lit)) {
+		if (!ctx.caseless) {
+			const char *p = text + start_min;
+			const char *limit = text + (start_max < tlen ? start_max + 1 : tlen);
+			while (p < limit && ctx.budget > 0) {
+				const char *hit = memchr(p, (int)first_lit, (size_t)(limit - p));
+				if (!hit) return 0;
+				size_t start = (size_t)(hit - text);
+				if (rx_match_alt(&ctx, pattern, pattern + plen, start, &end_pos)) return 1;
+				p = hit + 1;
+			}
+			return 0;
+		}
+		unsigned char low_lit = g_lower_lut[first_lit];
+		for (size_t start = start_min; start <= start_max && start < tlen && ctx.budget > 0; start++) {
+			if (g_lower_lut[(unsigned char)text[start]] != low_lit) continue;
+			if (rx_match_alt(&ctx, pattern, pattern + plen, start, &end_pos)) return 1;
+		}
+		return 0;
+	}
+	for (size_t start = start_min; start <= start_max && ctx.budget > 0; start++) {
 		if (rx_match_alt(&ctx, pattern, pattern + plen, start, &end_pos)) return 1;
 	}
 	return 0;
@@ -364,9 +725,10 @@ enum nx_tok_kind {
 
 typedef struct nx_tok {
 	enum nx_tok_kind kind;
-	char val[1024];
+	size_t len;
 	int line;
 	int quoted;
+	char val[1024];
 } nx_tok;
 
 typedef struct nx_lexer {
@@ -375,83 +737,113 @@ typedef struct nx_lexer {
 	size_t len;
 	size_t pos;
 	int line;
-	int has_peek;
-	nx_tok peek_tok;
 } nx_lexer;
 
 static void lx_init(nx_lexer *lx, const char *file, const char *src, size_t len) {
-	memset(lx, 0, sizeof(*lx));
 	lx->file = file ? file : "<string>";
 	lx->src = src;
 	lx->len = len;
+	lx->pos = 0;
 	lx->line = 1;
 }
 
-static void lx_skip_ws_and_comments(nx_lexer *lx) {
-	while (lx->pos < lx->len) {
-		char c = lx->src[lx->pos];
+static inline void lx_skip_ws_and_comments(nx_lexer *lx) {
+	const char *src = lx->src;
+	size_t pos = lx->pos;
+	size_t len = lx->len;
+	int line = lx->line;
+	while (pos < len) {
+		unsigned char c = (unsigned char)src[pos];
 		if (c == ' ' || c == '\t' || c == '\r') {
-			lx->pos++;
+			pos++;
 		} else if (c == '\n') {
-			lx->pos++;
-			lx->line++;
+			pos++;
+			line++;
 		} else if (c == '#') {
-			while (lx->pos < lx->len && lx->src[lx->pos] != '\n') lx->pos++;
+			const char *nl = memchr(src + pos + 1, '\n', len - pos - 1);
+			pos = nl ? (size_t)(nl - src) : len;
 		} else {
 			break;
 		}
 	}
+	lx->pos = pos;
+	lx->line = line;
 }
 
 static int lx_next(nx_lexer *lx, nx_tok *out, char *err, size_t err_cap) {
-	if (lx->has_peek) {
-		*out = lx->peek_tok;
-		lx->has_peek = 0;
-		return 0;
-	}
 	lx_skip_ws_and_comments(lx);
-	memset(out, 0, sizeof(*out));
+	out->quoted = 0;
+	out->len = 0;
 	out->line = lx->line;
 	if (lx->pos >= lx->len) {
 		out->kind = NX_EOF;
+		out->val[0] = '\0';
 		return 0;
 	}
-	char c = lx->src[lx->pos];
+	const char *src = lx->src;
+	size_t pos = lx->pos;
+	size_t len = lx->len;
+	char c = src[pos];
 	if (c == '{') {
-		lx->pos++;
+		lx->pos = pos + 1;
 		out->kind = NX_LBRACE;
+		out->len = 1;
 		out->val[0] = '{';
+		out->val[1] = '\0';
 		return 0;
 	}
 	if (c == '}') {
-		lx->pos++;
+		lx->pos = pos + 1;
 		out->kind = NX_RBRACE;
+		out->len = 1;
 		out->val[0] = '}';
+		out->val[1] = '\0';
 		return 0;
 	}
 	if (c == ';') {
-		lx->pos++;
+		lx->pos = pos + 1;
 		out->kind = NX_SEMI;
+		out->len = 1;
 		out->val[0] = ';';
+		out->val[1] = '\0';
 		return 0;
 	}
 
 	out->kind = NX_WORD;
 	size_t o = 0;
+	int line = lx->line;
 	if (c == '"' || c == '\'') {
 		char quote = c;
 		out->quoted = 1;
-		lx->pos++;
-		while (lx->pos < lx->len) {
-			char ch = lx->src[lx->pos++];
-			if (ch == '\n') lx->line++;
+		pos++;
+		while (pos < len) {
+			size_t span_start = pos;
+			while (pos < len) {
+				char ch = src[pos];
+				if (ch == quote || ch == '\\') break;
+				if (ch == '\n') line++;
+				pos++;
+			}
+			if (pos > span_start && o + 1 < sizeof(out->val)) {
+				size_t copy_n = pos - span_start;
+				size_t room = sizeof(out->val) - 1 - o;
+				if (copy_n > room) copy_n = room;
+				memcpy(out->val + o, src + span_start, copy_n);
+				o += copy_n;
+			}
+			if (pos >= len) break;
+			char ch = src[pos++];
 			if (ch == quote) {
 				out->val[o] = '\0';
+				out->len = o;
+				lx->pos = pos;
+				lx->line = line;
 				return 0;
 			}
-			if (ch == '\\' && lx->pos < lx->len) {
-				char esc = lx->src[lx->pos++];
-				if (esc == '\n') lx->line++;
+			// ch == '\\'
+			if (pos < len) {
+				char esc = src[pos++];
+				if (esc == '\n') line++;
 				if (quote == '"') {
 					if (esc == 'n') {
 						ch = '\n';
@@ -468,6 +860,8 @@ static int lx_next(nx_lexer *lx, nx_tok *out, char *err, size_t err_cap) {
 			}
 			if (o + 1 < sizeof(out->val)) out->val[o++] = ch;
 		}
+		lx->pos = pos;
+		lx->line = line;
 		snprintf(err, err_cap, "%s:%d: unterminated quoted string", lx->file, out->line);
 		out->kind = NX_ERR;
 		return -1;
@@ -475,24 +869,48 @@ static int lx_next(nx_lexer *lx, nx_tok *out, char *err, size_t err_cap) {
 
 	// Unquoted word: stop at whitespace or structural delimiters '{', '}', ';'.
 	// Supports embedded quoted spans such as build="npm run build" or env_file="/etc/holywisp/app.env".
-	while (lx->pos < lx->len) {
-		char ch = lx->src[lx->pos];
+	while (pos < len) {
+		size_t span_start = pos;
+		while (pos < len && !g_lx_word_stop[(unsigned char)src[pos]]) pos++;
+		if (pos > span_start && o + 1 < sizeof(out->val)) {
+			size_t copy_n = pos - span_start;
+			size_t room = sizeof(out->val) - 1 - o;
+			if (copy_n > room) copy_n = room;
+			memcpy(out->val + o, src + span_start, copy_n);
+			o += copy_n;
+		}
+		if (pos >= len) break;
+		char ch = src[pos];
 		if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '{' || ch == '}' || ch == ';') break;
 		if (ch == '"' || ch == '\'') {
 			char quote = ch;
-			int qline = lx->line;
-			lx->pos++;
+			int qline = line;
+			pos++;
 			int closed = 0;
-			while (lx->pos < lx->len) {
-				char qc = lx->src[lx->pos++];
-				if (qc == '\n') lx->line++;
+			while (pos < len) {
+				size_t qspan = pos;
+				while (pos < len) {
+					char qc = src[pos];
+					if (qc == quote || qc == '\\') break;
+					if (qc == '\n') line++;
+					pos++;
+				}
+				if (pos > qspan && o + 1 < sizeof(out->val)) {
+					size_t copy_n = pos - qspan;
+					size_t room = sizeof(out->val) - 1 - o;
+					if (copy_n > room) copy_n = room;
+					memcpy(out->val + o, src + qspan, copy_n);
+					o += copy_n;
+				}
+				if (pos >= len) break;
+				char qc = src[pos++];
 				if (qc == quote) {
 					closed = 1;
 					break;
 				}
-				if (qc == '\\' && lx->pos < lx->len) {
-					char esc = lx->src[lx->pos++];
-					if (esc == '\n') lx->line++;
+				if (pos < len) {
+					char esc = src[pos++];
+					if (esc == '\n') line++;
 					if (quote == '"') {
 						if (esc == 'n') {
 							qc = '\n';
@@ -510,67 +928,75 @@ static int lx_next(nx_lexer *lx, nx_tok *out, char *err, size_t err_cap) {
 				if (o + 1 < sizeof(out->val)) out->val[o++] = qc;
 			}
 			if (!closed) {
+				lx->pos = pos;
+				lx->line = line;
 				snprintf(err, err_cap, "%s:%d: unterminated quoted string", lx->file, qline);
 				out->kind = NX_ERR;
 				return -1;
 			}
 			continue;
 		}
-		if (ch == '\\' && lx->pos + 1 < lx->len) {
-			lx->pos++;
-			char esc = lx->src[lx->pos++];
-			if (esc == '\n') lx->line++;
+		if (ch == '\\' && pos + 1 < len) {
+			pos++;
+			char esc = src[pos++];
+			if (esc == '\n') line++;
 			if (o + 1 < sizeof(out->val)) out->val[o++] = esc;
 			continue;
 		}
-		lx->pos++;
+		pos++;
 		if (o + 1 < sizeof(out->val)) out->val[o++] = ch;
 	}
+	lx->pos = pos;
+	lx->line = line;
 	out->val[o] = '\0';
+	out->len = o;
 	return 0;
 }
 
 // Skip raw Lua code inside `*_by_lua_block { ... }` after the opening '{' has been consumed.
 static int lx_skip_lua_block(nx_lexer *lx, int start_line, char *snippet, size_t snippet_cap, char *err,
                              size_t err_cap) {
-	// Discard any peeked token (caller must consume '{' before calling this).
-	lx->has_peek = 0;
 	int depth = 1;
 	size_t s = 0;
+	const char *src = lx->src;
+	size_t pos = lx->pos;
+	size_t len = lx->len;
+	int line = lx->line;
 	if (snippet && snippet_cap > 0) snippet[0] = '\0';
 
-	while (lx->pos < lx->len && depth > 0) {
-		char c = lx->src[lx->pos++];
-		if (c == '\n') lx->line++;
+	while (pos < len && depth > 0) {
+		char c = src[pos++];
+		if (c == '\n') line++;
 
 		// Lua line or long comment: -- ... or --[[ ... ]]
-		if (c == '-' && lx->pos < lx->len && lx->src[lx->pos] == '-') {
-			lx->pos++;
-			if (lx->pos + 1 < lx->len && lx->src[lx->pos] == '[' && lx->src[lx->pos + 1] == '[') {
-				lx->pos += 2;
-				while (lx->pos + 1 < lx->len) {
-					if (lx->src[lx->pos] == '\n') lx->line++;
-					if (lx->src[lx->pos] == ']' && lx->src[lx->pos + 1] == ']') {
-						lx->pos += 2;
+		if (c == '-' && pos < len && src[pos] == '-') {
+			pos++;
+			if (pos + 1 < len && src[pos] == '[' && src[pos + 1] == '[') {
+				pos += 2;
+				while (pos + 1 < len) {
+					if (src[pos] == '\n') line++;
+					if (src[pos] == ']' && src[pos + 1] == ']') {
+						pos += 2;
 						break;
 					}
-					lx->pos++;
+					pos++;
 				}
 			} else {
-				while (lx->pos < lx->len && lx->src[lx->pos] != '\n') lx->pos++;
+				const char *nl = memchr(src + pos, '\n', len - pos);
+				pos = nl ? (size_t)(nl - src) : len;
 			}
 			continue;
 		}
 		// Lua long string: [[ ... ]]
-		if (c == '[' && lx->pos < lx->len && lx->src[lx->pos] == '[') {
-			lx->pos++;
-			while (lx->pos + 1 < lx->len) {
-				if (lx->src[lx->pos] == '\n') lx->line++;
-				if (lx->src[lx->pos] == ']' && lx->src[lx->pos + 1] == ']') {
-					lx->pos += 2;
+		if (c == '[' && pos < len && src[pos] == '[') {
+			pos++;
+			while (pos + 1 < len) {
+				if (src[pos] == '\n') line++;
+				if (src[pos] == ']' && src[pos + 1] == ']') {
+					pos += 2;
 					break;
 				}
-				lx->pos++;
+				pos++;
 			}
 			continue;
 		}
@@ -578,13 +1004,13 @@ static int lx_skip_lua_block(nx_lexer *lx, int start_line, char *snippet, size_t
 		if (c == '"' || c == '\'') {
 			char q = c;
 			if (snippet && s + 1 < snippet_cap) snippet[s++] = c;
-			while (lx->pos < lx->len) {
-				char sc = lx->src[lx->pos++];
-				if (sc == '\n') lx->line++;
+			while (pos < len) {
+				char sc = src[pos++];
+				if (sc == '\n') line++;
 				if (snippet && s + 1 < snippet_cap) snippet[s++] = sc;
-				if (sc == '\\' && lx->pos < lx->len) {
-					char esc = lx->src[lx->pos++];
-					if (esc == '\n') lx->line++;
+				if (sc == '\\' && pos < len) {
+					char esc = src[pos++];
+					if (esc == '\n') line++;
 					if (snippet && s + 1 < snippet_cap) snippet[s++] = esc;
 					continue;
 				}
@@ -600,6 +1026,8 @@ static int lx_skip_lua_block(nx_lexer *lx, int start_line, char *snippet, size_t
 		}
 		if (snippet && s + 1 < snippet_cap) snippet[s++] = c;
 	}
+	lx->pos = pos;
+	lx->line = line;
 	if (snippet && snippet_cap > 0) snippet[s] = '\0';
 	if (depth != 0) {
 		snprintf(err, err_cap, "%s:%d: unterminated Lua block", lx->file, start_line);
@@ -721,16 +1149,21 @@ static int ends_with(const char *s, const char *suffix) {
 static int str_contains_icase(const char *hay, const char *needle) {
 	if (!hay || !needle || !*needle) return 0;
 	size_t nlen = strlen(needle);
+	unsigned char n0 = g_lower_lut[(unsigned char)needle[0]];
 	for (const char *p = hay; *p; p++) {
-		if (strncasecmp(p, needle, nlen) == 0) return 1;
+		if (g_lower_lut[(unsigned char)*p] != n0) continue;
+		size_t i = 1;
+		while (i < nlen && p[i] && g_lower_lut[(unsigned char)p[i]] == g_lower_lut[(unsigned char)needle[i]]) i++;
+		if (i == nlen) return 1;
 	}
 	return 0;
 }
 
-static int is_lua_directive(const char *name) {
-	if (strstr(name, "_by_lua") != NULL) return 1;
-	if (strncmp(name, "lua_", 4) == 0) return 1;
-	return 0;
+static inline int is_lua_directive(const char *name, size_t len) {
+	if (len < 4) return 0;
+	if (name[0] == 'l' && memcmp(name, "lua_", 4) == 0) return 1;
+	if (len < 7 || !memchr(name, 'b', len)) return 0;
+	return strstr(name, "_by_lua") != NULL;
 }
 
 static unsigned classify_lua_hook(const char *directive, const char *body_snippet) {
@@ -836,6 +1269,123 @@ static void record_lua_hook(nx_parse_ctx *ctx, const char *directive, const char
 	}
 }
 
+static void init_server_fields(hw_nginx_server *s) {
+	s->listen_count = 0;
+	s->default_server = 0;
+	s->names = NULL;
+	s->name_count = 0;
+	s->name_cap = 0;
+	s->root[0] = '\0';
+	s->ssl_certificate[0] = '\0';
+	s->ssl_certificate_key[0] = '\0';
+	s->error_page_count = 0;
+	s->client_max_body_size = 0;
+	s->has_client_max_body_size = 0;
+	s->add_header_count = 0;
+	s->has_return = 0;
+	s->return_code = 0;
+	s->return_body[0] = '\0';
+	s->rewrite_count = 0;
+	s->locations = NULL;
+	s->location_count = 0;
+	s->location_cap = 0;
+	s->redis_ssl.enabled = 0;
+	s->redis_ssl.url[0] = '\0';
+	s->redis_ssl.key_prefix[0] = '\0';
+	s->redis_ssl.pubsub[0] = '\0';
+	s->redis_ssl.acme = 0;
+	s->redis_ssl.acme_directory[0] = '\0';
+	s->redis_ssl.acme_email[0] = '\0';
+	s->site_spec.configured = 0;
+	s->site_spec.root[0] = '\0';
+	s->site_spec.preset[0] = '\0';
+	s->site_spec.git_url[0] = '\0';
+	s->site_spec.git_branch[0] = '\0';
+	s->site_spec.git_webhook_secret[0] = '\0';
+	s->site_spec.git_interval_s = 0;
+	s->site_spec.prebake_astro = 0;
+	s->site_spec.prebake_lightningcss = 0;
+	s->site_spec.prebake_minify = 0;
+	s->site_spec.prebake_estrogen[0] = '\0';
+	s->site_spec.prebake_precompress[0] = '\0';
+	s->site_spec.safari_compat = 0;
+	s->wisp_count = 0;
+	s->use_count = 0;
+	s->watch_count = 0;
+	s->krunk_raw_udp.enabled = 0;
+	s->krunk_raw_udp.path[0] = '\0';
+	s->krunk_raw_udp.host[0] = '\0';
+	s->krunk_raw_udp.port_lo = 0;
+	s->krunk_raw_udp.port_hi = 0;
+	s->coop_coep = 0;
+	s->cors_enabled = 0;
+	s->cors_origin[0] = '\0';
+	s->safari_compat = 0;
+	s->reviq = 0;
+	s->js_runtime[0] = '\0';
+	s->pg_role[0] = '\0';
+	s->pg_dsn[0] = '\0';
+	s->secrets_file[0] = '\0';
+	s->js_exec_timeout_ms = 0;
+	s->js_ws_route_count = 0;
+	s->stomp_edge_so[0] = '\0';
+	s->lua_hooks = 0;
+	s->ip_allow_count = 0;
+	s->ip_deny_all = 0;
+	s->holt_guard = 0;
+	copy_str_n(s->holt_guard_mount, sizeof(s->holt_guard_mount), "/_holt/api/t", 12);
+	s->holt_guard_secret[0] = '\0';
+	s->holt_wisp_ticket = 0;
+	s->holt_wisp_check_ip = 1;
+	s->holt_filter = 0;
+	copy_str_n(s->holt_filter_vendor, sizeof(s->holt_filter_vendor), "cloudflare", 10);
+}
+
+static void init_location_fields(hw_nginx_location *loc) {
+	loc->match = HW_LOC_PREFIX;
+	loc->pattern[0] = '\0';
+	loc->proxy_pass[0] = '\0';
+	loc->proxy_upstream[0] = '\0';
+	loc->proxy_path[0] = '\0';
+	loc->proxy_ssl_name[0] = '\0';
+	loc->proxy_http_version[0] = '1';
+	loc->proxy_http_version[1] = '.';
+	loc->proxy_http_version[2] = '1';
+	loc->proxy_http_version[3] = '\0';
+	loc->proxy_buffering = 1;
+	loc->proxy_header_count = 0;
+	loc->add_header_count = 0;
+	loc->has_return = 0;
+	loc->return_code = 0;
+	loc->return_body[0] = '\0';
+	loc->rewrite_count = 0;
+	loc->try_file_count = 0;
+	loc->root[0] = '\0';
+	loc->alias[0] = '\0';
+	loc->has_limit_req = 0;
+	loc->limit_req.zone[0] = '\0';
+	loc->limit_req.burst = 0;
+	loc->limit_req.nodelay = 0;
+	loc->limit_req.delay = 0;
+	loc->client_max_body_size = 0;
+	loc->has_client_max_body_size = 0;
+	loc->is_wisp = 0;
+	loc->wisp.path[0] = '\0';
+	loc->wisp.protocols[0] = '\0';
+	loc->wisp.webrtc_fallback = 0;
+	loc->wisp.x_real_ip = 0;
+	loc->wisp.egress[0] = '\0';
+	loc->wisp.transparent_http = 0;
+	loc->wisp.domains[0] = '\0';
+	loc->wisp.backend[0] = '\0';
+	loc->wisp.flood_opts[0] = '\0';
+	loc->wisp.reputation_opts[0] = '\0';
+	loc->wisp.bandwidth_per_ip = 0;
+	loc->wisp.krunk_udp[0] = '\0';
+	loc->lua_hooks = 0;
+	loc->etag_sha256 = 0;
+}
+
 static hw_nginx_server *add_server(nx_parse_ctx *ctx) {
 	hw_nginx_config *cfg = ctx->cfg;
 	if (cfg->server_count >= cfg->server_cap) {
@@ -852,11 +1402,13 @@ static hw_nginx_server *add_server(nx_parse_ctx *ctx) {
 	}
 	int idx = cfg->server_count++;
 	hw_nginx_server *s = &cfg->servers[idx];
-	memset(s, 0, sizeof(*s));
-	s->holt_wisp_check_ip = 1;
-	copy_str(s->holt_guard_mount, sizeof(s->holt_guard_mount), "/_holt/api/t");
-	copy_str(s->holt_filter_vendor, sizeof(s->holt_filter_vendor), "cloudflare");
-	memset(&ctx->server_git_opts[idx], 0, sizeof(ctx->server_git_opts[idx]));
+	init_server_fields(s);
+	ctx->server_git_opts[idx].auto_bake = 0;
+	ctx->server_git_opts[idx].explicit_dir = 0;
+	ctx->server_git_opts[idx].repo_dir[0] = '\0';
+	ctx->server_git_opts[idx].bake_out_dir[0] = '\0';
+	ctx->server_git_opts[idx].build_cmd[0] = '\0';
+	ctx->server_git_opts[idx].env_file[0] = '\0';
 	return s;
 }
 
@@ -869,16 +1421,14 @@ static nx_server_git_opts *server_git_opts_for(nx_parse_ctx *ctx, const hw_nginx
 
 static hw_nginx_location *add_location(hw_nginx_server *srv) {
 	if (srv->location_count >= srv->location_cap) {
-		int ncap = srv->location_cap ? srv->location_cap * 2 : 8;
+		int ncap = srv->location_cap ? srv->location_cap * 2 : 16;
 		hw_nginx_location *nl = realloc(srv->locations, (size_t)ncap * sizeof(*nl));
 		if (!nl) return NULL;
 		srv->locations = nl;
 		srv->location_cap = ncap;
 	}
 	hw_nginx_location *loc = &srv->locations[srv->location_count++];
-	memset(loc, 0, sizeof(*loc));
-	loc->proxy_buffering = 1;
-	snprintf(loc->proxy_http_version, sizeof(loc->proxy_http_version), "1.1");
+	init_location_fields(loc);
 	return loc;
 }
 
@@ -921,7 +1471,7 @@ static int read_args(nx_lexer *lx, char args[][512], int max_args, int *argc_out
 			snprintf(err, err_cap, "%s:%d: too many arguments in directive (max %d)", lx->file, t.line, max_args);
 			return -1;
 		}
-		copy_str(args[argc], 512, t.val);
+		copy_str_n(args[argc], 512, t.val, t.len);
 		argc++;
 	}
 }
@@ -1455,7 +2005,7 @@ static int parse_upstream_block(nx_parse_ctx *ctx, nx_lexer *lx, const char *nam
 			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in upstream '%s'", lx->file, t.line, name);
 			return -1;
 		}
-		if (is_lua_directive(t.val)) {
+		if (is_lua_directive(t.val, t.len)) {
 			if (handle_lua_directive(ctx, lx, t.val, t.line, "upstream", NULL, NULL) != 0) return -1;
 			continue;
 		}
@@ -1709,7 +2259,7 @@ static int parse_location_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server 
 			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in location block", lx->file, t.line);
 			return -1;
 		}
-		if (is_lua_directive(t.val)) {
+		if (is_lua_directive(t.val, t.len)) {
 			if (handle_lua_directive(ctx, lx, t.val, t.line, "location", srv, loc) != 0) return -1;
 			continue;
 		}
@@ -1968,25 +2518,25 @@ static int add_server_name_entry(nx_parse_ctx *ctx, const char *file, int line, 
 		sn->kind = HW_SNAME_WILD_PREFIX;
 		size_t n = strlen(raw + 1);
 		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
-		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[1 + i]);
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)g_lower_lut[(unsigned char)raw[1 + i]];
 		sn->pattern[n] = '\0'; // ".example.com"
 	} else if (raw[0] == '.' && raw[1] != '\0') {
 		sn->kind = HW_SNAME_WILD_PREFIX;
 		size_t n = strlen(raw);
 		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
-		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[i]);
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)g_lower_lut[(unsigned char)raw[i]];
 		sn->pattern[n] = '\0';
 	} else if (ends_with(raw, ".*") && strlen(raw) > 2) {
 		sn->kind = HW_SNAME_WILD_SUFFIX;
 		size_t n = strlen(raw) - 1; // keep trailing '.' e.g. "example."
 		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
-		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[i]);
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)g_lower_lut[(unsigned char)raw[i]];
 		sn->pattern[n] = '\0';
 	} else {
 		sn->kind = HW_SNAME_EXACT;
 		size_t n = strlen(raw);
 		if (n >= sizeof(sn->pattern)) n = sizeof(sn->pattern) - 1;
-		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)tolower((unsigned char)raw[i]);
+		for (size_t i = 0; i < n; i++) sn->pattern[i] = (char)g_lower_lut[(unsigned char)raw[i]];
 		sn->pattern[n] = '\0';
 	}
 	return 0;
@@ -2031,7 +2581,7 @@ static int parse_server_body(nx_parse_ctx *ctx, nx_lexer *lx, hw_nginx_server *s
 			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in server block", lx->file, t.line);
 			return -1;
 		}
-		if (is_lua_directive(t.val)) {
+		if (is_lua_directive(t.val, t.len)) {
 			if (handle_lua_directive(ctx, lx, t.val, t.line, "server", srv, NULL) != 0) return -1;
 			continue;
 		}
@@ -2440,7 +2990,7 @@ static int parse_http_or_main(nx_parse_ctx *ctx, nx_lexer *lx, enum nx_scope sco
 			snprintf(ctx->err, ctx->err_cap, "%s:%d: unexpected token in %s context", lx->file, t.line, scope_name);
 			return -1;
 		}
-		if (is_lua_directive(t.val)) {
+		if (is_lua_directive(t.val, t.len)) {
 			if (handle_lua_directive(ctx, lx, t.val, t.line, scope_name, NULL, NULL) != 0) return -1;
 			continue;
 		}
@@ -2528,7 +3078,7 @@ static char *read_entire_file(const char *path, size_t *len_out, char *err, size
 		snprintf(err, err_cap, "%s: fseek failed", path);
 		return NULL;
 	}
-	char *buf = calloc((size_t)sz + 1, 1);
+	char *buf = malloc((size_t)sz + 1);
 	if (!buf) {
 		fclose(f);
 		snprintf(err, err_cap, "out of memory reading %s", path);
@@ -2542,6 +3092,7 @@ static char *read_entire_file(const char *path, size_t *len_out, char *err, size
 		snprintf(err, err_cap, "%s: read error", path);
 		return NULL;
 	}
+	buf[nread] = '\0';
 	*len_out = nread;
 	return buf;
 }
@@ -2629,33 +3180,46 @@ static int parse_include_directive(nx_parse_ctx *ctx, const char *cur_file, int 
 		record_watched_path(ctx->cfg, dir_part);
 		DIR *d = opendir(dir_part);
 		if (d) {
-			char *matches[256];
+			size_t match_offs[256];
+			const char *matches[256];
 			int nmatches = 0;
+			char *pool = NULL;
+			size_t pool_len = 0, pool_cap = 0;
 			struct dirent *ent;
 			while ((ent = readdir(d)) != NULL) {
 				if (ent->d_name[0] == '.') continue;
 				if (!hw_site_glob_match(glob_part, ent->d_name)) continue;
-				if (nmatches >= (int)HW_ARRAY_LEN(matches)) break;
+				if (nmatches >= (int)HW_ARRAY_LEN(match_offs)) break;
 				char full[PATH_MAX];
 				int fn = snprintf(full, sizeof(full), "%s/%s", dir_part, ent->d_name);
 				if (fn <= 0 || (size_t)fn >= sizeof(full)) continue;
 				struct stat st;
 				if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-				matches[nmatches] = strdup(full);
-				if (!matches[nmatches]) {
-					rc = -1;
-					snprintf(ctx->err, ctx->err_cap, "out of memory expanding include");
-					break;
+				size_t need = (size_t)fn + 1;
+				if (pool_len + need > pool_cap) {
+					size_t ncap = pool_cap ? pool_cap * 2 : 4096;
+					while (ncap < pool_len + need) ncap *= 2;
+					char *np = realloc(pool, ncap);
+					if (!np) {
+						rc = -1;
+						snprintf(ctx->err, ctx->err_cap, "out of memory expanding include");
+						break;
+					}
+					pool = np;
+					pool_cap = ncap;
 				}
-				nmatches++;
+				match_offs[nmatches++] = pool_len;
+				memcpy(pool + pool_len, full, need);
+				pool_len += need;
 			}
 			closedir(d);
+			for (int i = 0; i < nmatches; i++) matches[i] = pool + match_offs[i];
 			qsort(matches, (size_t)nmatches, sizeof(matches[0]), cmp_str_ptr);
 			for (int i = 0; i < nmatches && rc == 0; i++) {
 				record_watched_path(ctx->cfg, matches[i]);
 				rc = parse_file_in_scope(ctx, matches[i], scope, srv, loc);
 			}
-			for (int i = 0; i < nmatches; i++) free(matches[i]);
+			free(pool);
 		}
 	} else {
 		record_watched_path(ctx->cfg, resolved);
@@ -2701,7 +3265,7 @@ static int compile_location_to_route(hw_site *site, const hw_nginx_location *loc
 	if (loc->match == HW_LOC_REGEX || loc->match == HW_LOC_REGEX_ICASE) return 0;
 
 	hw_site_route *rt = &site->routes[site->route_count++];
-	memset(rt, 0, sizeof(*rt));
+	// site->routes lives inside freshly calloc()'d st->sites, so skip redundant 19 KiB memset.
 	rt->match = (loc->match == HW_LOC_EXACT) ? HW_ROUTE_EXACT : HW_ROUTE_PREFIX;
 	copy_str(rt->pattern, sizeof(rt->pattern), loc->pattern);
 	int extra_hdr_count = 0;
@@ -2771,27 +3335,89 @@ static int compile_tables(nx_parse_ctx *ctx) {
 	hw_nginx_config *cfg = ctx->cfg;
 
 	// 0. Auto-synthesize single-backend pools for inline `proxy_pass http://host:port` targets
-	// that do not name an explicit `upstream {}` block.
-	for (int i = 0; i < cfg->server_count; i++) {
-		const hw_nginx_server *srv = &cfg->servers[i];
-		for (int j = 0; j < srv->location_count; j++) {
-			const hw_nginx_location *loc = &srv->locations[j];
-			if (!loc->proxy_pass[0] || !loc->proxy_upstream[0]) continue;
-			int exists = 0;
+	// that do not name an explicit `upstream {}` block (O(1) hash table check instead of O(S*L*U)).
+	{
+		size_t hcap = 64;
+		while (hcap < (size_t)(ctx->upstream_count * 2 + 16)) hcap <<= 1;
+		int *ht = malloc(hcap * sizeof(*ht));
+		if (ht) {
+			for (size_t b = 0; b < hcap; b++) ht[b] = -1;
 			for (int k = 0; ctx->upstreams && k < ctx->upstream_count; k++) {
-				if (strcmp(ctx->upstreams[k].name, loc->proxy_upstream) == 0) {
-					exists = 1;
-					break;
+				uint64_t h = hw_hash_bytes(ctx->upstreams[k].name, strlen(ctx->upstreams[k].name));
+				size_t slot = (size_t)(h & (hcap - 1));
+				while (ht[slot] >= 0) slot = (slot + 1) & (hcap - 1);
+				ht[slot] = k;
+			}
+			for (int i = 0; i < cfg->server_count; i++) {
+				const hw_nginx_server *srv = &cfg->servers[i];
+				for (int j = 0; j < srv->location_count; j++) {
+					const hw_nginx_location *loc = &srv->locations[j];
+					if (!loc->proxy_pass[0] || !loc->proxy_upstream[0]) continue;
+					size_t ulen = strlen(loc->proxy_upstream);
+					uint64_t h = hw_hash_bytes(loc->proxy_upstream, ulen);
+					size_t slot = (size_t)(h & (hcap - 1));
+					int exists = 0;
+					while (ht[slot] >= 0) {
+						if (strcmp(ctx->upstreams[ht[slot]].name, loc->proxy_upstream) == 0) {
+							exists = 1;
+							break;
+						}
+						slot = (slot + 1) & (hcap - 1);
+					}
+					if (exists) continue;
+					char host[256];
+					uint16_t port = (strncmp(loc->proxy_pass, "https://", 8) == 0) ? 443 : 80;
+					if (parse_host_port(loc->proxy_upstream, port, host, sizeof(host), &port) == 0 &&
+					    ctx->upstream_count < HW_UPSTREAM_MAX_POOLS) {
+						int idx = ctx->upstream_count;
+						hw_upstream_pool *pool = add_upstream(ctx, loc->proxy_upstream);
+						if (pool) {
+							(void)hw_upstream_pool_add_backend(pool, host, port, 1, 1, 10, 0);
+							if ((size_t)(ctx->upstream_count * 2) >= hcap) {
+								size_t nhcap = hcap << 1;
+								int *nht = malloc(nhcap * sizeof(*nht));
+								if (nht) {
+									for (size_t b = 0; b < nhcap; b++) nht[b] = -1;
+									for (int k = 0; k < ctx->upstream_count; k++) {
+										uint64_t kh =
+										    hw_hash_bytes(ctx->upstreams[k].name, strlen(ctx->upstreams[k].name));
+										size_t ns = (size_t)(kh & (nhcap - 1));
+										while (nht[ns] >= 0) ns = (ns + 1) & (nhcap - 1);
+										nht[ns] = k;
+									}
+									free(ht);
+									ht = nht;
+									hcap = nhcap;
+								}
+							} else {
+								ht[slot] = idx;
+							}
+						}
+					}
 				}
 			}
-			if (exists) continue;
-			char host[256];
-			uint16_t port = (strncmp(loc->proxy_pass, "https://", 8) == 0) ? 443 : 80;
-			if (parse_host_port(loc->proxy_upstream, port, host, sizeof(host), &port) == 0 &&
-			    ctx->upstream_count < HW_UPSTREAM_MAX_POOLS) {
-				hw_upstream_pool *pool = add_upstream(ctx, loc->proxy_upstream);
-				if (pool) {
-					(void)hw_upstream_pool_add_backend(pool, host, port, 1, 1, 10, 0);
+			free(ht);
+		} else {
+			for (int i = 0; i < cfg->server_count; i++) {
+				const hw_nginx_server *srv = &cfg->servers[i];
+				for (int j = 0; j < srv->location_count; j++) {
+					const hw_nginx_location *loc = &srv->locations[j];
+					if (!loc->proxy_pass[0] || !loc->proxy_upstream[0]) continue;
+					int exists = 0;
+					for (int k = 0; ctx->upstreams && k < ctx->upstream_count; k++) {
+						if (strcmp(ctx->upstreams[k].name, loc->proxy_upstream) == 0) {
+							exists = 1;
+							break;
+						}
+					}
+					if (exists) continue;
+					char host[256];
+					uint16_t port = (strncmp(loc->proxy_pass, "https://", 8) == 0) ? 443 : 80;
+					if (parse_host_port(loc->proxy_upstream, port, host, sizeof(host), &port) == 0 &&
+					    ctx->upstream_count < HW_UPSTREAM_MAX_POOLS) {
+						hw_upstream_pool *pool = add_upstream(ctx, loc->proxy_upstream);
+						if (pool) (void)hw_upstream_pool_add_backend(pool, host, port, 1, 1, 10, 0);
+					}
 				}
 			}
 		}
@@ -3116,25 +3742,25 @@ static int compile_tables(nx_parse_ctx *ctx) {
 			rt->raw_port_lo = srv->krunk_raw_udp.port_lo;
 			rt->raw_port_hi = srv->krunk_raw_udp.port_hi;
 		}
-		// Prefix / ^~ locations sorted longest-pattern-first.
-		int used[256];
-		memset(used, 0, sizeof(used));
-		for (int pass = 0; pass < srv->location_count; pass++) {
-			int best = -1;
-			size_t best_len = 0;
-			for (int j = 0; j < srv->location_count && j < (int)HW_ARRAY_LEN(used); j++) {
-				if (used[j]) continue;
-				const hw_nginx_location *loc = &srv->locations[j];
-				if (loc->match != HW_LOC_PREFIX && loc->match != HW_LOC_PREFIX_STOP) continue;
-				size_t plen = strlen(loc->pattern);
-				if (best < 0 || plen > best_len) {
-					best = j;
-					best_len = plen;
-				}
+		// Prefix / ^~ locations sorted longest-pattern-first (stable insertion sort, cached lengths).
+		int p_idx[256];
+		size_t p_len[256];
+		int p_count = 0;
+		for (int j = 0; j < srv->location_count && j < (int)HW_ARRAY_LEN(p_idx); j++) {
+			const hw_nginx_location *loc = &srv->locations[j];
+			if (loc->match != HW_LOC_PREFIX && loc->match != HW_LOC_PREFIX_STOP) continue;
+			size_t plen = strlen(loc->pattern);
+			int pos = p_count++;
+			while (pos > 0 && p_len[pos - 1] < plen) {
+				p_idx[pos] = p_idx[pos - 1];
+				p_len[pos] = p_len[pos - 1];
+				pos--;
 			}
-			if (best < 0) break;
-			used[best] = 1;
-			if (compile_location_to_route(site, &srv->locations[best]) != 0) {
+			p_idx[pos] = j;
+			p_len[pos] = plen;
+		}
+		for (int k = 0; k < p_count; k++) {
+			if (compile_location_to_route(site, &srv->locations[p_idx[k]]) != 0) {
 				hw_site_table_unref(st);
 				snprintf(ctx->err, ctx->err_cap, "out of memory compiling route headers");
 				return -1;
@@ -3184,62 +3810,83 @@ static int compile_tables(nx_parse_ctx *ctx) {
 					host.warp_ud = NULL;
 					char aerr[256] = "";
 					const hw_app_module *mod = NULL;
-					if (strcmp(u->name, "ci") == 0) {
-						mod = hw_app_ci_v1();
-					} else if (strcmp(u->name, "wispbaby") == 0) {
-						mod = hw_app_wispbaby_v1();
-					} else if (strcmp(u->name, "powermouse") == 0) {
-						mod = hw_app_powermouse_v1();
-					} else if (strcmp(u->name, "estrogen_gate") == 0) {
-						mod = hw_app_estrogen_gate_v1();
-					} else if (strcmp(u->name, "estrogen_email") == 0) {
-						mod = hw_app_estrogen_email_v1();
-					} else if (strcmp(u->name, "almond_proxy") == 0) {
-						mod = hw_app_almond_proxy_v1();
-					} else if (strcmp(u->name, "captcha_app") == 0 || strcmp(u->name, "captcha") == 0) {
-						mod = hw_app_captcha_v1();
-					} else if (strcmp(u->name, "stomp") == 0) {
-						mod = hw_app_stomp_v1();
-					} else if (strcmp(u->name, "holyunblocker") == 0) {
-						mod = hw_app_holyunblocker_v1();
-					} else if (strcmp(u->name, "vault") == 0) {
-						mod = hw_app_vault_v1();
-					} else if (strcmp(u->name, "npm_registry") == 0 || strcmp(u->name, "npm") == 0) {
-						mod = hw_app_npm_registry_v1();
-					} else if (strcmp(u->name, "rcc_rooms") == 0) {
-						mod = hw_app_rcc_rooms_v1();
-					} else if (strcmp(u->name, "roblox_accounts") == 0) {
-						mod = hw_app_roblox_accounts_v1();
-					} else if (strcmp(u->name, "roblox_admin") == 0) {
-						mod = hw_app_roblox_admin_v1();
-					} else if (strcmp(u->name, "roblox_archive") == 0) {
-						mod = hw_app_roblox_archive_v1();
-					} else if (strcmp(u->name, "roblox_catalog") == 0) {
-						mod = hw_app_roblox_catalog_v1();
-					} else if (strcmp(u->name, "roblox_market") == 0) {
-						mod = hw_app_roblox_market_v1();
-					} else if (strcmp(u->name, "roblox_tix") == 0) {
-						mod = hw_app_roblox_tix_v1();
-					} else if (strcmp(u->name, "roblox_toolbox") == 0) {
-						mod = hw_app_roblox_toolbox_v1();
-					} else if (strcmp(u->name, "roblox_web") == 0) {
-						mod = hw_app_roblox_web_v1();
-					} else if (strcmp(u->name, "roblox_portal") == 0) {
-						mod = hw_app_roblox_portal_v1();
-					} else if (strcmp(u->name, "roblox_krunk") == 0) {
-						mod = hw_app_roblox_krunk_v1();
-					} else if (strcmp(u->name, "roblox_hwpk") == 0 || strcmp(u->name, "roblox_hwpk_serve") == 0) {
-						mod = hw_app_roblox_hwpk_serve_v1();
-					} else if (strcmp(u->name, "roblox_health") == 0) {
-						mod = hw_app_roblox_health_v1();
-					} else if (strcmp(u->name, "roblox_api_compat") == 0) {
-						mod = hw_app_roblox_api_compat_v1();
-					} else if (strcmp(u->name, "roblox_omni_bundle") == 0) {
-						mod = hw_app_roblox_omni_bundle_v1();
-					} else if (strcmp(u->name, "roblox_creator") == 0) {
-						mod = hw_app_roblox_creator_v1();
-					} else if (strcmp(u->name, "roblox_blkstream") == 0) {
-						mod = hw_app_roblox_blkstream_v1();
+					switch (u->name[0]) {
+					case 'a':
+						if (strcmp(u->name, "almond_proxy") == 0) mod = hw_app_almond_proxy_v1();
+						break;
+					case 'c':
+						if (strcmp(u->name, "ci") == 0) {
+							mod = hw_app_ci_v1();
+						} else if (strcmp(u->name, "captcha_app") == 0 || strcmp(u->name, "captcha") == 0) {
+							mod = hw_app_captcha_v1();
+						}
+						break;
+					case 'e':
+						if (strcmp(u->name, "estrogen_gate") == 0) {
+							mod = hw_app_estrogen_gate_v1();
+						} else if (strcmp(u->name, "estrogen_email") == 0) {
+							mod = hw_app_estrogen_email_v1();
+						}
+						break;
+					case 'h':
+						if (strcmp(u->name, "holyunblocker") == 0) mod = hw_app_holyunblocker_v1();
+						break;
+					case 'n':
+						if (strcmp(u->name, "npm_registry") == 0 || strcmp(u->name, "npm") == 0) {
+							mod = hw_app_npm_registry_v1();
+						}
+						break;
+					case 'p':
+						if (strcmp(u->name, "powermouse") == 0) mod = hw_app_powermouse_v1();
+						break;
+					case 'r':
+						if (strcmp(u->name, "rcc_rooms") == 0) {
+							mod = hw_app_rcc_rooms_v1();
+						} else if (strcmp(u->name, "roblox_accounts") == 0) {
+							mod = hw_app_roblox_accounts_v1();
+						} else if (strcmp(u->name, "roblox_admin") == 0) {
+							mod = hw_app_roblox_admin_v1();
+						} else if (strcmp(u->name, "roblox_archive") == 0) {
+							mod = hw_app_roblox_archive_v1();
+						} else if (strcmp(u->name, "roblox_catalog") == 0) {
+							mod = hw_app_roblox_catalog_v1();
+						} else if (strcmp(u->name, "roblox_market") == 0) {
+							mod = hw_app_roblox_market_v1();
+						} else if (strcmp(u->name, "roblox_tix") == 0) {
+							mod = hw_app_roblox_tix_v1();
+						} else if (strcmp(u->name, "roblox_toolbox") == 0) {
+							mod = hw_app_roblox_toolbox_v1();
+						} else if (strcmp(u->name, "roblox_web") == 0) {
+							mod = hw_app_roblox_web_v1();
+						} else if (strcmp(u->name, "roblox_portal") == 0) {
+							mod = hw_app_roblox_portal_v1();
+						} else if (strcmp(u->name, "roblox_krunk") == 0) {
+							mod = hw_app_roblox_krunk_v1();
+						} else if (strcmp(u->name, "roblox_hwpk") == 0 || strcmp(u->name, "roblox_hwpk_serve") == 0) {
+							mod = hw_app_roblox_hwpk_serve_v1();
+						} else if (strcmp(u->name, "roblox_health") == 0) {
+							mod = hw_app_roblox_health_v1();
+						} else if (strcmp(u->name, "roblox_api_compat") == 0) {
+							mod = hw_app_roblox_api_compat_v1();
+						} else if (strcmp(u->name, "roblox_omni_bundle") == 0) {
+							mod = hw_app_roblox_omni_bundle_v1();
+						} else if (strcmp(u->name, "roblox_creator") == 0) {
+							mod = hw_app_roblox_creator_v1();
+						} else if (strcmp(u->name, "roblox_blkstream") == 0) {
+							mod = hw_app_roblox_blkstream_v1();
+						}
+						break;
+					case 's':
+						if (strcmp(u->name, "stomp") == 0) mod = hw_app_stomp_v1();
+						break;
+					case 'v':
+						if (strcmp(u->name, "vault") == 0) mod = hw_app_vault_v1();
+						break;
+					case 'w':
+						if (strcmp(u->name, "wispbaby") == 0) mod = hw_app_wispbaby_v1();
+						break;
+					default:
+						break;
 					}
 					if (mod) {
 						if (!ctx->check_only &&
@@ -3380,65 +4027,75 @@ const hw_nginx_server *hw_nginx_match_server(const hw_nginx_config *cfg, const c
 			hlen = colon ? (size_t)(colon - host_hdr) : strlen(host_hdr);
 		}
 		if (hlen >= sizeof(host)) hlen = sizeof(host) - 1;
-		for (size_t i = 0; i < hlen; i++) host[i] = (char)tolower((unsigned char)host_hdr[i]);
+		for (size_t i = 0; i < hlen; i++) host[i] = (char)g_lower_lut[(unsigned char)host_hdr[i]];
 	}
 	host[hlen] = '\0';
 	while (hlen > 0 && host[hlen - 1] == '.') host[--hlen] = '\0';
 
-	// 1. Exact server_name match
-	if (hlen > 0) {
-		for (int i = 0; i < cfg->server_count; i++) {
-			const hw_nginx_server *s = &cfg->servers[i];
-			if (!server_matches_port(s, port)) continue;
-			for (int j = 0; j < s->name_count; j++) {
-				if (s->names[j].kind == HW_SNAME_EXACT && strcmp(host, s->names[j].pattern) == 0) return s;
+	// Single pass over servers: return immediately on exact match, while recording best
+	// leading/trailing wildcards, first regex server index, default_server, catch-all, and first_on_port.
+	const hw_nginx_server *best_wpre = NULL;
+	size_t best_wpre_len = 0;
+	const hw_nginx_server *best_wsuf = NULL;
+	size_t best_wsuf_len = 0;
+	const hw_nginx_server *first_default = NULL;
+	const hw_nginx_server *catch_all = NULL;
+	const hw_nginx_server *first_on_port = NULL;
+	int first_regex_srv = -1;
+
+	for (int i = 0; i < cfg->server_count; i++) {
+		const hw_nginx_server *s = &cfg->servers[i];
+		if (!server_matches_port(s, port)) continue;
+		if (!first_on_port) first_on_port = s;
+		if (!first_default && s->default_server) first_default = s;
+
+		for (int j = 0; j < s->name_count; j++) {
+			const hw_nginx_server_name *sn = &s->names[j];
+			switch (sn->kind) {
+			case HW_SNAME_EXACT:
+				if (hlen > 0 && sn->pattern[0] == host[0] && strcmp(host, sn->pattern) == 0) return s;
+				break;
+			case HW_SNAME_WILD_PREFIX:
+				if (hlen > 0) {
+					const char *suf = sn->pattern; // ".example.com"
+					size_t slen = strlen(suf);
+					if (slen > best_wpre_len) {
+						if ((hlen > slen && host[hlen - 1] == suf[slen - 1] &&
+						     memcmp(host + hlen - slen, suf, slen) == 0) ||
+						    (sn->raw[0] == '.' && hlen == slen - 1 && memcmp(host, suf + 1, hlen) == 0)) {
+							best_wpre_len = slen;
+							best_wpre = s;
+						}
+					}
+				}
+				break;
+			case HW_SNAME_WILD_SUFFIX:
+				if (hlen > 0) {
+					const char *pre = sn->pattern; // "example."
+					size_t plen = strlen(pre);
+					if (plen > best_wsuf_len && hlen > plen && pre[0] == host[0] &&
+					    memcmp(host, pre, plen) == 0) {
+						best_wsuf_len = plen;
+						best_wsuf = s;
+					}
+				}
+				break;
+			case HW_SNAME_REGEX:
+			case HW_SNAME_REGEX_ICASE:
+				if (first_regex_srv < 0) first_regex_srv = i;
+				break;
+			case HW_SNAME_CATCH_ALL:
+				if (!catch_all) catch_all = s;
+				break;
 			}
 		}
+	}
 
-		// 2. Longest leading wildcard (*.example.com or .example.com)
-		const hw_nginx_server *best_wild = NULL;
-		size_t best_wlen = 0;
-		for (int i = 0; i < cfg->server_count; i++) {
-			const hw_nginx_server *s = &cfg->servers[i];
-			if (!server_matches_port(s, port)) continue;
-			for (int j = 0; j < s->name_count; j++) {
-				if (s->names[j].kind != HW_SNAME_WILD_PREFIX) continue;
-				const char *suf = s->names[j].pattern; // ".example.com"
-				size_t slen = strlen(suf);
-				int matches = 0;
-				if ((hlen > slen && strcmp(host + hlen - slen, suf) == 0) ||
-				    (s->names[j].raw[0] == '.' && hlen == slen - 1 && strcmp(host, suf + 1) == 0)) {
-					// ".example.com" also matches apex "example.com" in Nginx.
-					matches = 1;
-				}
-				if (matches && slen > best_wlen) {
-					best_wlen = slen;
-					best_wild = s;
-				}
-			}
-		}
-		if (best_wild) return best_wild;
+	if (best_wpre) return best_wpre;
+	if (best_wsuf) return best_wsuf;
 
-		// 3. Longest trailing wildcard (example.*)
-		best_wild = NULL;
-		best_wlen = 0;
-		for (int i = 0; i < cfg->server_count; i++) {
-			const hw_nginx_server *s = &cfg->servers[i];
-			if (!server_matches_port(s, port)) continue;
-			for (int j = 0; j < s->name_count; j++) {
-				if (s->names[j].kind != HW_SNAME_WILD_SUFFIX) continue;
-				const char *pre = s->names[j].pattern; // "example."
-				size_t plen = strlen(pre);
-				if (hlen > plen && strncmp(host, pre, plen) == 0 && plen > best_wlen) {
-					best_wlen = plen;
-					best_wild = s;
-				}
-			}
-		}
-		if (best_wild) return best_wild;
-
-		// 4. First matching regex server_name in config order
-		for (int i = 0; i < cfg->server_count; i++) {
+	if (hlen > 0 && first_regex_srv >= 0) {
+		for (int i = first_regex_srv; i < cfg->server_count; i++) {
 			const hw_nginx_server *s = &cfg->servers[i];
 			if (!server_matches_port(s, port)) continue;
 			for (int j = 0; j < s->name_count; j++) {
@@ -3450,62 +4107,67 @@ const hw_nginx_server *hw_nginx_match_server(const hw_nginx_config *cfg, const c
 		}
 	}
 
-	// 5. Explicit default_server (or catch-all '_'), else first server on that port.
-	const hw_nginx_server *first_on_port = NULL;
-	const hw_nginx_server *catch_all = NULL;
-	for (int i = 0; i < cfg->server_count; i++) {
-		const hw_nginx_server *s = &cfg->servers[i];
-		if (!server_matches_port(s, port)) continue;
-		if (!first_on_port) first_on_port = s;
-		if (s->default_server) return s;
-		for (int j = 0; j < s->name_count; j++) {
-			if (!catch_all && s->names[j].kind == HW_SNAME_CATCH_ALL) catch_all = s;
-		}
-	}
+	if (first_default) return first_default;
 	return catch_all ? catch_all : first_on_port;
 }
 
 const hw_nginx_location *hw_nginx_match_location(const hw_nginx_server *srv, const char *req_target) {
 	if (!srv || !req_target || srv->location_count == 0) return NULL;
-	char path[512];
+	char path_buf[512];
 	const char *q = strchr(req_target, '?');
 	size_t plen = q ? (size_t)(q - req_target) : strlen(req_target);
-	if (plen >= sizeof(path)) plen = sizeof(path) - 1;
-	memcpy(path, req_target, plen);
-	path[plen] = '\0';
-
-	// 1. Exact match (=) wins immediately.
-	for (int i = 0; i < srv->location_count; i++) {
-		const hw_nginx_location *loc = &srv->locations[i];
-		if (loc->match == HW_LOC_EXACT && strcmp(path, loc->pattern) == 0) return loc;
+	const char *path;
+	if (!q && plen < sizeof(path_buf)) {
+		path = req_target;
+	} else {
+		if (plen >= sizeof(path_buf)) plen = sizeof(path_buf) - 1;
+		memcpy(path_buf, req_target, plen);
+		path_buf[plen] = '\0';
+		path = path_buf;
 	}
 
-	// 2. Longest prefix match (both plain prefix and ^~).
+	// Single pass for exact (=) and longest prefix (plain and ^~), while tracking first regex.
 	const hw_nginx_location *best_prefix = NULL;
 	size_t best_plen = 0;
+	int first_regex = -1;
 	for (int i = 0; i < srv->location_count; i++) {
 		const hw_nginx_location *loc = &srv->locations[i];
-		if (loc->match != HW_LOC_PREFIX && loc->match != HW_LOC_PREFIX_STOP) continue;
-		size_t n = strlen(loc->pattern);
-		if (strncmp(path, loc->pattern, n) == 0 && n > best_plen) {
-			best_plen = n;
-			best_prefix = loc;
+		switch (loc->match) {
+		case HW_LOC_EXACT:
+			if (loc->pattern[0] == path[0] && strcmp(path, loc->pattern) == 0) return loc;
+			break;
+		case HW_LOC_PREFIX:
+		case HW_LOC_PREFIX_STOP: {
+			if (loc->pattern[0] != path[0] && loc->pattern[0] != '\0') break;
+			size_t n = strlen(loc->pattern);
+			if (n > best_plen && n <= plen && memcmp(path, loc->pattern, n) == 0) {
+				best_plen = n;
+				best_prefix = loc;
+			}
+			break;
+		}
+		case HW_LOC_REGEX:
+		case HW_LOC_REGEX_ICASE:
+			if (first_regex < 0) first_regex = i;
+			break;
 		}
 	}
 
-	// 3. If longest prefix is ^~, stop and skip regex evaluation.
+	// If longest prefix is ^~, stop and skip regex evaluation.
 	if (best_prefix && best_prefix->match == HW_LOC_PREFIX_STOP) return best_prefix;
 
-	// 4. Regex locations (~ and ~*) in config order; first match wins.
-	for (int i = 0; i < srv->location_count; i++) {
-		const hw_nginx_location *loc = &srv->locations[i];
-		if (loc->match == HW_LOC_REGEX || loc->match == HW_LOC_REGEX_ICASE) {
-			int ci = (loc->match == HW_LOC_REGEX_ICASE);
-			if (hw_nginx_regex_match(loc->pattern, path, ci)) return loc;
+	// Regex locations (~ and ~*) in config order; first match wins.
+	if (first_regex >= 0) {
+		for (int i = first_regex; i < srv->location_count; i++) {
+			const hw_nginx_location *loc = &srv->locations[i];
+			if (loc->match == HW_LOC_REGEX || loc->match == HW_LOC_REGEX_ICASE) {
+				int ci = (loc->match == HW_LOC_REGEX_ICASE);
+				if (hw_nginx_regex_match(loc->pattern, path, ci)) return loc;
+			}
 		}
 	}
 
-	// 5. Fallback to longest prefix match.
+	// Fallback to longest prefix match.
 	return best_prefix;
 }
 

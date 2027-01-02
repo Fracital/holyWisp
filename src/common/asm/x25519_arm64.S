@@ -9,8 +9,12 @@
  *   - Fully inlined Montgomery ladder (zero bl/ret calls inside the 255-iteration loop).
  *   - Combined single-mask cswap(x2, x3) + cswap(z2, z3) in the ladder.
  *   - Constant 38 and 121666 pinned in registers across the ladder.
+ *   - Batched mul/umulh in FE25519_MUL_AB_REGS (avoids back-to-back mul/umulh stalls).
  *   - Register-resident fe_sqr_n loop (eliminates 500 ldp/stp + 250 bl/ret during inversion).
- *   - Inlined add/sub/mul121666/mul/sqr avoiding redundant stack round-trips.
+ *   - Reduced stack round-trips in the ladder:
+ *       * Eliminated dead X_CB store before DA+CB / DA-CB.
+ *       * Register-direct final cswap(x2, x3) + cswap(z2, z3) (no bl/ret).
+ *       * Batched mul/umulh in mul121666.
  *
  * C declarations:
  *   void hw_fe25519_mul_arm64(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]);
@@ -63,19 +67,19 @@
 	add	\r0, \r0, \t0
 .endm
 
-/* 4x4 field multiply mod 2^256 - 38.
- * Inputs: a0..a3 in x3..x6, b ptr in x2, c38 in x20.
+/* 4x4 field multiply mod 2^256 - 38 with batched mul/umulh rows.
+ * Inputs: a0..a3 in x3..x6, b ptr in \bptr, c38 in \c38.
  * Output: x7..x10. Clobbers x11..x17, x19, x21..x24. */
 .macro FE25519_MUL_AB_REGS bptr, c38
 	/* j = 0: a * b[0] -> x7..x11 */
 	ldr	x15, [\bptr, #0]
 	mul	x7, x3, x15
-	umulh	x19, x3, x15
 	mul	x8, x4, x15
-	umulh	x21, x4, x15
 	mul	x9, x5, x15
-	umulh	x22, x5, x15
 	mul	x10, x6, x15
+	umulh	x19, x3, x15
+	umulh	x21, x4, x15
+	umulh	x22, x5, x15
 	umulh	x23, x6, x15
 	adds	x8, x8, x19
 	adcs	x9, x9, x21
@@ -85,12 +89,12 @@
 	/* j = 1: a * b[1] -> x8..x12 */
 	ldr	x15, [\bptr, #8]
 	mul	x16, x3, x15
-	umulh	x19, x3, x15
 	mul	x17, x4, x15
-	umulh	x21, x4, x15
 	mul	x24, x5, x15
-	umulh	x22, x5, x15
 	mul	x12, x6, x15
+	umulh	x19, x3, x15
+	umulh	x21, x4, x15
+	umulh	x22, x5, x15
 	umulh	x23, x6, x15
 	adds	x8, x8, x16
 	adcs	x9, x9, x17
@@ -105,12 +109,12 @@
 	/* j = 2: a * b[2] -> x9..x13 */
 	ldr	x15, [\bptr, #16]
 	mul	x16, x3, x15
-	umulh	x19, x3, x15
 	mul	x17, x4, x15
-	umulh	x21, x4, x15
 	mul	x24, x5, x15
-	umulh	x22, x5, x15
 	mul	x13, x6, x15
+	umulh	x19, x3, x15
+	umulh	x21, x4, x15
+	umulh	x22, x5, x15
 	umulh	x23, x6, x15
 	adds	x9, x9, x16
 	adcs	x10, x10, x17
@@ -125,13 +129,91 @@
 	/* j = 3: a * b[3] -> x10..x14 */
 	ldr	x15, [\bptr, #24]
 	mul	x16, x3, x15
-	umulh	x19, x3, x15
 	mul	x17, x4, x15
-	umulh	x21, x4, x15
 	mul	x24, x5, x15
-	umulh	x22, x5, x15
 	mul	x14, x6, x15
+	umulh	x19, x3, x15
+	umulh	x21, x4, x15
+	umulh	x22, x5, x15
 	umulh	x23, x6, x15
+	adds	x10, x10, x16
+	adcs	x11, x11, x17
+	adcs	x12, x12, x24
+	adcs	x13, x13, x14
+	adc	x14, xzr, xzr
+	adds	x11, x11, x19
+	adcs	x12, x12, x21
+	adcs	x13, x13, x22
+	adc	x14, x14, x23
+
+	FE25519_REDUCE_38 x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x19, \c38
+.endm
+
+/* 4x4 field multiply mod 2^256 - 38 with preloaded b0..b3 in registers.
+ * Inputs: a0..a3 in x3..x6, b0..b3 in \b0..\b3, c38 in \c38.
+ * Output: x7..x10. Clobbers x11..x17, x19, x21..x24. */
+.macro FE25519_MUL_RR b0, b1, b2, b3, c38
+	/* j = 0: a * b0 -> x7..x11 */
+	mul	x7, x3, \b0
+	mul	x8, x4, \b0
+	mul	x9, x5, \b0
+	mul	x10, x6, \b0
+	umulh	x19, x3, \b0
+	umulh	x21, x4, \b0
+	umulh	x22, x5, \b0
+	umulh	x23, x6, \b0
+	adds	x8, x8, x19
+	adcs	x9, x9, x21
+	adcs	x10, x10, x22
+	adc	x11, x23, xzr
+
+	/* j = 1: a * b1 -> x8..x12 */
+	mul	x16, x3, \b1
+	mul	x17, x4, \b1
+	mul	x24, x5, \b1
+	mul	x12, x6, \b1
+	umulh	x19, x3, \b1
+	umulh	x21, x4, \b1
+	umulh	x22, x5, \b1
+	umulh	x23, x6, \b1
+	adds	x8, x8, x16
+	adcs	x9, x9, x17
+	adcs	x10, x10, x24
+	adcs	x11, x11, x12
+	adc	x12, xzr, xzr
+	adds	x9, x9, x19
+	adcs	x10, x10, x21
+	adcs	x11, x11, x22
+	adc	x12, x12, x23
+
+	/* j = 2: a * b2 -> x9..x13 */
+	mul	x16, x3, \b2
+	mul	x17, x4, \b2
+	mul	x24, x5, \b2
+	mul	x13, x6, \b2
+	umulh	x19, x3, \b2
+	umulh	x21, x4, \b2
+	umulh	x22, x5, \b2
+	umulh	x23, x6, \b2
+	adds	x9, x9, x16
+	adcs	x10, x10, x17
+	adcs	x11, x11, x24
+	adcs	x12, x12, x13
+	adc	x13, xzr, xzr
+	adds	x10, x10, x19
+	adcs	x11, x11, x21
+	adcs	x12, x12, x22
+	adc	x13, x13, x23
+
+	/* j = 3: a * b3 -> x10..x14 */
+	mul	x16, x3, \b3
+	mul	x17, x4, \b3
+	mul	x24, x5, \b3
+	mul	x14, x6, \b3
+	umulh	x19, x3, \b3
+	umulh	x21, x4, \b3
+	umulh	x22, x5, \b3
+	umulh	x23, x6, \b3
 	adds	x10, x10, x16
 	adcs	x11, x11, x17
 	adcs	x12, x12, x24
@@ -302,12 +384,12 @@ FUNC_START SYM(hw_fe25519_mul121666_arm64), 4
 	ldp	x3, x4, [x1, #0]
 	ldp	x5, x6, [x1, #16]
 	mul	x7, x3, x2
-	umulh	x3, x3, x2
 	mul	x8, x4, x2
-	umulh	x4, x4, x2
 	mul	x9, x5, x2
-	umulh	x5, x5, x2
 	mul	x10, x6, x2
+	umulh	x3, x3, x2
+	umulh	x4, x4, x2
+	umulh	x5, x5, x2
 	umulh	x6, x6, x2
 	adds	x8, x8, x3
 	adcs	x9, x9, x4
@@ -455,7 +537,7 @@ LSYM(x_ladder):
 	cmp	x19, #0
 	csetm	x19, ne			/* mask = all-1s if swap else 0 */
 
-	/* Combined cswap(x2, x3) and load x2 -> x3..x6, z2 -> x11..x14 */
+	/* Combined cswap(x2, x3) and keep new x2 in x3..x6 */
 	ldp	x3, x4, [x28, #X_X2]
 	ldp	x5, x6, [x28, #(X_X2 + 16)]
 	ldp	x7, x8, [x28, #X_X3]
@@ -479,7 +561,7 @@ LSYM(x_ladder):
 	stp	x7, x8, [x28, #X_X3]
 	stp	x9, x10, [x28, #(X_X3 + 16)]
 
-	/* Combined cswap(z2, z3) reusing x19 mask */
+	/* Combined cswap(z2, z3) reusing x19 mask; keep new z2 in x11..x14 */
 	ldp	x11, x12, [x28, #X_Z2]
 	ldp	x13, x14, [x28, #(X_Z2 + 16)]
 	ldp	x7, x8, [x28, #X_Z3]
@@ -500,7 +582,6 @@ LSYM(x_ladder):
 	eor	x8, x8, x16
 	eor	x9, x9, x17
 	eor	x10, x10, x21
-	/* Keep x7..x10 = new x3? No, store new z3 while computing C/D next! */
 	stp	x7, x8, [x28, #X_Z3]
 	stp	x9, x10, [x28, #(X_Z3 + 16)]
 
@@ -548,7 +629,6 @@ LSYM(x_ladder):
 	ldp	x13, x14, [x28, #(X_Z3 + 16)]
 	FE25519_ADD_RR x15, x16, x17, x19, x3, x4, x5, x6, x11, x12, x13, x14, x20, x21
 	FE25519_SUB_RR x3, x4, x5, x6, x3, x4, x5, x6, x11, x12, x13, x14, x20, x21
-	/* Save C to X_X3 temporarily (old x3 no longer needed!) */
 	stp	x15, x16, [x28, #X_X3]
 	stp	x17, x19, [x28, #(X_X3 + 16)]
 
@@ -563,10 +643,8 @@ LSYM(x_ladder):
 	ldp	x5, x6, [x28, #(X_X3 + 16)]
 	add	x2, x28, #X_B
 	FE25519_MUL_AB_REGS x2, x20
-	stp	x7, x8, [x28, #X_CB]
-	stp	x9, x10, [x28, #(X_CB + 16)]
 
-	/* Load DA -> x11..x14 (CB is already in x7..x10) */
+	/* Load DA -> x11..x14 (CB already in x7..x10! Eliminates X_CB store/reload) */
 	ldp	x11, x12, [x28, #X_DA]
 	ldp	x13, x14, [x28, #(X_DA + 16)]
 	/* T1 = DA + CB -> x3..x6; T2 = DA - CB -> save in X_T */
@@ -630,15 +708,46 @@ LSYM(x_ladder):
 	subs	w25, w25, #1
 	b.ge	LSYM(x_ladder)
 
-	/* Final cswap(x2, x3, swap) and cswap(z2, z3, swap) */
-	mov	x2, x26
-	add	x0, x28, #X_X2
-	add	x1, x28, #X_X3
-	bl	SYM(hw_fe25519_cswap_arm64)
-	mov	x2, x26
-	add	x0, x28, #X_Z2
-	add	x1, x28, #X_Z3
-	bl	SYM(hw_fe25519_cswap_arm64)
+	/* Inline final cswap(x2, x3, swap) and cswap(z2, z3, swap) reusing one mask */
+	cmp	x26, #0
+	csetm	x19, ne
+	ldp	x3, x4, [x28, #X_X2]
+	ldp	x5, x6, [x28, #(X_X2 + 16)]
+	ldp	x7, x8, [x28, #X_X3]
+	ldp	x9, x10, [x28, #(X_X3 + 16)]
+	eor	x11, x3, x7
+	eor	x12, x4, x8
+	eor	x13, x5, x9
+	eor	x14, x6, x10
+	and	x11, x11, x19
+	and	x12, x12, x19
+	and	x13, x13, x19
+	and	x14, x14, x19
+	eor	x3, x3, x11
+	eor	x4, x4, x12
+	eor	x5, x5, x13
+	eor	x6, x6, x14
+	stp	x3, x4, [x28, #X_X2]
+	stp	x5, x6, [x28, #(X_X2 + 16)]
+
+	ldp	x3, x4, [x28, #X_Z2]
+	ldp	x5, x6, [x28, #(X_Z2 + 16)]
+	ldp	x7, x8, [x28, #X_Z3]
+	ldp	x9, x10, [x28, #(X_Z3 + 16)]
+	eor	x11, x3, x7
+	eor	x12, x4, x8
+	eor	x13, x5, x9
+	eor	x14, x6, x10
+	and	x11, x11, x19
+	and	x12, x12, x19
+	and	x13, x13, x19
+	and	x14, x14, x19
+	eor	x3, x3, x11
+	eor	x4, x4, x12
+	eor	x5, x5, x13
+	eor	x6, x6, x14
+	stp	x3, x4, [x28, #X_Z2]
+	stp	x5, x6, [x28, #(X_Z2 + 16)]
 
 	/* Inversion: z2^(2^255 - 21) via standard addition chain (RFC 7748) */
 	add	x0, x28, #X_A		/* a = z^2 */

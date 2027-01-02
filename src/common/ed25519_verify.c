@@ -24,12 +24,20 @@ static const uint8_t ED_P[32] = {0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
                                  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f};
 
 // Returns 1 if a < b (32-byte little-endian unsigned integers), 0 otherwise.
-static int le32_lt(const uint8_t a[32], const uint8_t b[32]) {
-	for (int i = 31; i >= 0; i--) {
-		if (a[i] < b[i]) return 1;
-		if (a[i] > b[i]) return 0;
-	}
-	return 0;
+static inline int le32_lt(const uint8_t a[32], const uint8_t b[32]) {
+	uint64_t x, y;
+	memcpy(&x, a + 24, 8);
+	memcpy(&y, b + 24, 8);
+	if (x != y) return x < y;
+	memcpy(&x, a + 16, 8);
+	memcpy(&y, b + 16, 8);
+	if (x != y) return x < y;
+	memcpy(&x, a + 8, 8);
+	memcpy(&y, b + 8, 8);
+	if (x != y) return x < y;
+	memcpy(&x, a, 8);
+	memcpy(&y, b, 8);
+	return x < y;
 }
 
 #if !defined(__SIZEOF_INT128__)
@@ -157,8 +165,8 @@ static void scalar_reduce(uint8_t r[64]) {
  * so libholywisp.a stays link-clean for every standalone consumer and test).
  * ========================================================================== */
 #if ((defined(__x86_64__) && defined(__linux__)) || defined(__aarch64__)) && !defined(HW_ECC_NO_ASM)
-/* Compute wNAF with window width w (w in 2..8) using 64-bit word scanning. */
-static inline void compute_wnaf_w(int8_t out[257], const uint8_t s[32], unsigned w) {
+/* Compute wNAF with window width w (w in 2..8) using 64-bit word scanning. Returns top index (or -1). */
+static inline int compute_wnaf_w(int8_t out[257], const uint8_t s[32], unsigned w) {
 	uint64_t words[5];
 	memcpy(words, s, 32);
 	words[4] = 0;
@@ -168,6 +176,7 @@ static inline void compute_wnaf_w(int8_t out[257], const uint8_t s[32], unsigned
 	const int full = 1 << w;
 	const uint64_t mask = (uint64_t)(full - 1);
 	unsigned i = 0;
+	int top = -1;
 	while (i < 256) {
 		unsigned wi = i >> 6;
 		unsigned bi = i & 63;
@@ -198,9 +207,14 @@ static inline void compute_wnaf_w(int8_t out[257], const uint8_t s[32], unsigned
 			}
 		}
 		out[i] = (int8_t)val;
+		top = (int)i;
 		i += w;
 	}
-	if (words[4] & 1ULL) out[256] = 1;
+	if (words[4] & 1ULL) {
+		out[256] = 1;
+		top = 256;
+	}
+	return top;
 }
 #endif
 
@@ -244,8 +258,8 @@ extern int hw_ed25519_verify_ifma_core(const uint8_t sig[64], const uint8_t pub[
                                        const int8_t wh[257], int top);
 
 /* Compute wNAF with window width w=8 (digits in {0, +/-1, +/-3, ..., +/-127}). */
-static void compute_wnaf8(int8_t out[257], const uint8_t s[32]) {
-	compute_wnaf_w(out, s, 8);
+static inline int compute_wnaf8(int8_t out[257], const uint8_t s[32]) {
+	return compute_wnaf_w(out, s, 8);
 }
 
 typedef uint64_t fe4[4];
@@ -804,8 +818,8 @@ static int pt4_unpackneg(pt4_ext *r, const uint8_t p[32]) {
 }
 
 /* Compute wNAF with window width w=5 (digits in {0, +/-1, +/-3, ..., +/-15}). */
-static void compute_wnaf5(int8_t out[257], const uint8_t s[32]) {
-	compute_wnaf_w(out, s, 5);
+static inline int compute_wnaf5(int8_t out[257], const uint8_t s[32]) {
+	return compute_wnaf_w(out, s, 5);
 }
 
 static int ed25519_verify_bmi2(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg, size_t msg_len,
@@ -839,11 +853,10 @@ static int ed25519_verify_bmi2(const uint8_t sig[HW_ED25519_SIG_LEN], const uint
 	}
 
 	int8_t ws[257], wh[257];
-	compute_wnaf5(ws, sig + 32);
-	compute_wnaf5(wh, h);
+	int ts = compute_wnaf5(ws, sig + 32);
+	int th = compute_wnaf5(wh, h);
 
-	int top = 256;
-	while (top >= 0 && ws[top] == 0 && wh[top] == 0) top--;
+	int top = ts > th ? ts : th;
 
 	pt4_ext r;
 	fe4_copy(r.x, FE4_0);
@@ -1156,6 +1169,23 @@ static int pt_unpackneg(fe r[4], const uint8_t p[32]) {
 	return 0;
 }
 
+static inline int le32_lt_masked63(const uint8_t a[32], const uint8_t b[32]) {
+	uint64_t x, y;
+	memcpy(&x, a + 24, 8);
+	memcpy(&y, b + 24, 8);
+	x &= 0x7fffffffffffffffULL;
+	if (x != y) return x < y;
+	memcpy(&x, a + 16, 8);
+	memcpy(&y, b + 16, 8);
+	if (x != y) return x < y;
+	memcpy(&x, a + 8, 8);
+	memcpy(&y, b + 8, 8);
+	if (x != y) return x < y;
+	memcpy(&x, a, 8);
+	memcpy(&y, b, 8);
+	return x < y;
+}
+
 int hw_ed25519_verify(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg, size_t msg_len,
                       const uint8_t pub[HW_ED25519_PUB_LEN]) {
 	if (!sig || !pub) return -1;
@@ -1164,12 +1194,7 @@ int hw_ed25519_verify(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg,
 #if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM)
 	if (ed_has_avx512_ifma()) {
 		if (!le32_lt(sig + 32, ED_L)) return -1;
-		uint8_t ya[32], yr[32];
-		memcpy(ya, pub, 32);
-		ya[31] &= 0x7fu;
-		memcpy(yr, sig, 32);
-		yr[31] &= 0x7fu;
-		if (!le32_lt(ya, ED_P) || !le32_lt(yr, ED_P)) return -1;
+		if (!le32_lt_masked63(pub, ED_P) || !le32_lt_masked63(sig, ED_P)) return -1;
 
 		uint8_t h[HW_SHA512_LEN];
 		hw_sha512_ctx ctx;
@@ -1181,22 +1206,16 @@ int hw_ed25519_verify(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg,
 		scalar_reduce(h);
 
 		int8_t ws[257], wh[257];
-		compute_wnaf8(ws, sig + 32);
-		compute_wnaf5(wh, h);
-		int top = 256;
-		while (top >= 0 && ws[top] == 0 && wh[top] == 0) top--;
+		int ts = compute_wnaf8(ws, sig + 32);
+		int th = compute_wnaf5(wh, h);
+		int top = ts > th ? ts : th;
 		return hw_ed25519_verify_ifma_core(sig, pub, ws, wh, top);
 	}
 	if (ed_has_bmi2_adx()) return ed25519_verify_bmi2(sig, msg, msg_len, pub);
 #elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
 	{
 		if (!le32_lt(sig + 32, ED_L)) return -1;
-		uint8_t ya[32], yr[32];
-		memcpy(ya, pub, 32);
-		ya[31] &= 0x7fu;
-		memcpy(yr, sig, 32);
-		yr[31] &= 0x7fu;
-		if (!le32_lt(ya, ED_P) || !le32_lt(yr, ED_P)) return -1;
+		if (!le32_lt_masked63(pub, ED_P) || !le32_lt_masked63(sig, ED_P)) return -1;
 
 		uint8_t h[HW_SHA512_LEN];
 		hw_sha512_ctx ctx;
@@ -1208,10 +1227,9 @@ int hw_ed25519_verify(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg,
 		scalar_reduce(h);
 
 		int8_t ws[257], wh[257];
-		compute_wnaf_w(ws, sig + 32, 8);
-		compute_wnaf_w(wh, h, 5);
-		int top = 256;
-		while (top >= 0 && ws[top] == 0 && wh[top] == 0) top--;
+		int ts = compute_wnaf_w(ws, sig + 32, 8);
+		int th = compute_wnaf_w(wh, h, 5);
+		int top = ts > th ? ts : th;
 		return hw_ed25519_verify_core_arm64(sig, pub, ws, wh, top);
 	}
 #endif
