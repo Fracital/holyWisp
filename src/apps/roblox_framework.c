@@ -166,9 +166,11 @@ static const char *str_or(const char *s, const char *fallback) {
 
 static bool ascii_contains_ci(const char *haystack, const char *needle) {
 	if (!haystack || !needle || needle[0] == '\0') return false;
+	int n0 = tolower((unsigned char)needle[0]);
 	size_t nlen = strlen(needle);
 	for (const char *p = haystack; *p != '\0'; p++) {
-		size_t i = 0;
+		if (tolower((unsigned char)*p) != n0) continue;
+		size_t i = 1;
 		while (i < nlen && p[i] != '\0' && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
 			i++;
 		}
@@ -1173,8 +1175,11 @@ static void extract_query_param(const char *query, const char *key, char *dst, s
 
 static void resp_add_header(hw_app_http_resp *resp, const char *line) {
 	if (!resp || !line || resp->extra_header_count >= HW_APP_MAX_HEADERS) return;
-	int n = snprintf(resp->extra_headers[resp->extra_header_count], HW_APP_MAX_HDR_LINE, "%s", line);
-	if (n >= 0 && (size_t)n < HW_APP_MAX_HDR_LINE) resp->extra_header_count++;
+	size_t len = strlen(line);
+	if (len >= HW_APP_MAX_HDR_LINE) return;
+	char *dst = resp->extra_headers[resp->extra_header_count++];
+	memcpy(dst, line, len);
+	dst[len] = '\0';
 }
 
 static bool header_value_safe(const char *s, size_t max_len) {

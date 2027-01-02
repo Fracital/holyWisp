@@ -352,20 +352,25 @@ static int read_entity(xml_src *s, hw_buf *out) {
 
 // ---- Base64 decoder (ignores whitespace, for BinaryString & SharedString) ---------------------
 
-static int b64_val(unsigned char c) {
-	if (c >= 'A' && c <= 'Z') return c - 'A';
-	if (c >= 'a' && c <= 'z') return 26 + (c - 'a');
-	if (c >= '0' && c <= '9') return 52 + (c - '0');
-	if (c == '+') return 62;
-	if (c == '/') return 63;
-	return -1;
-}
+static const signed char XML_B64_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+    -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, -1, -1, -1, -1, -1, -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+    45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static int base64_decode(const char *src, size_t len, hw_buf *out) {
 	uint32_t acc = 0;
 	int bits = 0;
 	size_t count = 0;
 	size_t pad_count = 0;
+	uint8_t chunk[256];
+	size_t clen = 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)src[i];
 		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
@@ -375,18 +380,23 @@ static int base64_decode(const char *src, size_t len, hw_buf *out) {
 			continue;
 		}
 		if (pad_count > 0u) return -1;
-		int v = b64_val(c);
+		int v = XML_B64_VAL[c];
 		if (v < 0) return -1;
 		acc = (acc << 6) | (uint32_t)v;
 		bits += 6;
 		count++;
 		if (bits >= 8) {
 			bits -= 8;
-			if (hw_buf_append_u8(out, (uint8_t)((acc >> bits) & 0xFFu)) != 0) return -1;
+			chunk[clen++] = (uint8_t)((acc >> bits) & 0xFFu);
+			if (clen == sizeof(chunk)) {
+				if (hw_buf_append(out, chunk, clen) != 0) return -1;
+				clen = 0;
+			}
 		}
 	}
 	if ((count & 3u) == 1u) return -1;
 	if (pad_count > 0u && ((count + pad_count) & 3u) != 0u) return -1;
+	if (clen > 0 && hw_buf_append(out, chunk, clen) != 0) return -1;
 	return 0;
 }
 
@@ -556,14 +566,21 @@ static int read_attrs(xml_src *s, xml_attrs *a, hw_buf *scratch) {
 		}
 		if (hw_buf_append_u8(scratch, '\0') != 0) return -1;
 		const char *val = (const char *)hw_buf_head(scratch);
+		size_t vlen = hw_buf_avail(scratch) - 1;
+		char *dst = NULL;
 		if (strcmp(key, "name") == 0) {
-			snprintf(a->name, sizeof(a->name), "%s", val);
+			dst = a->name;
 		} else if (strcmp(key, "class") == 0) {
-			snprintf(a->cls, sizeof(a->cls), "%s", val);
+			dst = a->cls;
 		} else if (strcmp(key, "referent") == 0) {
-			snprintf(a->referent, sizeof(a->referent), "%s", val);
+			dst = a->referent;
 		} else if (strcmp(key, "md5") == 0) {
-			snprintf(a->md5, sizeof(a->md5), "%s", val);
+			dst = a->md5;
+		}
+		if (dst) {
+			size_t copy_len = (vlen >= XML_MAX_NAME_LEN) ? (XML_MAX_NAME_LEN - 1) : vlen;
+			if (copy_len > 0) memcpy(dst, val, copy_len);
+			dst[copy_len] = '\0';
 		}
 	}
 }
