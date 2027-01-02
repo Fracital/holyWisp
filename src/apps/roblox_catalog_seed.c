@@ -717,8 +717,9 @@ static int buf_json_str(hw_buf *b, const char *s) {
 			if (hw_buf_append(b, "\\t", 2) != 0) return -1;
 			p++;
 		} else if (c < 0x20u) {
-			int k = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned int)c);
-			if (k < 0 || (size_t)k >= sizeof(esc) || hw_buf_append(b, esc, (size_t)k) != 0) return -1;
+			static const char HEX[] = "0123456789abcdef";
+			char uesc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+			if (hw_buf_append(b, uesc, 6) != 0) return -1;
 			p++;
 		} else if (c < 0x80u) {
 			if (hw_buf_append_u8(b, c) != 0) return -1;

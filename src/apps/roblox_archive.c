@@ -330,32 +330,46 @@ static int resp_u64(hw_app_http_resp *resp, uint64_t v) {
 }
 
 static int resp_i64(hw_app_http_resp *resp, int64_t v) {
-	char tmp[32];
-	int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
-	if (n < 0) return -1;
-	return resp_append(resp, tmp, (size_t)n);
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	int neg = v < 0;
+	uint64_t u = neg ? ((uint64_t)(-(v + 1)) + 1u) : (uint64_t)v;
+	do {
+		*--p = (char)('0' + (u % 10u));
+		u /= 10u;
+	} while (u != 0);
+	if (neg) *--p = '-';
+	return resp_append(resp, p, (size_t)(tmp + sizeof(tmp) - p));
 }
 
 static int resp_json_str(hw_app_http_resp *resp, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (resp_putc(resp, '"') != 0) return -1;
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			if (*p == '"') {
-				if (resp_puts(resp, "\\\"") != 0) return -1;
-			} else if (*p == '\\') {
-				if (resp_puts(resp, "\\\\") != 0) return -1;
-			} else if (*p == '\n') {
-				if (resp_puts(resp, "\\n") != 0) return -1;
-			} else if (*p == '\r') {
-				if (resp_puts(resp, "\\r") != 0) return -1;
-			} else if (*p == '\t') {
-				if (resp_puts(resp, "\\t") != 0) return -1;
-			} else if (*p < 0x20u) {
-				char esc[8];
-				snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
-				if (resp_puts(resp, esc) != 0) return -1;
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p) {
+				unsigned char c = *p;
+				if (c < 0x20u || c == '"' || c == '\\') break;
+				p++;
+			}
+			if (p > run && resp_append(resp, (const char *)run, (size_t)(p - run)) != 0) return -1;
+			if (!*p) break;
+			unsigned char c = *p++;
+			if (c == '"') {
+				if (resp_append(resp, "\\\"", 2) != 0) return -1;
+			} else if (c == '\\') {
+				if (resp_append(resp, "\\\\", 2) != 0) return -1;
+			} else if (c == '\n') {
+				if (resp_append(resp, "\\n", 2) != 0) return -1;
+			} else if (c == '\r') {
+				if (resp_append(resp, "\\r", 2) != 0) return -1;
+			} else if (c == '\t') {
+				if (resp_append(resp, "\\t", 2) != 0) return -1;
 			} else {
-				if (resp_putc(resp, (char)*p) != 0) return -1;
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+				if (resp_append(resp, esc, 6) != 0) return -1;
 			}
 		}
 	}
@@ -363,10 +377,11 @@ static int resp_json_str(hw_app_http_resp *resp, const char *s) {
 }
 
 static void resp_begin_json(hw_app_http_resp *resp, int status) {
+	static const char K_JSON_CT[] = "application/json; charset=utf-8";
 	resp->status = status;
 	resp->body_len = 0;
 	if (resp->body) resp->body[0] = '\0';
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, K_JSON_CT, sizeof(K_JSON_CT));
 }
 
 static int resp_err(hw_app_http_resp *resp, int status, const char *msg) {

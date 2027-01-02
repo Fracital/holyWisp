@@ -91,13 +91,21 @@ static int buf_fmt(hw_buf *b, const char *fmt, ...) {
 }
 
 static int buf_json_str(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (buf_putc(b, '"') != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		unsigned char c = *p;
-		char esc[8];
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20u || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
 		if (c == '"' || c == '\\') {
-			esc[0] = '\\';
-			esc[1] = (char)c;
+			char esc[2] = {'\\', (char)c};
 			if (hw_buf_append(b, esc, 2) != 0) return -1;
 		} else if (c == '\b') {
 			if (hw_buf_append(b, "\\b", 2) != 0) return -1;
@@ -109,11 +117,9 @@ static int buf_json_str(hw_buf *b, const char *s) {
 			if (hw_buf_append(b, "\\r", 2) != 0) return -1;
 		} else if (c == '\t') {
 			if (hw_buf_append(b, "\\t", 2) != 0) return -1;
-		} else if (c < 0x20) {
-			int k = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned int)c);
-			if (k < 0 || hw_buf_append(b, esc, (size_t)k) != 0) return -1;
 		} else {
-			if (hw_buf_append_u8(b, c) != 0) return -1;
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+			if (hw_buf_append(b, esc, 6) != 0) return -1;
 		}
 	}
 	return buf_putc(b, '"');

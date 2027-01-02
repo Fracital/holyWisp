@@ -481,19 +481,26 @@ static int req_contains_roblosecurity(const hw_app_http_req *req) {
 }
 
 static int json_append_str(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (!s) s = "";
 	if (hw_buf_append(b, "\"", 1) != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-		unsigned char c = *p;
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20u || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
 		if (c == '"' || c == '\\') {
 			char esc[2] = {'\\', (char)c};
 			if (hw_buf_append(b, esc, 2) != 0) return -1;
-		} else if (c < 0x20u) {
-			char u[7];
-			snprintf(u, sizeof(u), "\\u%04x", (unsigned)c);
-			if (hw_buf_append(b, u, 6) != 0) return -1;
 		} else {
-			if (hw_buf_append_u8(b, c) != 0) return -1;
+			char u[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+			if (hw_buf_append(b, u, 6) != 0) return -1;
 		}
 	}
 	return hw_buf_append(b, "\"", 1);

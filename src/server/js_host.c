@@ -1331,8 +1331,18 @@ static int jcfg_append(char **buf, size_t *len, size_t *cap, const char *s, size
 }
 
 static int jcfg_append_esc(char **buf, size_t *len, size_t *cap, const char *s) {
-	for (; *s; s++) {
-		unsigned char c = (unsigned char)*s;
+	static const char HEX[] = "0123456789abcdef";
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run && jcfg_append(buf, len, cap, (const char *)run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
 		if (c == '"' || c == '\\') {
 			char tmp[2] = {'\\', (char)c};
 			if (jcfg_append(buf, len, cap, tmp, 2) != 0) return -1;
@@ -1342,13 +1352,9 @@ static int jcfg_append_esc(char **buf, size_t *len, size_t *cap, const char *s) 
 			if (jcfg_append(buf, len, cap, "\\r", 2) != 0) return -1;
 		} else if (c == '\t') {
 			if (jcfg_append(buf, len, cap, "\\t", 2) != 0) return -1;
-		} else if (c < 0x20) {
-			char esc[8];
-			int n = snprintf(esc, sizeof(esc), "\\u%04x", c);
-			if (n <= 0 || jcfg_append(buf, len, cap, esc, (size_t)n) != 0) return -1;
 		} else {
-			char ch = (char)c;
-			if (jcfg_append(buf, len, cap, &ch, 1) != 0) return -1;
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			if (jcfg_append(buf, len, cap, esc, 6) != 0) return -1;
 		}
 	}
 	return 0;

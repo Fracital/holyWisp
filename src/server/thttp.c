@@ -619,8 +619,8 @@ static int json_append_str(hw_buf *b, const char *s, size_t len) {
 				char esc[2] = {'\\', (char)c};
 				if (hw_buf_append(b, esc, 2) != 0) return -1;
 			} else {
-				char esc[7];
-				snprintf(esc, sizeof(esc), "\\u%04x", c);
+				static const char HEX[] = "0123456789abcdef";
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
 				if (hw_buf_append(b, esc, 6) != 0) return -1;
 			}
 		}

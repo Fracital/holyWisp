@@ -1032,9 +1032,9 @@ static int buf_json_str(hw_buf *b, const char *s) {
 			break;
 		default:
 			if (ch < 0x20u) {
-				char esc[8];
-				snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)ch);
-				if (buf_puts(b, esc) != 0) return -1;
+				static const char HEX[] = "0123456789abcdef";
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(ch >> 4) & 0x0fu], HEX[ch & 0x0fu]};
+				if (hw_buf_append(b, esc, 6) != 0) return -1;
 			} else {
 				if (hw_buf_append_u8(b, ch) != 0) return -1;
 			}
@@ -1045,9 +1045,16 @@ static int buf_json_str(hw_buf *b, const char *s) {
 }
 
 static int buf_json_i64(hw_buf *b, int64_t v) {
-	char tmp[32];
-	snprintf(tmp, sizeof(tmp), "%" PRId64, v);
-	return buf_puts(b, tmp);
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	int neg = v < 0;
+	uint64_t u = neg ? ((uint64_t)(-(v + 1)) + 1u) : (uint64_t)v;
+	do {
+		*--p = (char)('0' + (u % 10u));
+		u /= 10u;
+	} while (u != 0);
+	if (neg) *--p = '-';
+	return hw_buf_append(b, p, (size_t)(tmp + sizeof(tmp) - p));
 }
 
 static int buf_json_opt_i64(hw_buf *b, int64_t v, bool has_v) {

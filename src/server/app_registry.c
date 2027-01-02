@@ -641,20 +641,35 @@ static int json_append(char *out, size_t cap, size_t *off, const char *s) {
 }
 
 static int json_append_escaped(char *out, size_t cap, size_t *off, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (json_append(out, cap, off, "\"") != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		char esc[8];
-		if (*p == '"' || *p == '\\') {
-			esc[0] = '\\';
-			esc[1] = (char)*p;
-			esc[2] = '\0';
-			if (json_append(out, cap, off, esc) != 0) return -1;
-		} else if (*p < 0x20 || *p == 0x7f) {
-			snprintf(esc, sizeof(esc), "\\u%04x", *p);
-			if (json_append(out, cap, off, esc) != 0) return -1;
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run) {
+			size_t rlen = (size_t)(p - run);
+			if (*off + rlen >= cap) return -1;
+			memcpy(out + *off, run, rlen);
+			*off += rlen;
+			out[*off] = '\0';
+		}
+		if (!*p) break;
+		unsigned char c = *p++;
+		if (c == '"' || c == '\\') {
+			if (*off + 2 >= cap) return -1;
+			out[(*off)++] = '\\';
+			out[(*off)++] = (char)c;
+			out[*off] = '\0';
 		} else {
-			if (*off + 1 >= cap) return -1;
-			out[(*off)++] = (char)*p;
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			if (*off + 6 >= cap) return -1;
+			memcpy(out + *off, esc, 6);
+			*off += 6;
 			out[*off] = '\0';
 		}
 	}

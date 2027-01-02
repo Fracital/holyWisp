@@ -463,8 +463,8 @@ static int buf_json_str_n(hw_buf *b, const char *s, size_t max_len) {
 			if (hw_buf_append(b, "\\f", 2) != 0) return -1;
 			i++;
 		} else if (c < 0x20) {
-			char ubuf[7];
-			snprintf(ubuf, sizeof(ubuf), "\\u%04x", (unsigned)c);
+			static const char HEX[] = "0123456789abcdef";
+			char ubuf[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
 			if (hw_buf_append(b, ubuf, 6) != 0) return -1;
 			i++;
 		} else if (c < 0x80) {

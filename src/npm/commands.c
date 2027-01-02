@@ -2295,8 +2295,18 @@ int hw_hnpm_format_nightly_version(const char *base_ver, time_t now, const char 
 }
 
 static int cmd_json_append_escaped(char **buf, size_t *len, size_t *cap, const char *s) {
-	for (; *s; s++) {
-		unsigned char c = (unsigned char)*s;
+	static const char HEX[] = "0123456789abcdef";
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run && buf_append_bytes(buf, len, cap, (const char *)run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
 		switch (c) {
 		case '"':
 			if (buf_append_bytes(buf, len, cap, "\\\"", 2) != 0) return -1;
@@ -2313,16 +2323,11 @@ static int cmd_json_append_escaped(char **buf, size_t *len, size_t *cap, const c
 		case '\t':
 			if (buf_append_bytes(buf, len, cap, "\\t", 2) != 0) return -1;
 			break;
-		default:
-			if (c < 0x20) {
-				char esc[8];
-				int n = snprintf(esc, sizeof(esc), "\\u%04x", c);
-				if (n <= 0 || buf_append_bytes(buf, len, cap, esc, (size_t)n) != 0) return -1;
-			} else {
-				char ch = (char)c;
-				if (buf_append_bytes(buf, len, cap, &ch, 1) != 0) return -1;
-			}
+		default: {
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			if (buf_append_bytes(buf, len, cap, esc, 6) != 0) return -1;
 			break;
+		}
 		}
 	}
 	return 0;
