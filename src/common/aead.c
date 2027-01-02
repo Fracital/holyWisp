@@ -520,6 +520,44 @@ static inline __attribute__((always_inline)) void chacha_piece_xor(u32x4 v, cons
 	memcpy(out, &m, 16);
 }
 
+#if defined(__x86_64__) && defined(__SSE2__)
+#include <emmintrin.h>
+static inline __attribute__((always_inline)) u32x4 chacha_rotl16_sse2(u32x4 x) {
+	__m128i v = (__m128i)x;
+	v = _mm_shufflelo_epi16(v, 0xb1);
+	v = _mm_shufflehi_epi16(v, 0xb1);
+	return (u32x4)v;
+}
+#define CHACHA_V4_QR(a, b, c, d)          \
+	do {                                  \
+		(a) += (b);                       \
+		(d) ^= (a);                       \
+		(d) = chacha_rotl16_sse2((d));    \
+		(c) += (d);                       \
+		(b) ^= (c);                       \
+		(b) = CHACHA_ROTL((b), 12);       \
+		(a) += (b);                       \
+		(d) ^= (a);                       \
+		(d) = CHACHA_ROTL((d), 8);        \
+		(c) += (d);                       \
+		(b) ^= (c);                       \
+		(b) = CHACHA_ROTL((b), 7);        \
+	} while (0)
+#define CHACHA_V4_DOUBLE_ROUND(x)                       \
+	do {                                                \
+		CHACHA_V4_QR((x)[0], (x)[4], (x)[8], (x)[12]);  \
+		CHACHA_V4_QR((x)[1], (x)[5], (x)[9], (x)[13]);  \
+		CHACHA_V4_QR((x)[2], (x)[6], (x)[10], (x)[14]); \
+		CHACHA_V4_QR((x)[3], (x)[7], (x)[11], (x)[15]); \
+		CHACHA_V4_QR((x)[0], (x)[5], (x)[10], (x)[15]); \
+		CHACHA_V4_QR((x)[1], (x)[6], (x)[11], (x)[12]); \
+		CHACHA_V4_QR((x)[2], (x)[7], (x)[8], (x)[13]);  \
+		CHACHA_V4_QR((x)[3], (x)[4], (x)[9], (x)[14]);  \
+	} while (0)
+#else
+#define CHACHA_V4_DOUBLE_ROUND(x) CHACHA_DOUBLE_ROUND(x)
+#endif
+
 // Four blocks of keystream XORed from in to out (256 bytes each), lane j of x[i] being word i of
 // block j. The words leave as 16-byte pieces: a 4x4 transpose of four vectors gives four
 // consecutive words of each block. Without AVX2 this is the kernel, twice per eight blocks.
@@ -528,7 +566,7 @@ static inline __attribute__((always_inline)) void chacha_v4_run(const uint32_t s
 	u32x4 x[16];
 	for (int i = 0; i < 16; i++) x[i] = (u32x4){0} + st[i];
 	x[12] += (u32x4){0, 1, 2, 3};
-	for (int i = 0; i < 10; i++) CHACHA_DOUBLE_ROUND(x);
+	for (int i = 0; i < 10; i++) CHACHA_V4_DOUBLE_ROUND(x);
 	for (int i = 0; i < 16; i++) x[i] += st[i];
 	x[12] += (u32x4){0, 1, 2, 3};
 	for (int g = 0; g < 4; g++) {
@@ -569,7 +607,6 @@ typedef struct {
 // Every lane of a, k and s is below 2^32; s[0] is not read.
 #if !defined(__aarch64__) && !defined(__ARM_NEON) && !defined(__ARM_NEON__)
 #if defined(__x86_64__) && defined(__SSE2__)
-#include <emmintrin.h>
 typedef uint64_t u64x2 __attribute__((vector_size(16)));
 static inline __attribute__((always_inline)) void poly_mul_sse2_acc(u64x2 *lo, u64x2 *hi, const u64x4 *x,
                                                                     const u64x4 *y) {
