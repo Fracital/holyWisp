@@ -132,10 +132,26 @@ static int rbx_curl_ready(void) {
 	return g_rbx_curl.loaded == 1;
 }
 
+static const signed char RBX_HEX_VAL[256] = {
+    ['0'] = 0,  ['1'] = 1,  ['2'] = 2,  ['3'] = 3,  ['4'] = 4,  ['5'] = 5,  ['6'] = 6,  ['7'] = 7,  ['8'] = 8,
+    ['9'] = 9,  ['A'] = 10, ['B'] = 11, ['C'] = 12, ['D'] = 13, ['E'] = 14, ['F'] = 15, ['a'] = 10, ['b'] = 11,
+    ['c'] = 12, ['d'] = 13, ['e'] = 14, ['f'] = 15,
+};
+
+static int j_hex_val(char c) {
+	unsigned char u = (unsigned char)c;
+	if (u == '0') return 0;
+	int v = RBX_HEX_VAL[u];
+	return v ? v : -1;
+}
+
 static size_t rbx_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
 	hw_buf *b = (hw_buf *)ud;
+	if (!b || (size != 0 && nmemb > SIZE_MAX / size)) return 0;
 	size_t n = size * nmemb;
-	if (hw_buf_avail(b) + n > RBX_MAX_HTTP_BODY) return 0;
+	if (n == 0) return 0;
+	size_t avail = hw_buf_avail(b);
+	if (avail > RBX_MAX_HTTP_BODY || n > RBX_MAX_HTTP_BODY - avail) return 0;
 	if (hw_buf_append(b, ptr, n) != 0) return 0;
 	return n;
 }
@@ -207,26 +223,37 @@ static void buf_printf(hw_buf *b, const char *fmt, ...) {
 	}
 }
 
+#define RBX_LIT(b, s) ((void)hw_buf_append((b), (s), sizeof(s) - 1))
+
 static void buf_json_str(hw_buf *b, const char *s) {
-	buf_puts(b, "\"");
-	for (const char *p = s ? s : ""; *p; p++) {
-		unsigned char c = (unsigned char)*p;
+	static const char HEX[] = "0123456789abcdef";
+	RBX_LIT(b, "\"");
+	const char *p = s ? s : "";
+	while (*p) {
+		const char *run = p;
+		while (*p) {
+			unsigned char c = (unsigned char)*p;
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run) (void)hw_buf_append(b, run, (size_t)(p - run));
+		if (!*p) break;
+		unsigned char c = (unsigned char)*p++;
 		if (c == '"' || c == '\\') {
 			char esc[2] = {'\\', (char)c};
 			(void)hw_buf_append(b, esc, 2);
 		} else if (c == '\n') {
-			buf_puts(b, "\\n");
+			RBX_LIT(b, "\\n");
 		} else if (c == '\r') {
-			buf_puts(b, "\\r");
+			RBX_LIT(b, "\\r");
 		} else if (c == '\t') {
-			buf_puts(b, "\\t");
-		} else if (c < 0x20) {
-			buf_printf(b, "\\u%04x", (unsigned)c);
+			RBX_LIT(b, "\\t");
 		} else {
-			(void)hw_buf_append_u8(b, c);
+			char uesc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			(void)hw_buf_append(b, uesc, 6);
 		}
 	}
-	buf_puts(b, "\"");
+	RBX_LIT(b, "\"");
 }
 
 static void buf_json_str_or_null(hw_buf *b, const char *s) {
@@ -331,12 +358,20 @@ static int str_index_ci(const char *hay, const char *needle_lower) {
 }
 
 static void url_encode_component(const char *src, char *dst, size_t cap) {
+	static const unsigned char UNRESERVED[256] = {
+	    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	    ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	    ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1,
+	    ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1,
+	    ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1,
+	    ['y'] = 1, ['z'] = 1, ['-'] = 1, ['_'] = 1, ['.'] = 1, ['~'] = 1,
+	};
 	static const char hex[] = "0123456789ABCDEF";
 	size_t o = 0;
 	for (const char *p = src ? src : ""; *p && o + 4 < cap; p++) {
 		unsigned char c = (unsigned char)*p;
-		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-		    c == '.' || c == '~') {
+		if (UNRESERVED[c]) {
 			dst[o++] = (char)c;
 		} else {
 			dst[o++] = '%';
@@ -403,10 +438,33 @@ static int write_file_atomic(const char *path, const char *data, size_t len) {
 	return 0;
 }
 
+static void rbx_put2(char *dst, int v) {
+	dst[0] = (char)('0' + (v / 10) % 10);
+	dst[1] = (char)('0' + (v % 10));
+}
+
 static void format_iso_utc(time_t t, char *out, size_t cap) {
+	if (!out || cap == 0) return;
 	struct tm tmv;
 	gmtime_r(&t, &tmv);
-	strftime(out, cap, "%Y-%m-%dT%H:%M:%S.000Z", &tmv);
+	int yr = tmv.tm_year + 1900;
+	char buf[25];
+	rbx_put2(buf + 0, yr / 100);
+	rbx_put2(buf + 2, yr % 100);
+	buf[4] = '-';
+	rbx_put2(buf + 5, tmv.tm_mon + 1);
+	buf[7] = '-';
+	rbx_put2(buf + 8, tmv.tm_mday);
+	buf[10] = 'T';
+	rbx_put2(buf + 11, tmv.tm_hour);
+	buf[13] = ':';
+	rbx_put2(buf + 14, tmv.tm_min);
+	buf[16] = ':';
+	rbx_put2(buf + 17, tmv.tm_sec);
+	memcpy(buf + 19, ".000Z", 6);
+	size_t n = (cap > 24) ? 24 : (cap - 1);
+	memcpy(out, buf, n);
+	out[n] = '\0';
 }
 
 static void resolve_cache_dir(char *out, size_t cap) {
@@ -438,13 +496,6 @@ static const char *j_ws(const char *p) {
 	return p;
 }
 
-static int j_hex_val(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
-
 static void j_append_utf8(hw_buf *b, unsigned cp) {
 	if (cp <= 0x7F) {
 		(void)hw_buf_append_u8(b, (uint8_t)cp);
@@ -468,6 +519,9 @@ static const char *j_parse_str_buf(const char *p, hw_buf *out) {
 	if (!p || *p != '"') return NULL;
 	p++;
 	while (*p && *p != '"') {
+		const char *run = p;
+		while (*p && *p != '"' && *p != '\\') p++;
+		if (p > run) (void)hw_buf_append(out, run, (size_t)(p - run));
 		if (*p == '\\' && p[1]) {
 			p++;
 			switch (*p) {
@@ -528,11 +582,32 @@ static const char *j_parse_str_buf(const char *p, hw_buf *out) {
 				break;
 			}
 		} else {
-			(void)hw_buf_append_u8(out, (uint8_t)*p++);
+			break;
 		}
 	}
 	if (*p == '"') p++;
 	return p;
+}
+
+// Fast stack-buffer JSON key parser (avoids malloc/free per key in API-Dump.json).
+static const char *j_parse_key_buf(const char *p, char *kbuf, size_t kcap) {
+	p = j_ws(p);
+	if (!p || *p != '"' || !kbuf || kcap == 0) return NULL;
+	p++;
+	size_t o = 0;
+	while (*p && *p != '"') {
+		if (*p == '\\' && p[1]) {
+			p++;
+			if (o + 1 < kcap) kbuf[o++] = *p;
+			p++;
+		} else {
+			if (o + 1 < kcap) kbuf[o++] = *p;
+			p++;
+		}
+	}
+	if (*p != '"') return NULL;
+	kbuf[o] = '\0';
+	return p + 1;
 }
 
 static const char *j_skip_val(const char *p) {
@@ -1087,14 +1162,84 @@ typedef struct {
 	rbx_enum *enums;
 	size_t enum_count;
 	size_t enum_cap;
+	uint32_t *class_buckets; // 1-based indices into classes[], hashed case-insensitively
+	size_t class_mask;
+	uint32_t *enum_buckets; // 1-based indices into enums[], hashed case-insensitively
+	size_t enum_mask;
 	char source[64];
 	char cache_path[1024];
 	char fetched_at[64];
 	time_t loaded_at;
 } rbx_dump_index;
 
+static uint64_t rbx_hash_ci(const char *s) {
+	uint64_t h = 14695981039346656037ULL;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		h ^= (uint64_t)(unsigned char)tolower(*p);
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static uint64_t rbx_hash_pair(const char *a, const char *b) {
+	uint64_t h = 14695981039346656037ULL;
+	for (const unsigned char *p = (const unsigned char *)a; *p; p++) {
+		h ^= (uint64_t)*p;
+		h *= 1099511628211ULL;
+	}
+	h ^= 0x1fULL;
+	h *= 1099511628211ULL;
+	for (const unsigned char *p = (const unsigned char *)b; *p; p++) {
+		h ^= (uint64_t)*p;
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static size_t rbx_next_pow2(size_t n) {
+	size_t p = 16;
+	while (p < n) {
+		if (p > SIZE_MAX / 2) return 0;
+		p *= 2;
+	}
+	return p;
+}
+
+static void rbx_index_build_maps(rbx_dump_index *idx) {
+	if (idx->class_count > 0) {
+		size_t nb = rbx_next_pow2(idx->class_count * 2);
+		if (nb > 0) {
+			idx->class_buckets = calloc(nb, sizeof(uint32_t));
+			if (idx->class_buckets) {
+				idx->class_mask = nb - 1;
+				for (size_t i = 0; i < idx->class_count; i++) {
+					size_t slot = (size_t)rbx_hash_ci(idx->classes[i].name) & idx->class_mask;
+					while (idx->class_buckets[slot] != 0) slot = (slot + 1) & idx->class_mask;
+					idx->class_buckets[slot] = (uint32_t)(i + 1);
+				}
+			}
+		}
+	}
+	if (idx->enum_count > 0) {
+		size_t nb = rbx_next_pow2(idx->enum_count * 2);
+		if (nb > 0) {
+			idx->enum_buckets = calloc(nb, sizeof(uint32_t));
+			if (idx->enum_buckets) {
+				idx->enum_mask = nb - 1;
+				for (size_t i = 0; i < idx->enum_count; i++) {
+					size_t slot = (size_t)rbx_hash_ci(idx->enums[i].name) & idx->enum_mask;
+					while (idx->enum_buckets[slot] != 0) slot = (slot + 1) & idx->enum_mask;
+					idx->enum_buckets[slot] = (uint32_t)(i + 1);
+				}
+			}
+		}
+	}
+}
+
 static void rbx_index_free(rbx_dump_index *idx) {
 	if (!idx) return;
+	free(idx->class_buckets);
+	free(idx->enum_buckets);
 	for (size_t i = 0; i < idx->class_count; i++) {
 		rbx_class *c = &idx->classes[i];
 		free(c->tags);
@@ -1303,19 +1448,8 @@ static rbx_param *parse_params_array(const char **pp, str_pool *pool, size_t *co
 				continue;
 			}
 			char kbuf[64] = "";
-			const char *kstart = p;
-			hw_buf kb;
-			hw_buf_init(&kb);
-			const char *kend = j_parse_str_buf(kstart, &kb);
-			if (!kend) {
-				hw_buf_free(&kb);
-				break;
-			}
-			size_t kn = hw_buf_avail(&kb);
-			if (kn >= sizeof(kbuf)) kn = sizeof(kbuf) - 1;
-			if (kn > 0) memcpy(kbuf, hw_buf_head(&kb), kn);
-			kbuf[kn] = '\0';
-			hw_buf_free(&kb);
+			const char *kend = j_parse_key_buf(p, kbuf, sizeof(kbuf));
+			if (!kend) break;
 			p = j_ws(kend);
 			if (*p == ':') p = j_ws(p + 1);
 			if (strcmp(kbuf, "Name") == 0) {
@@ -1371,19 +1505,9 @@ static int parse_member_obj(const char **pp, str_pool *pool, char *owner, rbx_me
 			p = j_skip_val(p);
 			continue;
 		}
-		hw_buf kb;
-		hw_buf_init(&kb);
-		const char *kend = j_parse_str_buf(p, &kb);
-		if (!kend) {
-			hw_buf_free(&kb);
-			break;
-		}
 		char kbuf[64];
-		size_t kn = hw_buf_avail(&kb);
-		if (kn >= sizeof(kbuf)) kn = sizeof(kbuf) - 1;
-		if (kn > 0) memcpy(kbuf, hw_buf_head(&kb), kn);
-		kbuf[kn] = '\0';
-		hw_buf_free(&kb);
+		const char *kend = j_parse_key_buf(p, kbuf, sizeof(kbuf));
+		if (!kend) break;
 		p = j_ws(kend);
 		if (*p == ':') p = j_ws(p + 1);
 
@@ -1455,19 +1579,9 @@ static int parse_class_obj(const char **pp, str_pool *pool, rbx_class *c) {
 			p = j_skip_val(p);
 			continue;
 		}
-		hw_buf kb;
-		hw_buf_init(&kb);
-		const char *kend = j_parse_str_buf(p, &kb);
-		if (!kend) {
-			hw_buf_free(&kb);
-			break;
-		}
 		char kbuf[64];
-		size_t kn = hw_buf_avail(&kb);
-		if (kn >= sizeof(kbuf)) kn = sizeof(kbuf) - 1;
-		if (kn > 0) memcpy(kbuf, hw_buf_head(&kb), kn);
-		kbuf[kn] = '\0';
-		hw_buf_free(&kb);
+		const char *kend = j_parse_key_buf(p, kbuf, sizeof(kbuf));
+		if (!kend) break;
 		p = j_ws(kend);
 		if (*p == ':') p = j_ws(p + 1);
 
@@ -1543,19 +1657,9 @@ static int parse_enum_obj(const char **pp, str_pool *pool, rbx_enum *e) {
 			p = j_skip_val(p);
 			continue;
 		}
-		hw_buf kb;
-		hw_buf_init(&kb);
-		const char *kend = j_parse_str_buf(p, &kb);
-		if (!kend) {
-			hw_buf_free(&kb);
-			break;
-		}
 		char kbuf[64];
-		size_t kn = hw_buf_avail(&kb);
-		if (kn >= sizeof(kbuf)) kn = sizeof(kbuf) - 1;
-		if (kn > 0) memcpy(kbuf, hw_buf_head(&kb), kn);
-		kbuf[kn] = '\0';
-		hw_buf_free(&kb);
+		const char *kend = j_parse_key_buf(p, kbuf, sizeof(kbuf));
+		if (!kend) break;
 		p = j_ws(kend);
 		if (*p == ':') p = j_ws(p + 1);
 
@@ -1596,19 +1700,9 @@ static int parse_enum_obj(const char **pp, str_pool *pool, rbx_enum *e) {
 						p = j_skip_val(p);
 						continue;
 					}
-					hw_buf ikb;
-					hw_buf_init(&ikb);
-					const char *ikend = j_parse_str_buf(p, &ikb);
-					if (!ikend) {
-						hw_buf_free(&ikb);
-						break;
-					}
 					char ikbuf[64];
-					size_t ikn = hw_buf_avail(&ikb);
-					if (ikn >= sizeof(ikbuf)) ikn = sizeof(ikbuf) - 1;
-					if (ikn > 0) memcpy(ikbuf, hw_buf_head(&ikb), ikn);
-					ikbuf[ikn] = '\0';
-					hw_buf_free(&ikb);
+					const char *ikend = j_parse_key_buf(p, ikbuf, sizeof(ikbuf));
+					if (!ikend) break;
 					p = j_ws(ikend);
 					if (*p == ':') p = j_ws(p + 1);
 					if (strcmp(ikbuf, "Name") == 0) {
@@ -1663,20 +1757,12 @@ static rbx_dump_index *parse_api_dump_json(const char *json, const char *source,
 			continue;
 		}
 		if (*p != '"') break;
-		hw_buf kb;
-		hw_buf_init(&kb);
-		const char *kend = j_parse_str_buf(p, &kb);
+		char kbuf[64];
+		const char *kend = j_parse_key_buf(p, kbuf, sizeof(kbuf));
 		if (!kend) {
-			hw_buf_free(&kb);
 			rbx_index_free(idx);
 			return NULL;
 		}
-		char kbuf[64];
-		size_t kn = hw_buf_avail(&kb);
-		if (kn >= sizeof(kbuf)) kn = sizeof(kbuf) - 1;
-		if (kn > 0) memcpy(kbuf, hw_buf_head(&kb), kn);
-		kbuf[kn] = '\0';
-		hw_buf_free(&kb);
 		p = j_ws(kend);
 		if (*p != ':') {
 			rbx_index_free(idx);
@@ -1740,6 +1826,7 @@ static rbx_dump_index *parse_api_dump_json(const char *json, const char *source,
 			p = j_skip_val(p);
 		}
 	}
+	rbx_index_build_maps(idx);
 	return idx;
 }
 
@@ -1787,7 +1874,8 @@ static rbx_dump_index *rbx_get_index(char *err_out, size_t err_cap) {
 	int rc = rbx_http_get(url, "application/json", 20000L, &resp, &status, http_err, sizeof(http_err));
 	if (rc == 0 && status >= 200 && status < 300 && hw_buf_avail(&resp) > 0) {
 		const char *text = (const char *)hw_buf_head(&resp);
-		size_t tlen = strlen(text);
+		size_t avail = hw_buf_avail(&resp);
+		size_t tlen = (avail > 0 && text[avail - 1] == '\0') ? (avail - 1) : avail;
 		char ts[64];
 		format_iso_utc(now, ts, sizeof(ts));
 		rbx_dump_index *idx = parse_api_dump_json(text, "live-fetch", cache_path, ts);
@@ -1836,6 +1924,15 @@ static rbx_dump_index *rbx_get_index(char *err_out, size_t err_cap) {
 
 static const rbx_class *find_class_exact(const rbx_dump_index *idx, const char *name) {
 	if (!idx || !name) return NULL;
+	if (idx->class_buckets) {
+		size_t slot = (size_t)rbx_hash_ci(name) & idx->class_mask;
+		while (idx->class_buckets[slot] != 0) {
+			const rbx_class *c = &idx->classes[idx->class_buckets[slot] - 1];
+			if (strcmp(c->name, name) == 0) return c;
+			slot = (slot + 1) & idx->class_mask;
+		}
+		return NULL;
+	}
 	for (size_t i = 0; i < idx->class_count; i++) {
 		if (strcmp(idx->classes[i].name, name) == 0) return &idx->classes[i];
 	}
@@ -1844,6 +1941,17 @@ static const rbx_class *find_class_exact(const rbx_dump_index *idx, const char *
 
 static const rbx_class *find_class_ci(const rbx_dump_index *idx, const char *name) {
 	if (!idx || !name) return NULL;
+	if (idx->class_buckets) {
+		const rbx_class *ci_hit = NULL;
+		size_t slot = (size_t)rbx_hash_ci(name) & idx->class_mask;
+		while (idx->class_buckets[slot] != 0) {
+			const rbx_class *c = &idx->classes[idx->class_buckets[slot] - 1];
+			if (strcmp(c->name, name) == 0) return c;
+			if (!ci_hit && strcasecmp(c->name, name) == 0) ci_hit = c;
+			slot = (slot + 1) & idx->class_mask;
+		}
+		return ci_hit;
+	}
 	const rbx_class *exact = find_class_exact(idx, name);
 	if (exact) return exact;
 	for (size_t i = 0; i < idx->class_count; i++) {
@@ -1854,6 +1962,17 @@ static const rbx_class *find_class_ci(const rbx_dump_index *idx, const char *nam
 
 static const rbx_enum *find_enum_ci(const rbx_dump_index *idx, const char *name) {
 	if (!idx || !name) return NULL;
+	if (idx->enum_buckets) {
+		const rbx_enum *ci_hit = NULL;
+		size_t slot = (size_t)rbx_hash_ci(name) & idx->enum_mask;
+		while (idx->enum_buckets[slot] != 0) {
+			const rbx_enum *e = &idx->enums[idx->enum_buckets[slot] - 1];
+			if (strcmp(e->name, name) == 0) return e;
+			if (!ci_hit && strcasecmp(e->name, name) == 0) ci_hit = e;
+			slot = (slot + 1) & idx->enum_mask;
+		}
+		return ci_hit;
+	}
 	for (size_t i = 0; i < idx->enum_count; i++) {
 		if (strcmp(idx->enums[i].name, name) == 0) return &idx->enums[i];
 	}
@@ -2047,9 +2166,9 @@ static void write_class_reflection_json(const rbx_dump_index *idx, const char *n
 	hw_buf_init(&cbs_b);
 	size_t n_props = 0, n_meths = 0, n_evts = 0, n_cbs = 0;
 
-	// Track seen "MemberType:Name" entries for inheritance deduplication.
-	size_t seen_cap = 256, seen_len = 0;
-	const rbx_member **seen = malloc(seen_cap * sizeof(*seen));
+	// Track seen (member_type, name) entries in an O(1) open-addressing hash set for inheritance dedup.
+	size_t seen_cap = 512, seen_len = 0;
+	const rbx_member **seen = calloc(seen_cap, sizeof(*seen));
 
 	for (size_t ci = 0; ci < inspect_len; ci++) {
 		const rbx_class *c = chain[ci];
@@ -2057,20 +2176,39 @@ static void write_class_reflection_json(const rbx_dump_index *idx, const char *n
 		for (size_t mi = 0; mi < c->member_count; mi++) {
 			const rbx_member *m = &c->members[mi];
 			if (!include_deprecated && m->deprecated) continue;
-			int dup = 0;
-			for (size_t si = 0; si < seen_len; si++) {
-				if (strcmp(seen[si]->member_type, m->member_type) == 0 && strcmp(seen[si]->name, m->name) == 0) {
-					dup = 1;
-					break;
+			if (seen) {
+				if ((seen_len + 1) * 2 >= seen_cap) {
+					size_t ncap = seen_cap * 2;
+					const rbx_member **ns = calloc(ncap, sizeof(*ns));
+					if (ns) {
+						size_t nmask = ncap - 1;
+						for (size_t si = 0; si < seen_cap; si++) {
+							if (!seen[si]) continue;
+							size_t s = (size_t)rbx_hash_pair(seen[si]->member_type, seen[si]->name) & nmask;
+							while (ns[s]) s = (s + 1) & nmask;
+							ns[s] = seen[si];
+						}
+						free(seen);
+						seen = ns;
+						seen_cap = ncap;
+					}
+				}
+				size_t mask = seen_cap - 1;
+				size_t slot = (size_t)rbx_hash_pair(m->member_type, m->name) & mask;
+				int dup = 0;
+				while (seen[slot]) {
+					if (strcmp(seen[slot]->member_type, m->member_type) == 0 && strcmp(seen[slot]->name, m->name) == 0) {
+						dup = 1;
+						break;
+					}
+					slot = (slot + 1) & mask;
+				}
+				if (dup) continue;
+				if (seen_len + 1 < seen_cap) {
+					seen[slot] = m;
+					seen_len++;
 				}
 			}
-			if (dup) continue;
-			if (seen_len == seen_cap) {
-				seen_cap *= 2;
-				const rbx_member **ns = realloc(seen, seen_cap * sizeof(*seen));
-				if (ns) seen = ns;
-			}
-			if (seen && seen_len < seen_cap) seen[seen_len++] = m;
 
 			if (strcmp(m->member_type, "Property") == 0) {
 				if (n_props++ > 0) buf_puts(&props_b, ",");
@@ -2584,10 +2722,13 @@ static const char *find_tag_ci(const char *hay, const char *tag_open) {
 }
 
 static const char *find_str_ci(const char *hay, const char *needle) {
-	if (!hay || !needle) return NULL;
-	size_t nlen = strlen(needle);
+	if (!hay || !needle || !*needle) return NULL;
+	int n0 = tolower((unsigned char)needle[0]);
+	size_t rest_len = strlen(needle + 1);
 	for (const char *p = hay; *p; p++) {
-		if (strncasecmp(p, needle, nlen) == 0) return p;
+		if (tolower((unsigned char)*p) == n0 && (rest_len == 0 || strncasecmp(p + 1, needle + 1, rest_len) == 0)) {
+			return p;
+		}
 	}
 	return NULL;
 }
