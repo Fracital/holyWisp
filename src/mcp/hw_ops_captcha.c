@@ -106,10 +106,17 @@ static void cap_buf_printf(hw_buf *b, const char *fmt, ...) {
 	}
 }
 
+static const char CAP_HEX_LOWER[] = "0123456789abcdef";
+
 static void cap_buf_json_str(hw_buf *b, const char *s) {
 	cap_buf_puts(b, "\"");
-	for (const char *p = s ? s : ""; *p; p++) {
-		unsigned char c = (unsigned char)*p;
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p >= 0x20 && *p != '"' && *p != '\\') p++;
+		if (p > run) (void)hw_buf_append(b, run, (size_t)(p - run));
+		if (!*p) break;
+		unsigned char c = *p++;
 		if (c == '"' || c == '\\') {
 			char esc[2] = {'\\', (char)c};
 			(void)hw_buf_append(b, esc, 2);
@@ -123,10 +130,9 @@ static void cap_buf_json_str(hw_buf *b, const char *s) {
 			cap_buf_puts(b, "\\r");
 		} else if (c == '\t') {
 			cap_buf_puts(b, "\\t");
-		} else if (c < 0x20) {
-			cap_buf_printf(b, "\\u%04x", (unsigned)c);
 		} else {
-			(void)hw_buf_append_u8(b, c);
+			char esc[6] = {'\\', 'u', '0', '0', CAP_HEX_LOWER[(c >> 4) & 0x0f], CAP_HEX_LOWER[c & 0x0f]};
+			(void)hw_buf_append(b, esc, sizeof(esc));
 		}
 	}
 	cap_buf_puts(b, "\"");

@@ -153,11 +153,35 @@ static int buf_printf(hw_buf *b, const char *fmt, ...) {
 	return rc;
 }
 
+static const char RBX_HEX_LOWER[] = "0123456789abcdef";
+static const char RBX_HEX_UPPER[] = "0123456789ABCDEF";
+
+static const uint8_t RBX_URL_SAFE_LUT[256] = {
+	['-'] = 1, ['.'] = 1, ['_'] = 1, ['~'] = 1,
+	['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1,
+	['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1,
+	['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1,
+	['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+	['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1,
+	['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
+	['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1,
+	['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
+	['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
 static int buf_json_str(hw_buf *b, const char *s) {
 	if (buf_putc(b, '"') != 0) return -1;
 	if (s) {
-		for (const char *p = s; *p; p++) {
-			unsigned char c = (unsigned char)*p;
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p >= 0x20 && *p != '"' && *p != '\\') p++;
+			if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+			if (!*p) break;
+			unsigned char c = *p++;
 			if (c == '"' || c == '\\') {
 				char esc[2] = {'\\', (char)c};
 				if (hw_buf_append(b, esc, 2) != 0) return -1;
@@ -167,12 +191,9 @@ static int buf_json_str(hw_buf *b, const char *s) {
 				if (hw_buf_append(b, "\\r", 2) != 0) return -1;
 			} else if (c == '\t') {
 				if (hw_buf_append(b, "\\t", 2) != 0) return -1;
-			} else if (c < 0x20) {
-				char u[7];
-				snprintf(u, sizeof(u), "\\u%04x", (unsigned)c);
-				if (hw_buf_append(b, u, 6) != 0) return -1;
 			} else {
-				if (buf_putc(b, (char)c) != 0) return -1;
+				char u[6] = {'\\', 'u', '0', '0', RBX_HEX_LOWER[(c >> 4) & 0x0F], RBX_HEX_LOWER[c & 0x0F]};
+				if (hw_buf_append(b, u, 6) != 0) return -1;
 			}
 		}
 	}
@@ -210,20 +231,18 @@ static int ascii_ncasecmp(const char *a, const char *b, size_t n) {
 }
 
 static int url_encode(const char *src, char *out, size_t cap) {
-	static const char HEX[] = "0123456789ABCDEF";
 	if (!src || !out || cap == 0) return -1;
 	size_t o = 0;
-	for (const char *p = src; *p; p++) {
-		unsigned char c = (unsigned char)*p;
-		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-		    c == '.' || c == '~') {
+	for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+		unsigned char c = *p;
+		if (RBX_URL_SAFE_LUT[c]) {
 			if (o + 1 >= cap) return -1;
 			out[o++] = (char)c;
 		} else {
 			if (o + 3 >= cap) return -1;
 			out[o++] = '%';
-			out[o++] = HEX[(c >> 4) & 0x0F];
-			out[o++] = HEX[c & 0x0F];
+			out[o++] = RBX_HEX_UPPER[(c >> 4) & 0x0F];
+			out[o++] = RBX_HEX_UPPER[c & 0x0F];
 		}
 	}
 	out[o] = '\0';
@@ -242,12 +261,11 @@ static int is_valid_ident(const char *s) {
 }
 
 static void sha256_hex(const void *data, size_t len, char out[65]) {
-	static const char HEX[] = "0123456789abcdef";
 	uint8_t digest[HW_SHA256_LEN];
 	hw_sha256(data, len, digest);
 	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
-		out[i * 2] = HEX[(digest[i] >> 4) & 0x0F];
-		out[i * 2 + 1] = HEX[digest[i] & 0x0F];
+		out[i * 2] = RBX_HEX_LOWER[(digest[i] >> 4) & 0x0F];
+		out[i * 2 + 1] = RBX_HEX_LOWER[digest[i] & 0x0F];
 	}
 	out[64] = '\0';
 }
