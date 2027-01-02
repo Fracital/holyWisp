@@ -5544,16 +5544,25 @@ static size_t compat_b64url_encode(const uint8_t *in, size_t len, char *out, siz
 
 static int buf_append_url_encoded(hw_buf *b, const char *s) {
 	if (!s) return 0;
+	static const unsigned char SAFE[256] = {
+	    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	    ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	    ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1,
+	    ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1,
+	    ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1,
+	    ['y'] = 1, ['z'] = 1, ['-'] = 1, ['_'] = 1, ['.'] = 1, ['~'] = 1,
+	};
 	static const char HEX[] = "0123456789ABCDEF";
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-		unsigned char c = *p;
-		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-		    c == '.' || c == '~') {
-			if (hw_buf_append_u8(b, c) != 0) return -1;
-		} else {
-			char esc[3] = {'%', HEX[c >> 4], HEX[c & 0x0f]};
-			if (hw_buf_append(b, esc, 3) != 0) return -1;
-		}
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p && SAFE[*p]) p++;
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
+		char esc[3] = {'%', HEX[c >> 4], HEX[c & 0x0f]};
+		if (hw_buf_append(b, esc, 3) != 0) return -1;
 	}
 	return 0;
 }
@@ -9944,31 +9953,34 @@ static int valid_ad_image_url(const char *s) {
 }
 
 static int buf_html_esc(hw_buf *b, const char *s) {
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		const char *rep = NULL;
-		switch (*p) {
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c == '&' || c == '<' || c == '>' || c == '"' || c == '\'') break;
+			p++;
+		}
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		switch (*p++) {
 		case '&':
-			rep = "&amp;";
+			if (hw_buf_append(b, "&amp;", 5) != 0) return -1;
 			break;
 		case '<':
-			rep = "&lt;";
+			if (hw_buf_append(b, "&lt;", 4) != 0) return -1;
 			break;
 		case '>':
-			rep = "&gt;";
+			if (hw_buf_append(b, "&gt;", 4) != 0) return -1;
 			break;
 		case '"':
-			rep = "&quot;";
+			if (hw_buf_append(b, "&quot;", 6) != 0) return -1;
 			break;
 		case '\'':
-			rep = "&#39;";
+			if (hw_buf_append(b, "&#39;", 5) != 0) return -1;
 			break;
 		default:
 			break;
-		}
-		if (rep) {
-			if (buf_puts(b, rep) != 0) return -1;
-		} else {
-			if (hw_buf_append(b, p, 1) != 0) return -1;
 		}
 	}
 	return 0;

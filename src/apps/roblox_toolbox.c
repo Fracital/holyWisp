@@ -126,25 +126,33 @@ static int buf_json_str(hw_buf *b, const char *s) {
 }
 
 static int buf_html_esc(hw_buf *b, const char *s) {
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		switch (*p) {
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c == '&' || c == '<' || c == '>' || c == '"' || c == '\'') break;
+			p++;
+		}
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		switch (*p++) {
 		case '&':
-			if (buf_puts(b, "&amp;") != 0) return -1;
+			if (hw_buf_append(b, "&amp;", 5) != 0) return -1;
 			break;
 		case '<':
-			if (buf_puts(b, "&lt;") != 0) return -1;
+			if (hw_buf_append(b, "&lt;", 4) != 0) return -1;
 			break;
 		case '>':
-			if (buf_puts(b, "&gt;") != 0) return -1;
+			if (hw_buf_append(b, "&gt;", 4) != 0) return -1;
 			break;
 		case '"':
-			if (buf_puts(b, "&quot;") != 0) return -1;
+			if (hw_buf_append(b, "&quot;", 6) != 0) return -1;
 			break;
 		case '\'':
-			if (buf_puts(b, "&#39;") != 0) return -1;
+			if (hw_buf_append(b, "&#39;", 5) != 0) return -1;
 			break;
 		default:
-			if (hw_buf_append_u8(b, *p) != 0) return -1;
 			break;
 		}
 	}
@@ -152,12 +160,24 @@ static int buf_html_esc(hw_buf *b, const char *s) {
 }
 
 static int buf_url_esc(hw_buf *b, const char *s) {
+	static const unsigned char SAFE[256] = {
+	    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	    ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	    ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1,
+	    ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1,
+	    ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1,
+	    ['y'] = 1, ['z'] = 1, ['-'] = 1, ['_'] = 1, ['.'] = 1, ['~'] = 1,
+	};
 	static const char hex[] = "0123456789ABCDEF";
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		unsigned char c = *p;
-		if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
-			if (hw_buf_append_u8(b, c) != 0) return -1;
-		} else if (c == ' ') {
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p && SAFE[*p]) p++;
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
+		if (c == ' ') {
 			if (buf_putc(b, '+') != 0) return -1;
 		} else {
 			char enc[3] = {'%', hex[(c >> 4) & 0xFu], hex[c & 0xFu]};
