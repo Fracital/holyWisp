@@ -4,6 +4,7 @@
  */
 #include "holywisp/npm_core.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,17 +98,54 @@ static void dy_free(dy_buf *b) {
 	b->cap = 0;
 }
 
-/* ---- CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320) ---- */
+/* ---- CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320, slicing-by-4) ---- */
+
+static uint32_t g_crc32_tab[4][256];
+static _Atomic int g_crc32_state = 0; // 0=uninit, 1=initing, 2=ready
+
+static void crc32_ensure_tables(void) {
+	if (atomic_load_explicit(&g_crc32_state, memory_order_acquire) == 2) return;
+	int expected = 0;
+	if (atomic_compare_exchange_strong_explicit(&g_crc32_state, &expected, 1, memory_order_acq_rel,
+	                                            memory_order_acquire)) {
+		for (uint32_t i = 0; i < 256; i++) {
+			uint32_t c = i;
+			for (int b = 0; b < 8; b++) {
+				uint32_t mask = (uint32_t)(-(int32_t)(c & 1U));
+				c = (c >> 1) ^ (0xedb88320U & mask);
+			}
+			g_crc32_tab[0][i] = c;
+		}
+		for (uint32_t i = 0; i < 256; i++) {
+			uint32_t c0 = g_crc32_tab[0][i];
+			uint32_t c1 = (c0 >> 8) ^ g_crc32_tab[0][c0 & 0xffU];
+			uint32_t c2 = (c1 >> 8) ^ g_crc32_tab[0][c1 & 0xffU];
+			uint32_t c3 = (c2 >> 8) ^ g_crc32_tab[0][c2 & 0xffU];
+			g_crc32_tab[1][i] = c1;
+			g_crc32_tab[2][i] = c2;
+			g_crc32_tab[3][i] = c3;
+		}
+		atomic_store_explicit(&g_crc32_state, 2, memory_order_release);
+	} else {
+		while (atomic_load_explicit(&g_crc32_state, memory_order_acquire) != 2) {
+		}
+	}
+}
 
 uint32_t hw_crc32_update(uint32_t crc, const void *data, size_t len) {
+	if (len == 0) return crc;
+	crc32_ensure_tables();
 	const uint8_t *p = (const uint8_t *)data;
 	crc = ~crc;
-	for (size_t i = 0; i < len; i++) {
-		crc ^= p[i];
-		for (int b = 0; b < 8; b++) {
-			uint32_t mask = (uint32_t)(-(int32_t)(crc & 1U));
-			crc = (crc >> 1) ^ (0xedb88320U & mask);
-		}
+	while (len >= 4) {
+		crc ^= load_le32(p);
+		crc = g_crc32_tab[3][crc & 0xffU] ^ g_crc32_tab[2][(crc >> 8) & 0xffU] ^
+		      g_crc32_tab[1][(crc >> 16) & 0xffU] ^ g_crc32_tab[0][(crc >> 24) & 0xffU];
+		p += 4;
+		len -= 4;
+	}
+	while (len-- > 0) {
+		crc = (crc >> 8) ^ g_crc32_tab[0][(crc ^ *p++) & 0xffU];
 	}
 	return ~crc;
 }
@@ -269,10 +307,22 @@ static int inf_codes(inf_state *s, const huff_table *lencode, const huff_table *
 			if (dist == 0 || dist > member_out) return -1;
 			if (inf_check_cap(s, len) != 0) return -1;
 			if (dy_reserve(&s->out, len) != 0) return -1;
-			for (size_t i = 0; i < len; i++) {
-				s->out.data[s->out.len] = s->out.data[s->out.len - dist];
-				s->out.len++;
+			uint8_t *dst = s->out.data + s->out.len;
+			if (dist == 1) {
+				memset(dst, dst[-1], len);
+			} else if (dist >= len) {
+				memcpy(dst, dst - dist, len);
+			} else {
+				// Overlapping match: seed `dist` bytes then double non-overlapping chunks.
+				size_t copied = dist;
+				memcpy(dst, dst - dist, dist);
+				while (copied < len) {
+					size_t chunk = (len - copied < copied) ? (len - copied) : copied;
+					memcpy(dst + copied, dst, chunk);
+					copied += chunk;
+				}
 			}
+			s->out.len += len;
 		}
 	}
 }
@@ -536,7 +586,9 @@ static int bw_put_match(bit_writer *bw, size_t len, size_t dist) {
 			break;
 		}
 	}
-	if (bw_put(bw, rev_bits((uint32_t)di, 5), 5) != 0) return -1;
+	static const uint8_t REV5[32] = {0,  16, 8,  24, 4,  20, 12, 28, 2,  18, 10, 26, 6,  22, 14, 30,
+	                                 1,  17, 9,  25, 5,  21, 13, 29, 3,  19, 11, 27, 7,  23, 15, 31};
+	if (bw_put(bw, REV5[di], 5) != 0) return -1;
 	if (DEXT[di] > 0 && bw_put(bw, (uint32_t)(dist - DISTS[di]), DEXT[di]) != 0) return -1;
 	return 0;
 }
@@ -645,9 +697,11 @@ fail:
 /* ---- eStargz-style concatenated tar.gz footer index ---- */
 
 static void tar_write_octal(char *dst, size_t n, uint64_t val) {
-	char tmp[32];
-	snprintf(tmp, sizeof(tmp), "%0*llo", (int)(n - 1), (unsigned long long)val);
-	memcpy(dst, tmp, n - 1);
+	if (n == 0) return;
+	for (size_t i = n - 1; i > 0; i--) {
+		dst[i - 1] = (char)('0' + (val & 7U));
+		val >>= 3;
+	}
 	dst[n - 1] = '\0';
 }
 
@@ -671,10 +725,7 @@ static void tar_build_header(uint8_t hdr[512], const char *path, size_t size) {
 	for (size_t i = 0; i < 512; i++) {
 		sum += hdr[i];
 	}
-	char chk[8];
-	snprintf(chk, sizeof(chk), "%06o", (unsigned int)sum);
-	memcpy(hdr + 148, chk, 6);
-	hdr[154] = '\0';
+	tar_write_octal((char *)(hdr + 148), 7, sum);
 	hdr[155] = ' ';
 }
 
@@ -706,6 +757,41 @@ static int estargz_path_safe(const char *path) {
 	return 1;
 }
 
+static uint64_t fnv1a_path(const char *s, size_t len) {
+	uint64_t h = 14695981039346656037ULL;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint64_t)(unsigned char)s[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static size_t next_pow2_min16(size_t n) {
+	size_t p = 16;
+	while (p < n) {
+		if (p > SIZE_MAX / 2) return 0;
+		p *= 2;
+	}
+	return p;
+}
+
+// Open-addressing duplicate-path set backed by `entries[0..count-1]`.
+// Returns 0 if inserted (unique), 1 if duplicate, -1 on error.
+static int path_set_insert(uint32_t *buckets, size_t mask, const hw_estargz_entry *entries, uint32_t idx,
+                           const char *path, size_t plen) {
+	uint64_t h = fnv1a_path(path, plen);
+	size_t slot = (size_t)h & mask;
+	for (;;) {
+		uint32_t cur = buckets[slot];
+		if (cur == 0) {
+			buckets[slot] = idx + 1;
+			return 0;
+		}
+		if (strcmp(entries[cur - 1].path, path) == 0) return 1;
+		slot = (slot + 1) & mask;
+	}
+}
+
 int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *contents, const size_t *sizes, size_t count,
                             uint8_t **out, size_t *out_len, hw_estargz_index *out_index) {
 	if (!out || !out_len || !out_index) return -1;
@@ -719,9 +805,16 @@ int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *cont
 	memset(&footer_raw, 0, sizeof(footer_raw));
 
 	hw_estargz_entry *entries = NULL;
+	uint32_t *seen_buckets = NULL;
+	size_t seen_mask = 0;
 	if (count > 0) {
 		entries = (hw_estargz_entry *)calloc(count, sizeof(hw_estargz_entry));
 		if (!entries) goto fail;
+		size_t nbuckets = next_pow2_min16(count * 2);
+		if (nbuckets == 0) goto fail;
+		seen_buckets = (uint32_t *)calloc(nbuckets, sizeof(uint32_t));
+		if (!seen_buckets) goto fail;
+		seen_mask = nbuckets - 1;
 	}
 
 	// Build footer index header placeholder.
@@ -734,9 +827,7 @@ int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *cont
 		if (!paths[i]) goto fail;
 		size_t plen = strlen(paths[i]);
 		if (plen == 0 || plen >= HW_ESTARGZ_PATH_MAX || !estargz_path_safe(paths[i])) goto fail;
-		for (size_t j = 0; j < i; j++) {
-			if (strcmp(entries[j].path, paths[i]) == 0) goto fail; // reject duplicate member paths
-		}
+		if (path_set_insert(seen_buckets, seen_mask, entries, (uint32_t)i, paths[i], plen) != 0) goto fail;
 		if (sizes[i] > 0 && !contents[i]) goto fail;
 
 		dy_buf tar_raw;
@@ -823,6 +914,7 @@ int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *cont
 	}
 	free(trailer_gz);
 
+	free(seen_buckets);
 	out_index->entries = entries;
 	out_index->count = count;
 	out_index->footer_offset = footer_off;
@@ -832,6 +924,7 @@ int hw_estargz_build_tar_gz(const char *const *paths, const uint8_t *const *cont
 	return 0;
 
 fail:
+	free(seen_buckets);
 	free(entries);
 	dy_free(&footer_raw);
 	dy_free(&archive);
@@ -872,6 +965,8 @@ int hw_estargz_parse_footer(const uint8_t *footer_gz, size_t footer_gz_len, hw_e
 		return -1;
 	}
 	hw_estargz_entry *entries = NULL;
+	uint32_t *seen_buckets = NULL;
+	size_t seen_mask = 0;
 	if (count > 0) {
 		// Each entry is at least 2 + 1 + 24 + 64 = 91 bytes.
 		if ((size_t)count > (raw_len - 12) / 91U) {
@@ -883,6 +978,19 @@ int hw_estargz_parse_footer(const uint8_t *footer_gz, size_t footer_gz_len, hw_e
 			free(raw);
 			return -1;
 		}
+		size_t nbuckets = next_pow2_min16((size_t)count * 2);
+		if (nbuckets == 0) {
+			free(entries);
+			free(raw);
+			return -1;
+		}
+		seen_buckets = (uint32_t *)calloc(nbuckets, sizeof(uint32_t));
+		if (!seen_buckets) {
+			free(entries);
+			free(raw);
+			return -1;
+		}
+		seen_mask = nbuckets - 1;
 	}
 
 	size_t pos = 12;
@@ -895,9 +1003,7 @@ int hw_estargz_parse_footer(const uint8_t *footer_gz, size_t footer_gz_len, hw_e
 		memcpy(entries[i].path, raw + pos, plen);
 		entries[i].path[plen] = '\0';
 		if (!estargz_path_safe(entries[i].path)) goto fail;
-		for (uint32_t j = 0; j < i; j++) {
-			if (strcmp(entries[j].path, entries[i].path) == 0) goto fail; // reject duplicate member paths
-		}
+		if (path_set_insert(seen_buckets, seen_mask, entries, i, entries[i].path, plen) != 0) goto fail;
 		pos += plen;
 		entries[i].comp_offset = load_le64(raw + pos + 0);
 		entries[i].comp_size = load_le64(raw + pos + 8);
@@ -907,6 +1013,7 @@ int hw_estargz_parse_footer(const uint8_t *footer_gz, size_t footer_gz_len, hw_e
 		pos += HW_SHA512_LEN;
 	}
 
+	free(seen_buckets);
 	free(raw);
 	out_index->entries = entries;
 	out_index->count = count;
@@ -914,6 +1021,7 @@ int hw_estargz_parse_footer(const uint8_t *footer_gz, size_t footer_gz_len, hw_e
 	return 0;
 
 fail:
+	free(seen_buckets);
 	free(entries);
 	free(raw);
 	return -1;
