@@ -55,7 +55,7 @@
 #define AP_PROXY_MAX_BODY     (4u * 1024u * 1024u)
 
 typedef struct ap_cache_entry {
-	char key_hex[65];
+	uint8_t key[HW_SHA256_LEN];
 	int allowed;
 	int64_t expires_ms;
 	int used;
@@ -130,15 +130,6 @@ static void strip_brackets(char *s) {
 	}
 }
 
-static void hex_encode_lower(const uint8_t *in, size_t len, char *out) {
-	static const char hex[] = "0123456789abcdef";
-	for (size_t i = 0; i < len; i++) {
-		out[i * 2] = hex[in[i] >> 4];
-		out[i * 2 + 1] = hex[in[i] & 0x0f];
-	}
-	out[len * 2] = '\0';
-}
-
 static void parse_csv_list(const char *csv, char *out_base, size_t stride, size_t max_items, size_t *out_count,
                            int lowercase) {
 	*out_count = 0;
@@ -206,6 +197,18 @@ static size_t base64_decode_str(const char *in, char *out, size_t out_cap) {
 	return o;
 }
 
+static const int8_t AP_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
 static int url_decode_param(const char *query, const char *name, char *out, size_t cap) {
 	if (!query || !name || !out || cap == 0) return 0;
 	size_t nlen = strlen(name);
@@ -219,21 +222,9 @@ static int url_decode_param(const char *query, const char *name, char *out, size
 			size_t o = 0;
 			for (size_t i = 0; i < vlen && o + 1 < cap; i++) {
 				if (v[i] == '%' && i + 2 < vlen) {
-					int hi = -1, lo = -1;
-					char c1 = v[i + 1], c2 = v[i + 2];
-					if (c1 >= '0' && c1 <= '9')
-						hi = c1 - '0';
-					else if (c1 >= 'a' && c1 <= 'f')
-						hi = c1 - 'a' + 10;
-					else if (c1 >= 'A' && c1 <= 'F')
-						hi = c1 - 'A' + 10;
-					if (c2 >= '0' && c2 <= '9')
-						lo = c2 - '0';
-					else if (c2 >= 'a' && c2 <= 'f')
-						lo = c2 - 'a' + 10;
-					else if (c2 >= 'A' && c2 <= 'F')
-						lo = c2 - 'A' + 10;
-					if (hi >= 0 && lo >= 0) {
+					int hi = (int)AP_HEX_VAL[(unsigned char)v[i + 1]];
+					int lo = (int)AP_HEX_VAL[(unsigned char)v[i + 2]];
+					if ((hi | lo) >= 0) {
 						out[o++] = (char)((hi << 4) | lo);
 						i += 2;
 						continue;
@@ -382,52 +373,34 @@ static int is_blocked_ipv4_bytes(const uint8_t b[4]) {
 	return 0;
 }
 
-static int is_blocked_ip(const ap_state *st, const char *ip) {
-	if (st && st->allow_private_targets) return 0;
-	if (!ip || !*ip) return 1;
-	char norm[INET6_ADDRSTRLEN + 16];
-	trim_copy(ip, strlen(ip), norm, sizeof(norm));
-	lower_str(norm);
-	if (strncmp(norm, "::ffff:", 7) == 0) {
-		return is_blocked_ip(st, norm + 7);
-	}
-	struct in_addr a4;
-	if (inet_pton(AF_INET, norm, &a4) == 1) {
-		const uint8_t *b = (const uint8_t *)&a4.s_addr;
-		return is_blocked_ipv4_bytes(b);
-	}
-	struct in6_addr a6;
-	if (inet_pton(AF_INET6, norm, &a6) == 1) {
-		const uint8_t *b = a6.s6_addr;
-		/* :: or ::1 */
-		int all_zero_15 = 1;
-		for (int i = 0; i < 15; i++) {
-			if (b[i] != 0) {
-				all_zero_15 = 0;
-				break;
-			}
+static int is_blocked_ipv6_bytes(const uint8_t b[16]) {
+	/* :: or ::1 */
+	int all_zero_15 = 1;
+	for (int i = 0; i < 15; i++) {
+		if (b[i] != 0) {
+			all_zero_15 = 0;
+			break;
 		}
-		if (all_zero_15 && (b[15] == 0 || b[15] == 1)) return 1;
-		/* ::ffff:0:0/96 IPv4-mapped */
-		int is_v4mapped = 1;
-		for (int i = 0; i < 10; i++) {
-			if (b[i] != 0) {
-				is_v4mapped = 0;
-				break;
-			}
-		}
-		if (is_v4mapped && b[10] == 0xff && b[11] == 0xff) {
-			return is_blocked_ipv4_bytes(b + 12);
-		}
-		/* fc00::/7 */
-		if ((b[0] & 0xfe) == 0xfc) return 1;
-		/* fe80::/10 */
-		if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 1;
-		/* ff00::/8 */
-		if (b[0] == 0xff) return 1;
-		return 0;
 	}
-	return 1;
+	if (all_zero_15 && (b[15] == 0 || b[15] == 1)) return 1;
+	/* ::ffff:0:0/96 IPv4-mapped */
+	int is_v4mapped = 1;
+	for (int i = 0; i < 10; i++) {
+		if (b[i] != 0) {
+			is_v4mapped = 0;
+			break;
+		}
+	}
+	if (is_v4mapped && b[10] == 0xff && b[11] == 0xff) {
+		return is_blocked_ipv4_bytes(b + 12);
+	}
+	/* fc00::/7 */
+	if ((b[0] & 0xfe) == 0xfc) return 1;
+	/* fe80::/10 */
+	if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 1;
+	/* ff00::/8 */
+	if (b[0] == 0xff) return 1;
+	return 0;
 }
 
 /* Returns: 0 = ok, -1 = blocked (403), -2 = dns/invalid (502). */
@@ -441,14 +414,14 @@ static int resolve_safe_target(const ap_state *st, const char *hostname, char *a
 
 	struct in_addr a4;
 	if (inet_pton(AF_INET, clean, &a4) == 1) {
-		if (is_blocked_ip(st, clean)) return -1;
+		if (!(st && st->allow_private_targets) && is_blocked_ipv4_bytes((const uint8_t *)&a4.s_addr)) return -1;
 		snprintf(addr_out, addr_cap, "%s", clean);
 		if (family_out) *family_out = AF_INET;
 		return 0;
 	}
 	struct in6_addr a6;
 	if (inet_pton(AF_INET6, clean, &a6) == 1) {
-		if (is_blocked_ip(st, clean)) return -1;
+		if (!(st && st->allow_private_targets) && is_blocked_ipv6_bytes(a6.s6_addr)) return -1;
 		snprintf(addr_out, addr_cap, "%s", clean);
 		if (family_out) *family_out = AF_INET6;
 		return 0;
@@ -461,27 +434,32 @@ static int resolve_safe_target(const ap_state *st, const char *hostname, char *a
 	struct addrinfo *res = NULL;
 	if (getaddrinfo(clean, NULL, &hints, &res) != 0 || !res) return -2;
 
+	int allow_priv = (st && st->allow_private_targets);
 	int first_set = 0;
 	int rc = 0;
 	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-		char buf[INET6_ADDRSTRLEN] = "";
 		if (ai->ai_family == AF_INET) {
 			struct sockaddr_in *sin = (struct sockaddr_in *)ai->ai_addr;
-			inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
+			if (!allow_priv && is_blocked_ipv4_bytes((const uint8_t *)&sin->sin_addr.s_addr)) {
+				rc = -1;
+				break;
+			}
+			if (!first_set) {
+				inet_ntop(AF_INET, &sin->sin_addr, addr_out, (socklen_t)addr_cap);
+				if (family_out) *family_out = AF_INET;
+				first_set = 1;
+			}
 		} else if (ai->ai_family == AF_INET6) {
 			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)ai->ai_addr;
-			inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf));
-		} else {
-			continue;
-		}
-		if (is_blocked_ip(st, buf)) {
-			rc = -1;
-			break;
-		}
-		if (!first_set) {
-			snprintf(addr_out, addr_cap, "%s", buf);
-			if (family_out) *family_out = ai->ai_family;
-			first_set = 1;
+			if (!allow_priv && is_blocked_ipv6_bytes(sin6->sin6_addr.s6_addr)) {
+				rc = -1;
+				break;
+			}
+			if (!first_set) {
+				inet_ntop(AF_INET6, &sin6->sin6_addr, addr_out, (socklen_t)addr_cap);
+				if (family_out) *family_out = AF_INET6;
+				first_set = 1;
+			}
 		}
 	}
 	freeaddrinfo(res);
@@ -897,20 +875,20 @@ static int verify_fracital_token(ap_state *st, const char *token) {
 	if (st->dev_email_count == 0 && st->dev_user_id_count == 0) return 0;
 	uint8_t digest[HW_SHA256_LEN];
 	hw_sha256(token, strlen(token), digest);
-	char key_hex[65];
-	hex_encode_lower(digest, HW_SHA256_LEN, key_hex);
+	uint32_t start = ((uint32_t)digest[0] | ((uint32_t)digest[1] << 8)) & (AP_AUTH_CACHE_MAX - 1u);
 
 	int64_t now = ap_now_ms(st);
 	pthread_mutex_lock(&st->cache_mu);
-	for (size_t i = 0; i < AP_AUTH_CACHE_MAX; i++) {
-		if (st->cache[i].used && strcmp(st->cache[i].key_hex, key_hex) == 0) {
-			if (st->cache[i].expires_ms > now) {
-				int allowed = st->cache[i].allowed;
+	for (uint32_t p = 0; p < 16u; p++) {
+		ap_cache_entry *e = &st->cache[(start + p) & (AP_AUTH_CACHE_MAX - 1u)];
+		if (e->used && memcmp(e->key, digest, HW_SHA256_LEN) == 0) {
+			if (e->expires_ms > now) {
+				int allowed = e->allowed;
 				pthread_mutex_unlock(&st->cache_mu);
 				atomic_fetch_add_explicit(&st->auth_cache_hits, 1, memory_order_relaxed);
 				return allowed;
 			}
-			st->cache[i].used = 0;
+			e->used = 0;
 			break;
 		}
 	}
@@ -942,15 +920,15 @@ static int verify_fracital_token(ap_state *st, const char *token) {
 	}
 
 	pthread_mutex_lock(&st->cache_mu);
-	size_t slot = AP_AUTH_CACHE_MAX;
-	for (size_t i = 0; i < AP_AUTH_CACHE_MAX; i++) {
-		if (!st->cache[i].used || st->cache[i].expires_ms <= now) {
-			slot = i;
+	uint32_t slot = start;
+	for (uint32_t p = 0; p < 16u; p++) {
+		uint32_t idx = (start + p) & (AP_AUTH_CACHE_MAX - 1u);
+		if (!st->cache[idx].used || st->cache[idx].expires_ms <= now) {
+			slot = idx;
 			break;
 		}
 	}
-	if (slot == AP_AUTH_CACHE_MAX) slot = 0;
-	snprintf(st->cache[slot].key_hex, sizeof(st->cache[slot].key_hex), "%s", key_hex);
+	memcpy(st->cache[slot].key, digest, HW_SHA256_LEN);
 	st->cache[slot].allowed = allowed;
 	st->cache[slot].expires_ms = now + (allowed ? AP_AUTH_ALLOW_TTL_MS : AP_AUTH_DENY_TTL_MS);
 	st->cache[slot].used = 1;

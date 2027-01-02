@@ -133,25 +133,43 @@ static int write_text_file(const char *path, const char *text) {
 }
 
 static void remove_tree_recursive(const char *path) {
-	struct stat st;
-	if (lstat(path, &st) != 0) return;
-	if (!S_ISDIR(st.st_mode)) {
-		(void)unlink(path);
+	int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (dfd < 0) {
+		if (errno == ENOTDIR || errno == ELOOP) (void)unlink(path);
 		return;
 	}
-	DIR *d = opendir(path);
-	if (d) {
-		struct dirent *ent;
-		while ((ent = readdir(d)) != NULL) {
-			if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-			char child[PATH_MAX];
-			int n = snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
-			if (n > 0 && (size_t)n < sizeof(child)) {
-				remove_tree_recursive(child);
+	DIR *d = fdopendir(dfd);
+	if (!d) {
+		close(dfd);
+		return;
+	}
+	size_t plen = strlen(path);
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL) {
+		const char *nm = ent->d_name;
+		if (nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'))) continue;
+		size_t nlen = strlen(nm);
+		if (plen + 1 + nlen >= PATH_MAX) continue;
+		char child[PATH_MAX];
+		memcpy(child, path, plen);
+		child[plen] = '/';
+		memcpy(child + plen + 1, nm, nlen + 1);
+		if (ent->d_type == DT_DIR) {
+			remove_tree_recursive(child);
+		} else if (ent->d_type != DT_UNKNOWN) {
+			(void)unlink(child);
+		} else {
+			struct stat st;
+			if (lstat(child, &st) == 0) {
+				if (S_ISDIR(st.st_mode)) {
+					remove_tree_recursive(child);
+				} else {
+					(void)unlink(child);
+				}
 			}
 		}
-		closedir(d);
 	}
+	closedir(d);
 	(void)rmdir(path);
 }
 
