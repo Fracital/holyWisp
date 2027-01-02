@@ -117,6 +117,9 @@ static int knet_valid_route(uint8_t route) {
 	return route == HW_GAME_ROUTE_KNET || route == HW_GAME_ROUTE_RCC;
 }
 
+static hw_knet_bridge g_knet_global;
+static _Atomic size_t g_knet_global_handler_count = 0;
+
 int hw_knet_bridge_register_route(hw_knet_bridge *b, uint8_t route, uint16_t lo, uint16_t hi, hw_knet_local_udp_fn fn,
                                   void *ud) {
 	if (!b || !fn || lo == 0 || lo > hi) return -1;
@@ -132,6 +135,9 @@ int hw_knet_bridge_register_route(hw_knet_bridge *b, uint8_t route, uint16_t lo,
 	b->handlers[b->handler_count].fn = fn;
 	b->handlers[b->handler_count].ud = ud;
 	b->handler_count++;
+	if (b == &g_knet_global) {
+		atomic_store_explicit(&g_knet_global_handler_count, b->handler_count, memory_order_release);
+	}
 	pthread_mutex_unlock(&b->mu);
 	return 0;
 }
@@ -148,6 +154,9 @@ int hw_knet_bridge_unregister(hw_knet_bridge *b, uint16_t lo, uint16_t hi, hw_kn
 			size_t tail = b->handler_count - i - 1;
 			if (tail > 0) memmove(&b->handlers[i], &b->handlers[i + 1], tail * sizeof(b->handlers[0]));
 			b->handler_count--;
+			if (b == &g_knet_global) {
+				atomic_store_explicit(&g_knet_global_handler_count, b->handler_count, memory_order_release);
+			}
 			pthread_mutex_unlock(&b->mu);
 			return 1;
 		}
@@ -189,8 +198,49 @@ typedef struct hw_knet_tx_shard {
 _Static_assert(sizeof(hw_knet_tx_shard) % 64 == 0, "hw_knet_tx_shard must be cache-line aligned");
 _Static_assert((HW_KNET_TX_SHARDS & (HW_KNET_TX_SHARDS - 1)) == 0, "HW_KNET_TX_SHARDS must be power of two");
 
+static inline void knet_copy_str_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strnlen(src, cap - 1);
+	if (n > 0) memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+static int knet_parse_ipv4_strict(const char *s, struct in_addr *out) {
+	uint32_t octets[4];
+	const unsigned char *p = (const unsigned char *)s;
+	for (int i = 0; i < 4; i++) {
+		unsigned char c = *p;
+		if (c < '0' || c > '9') return 0;
+		uint32_t v = (uint32_t)(c - '0');
+		p++;
+		if (v == 0) {
+			if (*p >= '0' && *p <= '9') return 0;
+		} else if (*p >= '0' && *p <= '9') {
+			v = v * 10u + (uint32_t)(*p - '0');
+			p++;
+			if (*p >= '0' && *p <= '9') {
+				v = v * 10u + (uint32_t)(*p - '0');
+				p++;
+				if (v > 255u) return 0;
+			}
+		}
+		octets[i] = v;
+		if (i < 3) {
+			if (*p != '.') return 0;
+			p++;
+		} else if (*p != '\0') {
+			return 0;
+		}
+	}
+	out->s_addr = htonl((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]);
+	return 1;
+}
+
 static pthread_once_t g_knet_once = PTHREAD_ONCE_INIT;
-static hw_knet_bridge g_knet_global;
 
 static pthread_once_t g_knet_tx_once = PTHREAD_ONCE_INIT;
 static hw_knet_tx_shard g_knet_tx_shards[HW_KNET_TX_SHARDS];
@@ -458,19 +508,17 @@ int hw_knet_bridge_dispatch_route(hw_knet_bridge *b, uint8_t route, uint64_t con
 	pthread_mutex_unlock(&b->mu);
 
 	// Fall back to process-wide global bridge (e.g. libkrunknative_hw.so or RCC in-process) after allowlist passed.
-	if (!fn) {
-		hw_knet_bridge *gb = hw_knet_bridge_global();
-		if (gb != b) {
-			pthread_mutex_lock(&gb->mu);
-			for (size_t i = 0; i < gb->handler_count; i++) {
-				if (knet_handler_matches(&gb->handlers[i], route, target_port)) {
-					fn = gb->handlers[i].fn;
-					ud = gb->handlers[i].ud;
-					break;
-				}
+	if (!fn && b != &g_knet_global &&
+	    atomic_load_explicit(&g_knet_global_handler_count, memory_order_acquire) > 0) {
+		pthread_mutex_lock(&g_knet_global.mu);
+		for (size_t i = 0; i < g_knet_global.handler_count; i++) {
+			if (knet_handler_matches(&g_knet_global.handlers[i], route, target_port)) {
+				fn = g_knet_global.handlers[i].fn;
+				ud = g_knet_global.handlers[i].ud;
+				break;
 			}
-			pthread_mutex_unlock(&gb->mu);
 		}
+		pthread_mutex_unlock(&g_knet_global.mu);
 	}
 
 	if (!fn) return 0;
@@ -516,11 +564,11 @@ int hw_knet_parse_port_query(const char *path_or_query, uint16_t *port_out) {
 
 static int knet_connect_loopback_udp(int fd, const char *host, uint16_t port) {
 	struct sockaddr_in sin;
-	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
 	sin.sin_port = htons(port);
+	memset(sin.sin_zero, 0, sizeof(sin.sin_zero));
 	const char *h = (host && *host) ? host : "127.0.0.1";
-	if (inet_pton(AF_INET, h, &sin.sin_addr) != 1) {
+	if (!knet_parse_ipv4_strict(h, &sin.sin_addr)) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -573,8 +621,8 @@ int hw_knet_raw_session_init_route(hw_knet_raw_session *s, hw_knet_bridge *bridg
 		s->bound_port = initial_port;
 	}
 	s->conn_id = conn_id;
-	snprintf(s->target_host, sizeof(s->target_host), "%s", host);
-	snprintf(s->client_ip, sizeof(s->client_ip), "%s", client_ip);
+	knet_copy_str_trunc(s->target_host, sizeof(s->target_host), host);
+	knet_copy_str_trunc(s->client_ip, sizeof(s->client_ip), client_ip);
 	return 0;
 }
 
@@ -611,10 +659,9 @@ int hw_knet_raw_enable_gro(hw_knet_raw_session *s) {
 	return 0;
 }
 
-// Extract route tag (when tagged_wire == 1) and enforce fail-closed allowlist + admission gate.
-static int knet_raw_unwrap_and_check(const hw_knet_raw_session *s, const uint8_t *pkt, size_t len, uint8_t *route_out,
-                                     const uint8_t **payload_out, size_t *payload_len_out) {
-	if (!s || !s->bridge || !pkt || len == 0) {
+static int knet_raw_unwrap_checked(const hw_knet_raw_session *s, const uint8_t *pkt, size_t len, uint8_t *route_out,
+                                   const uint8_t **payload_out, size_t *payload_len_out) {
+	if (!pkt || len == 0) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -630,10 +677,6 @@ static int knet_raw_unwrap_and_check(const hw_knet_raw_session *s, const uint8_t
 		payload = pkt + 1;
 		payload_len = len - 1;
 	}
-	if (!hw_knet_bridge_port_allowed(s->bridge, s->target_port)) {
-		errno = EACCES;
-		return -1;
-	}
 	// Admission before deltas: on RCC (or any admission-gated session), reject packets until
 	// a verified session/ticket token is bound to the active target_port.
 	if (s->require_admission || route == HW_GAME_ROUTE_RCC) {
@@ -648,6 +691,19 @@ static int knet_raw_unwrap_and_check(const hw_knet_raw_session *s, const uint8_t
 	*payload_out = payload;
 	*payload_len_out = payload_len;
 	return 0;
+}
+
+static int knet_raw_unwrap_and_check(const hw_knet_raw_session *s, const uint8_t *pkt, size_t len, uint8_t *route_out,
+                                     const uint8_t **payload_out, size_t *payload_len_out) {
+	if (!s || !s->bridge || !pkt || len == 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!hw_knet_bridge_port_allowed(s->bridge, s->target_port)) {
+		errno = EACCES;
+		return -1;
+	}
+	return knet_raw_unwrap_checked(s, pkt, len, route_out, payload_out, payload_len_out);
 }
 
 int hw_knet_raw_on_client_datagram(hw_knet_raw_session *s, const uint8_t *pkt, size_t len) {
@@ -696,6 +752,44 @@ int hw_knet_raw_send_batch(hw_knet_raw_session *s, const uint8_t *const *pkts, c
 	}
 	if (count == 0) return 0;
 
+	// Hoist allowlist check + handler lookup once per batch (target_port is invariant during send_batch).
+	hw_knet_local_udp_fn h_knet = NULL, h_rcc = NULL;
+	void *u_knet = NULL, *u_rcc = NULL;
+	pthread_mutex_lock(&s->bridge->mu);
+	if (!hw_knet_port_allowed(s->target_port, s->bridge->ranges, s->bridge->range_count)) {
+		pthread_mutex_unlock(&s->bridge->mu);
+		errno = EACCES;
+		return -1;
+	}
+	for (size_t i = 0; i < s->bridge->handler_count; i++) {
+		if (!h_knet && knet_handler_matches(&s->bridge->handlers[i], HW_GAME_ROUTE_KNET, s->target_port)) {
+			h_knet = s->bridge->handlers[i].fn;
+			u_knet = s->bridge->handlers[i].ud;
+		}
+		if (!h_rcc && knet_handler_matches(&s->bridge->handlers[i], HW_GAME_ROUTE_RCC, s->target_port)) {
+			h_rcc = s->bridge->handlers[i].fn;
+			u_rcc = s->bridge->handlers[i].ud;
+		}
+		if (h_knet && h_rcc) break;
+	}
+	pthread_mutex_unlock(&s->bridge->mu);
+	if ((!h_knet || !h_rcc) && s->bridge != &g_knet_global &&
+	    atomic_load_explicit(&g_knet_global_handler_count, memory_order_acquire) > 0) {
+		pthread_mutex_lock(&g_knet_global.mu);
+		for (size_t i = 0; i < g_knet_global.handler_count; i++) {
+			if (!h_knet && knet_handler_matches(&g_knet_global.handlers[i], HW_GAME_ROUTE_KNET, s->target_port)) {
+				h_knet = g_knet_global.handlers[i].fn;
+				u_knet = g_knet_global.handlers[i].ud;
+			}
+			if (!h_rcc && knet_handler_matches(&g_knet_global.handlers[i], HW_GAME_ROUTE_RCC, s->target_port)) {
+				h_rcc = g_knet_global.handlers[i].fn;
+				u_rcc = g_knet_global.handlers[i].ud;
+			}
+			if (h_knet && h_rcc) break;
+		}
+		pthread_mutex_unlock(&g_knet_global.mu);
+	}
+
 	int total_sent = 0;
 	size_t off = 0;
 	while (off < count) {
@@ -710,17 +804,29 @@ int hw_knet_raw_send_batch(hw_knet_raw_session *s, const uint8_t *const *pkts, c
 			uint8_t route = 0;
 			const uint8_t *payload = NULL;
 			size_t payload_len = 0;
-			if (knet_raw_unwrap_and_check(s, pkts[off + i], lens[off + i], &route, &payload, &payload_len) != 0) {
+			if (knet_raw_unwrap_checked(s, pkts[off + i], lens[off + i], &route, &payload, &payload_len) != 0) {
 				if (total_sent > 0) return total_sent;
 				return -1;
 			}
-			int disp = hw_knet_bridge_dispatch_route(s->bridge, route, s->conn_id, 0, s->target_port, s->client_ip,
-			                                         payload, payload_len);
-			if (disp < 0) {
-				if (total_sent > 0) return total_sent;
-				return -1;
-			}
-			if (disp == 1) {
+			hw_knet_local_udp_fn fn = (route == HW_GAME_ROUTE_KNET) ? h_knet : h_rcc;
+			void *ud = (route == HW_GAME_ROUTE_KNET) ? u_knet : u_rcc;
+			if (fn) {
+				if (route == HW_GAME_ROUTE_KNET) {
+					size_t rw_len = 0;
+					int rw = hw_knet_rewrite_connect(payload, payload_len, s->client_ip, rewritten[n_iov],
+					                                 sizeof(rewritten[n_iov]), &rw_len);
+					if (rw < 0) {
+						if (total_sent > 0) return total_sent;
+						return -1;
+					}
+					if (rw == 1) {
+						fn(s->conn_id, 0, s->target_port, s->client_ip, rewritten[n_iov], rw_len, ud);
+					} else {
+						fn(s->conn_id, 0, s->target_port, s->client_ip, payload, payload_len, ud);
+					}
+				} else {
+					fn(s->conn_id, 0, s->target_port, s->client_ip, payload, payload_len, ud);
+				}
 				s->pkts_in++;
 				total_sent++;
 				continue;
@@ -828,9 +934,12 @@ int hw_knet_raw_drain_server(hw_knet_raw_session *s, hw_knet_raw_rx_cb cb, void 
 		uint8_t gro_buf[1 + HW_SYS_GRO_SLOT];
 		while ((size_t)delivered < max_pkts) {
 			hw_sys_dgram dg;
-			memset(&dg, 0, sizeof(dg));
 			dg.buf = gro_buf + 1;
 			dg.cap = HW_SYS_GRO_SLOT;
+			dg.len = 0;
+			dg.segment = 0;
+			dg.addr_len = 0;
+			dg.alone = 0;
 			int n = hw_sys_recv_batch(s->udp_fd, &dg, 1);
 			if (n < 0) {
 				if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
@@ -914,9 +1023,10 @@ int hw_knet_send_multi_peer_batch(int fd, const hw_knet_peer_dgram *dgrams, size
 				errno = EINVAL;
 				return total_sent > 0 ? total_sent : -1;
 			}
-			memset(&d[i], 0, sizeof(d[i]));
 			d[i].buf = (uint8_t *)(uintptr_t)p->data;
+			d[i].cap = 0;
 			d[i].len = p->len;
+			d[i].segment = 0;
 			memcpy(&d[i].addr, p->addr, p->addr_len);
 			d[i].addr_len = (socklen_t)p->addr_len;
 			// Multi-peer fan-out across distinct player IPs MUST NOT coalesce with UDP_SEGMENT (GSO).
