@@ -17,7 +17,9 @@
 #include <time.h>
 
 #define CAPTCHA_REPLAY_RING_SIZE 8192u
+#define CAPTCHA_REPLAY_BUCKETS   16384u
 #define CAPTCHA_CLIENT_RING_SIZE 2048u
+#define CAPTCHA_CLIENT_BUCKETS   4096u
 #define CAPTCHA_SECRET_MAX       256u
 #define CAPTCHA_IMAGE_PREFIX     "/captcha/image/"
 #define CAPTCHA_IMAGE_PREFIX_LEN 15u
@@ -25,6 +27,7 @@
 typedef struct captcha_replay_slot {
 	uint8_t id[HW_CAPTCHA_ID_LEN];
 	int64_t expires_at;
+	uint32_t hash;
 	uint8_t used;
 } captcha_replay_slot;
 
@@ -35,6 +38,7 @@ typedef struct captcha_client_slot {
 	uint32_t consecutive_failures;
 	int64_t last_seen;
 	int64_t locked_until;
+	uint32_t hash;
 	uint8_t used;
 } captcha_client_slot;
 
@@ -52,8 +56,12 @@ struct hw_captcha_store {
 	void *clock_ud;
 	pthread_mutex_t mu;
 	captcha_replay_slot replay_ring[CAPTCHA_REPLAY_RING_SIZE];
+	int32_t replay_buckets[CAPTCHA_REPLAY_BUCKETS];
+	size_t replay_tombstones;
 	size_t replay_cursor;
 	captcha_client_slot client_ring[CAPTCHA_CLIENT_RING_SIZE];
+	int32_t client_buckets[CAPTCHA_CLIENT_BUCKETS];
+	size_t client_tombstones;
 	size_t client_cursor;
 };
 
@@ -83,18 +91,24 @@ static void hex_encode_lower(const uint8_t *in, size_t len, char *out) {
 	out[len * 2] = '\0';
 }
 
-static int hex_nibble(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-	return -1;
-}
+static const int8_t CAPTCHA_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static int hex_decode_exact(const char *hex, uint8_t *out, size_t out_len) {
 	if (!hex || !out) return -1;
 	for (size_t i = 0; i < out_len; i++) {
-		int hi = hex_nibble(hex[i * 2]);
-		int lo = hex_nibble(hex[i * 2 + 1]);
-		if (hi < 0 || lo < 0) return -1;
+		int hi = CAPTCHA_HEX_VAL[(unsigned char)hex[i * 2]];
+		int lo = CAPTCHA_HEX_VAL[(unsigned char)hex[i * 2 + 1]];
+		if ((hi | lo) < 0) return -1;
 		out[i] = (uint8_t)((hi << 4) | lo);
 	}
 	return hex[out_len * 2] == '\0' ? 0 : -1;
@@ -142,24 +156,61 @@ static uint32_t client_slot_difficulty(const captcha_client_slot *slot) {
 	return diff;
 }
 
+static size_t fmt_u64_dec(char *dst, uint64_t v) {
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	for (size_t i = 0; i < n; i++) dst[i] = tmp[n - 1u - i];
+	return n;
+}
+
+static size_t fmt_i64_dec(char *dst, int64_t v) {
+	if (v < 0) {
+		*dst = '-';
+		return 1u + fmt_u64_dec(dst + 1, (uint64_t)(-(v + 1)) + 1u);
+	}
+	return fmt_u64_dec(dst, (uint64_t)v);
+}
+
 static void compute_solution_hash(const hw_captcha_store *st, const char id_hex[HW_CAPTCHA_ID_HEX_LEN],
                                   hw_captcha_family family, const uint8_t *canonical, size_t count,
                                   uint8_t out[HW_CAPTCHA_HASH_LEN]) {
 	char msg[128];
-	int pos = snprintf(msg, sizeof(msg), "sol:%s:%u:%zu:", id_hex, (unsigned)family, count);
-	if (pos < 0) pos = 0;
-	for (size_t i = 0; i < count && (size_t)pos + 3 < sizeof(msg); i++) {
-		int w = snprintf(msg + pos, sizeof(msg) - (size_t)pos, i == 0 ? "%u" : ",%u", (unsigned)canonical[i]);
-		if (w > 0) pos += w;
+	size_t pos = 0;
+	memcpy(msg + pos, "sol:", 4);
+	pos += 4;
+	size_t idlen = strlen(id_hex);
+	if (idlen > 64) idlen = 64;
+	memcpy(msg + pos, id_hex, idlen);
+	pos += idlen;
+	msg[pos++] = ':';
+	pos += fmt_u64_dec(msg + pos, (uint64_t)family);
+	msg[pos++] = ':';
+	pos += fmt_u64_dec(msg + pos, (uint64_t)count);
+	msg[pos++] = ':';
+	for (size_t i = 0; i < count && pos + 5 < sizeof(msg); i++) {
+		if (i > 0) msg[pos++] = ',';
+		pos += fmt_u64_dec(msg + pos, (uint64_t)canonical[i]);
 	}
-	hw_hmac_sha256(st->secret, st->secret_len, msg, (size_t)pos, out);
+	hw_hmac_sha256(st->secret, st->secret_len, msg, pos, out);
 }
 
 static void compute_image_sig(const hw_captcha_store *st, const char id_hex[HW_CAPTCHA_ID_HEX_LEN], int64_t expires_at,
                               uint8_t out[HW_SHA256_LEN]) {
 	char msg[128];
-	int n = snprintf(msg, sizeof(msg), "img:%s:%lld", id_hex, (long long)expires_at);
-	hw_hmac_sha256(st->secret, st->secret_len, msg, (size_t)(n > 0 ? n : 0), out);
+	size_t pos = 0;
+	memcpy(msg + pos, "img:", 4);
+	pos += 4;
+	size_t idlen = strlen(id_hex);
+	if (idlen > 64) idlen = 64;
+	memcpy(msg + pos, id_hex, idlen);
+	pos += idlen;
+	msg[pos++] = ':';
+	pos += fmt_i64_dec(msg + pos, expires_at);
+	hw_hmac_sha256(st->secret, st->secret_len, msg, pos, out);
 }
 
 static void compute_envelope_sig(const hw_captcha_store *st, const char id_hex[HW_CAPTCHA_ID_HEX_LEN],
@@ -191,9 +242,46 @@ static int pow_has_leading_zeros(const char *ray_id, const char *nonce, uint64_t
 	return 1;
 }
 
-static int store_is_replayed_locked(const hw_captcha_store *st, const uint8_t id[HW_CAPTCHA_ID_LEN]) {
+static uint32_t hash_bytes_16(const uint8_t b[16]) {
+	uint32_t h;
+	memcpy(&h, b, sizeof(h));
+	h ^= (h >> 16);
+	h *= 0x7feb352du;
+	h ^= (h >> 15);
+	return h;
+}
+
+static void store_rehash_replay_locked(hw_captcha_store *st) {
+	for (size_t i = 0; i < CAPTCHA_REPLAY_BUCKETS; i++) st->replay_buckets[i] = -1;
+	st->replay_tombstones = 0;
 	for (size_t i = 0; i < CAPTCHA_REPLAY_RING_SIZE; i++) {
-		if (st->replay_ring[i].used && hw_ct_equal(st->replay_ring[i].id, id, HW_CAPTCHA_ID_LEN)) {
+		if (!st->replay_ring[i].used) continue;
+		size_t idx = st->replay_ring[i].hash & (CAPTCHA_REPLAY_BUCKETS - 1u);
+		while (st->replay_buckets[idx] != -1) idx = (idx + 1u) & (CAPTCHA_REPLAY_BUCKETS - 1u);
+		st->replay_buckets[idx] = (int32_t)i;
+	}
+}
+
+static void store_rehash_client_locked(hw_captcha_store *st) {
+	for (size_t i = 0; i < CAPTCHA_CLIENT_BUCKETS; i++) st->client_buckets[i] = -1;
+	st->client_tombstones = 0;
+	for (size_t i = 0; i < CAPTCHA_CLIENT_RING_SIZE; i++) {
+		if (!st->client_ring[i].used) continue;
+		size_t idx = st->client_ring[i].hash & (CAPTCHA_CLIENT_BUCKETS - 1u);
+		while (st->client_buckets[idx] != -1) idx = (idx + 1u) & (CAPTCHA_CLIENT_BUCKETS - 1u);
+		st->client_buckets[idx] = (int32_t)i;
+	}
+}
+
+static int store_is_replayed_locked(const hw_captcha_store *st, const uint8_t id[HW_CAPTCHA_ID_LEN]) {
+	uint32_t h = hash_bytes_16(id);
+	size_t base = h & (CAPTCHA_REPLAY_BUCKETS - 1u);
+	for (size_t step = 0; step < CAPTCHA_REPLAY_BUCKETS; step++) {
+		int32_t ent = st->replay_buckets[(base + step) & (CAPTCHA_REPLAY_BUCKETS - 1u)];
+		if (ent == -1) return 0;
+		if (ent == -2) continue;
+		const captcha_replay_slot *slot = &st->replay_ring[ent];
+		if (slot->used && slot->hash == h && hw_ct_equal(slot->id, id, HW_CAPTCHA_ID_LEN)) {
 			return 1;
 		}
 	}
@@ -202,25 +290,84 @@ static int store_is_replayed_locked(const hw_captcha_store *st, const uint8_t id
 
 static void store_record_replay_locked(hw_captcha_store *st, const uint8_t id[HW_CAPTCHA_ID_LEN], int64_t expires_at) {
 	size_t idx = st->replay_cursor % CAPTCHA_REPLAY_RING_SIZE;
-	memcpy(st->replay_ring[idx].id, id, HW_CAPTCHA_ID_LEN);
-	st->replay_ring[idx].expires_at = expires_at;
-	st->replay_ring[idx].used = 1;
+	captcha_replay_slot *slot = &st->replay_ring[idx];
+	if (slot->used) {
+		size_t eb = slot->hash & (CAPTCHA_REPLAY_BUCKETS - 1u);
+		for (size_t step = 0; step < CAPTCHA_REPLAY_BUCKETS; step++) {
+			size_t pos = (eb + step) & (CAPTCHA_REPLAY_BUCKETS - 1u);
+			if (st->replay_buckets[pos] == (int32_t)idx) {
+				st->replay_buckets[pos] = -2;
+				st->replay_tombstones++;
+				break;
+			}
+			if (st->replay_buckets[pos] == -1) break;
+		}
+	}
+	uint32_t h = hash_bytes_16(id);
+	memcpy(slot->id, id, HW_CAPTCHA_ID_LEN);
+	slot->expires_at = expires_at;
+	slot->hash = h;
+	slot->used = 1;
 	st->replay_cursor++;
+	if (st->replay_tombstones >= CAPTCHA_REPLAY_BUCKETS / 4u) {
+		store_rehash_replay_locked(st);
+	} else {
+		size_t base = h & (CAPTCHA_REPLAY_BUCKETS - 1u);
+		for (size_t step = 0; step < CAPTCHA_REPLAY_BUCKETS; step++) {
+			size_t pos = (base + step) & (CAPTCHA_REPLAY_BUCKETS - 1u);
+			if (st->replay_buckets[pos] < 0) {
+				if (st->replay_buckets[pos] == -2 && st->replay_tombstones > 0) st->replay_tombstones--;
+				st->replay_buckets[pos] = (int32_t)idx;
+				break;
+			}
+		}
+	}
 }
 
 static captcha_client_slot *store_find_client_locked(hw_captcha_store *st, const uint8_t key_hash[16], int create) {
-	for (size_t i = 0; i < CAPTCHA_CLIENT_RING_SIZE; i++) {
-		if (st->client_ring[i].used && memcmp(st->client_ring[i].key_hash, key_hash, 16) == 0) {
-			return &st->client_ring[i];
+	uint32_t h = hash_bytes_16(key_hash);
+	size_t base = h & (CAPTCHA_CLIENT_BUCKETS - 1u);
+	for (size_t step = 0; step < CAPTCHA_CLIENT_BUCKETS; step++) {
+		int32_t ent = st->client_buckets[(base + step) & (CAPTCHA_CLIENT_BUCKETS - 1u)];
+		if (ent == -1) break;
+		if (ent == -2) continue;
+		captcha_client_slot *slot = &st->client_ring[ent];
+		if (slot->used && slot->hash == h && memcmp(slot->key_hash, key_hash, 16) == 0) {
+			return slot;
 		}
 	}
 	if (!create) return NULL;
 	size_t idx = st->client_cursor % CAPTCHA_CLIENT_RING_SIZE;
 	captcha_client_slot *slot = &st->client_ring[idx];
+	if (slot->used) {
+		size_t eb = slot->hash & (CAPTCHA_CLIENT_BUCKETS - 1u);
+		for (size_t step = 0; step < CAPTCHA_CLIENT_BUCKETS; step++) {
+			size_t pos = (eb + step) & (CAPTCHA_CLIENT_BUCKETS - 1u);
+			if (st->client_buckets[pos] == (int32_t)idx) {
+				st->client_buckets[pos] = -2;
+				st->client_tombstones++;
+				break;
+			}
+			if (st->client_buckets[pos] == -1) break;
+		}
+	}
 	memset(slot, 0, sizeof(*slot));
 	memcpy(slot->key_hash, key_hash, 16);
+	slot->hash = h;
 	slot->used = 1;
 	st->client_cursor++;
+	if (st->client_tombstones >= CAPTCHA_CLIENT_BUCKETS / 4u) {
+		store_rehash_client_locked(st);
+	} else {
+		for (size_t step = 0; step < CAPTCHA_CLIENT_BUCKETS; step++) {
+			size_t pos = (base + step) & (CAPTCHA_CLIENT_BUCKETS - 1u);
+			if (st->client_buckets[pos] < 0) {
+				if (st->client_buckets[pos] == -2 && st->client_tombstones > 0) st->client_tombstones--;
+				st->client_buckets[pos] = (int32_t)idx;
+				break;
+			}
+		}
+	}
 	return slot;
 }
 
@@ -308,6 +455,8 @@ hw_captcha_store *hw_captcha_store_create(const hw_captcha_store_config *cfg) {
 		free(st);
 		return NULL;
 	}
+	for (size_t i = 0; i < CAPTCHA_REPLAY_BUCKETS; i++) st->replay_buckets[i] = -1;
+	for (size_t i = 0; i < CAPTCHA_CLIENT_BUCKETS; i++) st->client_buckets[i] = -1;
 	return st;
 }
 

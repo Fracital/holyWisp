@@ -117,18 +117,24 @@ static void hex_encode_lower(const uint8_t *in, size_t len, char *out) {
 	out[len * 2] = '\0';
 }
 
-static int hex_nibble(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-	return -1;
-}
+static const int8_t CAPP_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static int hex_decode_exact(const char *hex, uint8_t *out, size_t out_len) {
 	if (!hex || !out) return -1;
 	for (size_t i = 0; i < out_len; i++) {
-		int hi = hex_nibble(hex[i * 2]);
-		int lo = hex_nibble(hex[i * 2 + 1]);
-		if (hi < 0 || lo < 0) return -1;
+		int hi = CAPP_HEX_VAL[(unsigned char)hex[i * 2]];
+		int lo = CAPP_HEX_VAL[(unsigned char)hex[i * 2 + 1]];
+		if ((hi | lo) < 0) return -1;
 		out[i] = (uint8_t)((hi << 4) | lo);
 	}
 	return hex[out_len * 2] == '\0' ? 0 : -1;
@@ -137,14 +143,18 @@ static int hex_decode_exact(const char *hex, uint8_t *out, size_t out_len) {
 static int is_valid_hex_n(const char *s, size_t n) {
 	if (!s) return 0;
 	for (size_t i = 0; i < n; i++) {
-		if (hex_nibble(s[i]) < 0) return 0;
+		if (CAPP_HEX_VAL[(unsigned char)s[i]] < 0) return 0;
 	}
 	return s[n] == '\0';
 }
 
 static void add_hdr(hw_app_http_resp *resp, const char *line) {
 	if (!resp || !line || resp->extra_header_count >= HW_APP_MAX_HEADERS) return;
-	snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
+	size_t n = strlen(line);
+	if (n >= HW_APP_MAX_HDR_LINE) n = HW_APP_MAX_HDR_LINE - 1;
+	char *dst = resp->extra_headers[resp->extra_header_count++];
+	memcpy(dst, line, n);
+	dst[n] = '\0';
 }
 
 static void add_private_headers(hw_app_http_resp *resp) {
@@ -164,19 +174,24 @@ static int is_loopback_ip(const char *ip) {
 
 static const char *json_find_key(const char *json, const char *key) {
 	if (!json || !key) return NULL;
+	size_t klen = strlen(key);
+	if (klen + 3 > 96) return NULL;
 	char pat[96];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return NULL;
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[klen + 1] = '"';
+	pat[klen + 2] = '\0';
+	size_t pn = klen + 2;
 	const char *p = json;
 	while ((p = strstr(p, pat)) != NULL) {
-		const char *after = p + (size_t)pn;
+		const char *after = p + pn;
 		while (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n') after++;
 		if (*after == ':') {
 			after++;
 			while (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n') after++;
 			return after;
 		}
-		p += (size_t)pn;
+		p += pn;
 	}
 	return NULL;
 }
@@ -500,12 +515,12 @@ static int render_challenge_png(const hw_captcha_render_spec *spec, uint8_t **ou
 		return -1;
 	}
 	// Neutral dark border background.
-	for (size_t i = 0; i < rgba_len; i += 4u) {
-		rgba[i + 0] = 24u;
-		rgba[i + 1] = 26u;
-		rgba[i + 2] = 32u;
-		rgba[i + 3] = 255u;
-	}
+	uint32_t bg_px;
+	const uint8_t bg_bytes[4] = {24u, 26u, 32u, 255u};
+	memcpy(&bg_px, bg_bytes, sizeof(bg_px));
+	uint32_t *px = (uint32_t *)rgba;
+	size_t n_px = rgba_len / 4u;
+	for (size_t i = 0; i < n_px; i++) px[i] = bg_px;
 
 	int rc = 0;
 	for (uint32_t i = 0; i < HW_CAPTCHA_GRID_TILES; i++) {
