@@ -334,24 +334,28 @@ static void hmac_sha1(const uint8_t *key, size_t key_len, const uint8_t *msg, si
 	hw_sha1(outer, sizeof(outer), out);
 }
 
+static const int8_t VAULT_B32_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 26, 27, 28, 29, 30, 31, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18,
+    19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
 static int base32_decode(const char *src, uint8_t *out, size_t out_cap, size_t *out_len) {
 	if (!src || !out) return -1;
 	uint32_t bits = 0;
 	int nbits = 0;
 	size_t j = 0;
 	for (const char *p = src; *p; p++) {
-		char c = *p;
+		unsigned char c = (unsigned char)*p;
 		if (c == ' ' || c == '-' || c == '\t' || c == '\r' || c == '\n' || c == '=') continue;
-		int v = -1;
-		if (c >= 'A' && c <= 'Z') {
-			v = c - 'A';
-		} else if (c >= 'a' && c <= 'z') {
-			v = c - 'a';
-		} else if (c >= '2' && c <= '7') {
-			v = c - '2' + 26;
-		} else {
-			return -1;
-		}
+		int v = VAULT_B32_VAL[c];
+		if (v < 0) return -1;
 		bits = (bits << 5) | (uint32_t)v;
 		nbits += 5;
 		if (nbits >= 8) {
@@ -411,8 +415,12 @@ int vault_totp_verify(const char *base32_secret, const char *code6, int64_t now_
 		uint32_t bin = (((uint32_t)mac[off] & 0x7fu) << 24) | ((uint32_t)mac[off + 1] << 16) |
 		               ((uint32_t)mac[off + 2] << 8) | (uint32_t)mac[off + 3];
 		uint32_t otp = bin % 1000000u;
-		char expected[8];
-		snprintf(expected, sizeof(expected), "%06u", otp);
+		char expected[6];
+		uint32_t t = otp;
+		for (int i = 5; i >= 0; i--) {
+			expected[i] = (char)('0' + (t % 10u));
+			t /= 10u;
+		}
 		if (vault_ct_equal((const uint8_t *)expected, (const uint8_t *)code6, 6)) {
 			matched = 1;
 			matched_step = step + delta;
@@ -433,25 +441,18 @@ static int vault_jwt_sign(vault_state *st, const char *payload_json, size_t payl
 	size_t hdr_len = sizeof(hdr_b64) - 1;
 
 	size_t pay_b64_cap = ((payload_len + 2) / 3) * 4 + 2;
-	char *pay_b64 = malloc(pay_b64_cap);
-	if (!pay_b64) return -1;
-	size_t pay_b64_len = vault_b64url_encode((const uint8_t *)payload_json, payload_len, pay_b64, pay_b64_cap);
-	if (pay_b64_len == 0) {
-		free(pay_b64);
-		return -1;
-	}
-
-	size_t signing_len = hdr_len + 1 + pay_b64_len;
-	char *signing_in = malloc(signing_len + 1);
-	if (!signing_in) {
-		free(pay_b64);
-		return -1;
-	}
+	char *signing_in = malloc(hdr_len + 1 + pay_b64_cap);
+	if (!signing_in) return -1;
 	memcpy(signing_in, hdr_b64, hdr_len);
 	signing_in[hdr_len] = '.';
-	memcpy(signing_in + hdr_len + 1, pay_b64, pay_b64_len);
+	size_t pay_b64_len =
+	    vault_b64url_encode((const uint8_t *)payload_json, payload_len, signing_in + hdr_len + 1, pay_b64_cap);
+	if (pay_b64_len == 0) {
+		free(signing_in);
+		return -1;
+	}
+	size_t signing_len = hdr_len + 1 + pay_b64_len;
 	signing_in[signing_len] = '\0';
-	free(pay_b64);
 
 	uint8_t sig[1024];
 	size_t sig_len = sizeof(sig);
