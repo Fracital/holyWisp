@@ -2871,6 +2871,20 @@ static void js_stream_post_cb(hw_loop *loop, void *ud) {
 	free(m);
 }
 
+static inline int str_has_crlf(const char *s) {
+	for (; *s; s++) {
+		if (*s == '\r' || *s == '\n') return 1;
+	}
+	return 0;
+}
+
+static inline int str_has_crlf_colon(const char *s) {
+	for (; *s; s++) {
+		if (*s == '\r' || *s == '\n' || *s == ':') return 1;
+	}
+	return 0;
+}
+
 static int js_stream_dispatch(hw_js_stream_state *js, uint8_t kind, uint8_t ok, const uint8_t *data, size_t len) {
 	if (!js || atomic_load_explicit(&js->closed, memory_order_acquire)) return -1;
 	if (pthread_equal(pthread_self(), js->owner_tid)) {
@@ -2902,7 +2916,7 @@ static int conn_js_stream_head(void *ud, int status, const char *content_type, c
 	                                             memory_order_acquire)) {
 		return -1;
 	}
-	const char *ct = (content_type && content_type[0] && !strchr(content_type, '\r') && !strchr(content_type, '\n'))
+	const char *ct = (content_type && content_type[0] && !str_has_crlf(content_type))
 	                     ? content_type
 	                     : "text/plain; charset=utf-8";
 	int st_code = status > 0 ? status : 200;
@@ -2921,8 +2935,7 @@ static int conn_js_stream_head(void *ud, int status, const char *content_type, c
 	for (size_t i = 0; i < header_count && hw.len + 8 < hw.cap; i++) {
 		const char *hn_s = headers[i].name;
 		const char *hv_s = headers[i].value;
-		if (!hn_s[0] || strchr(hn_s, '\r') || strchr(hn_s, '\n') || strchr(hn_s, ':') || strchr(hv_s, '\r') ||
-		    strchr(hv_s, '\n')) {
+		if (!hn_s[0] || str_has_crlf_colon(hn_s) || str_has_crlf(hv_s)) {
 			continue;
 		}
 		if (strcasecmp(hn_s, "Content-Length") == 0 || strcasecmp(hn_s, "Transfer-Encoding") == 0 ||
@@ -3919,7 +3932,11 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			size_t jlen = 0;
 			const char *js = hw_dev_hmr_client_js(&jlen);
 			char extra[2560];
-			snprintf(extra, sizeof(extra), "Cache-Control: no-store\r\n%s", sec_hdrs);
+			hdr_writer ew;
+			hw_w_init(&ew, extra, sizeof(extra));
+			HW_W_LIT(&ew, "Cache-Control: no-store\r\n");
+			hw_w_str(&ew, sec_hdrs);
+			extra[ew.err ? 0 : ew.len] = '\0';
 			http_reply_x(c, 200, "OK", "application/javascript; charset=utf-8", extra, js, jlen);
 			return;
 		}
@@ -3927,7 +3944,11 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			char ev[1024];
 			size_t ev_len = hw_dev_hmr_format_event(site->hmr, site->name, ev, sizeof(ev));
 			char extra[2560];
-			snprintf(extra, sizeof(extra), "Cache-Control: no-cache\r\n%s", sec_hdrs);
+			hdr_writer ew;
+			hw_w_init(&ew, extra, sizeof(extra));
+			HW_W_LIT(&ew, "Cache-Control: no-cache\r\n");
+			hw_w_str(&ew, sec_hdrs);
+			extra[ew.err ? 0 : ew.len] = '\0';
 			http_reply_x(c, 200, "OK", "text/event-stream; charset=utf-8", extra, ev, ev_len);
 			return;
 		}
@@ -4023,7 +4044,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				ew.len = 0;
 				ew.err = 0;
 			}
-			if (jresp.cache_control[0] && !strchr(jresp.cache_control, '\r') && !strchr(jresp.cache_control, '\n')) {
+			if (jresp.cache_control[0] && !str_has_crlf(jresp.cache_control)) {
 				size_t saved = ew.len;
 				HW_W_LIT(&ew, "Cache-Control: ");
 				hw_w_str(&ew, jresp.cache_control);
@@ -4036,8 +4057,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			for (size_t i = 0; i < jresp.extra_header_count && ew.len + 8 < ew.cap; i++) {
 				const char *hn_s = jresp.extra_headers[i].name;
 				const char *hv_s = jresp.extra_headers[i].value;
-				if (!hn_s[0] || strchr(hn_s, '\r') || strchr(hn_s, '\n') || strchr(hn_s, ':') || strchr(hv_s, '\r') ||
-				    strchr(hv_s, '\n')) {
+				if (!hn_s[0] || str_has_crlf_colon(hn_s) || str_has_crlf(hv_s)) {
 					continue;
 				}
 				size_t saved = ew.len;
@@ -4053,7 +4073,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			}
 			extra[ew.len] = '\0';
 			const char *ct = jresp.content_type[0] ? jresp.content_type : "text/html; charset=utf-8";
-			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "text/html; charset=utf-8";
+			if (str_has_crlf(ct)) ct = "text/html; charset=utf-8";
 			http_reply_x(c, jresp.status, http_status_reason(jresp.status), ct, extra,
 			             is_head ? "" : (jresp.body ? (const char *)jresp.body : ""), is_head ? 0 : jresp.body_len);
 			hw_js_response_free(&jresp);

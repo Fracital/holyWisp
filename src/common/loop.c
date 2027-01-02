@@ -653,12 +653,12 @@ int hw_loop_run(hw_loop *loop) {
 }
 
 void hw_loop_stop(hw_loop *loop) {
-	atomic_store(&loop->stop, 1);
+	atomic_store_explicit(&loop->stop, 1, memory_order_release);
 	wake(loop);
 }
 
 int hw_loop_stopped(const hw_loop *loop) {
-	return atomic_load(&loop->stop);
+	return atomic_load_explicit(&loop->stop, memory_order_relaxed);
 }
 
 int hw_loop_connect_error_event(void) {
