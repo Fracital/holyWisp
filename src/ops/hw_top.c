@@ -416,10 +416,81 @@ static void sb_printf(hw_strbuf_t *sb, const char *fmt, ...) {
     sb_append_n(sb, tmp, (size_t)n);
 }
 
+static size_t top_fmt_u64(uint64_t val, char out[21]) {
+    char rev[20];
+    size_t n = 0;
+    do {
+        rev[n++] = (char)('0' + (val % 10u));
+        val /= 10u;
+    } while (val > 0);
+    for (size_t i = 0; i < n; i++) {
+        out[i] = rev[n - 1 - i];
+    }
+    out[n] = '\0';
+    return n;
+}
+
+static uint64_t top_parse_u64(const char **pp) {
+    const char *p = *pp;
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    uint64_t v = 0;
+    while ((unsigned)(*p - '0') <= 9u) {
+        v = v * 10u + (uint64_t)(*p - '0');
+        p++;
+    }
+    *pp = p;
+    return v;
+}
+
+static int64_t top_parse_i64(const char **pp) {
+    const char *p = *pp;
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    int neg = 0;
+    if (*p == '-') {
+        neg = 1;
+        p++;
+    }
+    uint64_t v = 0;
+    while ((unsigned)(*p - '0') <= 9u) {
+        v = v * 10u + (uint64_t)(*p - '0');
+        p++;
+    }
+    *pp = p;
+    return neg ? -(int64_t)v : (int64_t)v;
+}
+
+static const char *top_next_field(const char *p) {
+    while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
+        p++;
+    }
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    return p;
+}
+
+static const char TOP_HEX_LOWER[] = "0123456789abcdef";
+
 static void sb_json_str(hw_strbuf_t *sb, const char *s) {
     sb_append_n(sb, "\"", 1);
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        switch (*p) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        const unsigned char *run = p;
+        while (*p >= 0x20 && *p != '"' && *p != '\\') {
+            p++;
+        }
+        if (p > run) {
+            sb_append_n(sb, (const char *)run, (size_t)(p - run));
+        }
+        if (!*p) {
+            break;
+        }
+        unsigned char c = *p++;
+        switch (c) {
         case '"':
             sb_append_n(sb, "\\\"", 2);
             break;
@@ -441,14 +512,11 @@ static void sb_json_str(hw_strbuf_t *sb, const char *s) {
         case '\t':
             sb_append_n(sb, "\\t", 2);
             break;
-        default:
-            if (*p < 0x20) {
-                sb_printf(sb, "\\u%04x", (unsigned)*p);
-            } else {
-                char c = (char)*p;
-                sb_append_n(sb, &c, 1);
-            }
+        default: {
+            char esc[6] = {'\\', 'u', '0', '0', TOP_HEX_LOWER[(c >> 4) & 0xf], TOP_HEX_LOWER[c & 0xf]};
+            sb_append_n(sb, esc, sizeof(esc));
             break;
+        }
         }
     }
     sb_append_n(sb, "\"", 1);
@@ -976,13 +1044,13 @@ static void format_uptime(double secs, char *out, size_t cap) {
     }
 }
 
-static bool contains_ci(const char *hay, const char *needle) {
-    if (!hay || !needle || !needle[0]) {
+static bool contains_ci_len(const char *hay, const char *needle, size_t nlen) {
+    if (!hay || !needle || nlen == 0) {
         return false;
     }
-    size_t nlen = strlen(needle);
+    unsigned char c0 = (unsigned char)tolower((unsigned char)needle[0]);
     for (const char *p = hay; *p; p++) {
-        if (strncasecmp(p, needle, nlen) == 0) {
+        if ((unsigned char)tolower((unsigned char)*p) == c0 && strncasecmp(p, needle, nlen) == 0) {
             return true;
         }
     }
@@ -990,22 +1058,27 @@ static bool contains_ci(const char *hay, const char *needle) {
 }
 
 static bool is_managed_proc(const hw_top_state_t *st, const char *comm, const char *cmdline) {
-    static const char *const keys[] = {
-        "holywisp", "deblox", "krunk", "edge-mail", "holt", "wispbaby",
-        "systemd-nspawn", "frvr", "nginx", "caddy", "postgres", "redis",
-        "mullvad", "warp-svc", "signal-bridge", "holywisp-armd",
+    static const struct {
+        const char *s;
+        size_t len;
+    } keys[] = {
+        {"holywisp", 8}, {"deblox", 6}, {"krunk", 5}, {"edge-mail", 9}, {"holt", 4}, {"wispbaby", 8},
+        {"systemd-nspawn", 14}, {"frvr", 4}, {"nginx", 5}, {"caddy", 5}, {"postgres", 8}, {"redis", 5},
+        {"mullvad", 7}, {"warp-svc", 8}, {"signal-bridge", 13}, {"holywisp-armd", 13},
     };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        if (contains_ci(comm, keys[i]) || contains_ci(cmdline, keys[i])) {
+        if (contains_ci_len(comm, keys[i].s, keys[i].len) ||
+            contains_ci_len(cmdline, keys[i].s, keys[i].len)) {
             return true;
         }
     }
     for (int i = 0; i < st->n_lobbies; i++) {
-        if (st->lobbies[i].id[0] != '\0' &&
-            strcmp(st->lobbies[i].id, "summary") != 0 &&
-            (contains_ci(comm, st->lobbies[i].id) ||
-             contains_ci(cmdline, st->lobbies[i].id))) {
-            return true;
+        if (st->lobbies[i].id[0] != '\0' && strcmp(st->lobbies[i].id, "summary") != 0) {
+            size_t idlen = strlen(st->lobbies[i].id);
+            if (contains_ci_len(comm, st->lobbies[i].id, idlen) ||
+                contains_ci_len(cmdline, st->lobbies[i].id, idlen)) {
+                return true;
+            }
         }
     }
     return false;
@@ -1130,24 +1203,24 @@ static void sample_cpu(hw_cpu_state_t *cpu, bool is_first, uint64_t *total_delta
     sample_cpu_model(cpu);
     sample_cpu_temp(cpu);
 
-    FILE *fp = fopen("/proc/stat", "r");
-    if (fp) {
-        char line[512];
+    char stat_buf[32768];
+    if (read_file_small("/proc/stat", stat_buf, sizeof(stat_buf)) > 0) {
         int core_idx = 0;
-        while (fgets(line, sizeof(line), fp) != NULL) {
-            if (strncmp(line, "cpu ", 4) == 0) {
-                hw_cpu_raw_t r = {0};
-                int matched = sscanf(line + 4,
-                                     "%llu %llu %llu %llu %llu %llu %llu %llu",
-                                     (unsigned long long *)&r.user,
-                                     (unsigned long long *)&r.nice,
-                                     (unsigned long long *)&r.system,
-                                     (unsigned long long *)&r.idle,
-                                     (unsigned long long *)&r.iowait,
-                                     (unsigned long long *)&r.irq,
-                                     (unsigned long long *)&r.softirq,
-                                     (unsigned long long *)&r.steal);
-                if (matched >= 4) {
+        const char *p = stat_buf;
+        while (*p) {
+            const char *nl = strchr(p, '\n');
+            if (p[0] == 'c' && p[1] == 'p' && p[2] == 'u') {
+                if (p[3] == ' ') {
+                    const char *q = p + 4;
+                    hw_cpu_raw_t r = {0};
+                    r.user = top_parse_u64(&q);
+                    r.nice = top_parse_u64(&q);
+                    r.system = top_parse_u64(&q);
+                    r.idle = top_parse_u64(&q);
+                    r.iowait = top_parse_u64(&q);
+                    r.irq = top_parse_u64(&q);
+                    r.softirq = top_parse_u64(&q);
+                    r.steal = top_parse_u64(&q);
                     uint64_t dt = cpu_raw_total(&r) - cpu_raw_total(&cpu->total_raw);
                     uint64_t di = cpu_raw_idle(&r) - cpu_raw_idle(&cpu->total_raw);
                     if (total_delta_out) {
@@ -1162,82 +1235,106 @@ static void sample_cpu(hw_cpu_state_t *cpu, bool is_first, uint64_t *total_delta
                         }
                     }
                     cpu->total_raw = r;
-                }
-            } else if (strncmp(line, "cpu", 3) == 0 && isdigit((unsigned char)line[3])) {
-                if (core_idx >= HW_TOP_MAX_CORES) {
-                    continue;
-                }
-                char *sp = strchr(line, ' ');
-                if (!sp) {
-                    continue;
-                }
-                hw_cpu_raw_t r = {0};
-                int matched = sscanf(sp + 1,
-                                     "%llu %llu %llu %llu %llu %llu %llu %llu",
-                                     (unsigned long long *)&r.user,
-                                     (unsigned long long *)&r.nice,
-                                     (unsigned long long *)&r.system,
-                                     (unsigned long long *)&r.idle,
-                                     (unsigned long long *)&r.iowait,
-                                     (unsigned long long *)&r.irq,
-                                     (unsigned long long *)&r.softirq,
-                                     (unsigned long long *)&r.steal);
-                if (matched >= 4) {
-                    uint64_t dt = cpu_raw_total(&r) - cpu_raw_total(&cpu->core_raw[core_idx]);
-                    uint64_t di = cpu_raw_idle(&r) - cpu_raw_idle(&cpu->core_raw[core_idx]);
-                    if (!is_first && dt > 0) {
-                        cpu->core_pct[core_idx] = hw_top_calc_cpu_pct(dt, di);
+                } else if ((unsigned)(p[3] - '0') <= 9u && core_idx < HW_TOP_MAX_CORES) {
+                    const char *q = p + 3;
+                    while ((unsigned)(*q - '0') <= 9u) {
+                        q++;
                     }
-                    cpu->core_raw[core_idx] = r;
-                    core_idx++;
+                    if (*q == ' ') {
+                        hw_cpu_raw_t r = {0};
+                        r.user = top_parse_u64(&q);
+                        r.nice = top_parse_u64(&q);
+                        r.system = top_parse_u64(&q);
+                        r.idle = top_parse_u64(&q);
+                        r.iowait = top_parse_u64(&q);
+                        r.irq = top_parse_u64(&q);
+                        r.softirq = top_parse_u64(&q);
+                        r.steal = top_parse_u64(&q);
+                        uint64_t dt = cpu_raw_total(&r) - cpu_raw_total(&cpu->core_raw[core_idx]);
+                        uint64_t di = cpu_raw_idle(&r) - cpu_raw_idle(&cpu->core_raw[core_idx]);
+                        if (!is_first && dt > 0) {
+                            cpu->core_pct[core_idx] = hw_top_calc_cpu_pct(dt, di);
+                        }
+                        cpu->core_raw[core_idx] = r;
+                        core_idx++;
+                    }
                 }
             }
+            if (!nl) {
+                break;
+            }
+            p = nl + 1;
         }
-        fclose(fp);
         cpu->n_cores = core_idx;
     }
 
     char buf[128];
     if (read_file_small("/proc/loadavg", buf, sizeof(buf)) > 0) {
-        (void)sscanf(buf, "%lf %lf %lf", &cpu->load1, &cpu->load5, &cpu->load15);
+        char *end = NULL;
+        cpu->load1 = strtod(buf, &end);
+        if (end) {
+            cpu->load5 = strtod(end, &end);
+        }
+        if (end) {
+            cpu->load15 = strtod(end, NULL);
+        }
     }
     if (read_file_small("/proc/uptime", buf, sizeof(buf)) > 0) {
-        (void)sscanf(buf, "%lf", &cpu->uptime_s);
+        cpu->uptime_s = strtod(buf, NULL);
     }
 }
 
 static void sample_mem(hw_mem_state_t *mem) {
     memset(mem, 0, sizeof(*mem));
-    FILE *fp = fopen("/proc/meminfo", "r");
-    if (!fp) {
+    char buf[4096];
+    if (read_file_small("/proc/meminfo", buf, sizeof(buf)) <= 0) {
         return;
     }
-    char line[256];
-    while (fgets(line, sizeof(line), fp) != NULL) {
-        char key[64];
-        unsigned long long val = 0;
-        if (sscanf(line, "%63[^:]: %llu", key, &val) != 2) {
-            continue;
+    const char *p = buf;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        const char *colon = strchr(p, ':');
+        if (colon && (!nl || colon < nl)) {
+            size_t klen = (size_t)(colon - p);
+            const char *vp = colon + 1;
+            switch (p[0]) {
+            case 'M':
+                if (klen == 8 && memcmp(p, "MemTotal", 8) == 0) {
+                    mem->mem_total_kb = top_parse_u64(&vp);
+                } else if (klen == 7 && memcmp(p, "MemFree", 7) == 0) {
+                    mem->mem_free_kb = top_parse_u64(&vp);
+                } else if (klen == 12 && memcmp(p, "MemAvailable", 12) == 0) {
+                    mem->mem_avail_kb = top_parse_u64(&vp);
+                }
+                break;
+            case 'B':
+                if (klen == 7 && memcmp(p, "Buffers", 7) == 0) {
+                    mem->buffers_kb = top_parse_u64(&vp);
+                }
+                break;
+            case 'C':
+                if (klen == 6 && memcmp(p, "Cached", 6) == 0) {
+                    mem->cached_kb = top_parse_u64(&vp);
+                }
+                break;
+            case 'S':
+                if (klen == 12 && memcmp(p, "SReclaimable", 12) == 0) {
+                    mem->sreclaim_kb = top_parse_u64(&vp);
+                } else if (klen == 9 && memcmp(p, "SwapTotal", 9) == 0) {
+                    mem->swap_total_kb = top_parse_u64(&vp);
+                } else if (klen == 8 && memcmp(p, "SwapFree", 8) == 0) {
+                    mem->swap_free_kb = top_parse_u64(&vp);
+                }
+                break;
+            default:
+                break;
+            }
         }
-        if (strcmp(key, "MemTotal") == 0) {
-            mem->mem_total_kb = val;
-        } else if (strcmp(key, "MemFree") == 0) {
-            mem->mem_free_kb = val;
-        } else if (strcmp(key, "MemAvailable") == 0) {
-            mem->mem_avail_kb = val;
-        } else if (strcmp(key, "Buffers") == 0) {
-            mem->buffers_kb = val;
-        } else if (strcmp(key, "Cached") == 0) {
-            mem->cached_kb = val;
-        } else if (strcmp(key, "SReclaimable") == 0) {
-            mem->sreclaim_kb = val;
-        } else if (strcmp(key, "SwapTotal") == 0) {
-            mem->swap_total_kb = val;
-        } else if (strcmp(key, "SwapFree") == 0) {
-            mem->swap_free_kb = val;
+        if (!nl) {
+            break;
         }
+        p = nl + 1;
     }
-    fclose(fp);
     if (mem->mem_avail_kb > 0 && mem->mem_total_kb >= mem->mem_avail_kb) {
         mem->mem_used_kb = mem->mem_total_kb - mem->mem_avail_kb;
     } else if (mem->mem_total_kb >= mem->mem_free_kb + mem->buffers_kb + mem->cached_kb) {
@@ -1810,7 +1907,9 @@ static void lookup_user(hw_top_state_t *st, uid_t uid, char *out, size_t cap) {
     if (getpwuid_r(uid, &pwd, pbuf, sizeof(pbuf), &res) == 0 && res && res->pw_name) {
         copy_str(name, sizeof(name), res->pw_name);
     } else {
-        snprintf(name, sizeof(name), "%u", (unsigned)uid);
+        char ubuf[21];
+        (void)top_fmt_u64((uint64_t)uid, ubuf);
+        copy_str(name, sizeof(name), ubuf);
     }
     size_t slot = (size_t)uid % HW_TOP_UID_CACHE;
     st->uid_cache[slot].uid = uid;
@@ -1819,13 +1918,20 @@ static void lookup_user(hw_top_state_t *st, uid_t uid, char *out, size_t cap) {
     copy_str(out, cap, name);
 }
 
-static bool read_proc_entry(hw_top_state_t *st, int pid, long page_sz, hw_proc_t *out) {
-    char path[128];
+static void build_proc_path(char out[64], const char *pid_str, size_t plen, const char *suf, size_t slen) {
+    memcpy(out, "/proc/", 6);
+    memcpy(out + 6, pid_str, plen);
+    memcpy(out + 6 + plen, suf, slen + 1);
+}
+
+static bool read_proc_entry(hw_top_state_t *st, int pid, const char *pid_str, size_t pid_len,
+                            long page_sz, hw_proc_t *out) {
+    char path[64];
     char buf[1024];
     memset(out, 0, sizeof(*out));
     out->pid = pid;
 
-    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    build_proc_path(path, pid_str, pid_len, "/stat", 5);
     if (read_file_small(path, buf, sizeof(buf)) <= 0) {
         return false;
     }
@@ -1841,40 +1947,44 @@ static bool read_proc_entry(hw_top_state_t *st, int pid, long page_sz, hw_proc_t
     memcpy(out->comm, lp + 1, clen);
     out->comm[clen] = '\0';
 
-    char state_ch = '?';
-    unsigned long long utime = 0, stime = 0;
-    long long num_threads = 1, rss_pages = 0;
-    unsigned long long skip_u = 0;
-    long long skip_l = 0;
-    int m = sscanf(rp + 2,
-                   "%c %lld %lld %lld %lld %lld %llu %llu %llu %llu %llu "
-                   "%llu %llu %lld %lld %lld %lld %lld %lld %llu %llu %lld",
-                   &state_ch, &skip_l, &skip_l, &skip_l, &skip_l, &skip_l,
-                   &skip_u, &skip_u, &skip_u, &skip_u, &skip_u,
-                   &utime, &stime, &skip_l, &skip_l, &skip_l, &skip_l,
-                   &num_threads, &skip_l, &skip_u, &skip_u, &rss_pages);
-    if (m >= 22) {
-        out->cpu_ticks = utime + stime;
-        out->threads = num_threads > 0 ? (int)num_threads : 1;
-        out->rss_bytes = rss_pages > 0 ? (uint64_t)rss_pages * (uint64_t)page_sz : 0;
+    // Direct field scan after ") ": field 3=state, 14=utime, 15=stime, 20=num_threads, 24=rss.
+    if (rp[1] == ' ' && rp[2] != '\0') {
+        const char *q = rp + 2;
+        uint64_t utime = 0, stime = 0;
+        int64_t num_threads = 1, rss_pages = 0;
+        for (int f = 3; f <= 24 && *q; f++) {
+            if (f == 14) {
+                utime = top_parse_u64(&q);
+            } else if (f == 15) {
+                stime = top_parse_u64(&q);
+            } else if (f == 20) {
+                num_threads = top_parse_i64(&q);
+            } else if (f == 24) {
+                rss_pages = top_parse_i64(&q);
+                out->cpu_ticks = utime + stime;
+                out->threads = num_threads > 0 ? (int)num_threads : 1;
+                out->rss_bytes = rss_pages > 0 ? (uint64_t)rss_pages * (uint64_t)page_sz : 0;
+                break;
+            }
+            q = top_next_field(q);
+        }
     }
 
-    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    build_proc_path(path, pid_str, pid_len, "/status", 7);
     if (read_file_small(path, buf, sizeof(buf)) > 0) {
-        char *up = strstr(buf, "\nUid:");
-        if (!up && strncmp(buf, "Uid:", 4) == 0) {
-            up = buf;
+        const char *up = strstr(buf, "\nUid:");
+        if (up) {
+            up += 5;
+        } else if (strncmp(buf, "Uid:", 4) == 0) {
+            up = buf + 4;
         }
         if (up) {
-            unsigned int uid_val = 0;
-            if (sscanf(up, "%*[^:]: %u", &uid_val) == 1) {
-                out->uid = (uid_t)uid_val;
-            }
+            out->uid = (uid_t)top_parse_u64(&up);
         }
     }
     lookup_user(st, out->uid, out->user, sizeof(out->user));
 
-    snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+    build_proc_path(path, pid_str, pid_len, "/cmdline", 8);
     ssize_t cn = read_file_small(path, out->cmdline, sizeof(out->cmdline));
     if (cn > 0) {
         for (ssize_t i = 0; i < cn; i++) {
@@ -1885,17 +1995,38 @@ static bool read_proc_entry(hw_top_state_t *st, int pid, long page_sz, hw_proc_t
         trim_ws(out->cmdline);
     }
     if (out->cmdline[0] == '\0') {
-        snprintf(out->cmdline, sizeof(out->cmdline), "[%s]", out->comm);
+        size_t l = strlen(out->comm);
+        if (l + 2 >= sizeof(out->cmdline)) {
+            l = sizeof(out->cmdline) - 3;
+        }
+        out->cmdline[0] = '[';
+        memcpy(out->cmdline + 1, out->comm, l);
+        out->cmdline[1 + l] = ']';
+        out->cmdline[2 + l] = '\0';
     }
     out->managed = is_managed_proc(st, out->comm, out->cmdline);
     return true;
 }
 
-static uint64_t find_prev_ticks(const hw_top_state_t *st, int pid) {
-    for (int i = 0; i < st->n_procs; i++) {
-        if (st->procs[i].pid == pid) {
-            return st->procs[i].cpu_ticks;
+#define HW_TOP_PID_MAP_SIZE 2048u
+
+typedef struct {
+    int pid;
+    uint64_t ticks;
+} hw_pid_tick_ent_t;
+
+static uint64_t prev_map_get(const hw_pid_tick_ent_t map[HW_TOP_PID_MAP_SIZE], int pid) {
+    uint32_t h = (uint32_t)pid * 2654435761u;
+    size_t idx = h & (HW_TOP_PID_MAP_SIZE - 1u);
+    for (size_t probe = 0; probe < HW_TOP_PID_MAP_SIZE; probe++) {
+        int k = map[idx].pid;
+        if (k == pid) {
+            return map[idx].ticks;
         }
+        if (k == 0) {
+            return UINT64_MAX;
+        }
+        idx = (idx + 1u) & (HW_TOP_PID_MAP_SIZE - 1u);
     }
     return UINT64_MAX;
 }
@@ -1952,23 +2083,57 @@ static void sample_procs(hw_top_state_t *st, uint64_t cpu_total_delta, bool is_f
         closedir(d);
         return;
     }
+    // O(N) hash map of previous PID -> cpu_ticks (replaces O(N^2) linear scan per tick).
+    hw_pid_tick_ent_t *prev_map = NULL;
+    if (!is_first && cpu_total_delta > 0 && st->n_procs > 0) {
+        prev_map = calloc(HW_TOP_PID_MAP_SIZE, sizeof(*prev_map));
+        if (prev_map) {
+            for (int i = 0; i < st->n_procs; i++) {
+                int k = st->procs[i].pid;
+                if (k <= 0) {
+                    continue;
+                }
+                uint32_t h = (uint32_t)k * 2654435761u;
+                size_t idx = h & (HW_TOP_PID_MAP_SIZE - 1u);
+                while (prev_map[idx].pid != 0) {
+                    idx = (idx + 1u) & (HW_TOP_PID_MAP_SIZE - 1u);
+                }
+                prev_map[idx].pid = k;
+                prev_map[idx].ticks = st->procs[i].cpu_ticks;
+            }
+        }
+    }
+
     int n_next = 0;
     int hw_proc_count = 0;
     struct dirent *de;
     while ((de = readdir(d)) != NULL && n_next < HW_TOP_MAX_PROCS) {
-        if (!isdigit((unsigned char)de->d_name[0])) {
+        if ((unsigned)(de->d_name[0] - '0') > 9u) {
             continue;
         }
-        int pid = (int)strtol(de->d_name, NULL, 10);
-        if (pid <= 0) {
+        size_t plen = strlen(de->d_name);
+        if (plen == 0 || plen > 16) {
+            continue;
+        }
+        int pid = 0;
+        bool all_dig = true;
+        for (size_t i = 0; i < plen; i++) {
+            unsigned dig = (unsigned)(de->d_name[i] - '0');
+            if (dig > 9u) {
+                all_dig = false;
+                break;
+            }
+            pid = pid * 10 + (int)dig;
+        }
+        if (!all_dig || pid <= 0) {
             continue;
         }
         hw_proc_t *p = &next[n_next];
-        if (!read_proc_entry(st, pid, page_sz, p)) {
+        if (!read_proc_entry(st, pid, de->d_name, plen, page_sz, p)) {
             continue;
         }
-        if (!is_first && cpu_total_delta > 0) {
-            uint64_t prev = find_prev_ticks(st, pid);
+        if (prev_map) {
+            uint64_t prev = prev_map_get(prev_map, pid);
             if (prev != UINT64_MAX && p->cpu_ticks >= prev) {
                 uint64_t dt = p->cpu_ticks - prev;
                 double pct = 100.0 * (double)dt * (double)ncores / (double)cpu_total_delta;
@@ -1983,6 +2148,7 @@ static void sample_procs(hw_top_state_t *st, uint64_t cpu_total_delta, bool is_f
         }
         n_next++;
     }
+    free(prev_map);
     closedir(d);
     memcpy(st->procs, next, (size_t)n_next * sizeof(*next));
     st->n_procs = n_next;
