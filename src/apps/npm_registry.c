@@ -148,46 +148,76 @@ static int nb_putc(npm_buf *b, char c) {
 }
 
 static int nb_json_str(npm_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (nb_putc(b, '"') != 0) return -1;
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			if (*p == '"') {
-				if (nb_puts(b, "\\\"") != 0) return -1;
-			} else if (*p == '\\') {
-				if (nb_puts(b, "\\\\") != 0) return -1;
-			} else if (*p == '\n') {
-				if (nb_puts(b, "\\n") != 0) return -1;
-			} else if (*p == '\r') {
-				if (nb_puts(b, "\\r") != 0) return -1;
-			} else if (*p == '\t') {
-				if (nb_puts(b, "\\t") != 0) return -1;
-			} else if (*p < 0x20) {
-				char esc[8];
-				snprintf(esc, sizeof(esc), "\\u%04x", *p);
-				if (nb_puts(b, esc) != 0) return -1;
-			} else {
-				if (nb_putc(b, (char)*p) != 0) return -1;
+		const unsigned char *run = (const unsigned char *)s;
+		const unsigned char *p = run;
+		for (; *p; p++) {
+			unsigned char c = *p;
+			if (c >= 0x20 && c != '"' && c != '\\') continue;
+			if (p > run && nb_append(b, run, (size_t)(p - run)) != 0) return -1;
+			switch (c) {
+			case '"':
+				if (nb_append(b, "\\\"", 2) != 0) return -1;
+				break;
+			case '\\':
+				if (nb_append(b, "\\\\", 2) != 0) return -1;
+				break;
+			case '\n':
+				if (nb_append(b, "\\n", 2) != 0) return -1;
+				break;
+			case '\r':
+				if (nb_append(b, "\\r", 2) != 0) return -1;
+				break;
+			case '\t':
+				if (nb_append(b, "\\t", 2) != 0) return -1;
+				break;
+			default: {
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0xf], HEX[c & 0xf]};
+				if (nb_append(b, esc, 6) != 0) return -1;
+				break;
 			}
+			}
+			run = p + 1;
 		}
+		if (p > run && nb_append(b, run, (size_t)(p - run)) != 0) return -1;
 	}
 	return nb_putc(b, '"');
 }
 
 static int nb_html_esc(npm_buf *b, const char *s) {
 	if (!s) return 0;
-	for (const char *p = s; *p; p++) {
-		if (*p == '&') {
-			if (nb_puts(b, "&amp;") != 0) return -1;
-		} else if (*p == '<') {
-			if (nb_puts(b, "&lt;") != 0) return -1;
-		} else if (*p == '>') {
-			if (nb_puts(b, "&gt;") != 0) return -1;
-		} else if (*p == '"') {
-			if (nb_puts(b, "&quot;") != 0) return -1;
-		} else {
-			if (nb_putc(b, *p) != 0) return -1;
+	const char *run = s;
+	const char *p = s;
+	for (; *p; p++) {
+		const char *rep = NULL;
+		size_t rlen = 0;
+		switch (*p) {
+		case '&':
+			rep = "&amp;";
+			rlen = 5;
+			break;
+		case '<':
+			rep = "&lt;";
+			rlen = 4;
+			break;
+		case '>':
+			rep = "&gt;";
+			rlen = 4;
+			break;
+		case '"':
+			rep = "&quot;";
+			rlen = 6;
+			break;
+		default:
+			continue;
 		}
+		if (p > run && nb_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (nb_append(b, rep, rlen) != 0) return -1;
+		run = p + 1;
 	}
+	if (p > run && nb_append(b, run, (size_t)(p - run)) != 0) return -1;
 	return 0;
 }
 
@@ -241,11 +271,20 @@ static int resp_err(hw_app_http_resp *resp, int status, const char *msg) {
 	return r == 0 ? 1 : -1;
 }
 
-static int hex_val(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-	if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-	return -1;
+static const int8_t NPM_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
+static inline int hex_val(char c) {
+	return (int)NPM_HEX_VAL[(unsigned char)c];
 }
 
 static void bytes_to_hex(const uint8_t *in, size_t n, char *out) {
@@ -262,19 +301,22 @@ static int hex_to_bytes(const char *hex, uint8_t *out, size_t out_len) {
 	for (size_t i = 0; i < out_len; i++) {
 		int hi = hex_val(hex[i * 2]);
 		int lo = hex_val(hex[i * 2 + 1]);
-		if (hi < 0 || lo < 0) return -1;
+		if ((hi | lo) < 0) return -1;
 		out[i] = (uint8_t)((hi << 4) | lo);
 	}
 	return 0;
 }
 
 static int is_lower_hex_str(const char *s, size_t expected_len) {
-	if (!s || strlen(s) != expected_len) return 0;
+	static const uint8_t LH[256] = {
+	    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1,
+	    ['8'] = 1, ['9'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1,
+	};
+	if (!s) return 0;
 	for (size_t i = 0; i < expected_len; i++) {
-		char c = s[i];
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+		if (!LH[(unsigned char)s[i]]) return 0;
 	}
-	return 1;
+	return s[expected_len] == '\0';
 }
 
 static int mkdir_p(const char *path) {
@@ -399,8 +441,14 @@ static uint8_t *base64_decode_alloc(const char *in, size_t len, size_t *out_len)
 
 // ---- Package canonicalization & validation ----------------------------------------------------
 
-static int is_valid_pkg_char(char c) {
-	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+static inline int is_valid_pkg_char(char c) {
+	static const uint8_t LUT[256] = {
+	    ['-'] = 1, ['.'] = 1, ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1,
+	    ['8'] = 1, ['9'] = 1, ['_'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1,
+	    ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1,
+	    ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+	};
+	return LUT[(unsigned char)c];
 }
 
 // Decode %2f/%2F and reject traversal, double-slash, control chars, or invalid characters.
@@ -477,15 +525,36 @@ static int safe_pkg_filename(const char *pkg, char *out, size_t cap) {
 static int meta_path_for(const npm_state *st, const char *pkg, char *out, size_t cap) {
 	char safe[NPM_MAX_PKG_LEN * 3 + 1];
 	if (safe_pkg_filename(pkg, safe, sizeof(safe)) != 0) return -1;
-	int n = snprintf(out, cap, "%s/%s.json", st->meta_dir, safe);
-	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	size_t dlen = strlen(st->meta_dir);
+	size_t slen = strlen(safe);
+	if (dlen + 1 + slen + 5 >= cap) return -1;
+	memcpy(out, st->meta_dir, dlen);
+	out[dlen] = '/';
+	memcpy(out + dlen + 1, safe, slen);
+	memcpy(out + dlen + 1 + slen, ".json", 6);
+	return 0;
 }
 
 static int cas_path_for(const npm_state *st, const char *hex128, const char *ext, char *out, size_t cap) {
 	if (!is_lower_hex_str(hex128, 128)) return -1;
-	int n = snprintf(out, cap, "%s/%c%c/%c%c/%s%s", st->cas_dir, hex128[0], hex128[1], hex128[2], hex128[3], hex128,
-	                 ext ? ext : ".tgz");
-	return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	const char *e = ext ? ext : ".tgz";
+	size_t dlen = strlen(st->cas_dir);
+	size_t elen = strlen(e);
+	if (dlen + 7 + 128 + elen >= cap) return -1;
+	char *p = out;
+	memcpy(p, st->cas_dir, dlen);
+	p += dlen;
+	*p++ = '/';
+	*p++ = hex128[0];
+	*p++ = hex128[1];
+	*p++ = '/';
+	*p++ = hex128[2];
+	*p++ = hex128[3];
+	*p++ = '/';
+	memcpy(p, hex128, 128);
+	p += 128;
+	memcpy(p, e, elen + 1);
+	return 0;
 }
 
 static int cas_mkdir_for(const npm_state *st, const char *hex128) {
@@ -912,12 +981,13 @@ static int record_cas_pkg(npm_state *st, const char *hex128, const char *pkg) {
 	uint8_t *existing = read_whole_file(ppath, 64u * 1024u, &len);
 	npm_buf b;
 	nb_init(&b);
+	size_t pkg_len = strlen(pkg);
 	if (existing) {
 		const char *cur = (const char *)existing;
 		while (*cur) {
 			const char *nl = strchr(cur, '\n');
 			size_t ln = nl ? (size_t)(nl - cur) : strlen(cur);
-			if (ln == strlen(pkg) && memcmp(cur, pkg, ln) == 0) {
+			if (ln == pkg_len && memcmp(cur, pkg, ln) == 0) {
 				free(existing);
 				nb_free(&b);
 				return 0;
@@ -1827,22 +1897,40 @@ static int cmp_ver_time_desc(const void *a, const void *b) {
 	return strcmp(y->ver, x->ver);
 }
 
+#define NPM_KEEP_BUCKETS 2048u
+
 typedef struct keep_set {
 	char hexes[1024][129];
+	uint16_t slot[NPM_KEEP_BUCKETS]; // 0 = empty, idx + 1 otherwise
 	size_t count;
 } keep_set;
 
+static inline uint32_t keep_hash_hex(const char *hex) {
+	uint32_t h = 2166136261u;
+	for (int i = 0; i < 16; i++) {
+		h ^= (unsigned char)hex[i];
+		h *= 16777619u;
+	}
+	return h;
+}
+
 static void keep_set_add(keep_set *ks, const char *hex) {
 	if (!is_lower_hex_str(hex, 128) || ks->count >= 1024) return;
-	for (size_t i = 0; i < ks->count; i++) {
-		if (strcmp(ks->hexes[i], hex) == 0) return;
+	uint32_t idx = keep_hash_hex(hex) & (NPM_KEEP_BUCKETS - 1u);
+	while (ks->slot[idx] != 0) {
+		if (memcmp(ks->hexes[ks->slot[idx] - 1u], hex, 128) == 0) return;
+		idx = (idx + 1u) & (NPM_KEEP_BUCKETS - 1u);
 	}
-	copy_str(ks->hexes[ks->count++], 129, hex);
+	memcpy(ks->hexes[ks->count], hex, 129);
+	ks->slot[idx] = (uint16_t)(ks->count + 1u);
+	ks->count++;
 }
 
 static int keep_set_has(const keep_set *ks, const char *hex) {
-	for (size_t i = 0; i < ks->count; i++) {
-		if (strcmp(ks->hexes[i], hex) == 0) return 1;
+	uint32_t idx = keep_hash_hex(hex) & (NPM_KEEP_BUCKETS - 1u);
+	while (ks->slot[idx] != 0) {
+		if (memcmp(ks->hexes[ks->slot[idx] - 1u], hex, 128) == 0) return 1;
+		idx = (idx + 1u) & (NPM_KEEP_BUCKETS - 1u);
 	}
 	return 0;
 }
