@@ -9,7 +9,6 @@
 
 #include "hdr_norm.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -18,6 +17,12 @@
 #define ASSET_DEFAULT_TTL_MS    (60u * 1000)
 #define ASSET_SHARDS            64u
 #define ASSET_SHARD_BUCKETS     32u
+
+static const char ASSET_DIGITS2[201] = "0001020304050607080910111213141516171819"
+                                       "2021222324252627282930313233343536373839"
+                                       "4041424344454647484950515253545556575859"
+                                       "6061626364656667686970717273747576777879"
+                                       "8081828384858687888990919293949596979899";
 
 typedef struct asset_shard {
 	_Alignas(64) pthread_mutex_t lock;
@@ -37,13 +42,36 @@ static inline size_t asset_entry_cost(const hw_asset_entry *e) {
 	return sizeof(*e) + (e->wire_ka ? e->wire_ka_len : e->len);
 }
 
-static uint32_t fnv1a_str(uint32_t seed, const char *s) {
+static inline uint32_t fnv1a_str(uint32_t seed, const char *s) {
 	uint32_t h = 2166136261u ^ seed;
 	for (; *s; s++) {
 		h ^= (unsigned char)*s;
 		h *= 16777619u;
 	}
 	return h;
+}
+
+static inline uint32_t fnv1a_str_bounded(uint32_t seed, const char *s, size_t max_len, size_t *len_out) {
+	uint32_t h = 2166136261u ^ seed;
+	size_t i = 0;
+	while (i < max_len && s[i] != '\0') {
+		h ^= (unsigned char)s[i];
+		h *= 16777619u;
+		i++;
+	}
+	*len_out = i;
+	return h;
+}
+
+static inline void copy_cstr(char *dst, size_t cap, const char *src) {
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strlen(src);
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
 }
 
 static inline size_t shard_index(uint32_t h) {
@@ -54,7 +82,7 @@ static inline size_t bucket_index(uint32_t h) {
 	return (h >> 6) & (ASSET_SHARD_BUCKETS - 1u);
 }
 
-static void lru_unlink(asset_shard *s, hw_asset_entry *e) {
+static inline void lru_unlink(asset_shard *s, hw_asset_entry *e) {
 	if (e->prev) {
 		e->prev->next = e->next;
 	} else if (s->lru_head == e) {
@@ -68,7 +96,7 @@ static void lru_unlink(asset_shard *s, hw_asset_entry *e) {
 	e->prev = e->next = NULL;
 }
 
-static void lru_push_front(asset_shard *s, hw_asset_entry *e) {
+static inline void lru_push_front(asset_shard *s, hw_asset_entry *e) {
 	e->prev = NULL;
 	e->next = s->lru_head;
 	if (s->lru_head) {
@@ -107,10 +135,11 @@ static void unref_list(hw_asset_entry *head) {
 void hw_asset_entry_unref(hw_asset_entry *e) {
 	if (!e) return;
 	if (atomic_fetch_sub_explicit(&e->refs, 1, memory_order_acq_rel) == 1) {
-		// When wire_ka is present, e->data aliases e->wire_ka + wire_hdr_len (single allocation).
+		// Entries created by hw_asset_cache_put_wire pack header/body right after *e in one malloc.
+		uint8_t *inline_buf = (uint8_t *)(e + 1);
 		if (e->wire_ka) {
-			free(e->wire_ka);
-		} else {
+			if (e->wire_ka != inline_buf) free(e->wire_ka);
+		} else if (e->data && e->data != inline_buf) {
 			free(e->data);
 		}
 		free(e);
@@ -154,12 +183,19 @@ size_t hw_asset_normalize_key(const char *site_name, const char *clean_path, con
                               size_t cap) {
 	if (!site_name || !clean_path || cap == 0) return 0;
 	// Strip any query string so ?rand=123 cannot bust the L1 static cache.
+	size_t slen = strlen(site_name);
 	const char *q = strchr(clean_path, '?');
 	size_t plen = q ? (size_t)(q - clean_path) : strlen(clean_path);
 	const char *enc = (encoding && *encoding) ? encoding : "raw";
-	int n = snprintf(out, cap, "%s:%.*s:%s", site_name, (int)plen, clean_path, enc);
-	if (n < 0 || (size_t)n >= cap) return 0;
-	return (size_t)n;
+	size_t elen = strlen(enc);
+	if (slen >= cap || plen >= cap - slen - 1 || elen >= cap - slen - 1 - plen - 1) return 0;
+	size_t total = slen + 1 + plen + 1 + elen;
+	memcpy(out, site_name, slen);
+	out[slen] = ':';
+	memcpy(out + slen + 1, clean_path, plen);
+	out[slen + 1 + plen] = ':';
+	memcpy(out + slen + 1 + plen + 1, enc, elen + 1);
+	return total;
 }
 
 hw_asset_entry *hw_asset_cache_get(hw_asset_cache *c, const char *key, uint64_t now_ms) {
@@ -205,48 +241,54 @@ int hw_asset_cache_put_wire(hw_asset_cache *c, const char *key, const uint8_t *d
                             const char *content_type, const char *content_encoding, const char *cache_control,
                             int64_t mtime, uint64_t now_ms, const uint8_t *wire_hdr, size_t wire_hdr_len) {
 	if (!c || !key) return 1;
-	size_t klen = strlen(key);
+	size_t klen = 0;
+	const size_t kmax = sizeof(((hw_asset_entry *)0)->key);
+	uint32_t h = fnv1a_str_bounded(c->hash_seed, key, kmax, &klen);
 	// Never truncate keys: truncation would cause two distinct long paths to collide in L1.
-	if (klen == 0 || klen >= sizeof(((hw_asset_entry *)0)->key)) return 1;
+	if (klen == 0 || klen >= kmax) return 1;
 	size_t hdr_extra = (wire_hdr && wire_hdr_len > 0) ? wire_hdr_len : 0;
 	if (len > c->bytes_max / 4 || len > SIZE_MAX - sizeof(hw_asset_entry) - hdr_extra) return 1;
-	size_t est_cost = len + sizeof(hw_asset_entry) + hdr_extra;
-	if (est_cost > c->bytes_max) return 1;
-	hw_asset_entry *e = calloc(1, sizeof(*e));
+	size_t payload = hdr_extra + len;
+	size_t cost = sizeof(hw_asset_entry) + payload;
+	if (cost > c->bytes_max) return 1;
+
+	// Single allocation for entry metadata + optional wire headers + body; skips zeroing key/string buffers.
+	hw_asset_entry *e = malloc(cost);
 	if (!e) return -1;
+	uint8_t *inline_buf = (uint8_t *)(e + 1);
 	if (hdr_extra > 0) {
-		// Single allocation for headers + body; e->data aliases e->wire_ka + wire_hdr_len.
-		e->wire_ka = malloc(hdr_extra + len);
-		if (e->wire_ka) {
-			memcpy(e->wire_ka, wire_hdr, wire_hdr_len);
-			if (len > 0 && data) memcpy(e->wire_ka + wire_hdr_len, data, len);
-			e->wire_ka_len = wire_hdr_len + len;
-			e->data = e->wire_ka + wire_hdr_len;
-		}
-	}
-	if (!e->wire_ka && len > 0) {
-		e->data = malloc(len);
-		if (!e->data) {
-			free(e);
-			return -1;
-		}
-		memcpy(e->data, data, len);
+		e->wire_ka = inline_buf;
+		memcpy(e->wire_ka, wire_hdr, wire_hdr_len);
+		if (len > 0 && data) memcpy(e->wire_ka + wire_hdr_len, data, len);
+		e->wire_ka_len = payload;
+		e->data = e->wire_ka + wire_hdr_len;
+	} else if (len > 0) {
+		e->wire_ka = NULL;
+		e->wire_ka_len = 0;
+		e->data = inline_buf;
+		if (data) memcpy(e->data, data, len);
+	} else {
+		e->wire_ka = NULL;
+		e->wire_ka_len = 0;
+		e->data = NULL;
 	}
 	atomic_init(&e->refs, 1);
 	atomic_init(&e->stale, 0);
 	memcpy(e->key, key, klen + 1);
 	e->len = len;
-	size_t cost = asset_entry_cost(e);
-	if (etag) snprintf(e->etag, sizeof(e->etag), "%s", etag);
-	if (mtime > 0) (void)hw_http_format_date(mtime, e->last_modified, sizeof(e->last_modified));
-	if (content_type) snprintf(e->content_type, sizeof(e->content_type), "%s", content_type);
-	if (content_encoding) snprintf(e->content_encoding, sizeof(e->content_encoding), "%s", content_encoding);
-	if (cache_control) snprintf(e->cache_control, sizeof(e->cache_control), "%s", cache_control);
+	copy_cstr(e->etag, sizeof(e->etag), etag);
+	if (mtime <= 0 || hw_http_format_date(mtime, e->last_modified, sizeof(e->last_modified)) != 0) {
+		e->last_modified[0] = '\0';
+	}
+	copy_cstr(e->content_type, sizeof(e->content_type), content_type);
+	copy_cstr(e->content_encoding, sizeof(e->content_encoding), content_encoding);
+	copy_cstr(e->cache_control, sizeof(e->cache_control), cache_control);
 	e->mtime = mtime;
 	e->expires_ms = now_ms + c->ttl_ms;
+	e->hits = 0;
+	e->prev = e->next = e->hnext = NULL;
 
 	hw_asset_cache_impl *impl = (hw_asset_cache_impl *)c;
-	uint32_t h = fnv1a_str(c->hash_seed, e->key);
 	size_t si = shard_index(h);
 	size_t bi = bucket_index(h);
 	asset_shard *s = &impl->shards[si];
@@ -330,8 +372,9 @@ int hw_asset_cache_put(hw_asset_cache *c, const char *key, const uint8_t *data, 
 
 void hw_asset_cache_purge_site(hw_asset_cache *c, const char *site_name) {
 	if (!c || !site_name || !*site_name) return;
-	hw_asset_cache_impl *impl = (hw_asset_cache_impl *)c;
 	size_t slen = strlen(site_name);
+	if (slen >= sizeof(((hw_asset_entry *)0)->key) - 1) return;
+	hw_asset_cache_impl *impl = (hw_asset_cache_impl *)c;
 	hw_asset_entry *deferred = NULL;
 	for (size_t i = 0; i < ASSET_SHARDS; i++) {
 		asset_shard *s = &impl->shards[i];
@@ -339,7 +382,7 @@ void hw_asset_cache_purge_site(hw_asset_cache *c, const char *site_name) {
 		hw_asset_entry *e = s->lru_head;
 		while (e) {
 			hw_asset_entry *next = e->next;
-			if (strncmp(e->key, site_name, slen) == 0 && e->key[slen] == ':') {
+			if (memcmp(e->key, site_name, slen) == 0 && e->key[slen] == ':') {
 				atomic_store_explicit(&e->stale, 1, memory_order_release);
 				size_t ecost = asset_entry_cost(e);
 				lru_unlink(s, e);
@@ -368,12 +411,30 @@ void hw_prebake_cache_key(const char *tree_hash, const char *config_text, const 
 	hw_sha256_update(&ctx, "\0", 1);
 
 	if (rotate == HW_OBF_ROTATE_DAILY) {
-		time_t now = time(NULL);
-		struct tm utc;
-		gmtime_r(&now, &utc);
-		char day[40];
-		snprintf(day, sizeof(day), "%04d-%02d-%02d", utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday);
-		hw_sha256_update(&ctx, day, strlen(day));
+		int64_t now = (int64_t)time(NULL);
+		int64_t z = now / 86400;
+		if (now % 86400 < 0) z--;
+		// Howard Hinnant's civil_from_days: avoids gmtime_r timezone/locale overhead.
+		z += 719468;
+		int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+		unsigned doe = (unsigned)(z - era * 146097);
+		unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+		int64_t year = (int64_t)yoe + era * 400;
+		unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+		unsigned mp = (5 * doy + 2) / 153;
+		unsigned mday = doy - (153 * mp + 2) / 5 + 1;
+		unsigned month = mp < 10 ? mp + 3 : mp - 9;
+		year += (month <= 2);
+		if (year >= 0 && year <= 9999) {
+			char day[10];
+			memcpy(day, ASSET_DIGITS2 + (unsigned)(year / 100) * 2, 2);
+			memcpy(day + 2, ASSET_DIGITS2 + (unsigned)(year % 100) * 2, 2);
+			day[4] = '-';
+			memcpy(day + 5, ASSET_DIGITS2 + month * 2, 2);
+			day[7] = '-';
+			memcpy(day + 8, ASSET_DIGITS2 + mday * 2, 2);
+			hw_sha256_update(&ctx, day, 10);
+		}
 	} else if (rotate == HW_OBF_ROTATE_ON_DEPLOY && deploy_id) {
 		hw_sha256_update(&ctx, deploy_id, strlen(deploy_id));
 	}

@@ -2814,7 +2814,7 @@ static int handle_inbound_offer_count(const market_state *st, const hw_app_http_
 // Helper to transfer ownership inside an open transaction: decrement `from_id`, increment `to_id`.
 static int tx_transfer_ownership(hw_app_pg_pool *pg, void *conn, int64_t from_id, int64_t to_id, const char *itype,
                                  int64_t pid, const char *ikey, int64_t qty) {
-	char from_s[32], to_s[32], pid_s[32], qty_s[16];
+	char from_s[32], to_s[32], pid_s[32], qty_s[32];
 	snprintf(from_s, sizeof(from_s), "%" PRId64, from_id);
 	snprintf(to_s, sizeof(to_s), "%" PRId64, to_id);
 	snprintf(pid_s, sizeof(pid_s), "%" PRId64, pid);

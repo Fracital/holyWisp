@@ -214,11 +214,15 @@ int32_t wisp_decode_packet(uint32_t pkt_ptr, uint32_t pkt_len) {
 	if (pkt_len < 5u) return -1;
 	const uint8_t *pkt = (const uint8_t *)(uintptr_t)pkt_ptr;
 	uint32_t *res = (uint32_t *)(uintptr_t)HW_WASM_RES_WISP;
-	__builtin_memset(res, 0, 48);
 	uint32_t type = pkt[0];
 	uint32_t sid = hw_wasm_le32(pkt + 1);
 	uint32_t plen = pkt_len - 5u;
 	const uint8_t *p = pkt + 5;
+	// Inline 3 v128 stores avoid calling memory.fill for the fixed 48-byte result struct.
+	v128_t zero = wasm_i32x4_splat(0);
+	wasm_v128_store(res, zero);
+	wasm_v128_store(res + 4, zero);
+	wasm_v128_store(res + 8, zero);
 	res[0] = type;
 	res[1] = sid;
 	res[2] = 5u;
@@ -312,36 +316,33 @@ int32_t wisp_decode_packet(uint32_t pkt_ptr, uint32_t pkt_len) {
 	}
 }
 
-HW_WASM_EXPORT("wisp_names_stream_credit")
-int32_t wisp_names_stream_credit(uint32_t pkt_ptr, uint32_t pkt_len) {
-	if (pkt_len < 7u) return 0;
-	const uint8_t *p = (const uint8_t *)(uintptr_t)pkt_ptr;
-	if (p[0] != 0x05 || hw_wasm_le32(p + 1) != 0u) return 0;
+static const uint8_t *wisp_find_info_ext(const uint8_t *p, uint32_t pkt_len, uint32_t target, uint32_t *out_len) {
+	if (pkt_len < 7u || p[0] != 0x05 || hw_wasm_le32(p + 1) != 0u) return NULL;
 	uint32_t at = 7u;
 	while (at + 5u <= pkt_len) {
 		uint32_t id = p[at];
 		uint32_t len = hw_wasm_le32(p + at + 1);
-		if (len > pkt_len - (at + 5u)) break;
-		if (id == 0xe2) return 1;
-		at += 5u + len;
+		at += 5u;
+		if (len > pkt_len - at) break;
+		if (id == target) {
+			if (out_len) *out_len = len;
+			return p + at;
+		}
+		at += len;
 	}
-	return 0;
+	return NULL;
+}
+
+HW_WASM_EXPORT("wisp_names_stream_credit")
+int32_t wisp_names_stream_credit(uint32_t pkt_ptr, uint32_t pkt_len) {
+	return wisp_find_info_ext((const uint8_t *)(uintptr_t)pkt_ptr, pkt_len, 0xe2u, NULL) != NULL;
 }
 
 HW_WASM_EXPORT("wisp_server_stream_limit")
 uint32_t wisp_server_stream_limit(uint32_t pkt_ptr, uint32_t pkt_len) {
-	if (pkt_len < 7u) return 0;
-	const uint8_t *p = (const uint8_t *)(uintptr_t)pkt_ptr;
-	if (p[0] != 0x05 || hw_wasm_le32(p + 1) != 0u) return 0;
-	uint32_t at = 7u;
-	while (at + 5u <= pkt_len) {
-		uint32_t id = p[at];
-		uint32_t len = hw_wasm_le32(p + at + 1);
-		if (len > pkt_len - (at + 5u)) break;
-		if (id == 0xe3 && len >= 4u) return hw_wasm_le32(p + at + 5u);
-		at += 5u + len;
-	}
-	return 0;
+	uint32_t len = 0;
+	const uint8_t *val = wisp_find_info_ext((const uint8_t *)(uintptr_t)pkt_ptr, pkt_len, 0xe3u, &len);
+	return (val && len >= 4u) ? hw_wasm_le32(val) : 0u;
 }
 
 // ===========================================================================
@@ -559,6 +560,7 @@ int32_t h2_decode_frame_header(uint32_t buf_ptr, uint32_t buf_len) {
 // Encodes SETTINGS frame (type 0x04, stream 0) with param_count (id:u16le, val:u32le) pairs.
 HW_WASM_EXPORT("h2_encode_settings")
 uint32_t h2_encode_settings(uint32_t out_ptr, uint32_t out_cap, uint32_t params_ptr, uint32_t param_count) {
+	if (param_count > (16u * 1024u * 1024u - 1u) / 6u) return 0;
 	uint32_t plen = param_count * 6u;
 	uint32_t total = 9u + plen;
 	if (out_cap < total || (param_count && !hw_wasm_in_bounds(params_ptr, param_count * 8u))) return 0;
@@ -566,11 +568,10 @@ uint32_t h2_encode_settings(uint32_t out_ptr, uint32_t out_cap, uint32_t params_
 	(void)h2_encode_frame_header(out_ptr, plen, 0x04u, 0x00u, 0u);
 	const uint32_t *kv = (const uint32_t *)(uintptr_t)params_ptr;
 	for (uint32_t i = 0; i < param_count; i++) {
-		uint32_t id = kv[i * 2u];
+		uint16_t id = __builtin_bswap16((uint16_t)kv[i * 2u]);
 		uint32_t val = kv[i * 2u + 1u];
 		uint8_t *p = out + 9u + i * 6u;
-		p[0] = (uint8_t)(id >> 8);
-		p[1] = (uint8_t)id;
+		__builtin_memcpy(p, &id, 2);
 		hw_wasm_put_be32(p + 2, val);
 	}
 	return total;
@@ -639,7 +640,21 @@ int32_t hex_encode(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr) {
 	if (!hw_wasm_ensure_range(out_ptr, in_len * 2u)) return -1;
 	const uint8_t *in = (const uint8_t *)(uintptr_t)in_ptr;
 	uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
-	for (uint32_t i = 0; i < in_len; i++) {
+	uint32_t i = 0;
+	if (in_len >= 16u && (out + in_len * 2u <= in || out >= in + in_len)) {
+		v128_t lut = wasm_v128_load(HEX_LOWER);
+		v128_t mask = wasm_i8x16_splat(0x0f);
+		for (; i + 16u <= in_len; i += 16u) {
+			v128_t v = wasm_v128_load(in + i);
+			v128_t hi = wasm_i8x16_swizzle(lut, wasm_u8x16_shr(v, 4));
+			v128_t lo = wasm_i8x16_swizzle(lut, wasm_v128_and(v, mask));
+			v128_t out0 = wasm_i8x16_shuffle(hi, lo, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+			v128_t out1 = wasm_i8x16_shuffle(hi, lo, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
+			wasm_v128_store(out + i * 2u, out0);
+			wasm_v128_store(out + i * 2u + 16u, out1);
+		}
+	}
+	for (; i < in_len; i++) {
 		uint8_t b = in[i];
 		out[i * 2u] = (uint8_t)HEX_LOWER[b >> 4];
 		out[i * 2u + 1u] = (uint8_t)HEX_LOWER[b & 15u];

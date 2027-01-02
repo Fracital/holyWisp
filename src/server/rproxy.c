@@ -11,16 +11,13 @@
 #include "hdr_norm.h"
 #include "tls_tcp.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <unistd.h>
 
 #include <netinet/in.h>
@@ -350,6 +347,47 @@ static size_t chunk_scan(chunk_scanner *cs, const uint8_t *data, size_t len) {
 
 // ---- Header & integer helpers -----------------------------------------------------------------
 
+static const uint8_t RP_ASCII_LOWER_LUT[256] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+    0x40, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+    0x60, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
+    0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+    0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+    0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
+    0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
+    0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf,
+    0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
+    0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef,
+    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+
+static inline int rp_eq_ci_lit_lc(const char *a, const char *lit_lc, size_t len) {
+	for (size_t i = 0; i < len; i++) {
+		if (RP_ASCII_LOWER_LUT[(unsigned char)a[i]] != (unsigned char)lit_lc[i]) return 0;
+	}
+	return 1;
+}
+
+static inline int rp_eq_ci_cstr_lc(const char *a, const char *lit_lc, size_t len) {
+	return rp_eq_ci_lit_lc(a, lit_lc, len) && a[len] == '\0';
+}
+
+static inline size_t rp_fmt_u32(char *dst, uint32_t v) {
+	char tmp[10];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10U));
+		v /= 10U;
+	} while (v != 0);
+	for (size_t i = 0; i < n; i++) dst[i] = tmp[n - 1 - i];
+	return n;
+}
+
 static int parse_u64_strict(const char *s, size_t len, uint64_t *out) {
 	while (len > 0 && (*s == ' ' || *s == '\t')) {
 		s++;
@@ -366,20 +404,6 @@ static int parse_u64_strict(const char *s, size_t len, uint64_t *out) {
 		v = v * 10ULL + d;
 	}
 	*out = v;
-	return 0;
-}
-
-static int token_list_has(const char *val, size_t len, const char *tok) {
-	size_t tlen = strlen(tok);
-	size_t i = 0;
-	while (i < len) {
-		while (i < len && (val[i] == ' ' || val[i] == '\t' || val[i] == ',')) i++;
-		size_t start = i;
-		while (i < len && val[i] != ',') i++;
-		size_t end = i;
-		while (end > start && (val[end - 1] == ' ' || val[end - 1] == '\t')) end--;
-		if (end - start == tlen && strncasecmp(val + start, tok, tlen) == 0) return 1;
-	}
 	return 0;
 }
 
@@ -727,23 +751,90 @@ static void rproxy_set_fail(hw_rproxy *rp, const char *stage, int err) {
 
 static void rproxy_note_target(hw_rproxy *rp, const hw_upstream_backend *b) {
 	if (!b || !b->host[0]) {
-		snprintf(rp->last_target, sizeof(rp->last_target), "none:0");
+		memcpy(rp->last_target, "none:0", 7);
 		return;
 	}
-	snprintf(rp->last_target, sizeof(rp->last_target), "%s:%u", b->host, (unsigned)b->port);
+	size_t hlen = strlen(b->host);
+	// Reserve room for ":65535\0" (7 bytes).
+	if (hlen > sizeof(rp->last_target) - 7) hlen = sizeof(rp->last_target) - 7;
+	memcpy(rp->last_target, b->host, hlen);
+	rp->last_target[hlen] = ':';
+	size_t plen = rp_fmt_u32(rp->last_target + hlen + 1, (uint32_t)b->port);
+	rp->last_target[hlen + 1 + plen] = '\0';
 }
 
-static int extra_has_hdr(const char *hdrs, const char *name) {
-	if (!hdrs || !*hdrs || !name || !*name) return 0;
-	size_t nlen = strlen(name);
+static int extra_has_hdr_lc(const char *hdrs, const char *name_lc, size_t nlen) {
+	if (!hdrs || !*hdrs) return 0;
 	const char *p = hdrs;
 	while (*p) {
-		if (strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') return 1;
+		if (rp_eq_ci_lit_lc(p, name_lc, nlen) && p[nlen] == ':') return 1;
 		const char *nl = strchr(p, '\n');
 		if (!nl) break;
 		p = nl + 1;
 	}
 	return 0;
+}
+
+static size_t rp_build_error_resp(char *resp, size_t cap, int code, const char *reason, const char *extra) {
+	static const char pfx[] = "HTTP/1.1 ";
+	static const char ct[] = "\r\nContent-Type: text/plain; charset=utf-8\r\n";
+	static const char xcto[] = "X-Content-Type-Options: nosniff\r\n";
+	static const char cl[] = "Content-Length: ";
+	static const char tail[] = "\r\nConnection: close\r\n\r\n";
+
+	size_t rlen = strlen(reason);
+	char body[128];
+	size_t blen = rp_fmt_u32(body, (uint32_t)code);
+	if (blen + 1 + rlen + 1 > sizeof(body)) rlen = sizeof(body) - blen - 2;
+	body[blen++] = ' ';
+	memcpy(body + blen, reason, rlen);
+	blen += rlen;
+	body[blen++] = '\n';
+
+	size_t elen = (extra && extra[0]) ? strlen(extra) : 0;
+	int need_xcto = !(elen > 0 && extra_has_hdr_lc(extra, "x-content-type-options", 22));
+	char code_s[10];
+	size_t codelen = rp_fmt_u32(code_s, (uint32_t)code);
+	char blen_s[10];
+	size_t blens = rp_fmt_u32(blen_s, (uint32_t)blen);
+
+	size_t need = (sizeof(pfx) - 1) + codelen + 1 + rlen + (sizeof(ct) - 1) + (need_xcto ? (sizeof(xcto) - 1) : 0) +
+	              elen + (sizeof(cl) - 1) + blens + (sizeof(tail) - 1) + blen;
+	if (need >= cap && elen > 0) {
+		elen = 0;
+		need_xcto = 1;
+		need = (sizeof(pfx) - 1) + codelen + 1 + rlen + (sizeof(ct) - 1) + (sizeof(xcto) - 1) + (sizeof(cl) - 1) +
+		       blens + (sizeof(tail) - 1) + blen;
+	}
+	if (need >= cap) return 0;
+
+	char *p = resp;
+	memcpy(p, pfx, sizeof(pfx) - 1);
+	p += sizeof(pfx) - 1;
+	memcpy(p, code_s, codelen);
+	p += codelen;
+	*p++ = ' ';
+	memcpy(p, reason, rlen);
+	p += rlen;
+	memcpy(p, ct, sizeof(ct) - 1);
+	p += sizeof(ct) - 1;
+	if (need_xcto) {
+		memcpy(p, xcto, sizeof(xcto) - 1);
+		p += sizeof(xcto) - 1;
+	}
+	if (elen > 0) {
+		memcpy(p, extra, elen);
+		p += elen;
+	}
+	memcpy(p, cl, sizeof(cl) - 1);
+	p += sizeof(cl) - 1;
+	memcpy(p, blen_s, blens);
+	p += blens;
+	memcpy(p, tail, sizeof(tail) - 1);
+	p += sizeof(tail) - 1;
+	memcpy(p, body, blen);
+	p += blen;
+	return (size_t)(p - resp);
 }
 
 // Queue a synthetic HTTP/1.1 error reply to client_fd when no upstream bytes have been sent yet.
@@ -761,40 +852,16 @@ static void rproxy_send_error(hw_rproxy *rp, int code, const char *reason) {
 		return;
 	}
 
-	char body[128];
-	int blen = snprintf(body, sizeof(body), "%d %s\n", code, reason);
-	if (blen < 0) blen = 0;
-
 	const char *extra = (rp->extra_resp_headers && rp->extra_resp_headers[0]) ? rp->extra_resp_headers : "";
-	int has_xcto = extra_has_hdr(extra, "X-Content-Type-Options");
-
 	char resp[4096];
-	int rlen = snprintf(resp, sizeof(resp),
-	                    "HTTP/1.1 %d %s\r\n"
-	                    "Content-Type: text/plain; charset=utf-8\r\n"
-	                    "%s"
-	                    "%s"
-	                    "Content-Length: %d\r\n"
-	                    "Connection: close\r\n"
-	                    "\r\n%s",
-	                    code, reason, has_xcto ? "" : "X-Content-Type-Options: nosniff\r\n", extra, blen, body);
-	if (rlen <= 0 || (size_t)rlen >= sizeof(resp)) {
-		rlen = snprintf(resp, sizeof(resp),
-		                "HTTP/1.1 %d %s\r\n"
-		                "Content-Type: text/plain; charset=utf-8\r\n"
-		                "X-Content-Type-Options: nosniff\r\n"
-		                "Content-Length: %d\r\n"
-		                "Connection: close\r\n"
-		                "\r\n%s",
-		                code, reason, blen, body);
-		if (rlen <= 0 || (size_t)rlen >= sizeof(resp)) {
-			rproxy_finish(rp, HW_ERR_IO);
-			return;
-		}
+	size_t rlen = rp_build_error_resp(resp, sizeof(resp), code, reason, extra);
+	if (rlen == 0) {
+		rproxy_finish(rp, HW_ERR_IO);
+		return;
 	}
 
 	hw_buf_clear(&rp->u2c);
-	if (hw_buf_append(&rp->u2c, resp, (size_t)rlen) != 0) {
+	if (hw_buf_append(&rp->u2c, resp, rlen) != 0) {
 		rproxy_finish(rp, HW_ERR_NOMEM);
 		return;
 	}
@@ -893,107 +960,7 @@ static void rproxy_sync_events(hw_rproxy *rp) {
 	}
 }
 
-// ---- Upstream response head parser & body framing tracker -------------------------------------
-
-static int rproxy_parse_resp_head(hw_rproxy *rp, const uint8_t *head, size_t len) {
-	const char *p = (const char *)head;
-	const char *end = p + len;
-
-	// Status line: "HTTP/1.x NNN ..."
-	const char *eol = memchr(p, '\n', (size_t)(end - p));
-	if (!eol) return -1;
-	size_t slen = (size_t)(eol - p);
-	if (slen > 0 && p[slen - 1] == '\r') slen--;
-	if (slen < 12 || strncmp(p, "HTTP/1.", 7) != 0 || (p[7] != '0' && p[7] != '1') || p[8] != ' ') return -1;
-
-	int is_http11 = (p[7] == '1');
-	if (!isdigit((unsigned char)p[9]) || !isdigit((unsigned char)p[10]) || !isdigit((unsigned char)p[11])) return -1;
-	int status = (p[9] - '0') * 100 + (p[10] - '0') * 10 + (p[11] - '0');
-
-	int conn_close = 0;
-	int conn_ka = 0;
-	int chunked = 0;
-	int has_te = 0;
-	int has_cl = 0;
-	uint64_t cl = 0;
-
-	p = eol + 1;
-	while (p < end) {
-		eol = memchr(p, '\n', (size_t)(end - p));
-		if (!eol) break;
-		size_t llen = (size_t)(eol - p);
-		if (llen > 0 && p[llen - 1] == '\r') llen--;
-		if (llen == 0) break;
-
-		const char *colon = memchr(p, ':', llen);
-		if (colon) {
-			size_t nlen = (size_t)(colon - p);
-			const char *val = colon + 1;
-			size_t vlen = llen - nlen - 1;
-			while (vlen > 0 && (*val == ' ' || *val == '\t')) {
-				val++;
-				vlen--;
-			}
-			while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
-
-			if (nlen == 10 && strncasecmp(p, "Connection", 10) == 0) {
-				if (token_list_has(val, vlen, "close")) conn_close = 1;
-				if (token_list_has(val, vlen, "keep-alive")) conn_ka = 1;
-			} else if (nlen == 17 && strncasecmp(p, "Transfer-Encoding", 17) == 0) {
-				has_te = 1;
-				if (token_list_has(val, vlen, "chunked")) chunked = 1;
-			} else if (nlen == 14 && strncasecmp(p, "Content-Length", 14) == 0) {
-				uint64_t parsed = 0;
-				if (parse_u64_strict(val, vlen, &parsed) != 0 || has_cl) {
-					rp->up_keepalive = 0;
-					return -1;
-				}
-				has_cl = 1;
-				cl = parsed;
-			}
-		}
-		p = eol + 1;
-	}
-	if (has_te && has_cl) {
-		rp->up_keepalive = 0;
-		return -1;
-	}
-
-	rp->resp_status = status;
-
-	if (status == 101 && rp->req_is_upgrade) {
-		rp->upgraded = 1;
-		rp->up_keepalive = 0;
-		rp->resp_body_mode = BODY_EOF;
-		rp->resp_body_done = 0;
-		return 0;
-	}
-
-	if (status >= 100 && status < 200) {
-		// Interim 1xx (e.g. 100 Continue, 103 Early Hints): caller will wait for final head.
-		return 1;
-	}
-
-	rp->up_keepalive = is_http11 ? !conn_close : conn_ka;
-
-	if (rp->req_is_head || status == 204 || status == 304) {
-		rp->resp_body_mode = BODY_NONE;
-		rp->resp_body_done = 1;
-	} else if (chunked) {
-		rp->resp_body_mode = BODY_CHUNKED;
-		memset(&rp->resp_chunk, 0, sizeof(rp->resp_chunk));
-		rp->resp_chunk.state = CHUNK_SIZE_START;
-	} else if (has_cl) {
-		rp->resp_body_mode = BODY_CL;
-		rp->resp_body_rem = cl;
-		if (cl == 0) rp->resp_body_done = 1;
-	} else {
-		rp->resp_body_mode = BODY_EOF;
-		rp->up_keepalive = 0;
-	}
-
-	return 0;
-}
+// ---- Upstream response body framing tracker ---------------------------------------------------
 
 static size_t rproxy_track_resp_body(hw_rproxy *rp, const uint8_t *data, size_t len) {
 	if (len == 0) return 0;
@@ -1500,37 +1467,48 @@ static int rproxy_up_read(hw_rproxy *rp) {
 						rp->head_scanned = avail;
 						break;
 					}
-					int pr = rproxy_parse_resp_head(rp, hw_buf_head(&rp->head_buf), end);
-					if (pr < 0) {
+					// Single-pass parse, framing check, Connection/Keep-Alive/Strip, extra_hdrs splice,
+					// and normalization via hw_hdr_rewrite_rproxy_head (eliminates redundant pre-parse).
+					uint8_t norm_head[RPROXY_MAX_RESP_HEAD + 256];
+					hw_rproxy_head_meta meta;
+					int bad_framing = 0;
+					size_t norm_len = 0;
+					int keep_client = (rp->client_keepalive && !rp->client_eof && !rp->resp_extra_bytes &&
+					                   !rp->client_trailing_lost)
+					                      ? 1
+					                      : 0;
+					int hrc = hw_hdr_rewrite_rproxy_head(hw_buf_head(&rp->head_buf), end, rp->extra_resp_headers,
+					                                     rp->req_is_head, rp->req_is_upgrade, keep_client, norm_head,
+					                                     sizeof(norm_head), &norm_len, &meta, &bad_framing);
+					if (hrc < 0 && bad_framing) {
+						rp->up_keepalive = 0;
 						rproxy_set_fail(rp, "resp_head_parse", 0);
 						return rproxy_retry_or_fail(rp, 0);
 					}
-					// Strip hop-by-hop Connection/Keep-Alive, splice site headers, emit client Connection,
-					// and normalize in a single pass via hw_hdr_rewrite_rproxy_head.
-					uint8_t norm_head[RPROXY_MAX_RESP_HEAD + 256];
+					if (hrc < 0) {
+						rp->up_keepalive = 0;
+						rproxy_set_fail(rp, "resp_head_rewrite_slow", 0);
+						rproxy_send_error(rp, 502, "Bad Gateway");
+						return 1;
+					}
 					const uint8_t *emit_ptr = hw_buf_head(&rp->head_buf);
 					size_t emit_len = end;
-					int keep_client = 0;
-					if (pr == 0 && !rp->upgraded) {
-						keep_client = (rp->client_keepalive && rp->resp_body_mode != BODY_EOF && !rp->client_eof &&
-						               !rp->resp_extra_bytes && !rp->client_trailing_lost)
-						                  ? 1
-						                  : 0;
-						size_t norm_len = 0;
-						hw_rproxy_head_meta meta;
-						int bad_framing = 0;
-						int hrc = hw_hdr_rewrite_rproxy_head(hw_buf_head(&rp->head_buf), end, rp->extra_resp_headers,
-						                                     rp->req_is_head, rp->req_is_upgrade, keep_client, norm_head,
-						                                     sizeof(norm_head), &norm_len, &meta, &bad_framing);
-						if (hrc != 0) {
+					int pr = 0;
+					if (hrc == 1) {
+						rp->resp_status = meta.status;
+						if (meta.status == 101 && rp->req_is_upgrade) {
+							rp->upgraded = 1;
 							rp->up_keepalive = 0;
-							rproxy_set_fail(rp, "resp_head_rewrite_slow", 0);
-							rproxy_send_error(rp, 502, "Bad Gateway");
-							return 1;
+							rp->resp_body_mode = BODY_EOF;
+							rp->resp_body_done = 0;
+						} else {
+							pr = 1;
 						}
-						if (!meta.up_keepalive) rp->up_keepalive = 0;
+					} else {
+						rproxy_apply_head_meta(rp, &meta);
 						emit_ptr = norm_head;
 						emit_len = norm_len;
+						keep_client = meta.client_keepalive;
 					}
 					int head_deferred_send = 0;
 					if (pr == 0 && !rp->upgraded && !rp->client_tls && hw_buf_avail(&rp->u2c) == 0 &&
@@ -2338,7 +2316,7 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 	hw_buf_init(&rp->u2c);
 	hw_buf_init(&rp->head_buf);
 
-	rp->req_is_head = ((opts->req->method[0] | 0x20) == 'h' && strcasecmp(opts->req->method, "HEAD") == 0);
+	rp->req_is_head = rp_eq_ci_cstr_lc(opts->req->method, "head", 4);
 	rp->req_is_upgrade = opts->req->is_websocket ? 1 : 0;
 	rp->client_keepalive = (opts->client_keepalive && !rp->req_is_upgrade) ? 1 : 0;
 
@@ -2367,15 +2345,15 @@ hw_rproxy *hw_rproxy_start(const hw_rproxy_opts *opts) {
 
 	for (int hi = 0; hi < opts->req->header_count; hi++) {
 		const hw_http_header *h = &opts->req->headers[hi];
-		unsigned char c0 = (unsigned char)h->name[0] | 0x20u;
-		if (c0 == 't' && strcasecmp(h->name, "Transfer-Encoding") == 0) {
+		unsigned char c0 = RP_ASCII_LOWER_LUT[(unsigned char)h->name[0]];
+		if (c0 == 't' && rp_eq_ci_cstr_lc(h->name, "transfer-encoding", 17)) {
 			te_count++;
-			if (!h->cut && te_count == 1 && strcasecmp(h->value, "chunked") == 0) {
+			if (!h->cut && te_count == 1 && rp_eq_ci_cstr_lc(h->value, "chunked", 7)) {
 				te_chunked = 1;
 			} else {
 				bad_cl = 1;
 			}
-		} else if (c0 == 'c' && strcasecmp(h->name, "Content-Length") == 0) {
+		} else if (c0 == 'c' && rp_eq_ci_cstr_lc(h->name, "content-length", 14)) {
 			cl_count++;
 			if (h->cut || cl_count > 1) {
 				bad_cl = 1;

@@ -163,17 +163,23 @@ static void index_insert_entry(hw_hosts *h, size_t entry_idx, uint32_t hash) {
 	}
 }
 
+static void index_rebuild_in_place(hw_hosts *h) {
+	if (!h->slots || h->slot_cap == 0) return;
+	memset(h->slots, 0, h->slot_cap * sizeof(*h->slots));
+	h->slot_count = 0;
+	for (size_t i = 0; i < h->count; i++) {
+		uint32_t hash = hash_host(h->entries[i].host, h->entries[i].host_len);
+		index_insert_entry(h, i, hash);
+	}
+}
+
 static int index_rebuild(hw_hosts *h, size_t new_cap) {
 	hw_host_slot *ns = calloc(new_cap, sizeof(*ns));
 	if (!ns) return -1;
 	free(h->slots);
 	h->slots = ns;
 	h->slot_cap = new_cap;
-	h->slot_count = 0;
-	for (size_t i = 0; i < h->count; i++) {
-		uint32_t hash = hash_host(h->entries[i].host, h->entries[i].host_len);
-		index_insert_entry(h, i, hash);
-	}
+	index_rebuild_in_place(h);
 	return 0;
 }
 
@@ -321,7 +327,7 @@ int hw_hosts_remove(hw_hosts *h, const char *host) {
 		}
 		h->count = w;
 		if (removed > 0) {
-			(void)index_rebuild(h, h->slot_cap ? h->slot_cap : HW_HOSTS_MIN_CAP);
+			index_rebuild_in_place(h);
 			atomic_fetch_add_explicit(&h->version, 1, memory_order_relaxed);
 		}
 	}
@@ -383,6 +389,23 @@ int hw_hosts_load_file(hw_hosts *h, const char *path) {
 
 	int loaded = 0;
 	pthread_rwlock_wrlock(&h->rw);
+	size_t keep_n = 0;
+	for (size_t i = 0; i < h->count; i++) {
+		if (h->entries[i].source != HW_HOST_SRC_OS) keep_n++;
+	}
+	size_t target_cap = HW_HOSTS_MIN_CAP;
+	while (target_cap * 7 < (keep_n + parsed_n + 1) * 10) target_cap *= 2;
+	if (h->slot_cap < target_cap) {
+		hw_host_slot *ns = calloc(target_cap, sizeof(*ns));
+		if (!ns) {
+			pthread_rwlock_unlock(&h->rw);
+			free(parsed);
+			return -1;
+		}
+		free(h->slots);
+		h->slots = ns;
+		h->slot_cap = target_cap;
+	}
 	size_t w = 0;
 	for (size_t i = 0; i < h->count; i++) {
 		if (h->entries[i].source != HW_HOST_SRC_OS) {
@@ -391,9 +414,7 @@ int hw_hosts_load_file(hw_hosts *h, const char *path) {
 		}
 	}
 	h->count = w;
-	size_t target_cap = HW_HOSTS_MIN_CAP;
-	while (target_cap * 7 < (w + parsed_n + 1) * 10) target_cap *= 2;
-	(void)index_rebuild(h, target_cap);
+	index_rebuild_in_place(h);
 	for (size_t i = 0; i < parsed_n; i++) {
 		if (upsert_locked(h, parsed[i].host, parsed[i].host_len, parsed[i].ip, parsed[i].ip_len, HW_HOST_SRC_OS) == 0) {
 			loaded++;

@@ -7,306 +7,838 @@
 #include "holywisp/smap.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define LIMIT_SHARDS      16u
+#define LIMIT_MAP_MIN_CAP 16u
+
+static char LIM_TOMB_STORAGE;
+#define LIM_TOMB (&LIM_TOMB_STORAGE)
+
+static inline size_t shard_idx(uint32_t h) {
+	return (size_t)(h & (LIMIT_SHARDS - 1u));
+}
+
+// Inline small keys inside map slots so IPv4/IPv6 rate-limit keys never call malloc/free.
+// Key encoding in a slot:
+//   hash == 0 && key == NULL       -> empty
+//   hash == 0 && key == LIM_TOMB   -> tombstone
+//   hash != 0 && key == NULL       -> live, string is in kbuf[]
+//   hash != 0 && key != NULL       -> live, string is heap-allocated in key
+static inline const char *slot_key_str(const char *key, const char *kbuf) {
+	return key ? key : kbuf;
+}
+
+static inline int slot_is_live(uint32_t hash) {
+	return hash != 0;
+}
+
+static inline void slot_free_key(char *key) {
+	if (key && key != LIM_TOMB) free(key);
+}
+
+static inline char *alloc_key_if_needed(const char *key, size_t klen, char *kbuf, size_t kbuf_cap) {
+	if (klen < kbuf_cap) {
+		memcpy(kbuf, key, klen + 1);
+		return NULL;
+	}
+	char *copy = malloc(klen + 1);
+	if (copy) memcpy(copy, key, klen + 1);
+	return copy;
+}
+
 // ---------------------------------------------------------------------------------- window
 
-typedef struct window_entry {
+typedef struct win_slot {
 	uint64_t start;
+	char *key;
+	uint32_t hash;
 	int count;
-} window_entry;
+	char kbuf[16]; // fits all IPv4 addresses (15 chars + NUL) in a 40-byte slot; longer keys use heap
+} win_slot;
+
+typedef struct win_shard {
+	pthread_mutex_t lock;
+	win_slot *slots;
+	size_t cap;
+	size_t count;
+	size_t used;
+	_Atomic size_t pub_count;
+	uint8_t pad[48];
+} win_shard;
 
 struct hw_window {
 	int limit;
 	uint64_t window_ms;
-	pthread_mutex_t lock;
-	hw_smap entries;
+	win_shard shards[LIMIT_SHARDS];
 };
+
+static int win_rehash(win_shard *sh, size_t new_cap) {
+	win_slot *slots = calloc(new_cap, sizeof(*slots));
+	if (!slots) return -1;
+	size_t mask = new_cap - 1;
+	for (size_t i = 0; i < sh->cap; i++) {
+		win_slot *s = &sh->slots[i];
+		if (!slot_is_live(s->hash)) continue;
+		size_t idx = s->hash & mask;
+		while (slot_is_live(slots[idx].hash)) idx = (idx + 1) & mask;
+		slots[idx] = *s;
+	}
+	free(sh->slots);
+	sh->slots = slots;
+	sh->cap = new_cap;
+	sh->used = sh->count;
+	return 0;
+}
 
 hw_window *hw_window_new(int limit, uint64_t window_ms) {
 	hw_window *w = calloc(1, sizeof(*w));
 	if (!w) return NULL;
 	w->limit = limit;
 	w->window_ms = window_ms ? window_ms : 1000;
-	pthread_mutex_init(&w->lock, NULL);
-	hw_smap_init(&w->entries);
+	for (size_t i = 0; i < LIMIT_SHARDS; i++) pthread_mutex_init(&w->shards[i].lock, NULL);
 	return w;
-}
-
-static int free_entry_visit(const char *key, void *value, void *ud) {
-	free(value);
-	return 0;
 }
 
 void hw_window_free(hw_window *w) {
 	if (!w) return;
-	hw_smap_each(&w->entries, free_entry_visit, NULL);
-	hw_smap_free(&w->entries);
-	pthread_mutex_destroy(&w->lock);
+	for (size_t si = 0; si < LIMIT_SHARDS; si++) {
+		win_shard *sh = &w->shards[si];
+		for (size_t i = 0; i < sh->cap; i++) {
+			if (slot_is_live(sh->slots[i].hash)) slot_free_key(sh->slots[i].key);
+		}
+		free(sh->slots);
+		pthread_mutex_destroy(&sh->lock);
+	}
 	free(w);
+}
+
+static int win_insert_slow(hw_window *w, win_shard *sh, const char *key, uint32_t hash, uint64_t now,
+                           win_slot *dst) {
+	if (sh->cap == 0) {
+		if (win_rehash(sh, LIMIT_MAP_MIN_CAP) != 0) return 1; // OOM: fail open
+		dst = NULL;
+	} else if ((sh->used + 1) * 10 > sh->cap * 7) {
+		size_t new_cap = sh->count * 2 > sh->cap ? sh->cap * 2 : sh->cap;
+		if (win_rehash(sh, new_cap) != 0) return 1;
+		dst = NULL;
+	}
+	if (!dst) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		while (slot_is_live(sh->slots[idx].hash) || sh->slots[idx].key != NULL) idx = (idx + 1) & mask;
+		dst = &sh->slots[idx];
+	}
+	size_t klen = strlen(key);
+	char *hkey = NULL;
+	if (klen >= sizeof(dst->kbuf)) {
+		hkey = alloc_key_if_needed(key, klen, dst->kbuf, sizeof(dst->kbuf));
+		if (!hkey) return 1;
+	} else {
+		memcpy(dst->kbuf, key, klen + 1);
+	}
+	if (dst->key == NULL) sh->used++;
+	dst->key = hkey;
+	dst->hash = hash;
+	dst->start = now;
+	dst->count = 1;
+	sh->count++;
+	atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+	return 1 <= w->limit;
 }
 
 int hw_window_allow(hw_window *w, const char *key) {
 	if (!w || w->limit <= 0) return 1;
 	uint64_t now = hw_now_ms();
-	pthread_mutex_lock(&w->lock);
-	window_entry *e = hw_smap_get(&w->entries, key);
-	if (!e) {
-		e = calloc(1, sizeof(*e));
-		if (!e || hw_smap_put(&w->entries, key, e) != 0) {
-			free(e);
-			pthread_mutex_unlock(&w->lock);
-			return 1; // out of memory: fail open rather than refuse everyone
+	uint32_t hash = hw_str_hash(key);
+	win_shard *sh = &w->shards[shard_idx(hash)];
+	pthread_mutex_lock(&sh->lock);
+
+	win_slot *dst = NULL;
+	if (sh->cap > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		win_slot *tomb = NULL;
+		for (;;) {
+			win_slot *s = &sh->slots[idx];
+			if (s->hash == hash && strcmp(s->key ? s->key : s->kbuf, key) == 0) {
+				if (now - s->start >= w->window_ms) {
+					s->start = now;
+					s->count = 0;
+				}
+				int allowed = (++s->count) <= w->limit;
+				pthread_mutex_unlock(&sh->lock);
+				return allowed;
+			}
+			if (s->hash == 0) {
+				if (s->key == NULL) {
+					dst = tomb ? tomb : s;
+					break;
+				}
+				if (!tomb) tomb = s;
+			}
+			idx = (idx + 1) & mask;
 		}
-		e->start = now;
-		e->count = 0;
 	}
-	if (now - e->start >= w->window_ms) {
-		e->start = now;
-		e->count = 0;
-	}
-	e->count++;
-	int allowed = e->count <= w->limit;
-	pthread_mutex_unlock(&w->lock);
+
+	int allowed = win_insert_slow(w, sh, key, hash, now, dst);
+	pthread_mutex_unlock(&sh->lock);
 	return allowed;
 }
 
-typedef struct evict_ctx {
-	hw_smap *map;
-	uint64_t cutoff;
-} evict_ctx;
-
-static int window_evict_visit(const char *key, void *value, void *ud) {
-	evict_ctx *ctx = ud;
-	window_entry *e = value;
-	if (e->start < ctx->cutoff) {
-		hw_smap_remove(ctx->map, key);
-		free(e);
+static void win_clear_slot(win_shard *sh, win_slot *s) {
+	slot_free_key(s->key);
+	s->hash = 0;
+	s->count = 0;
+	s->start = 0;
+	sh->count--;
+	size_t mask = sh->cap - 1;
+	size_t idx = (size_t)(s - sh->slots);
+	if (!slot_is_live(sh->slots[(idx + 1) & mask].hash) && sh->slots[(idx + 1) & mask].key == NULL) {
+		s->key = NULL;
+		sh->used--;
+		size_t prev = (idx - 1) & mask;
+		while (prev != idx && !slot_is_live(sh->slots[prev].hash) && sh->slots[prev].key == LIM_TOMB) {
+			sh->slots[prev].key = NULL;
+			sh->used--;
+			prev = (prev - 1) & mask;
+		}
+	} else {
+		s->key = LIM_TOMB;
 	}
-	return 0;
 }
 
 void hw_window_evict(hw_window *w, uint64_t idle_ms) {
 	if (!w) return;
 	uint64_t now = hw_now_ms();
-	evict_ctx ctx = {.map = &w->entries, .cutoff = now > idle_ms ? now - idle_ms : 0};
-	pthread_mutex_lock(&w->lock);
-	hw_smap_each(&w->entries, window_evict_visit, &ctx);
-	pthread_mutex_unlock(&w->lock);
+	uint64_t cutoff = now > idle_ms ? now - idle_ms : 0;
+	for (size_t si = 0; si < LIMIT_SHARDS; si++) {
+		win_shard *sh = &w->shards[si];
+		if (atomic_load_explicit(&sh->pub_count, memory_order_acquire) == 0) continue;
+		pthread_mutex_lock(&sh->lock);
+		size_t before = sh->count;
+		for (size_t i = 0; i < sh->cap; i++) {
+			win_slot *s = &sh->slots[i];
+			if (!slot_is_live(s->hash)) continue;
+			if (s->start < cutoff) win_clear_slot(sh, s);
+		}
+		if (sh->count != before) atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+		pthread_mutex_unlock(&sh->lock);
+	}
 }
 
 size_t hw_window_count(hw_window *w) {
 	if (!w) return 0;
-	pthread_mutex_lock(&w->lock);
-	size_t n = hw_smap_count(&w->entries);
-	pthread_mutex_unlock(&w->lock);
-	return n;
+	size_t total = 0;
+	for (size_t si = 0; si < LIMIT_SHARDS; si++) {
+		total += atomic_load_explicit(&w->shards[si].pub_count, memory_order_acquire);
+	}
+	return total;
 }
 
 // ---------------------------------------------------------------------------------- gauge
 
+typedef struct gauge_slot {
+	char *key;
+	uint32_t hash;
+	int count;
+	char kbuf[16]; // fits all IPv4 addresses (15 chars + NUL) in a 32-byte slot; longer keys use heap
+} gauge_slot;
+
+typedef struct gauge_shard {
+	pthread_mutex_t lock;
+	gauge_slot *slots;
+	size_t cap;
+	size_t count;
+	size_t used;
+	_Atomic size_t pub_count;
+	uint8_t pad[48];
+} gauge_shard;
+
 struct hw_gauge {
 	int limit;
-	pthread_mutex_t lock;
-	hw_smap holders; // key -> int *, present only while the count is above zero
+	gauge_shard shards[LIMIT_SHARDS];
 };
+
+static int gauge_rehash(gauge_shard *sh, size_t new_cap) {
+	gauge_slot *slots = calloc(new_cap, sizeof(*slots));
+	if (!slots) return -1;
+	size_t mask = new_cap - 1;
+	for (size_t i = 0; i < sh->cap; i++) {
+		gauge_slot *s = &sh->slots[i];
+		if (!slot_is_live(s->hash)) continue;
+		size_t idx = s->hash & mask;
+		while (slot_is_live(slots[idx].hash)) idx = (idx + 1) & mask;
+		slots[idx] = *s;
+	}
+	free(sh->slots);
+	sh->slots = slots;
+	sh->cap = new_cap;
+	sh->used = sh->count;
+	return 0;
+}
+
+static void gauge_clear_slot(gauge_shard *sh, gauge_slot *s) {
+	slot_free_key(s->key);
+	s->hash = 0;
+	s->count = 0;
+	sh->count--;
+	size_t mask = sh->cap - 1;
+	size_t idx = (size_t)(s - sh->slots);
+	if (!slot_is_live(sh->slots[(idx + 1) & mask].hash) && sh->slots[(idx + 1) & mask].key == NULL) {
+		s->key = NULL;
+		sh->used--;
+		size_t prev = (idx - 1) & mask;
+		while (prev != idx && !slot_is_live(sh->slots[prev].hash) && sh->slots[prev].key == LIM_TOMB) {
+			sh->slots[prev].key = NULL;
+			sh->used--;
+			prev = (prev - 1) & mask;
+		}
+	} else {
+		s->key = LIM_TOMB;
+	}
+}
 
 hw_gauge *hw_gauge_new(int limit) {
 	hw_gauge *g = calloc(1, sizeof(*g));
 	if (!g) return NULL;
 	g->limit = limit;
-	pthread_mutex_init(&g->lock, NULL);
-	hw_smap_init(&g->holders);
+	for (size_t i = 0; i < LIMIT_SHARDS; i++) pthread_mutex_init(&g->shards[i].lock, NULL);
 	return g;
 }
 
 void hw_gauge_free(hw_gauge *g) {
 	if (!g) return;
-	hw_smap_each(&g->holders, free_entry_visit, NULL);
-	hw_smap_free(&g->holders);
-	pthread_mutex_destroy(&g->lock);
+	for (size_t si = 0; si < LIMIT_SHARDS; si++) {
+		gauge_shard *sh = &g->shards[si];
+		for (size_t i = 0; i < sh->cap; i++) {
+			if (slot_is_live(sh->slots[i].hash)) slot_free_key(sh->slots[i].key);
+		}
+		free(sh->slots);
+		pthread_mutex_destroy(&sh->lock);
+	}
 	free(g);
 }
 
 int hw_gauge_acquire(hw_gauge *g, const char *key) {
 	if (!g || g->limit <= 0) return -1;
-	int r;
-	pthread_mutex_lock(&g->lock);
-	int *n = hw_smap_get(&g->holders, key);
-	if (!n) {
-		n = calloc(1, sizeof(*n));
-		if (!n || hw_smap_put(&g->holders, key, n) != 0) {
-			free(n);
-			pthread_mutex_unlock(&g->lock);
-			return -1; // out of memory: fail open, uncounted
+	uint32_t hash = hw_str_hash(key);
+	gauge_shard *sh = &g->shards[shard_idx(hash)];
+	pthread_mutex_lock(&sh->lock);
+
+	gauge_slot *dst = NULL;
+	if (sh->cap > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		gauge_slot *tomb = NULL;
+		for (;;) {
+			gauge_slot *s = &sh->slots[idx];
+			if (!slot_is_live(s->hash)) {
+				if (s->key == NULL) {
+					dst = tomb ? tomb : s;
+					break;
+				}
+				if (!tomb) tomb = s;
+			} else if (s->hash == hash && strcmp(slot_key_str(s->key, s->kbuf), key) == 0) {
+				int r;
+				if (s->count >= g->limit) {
+					r = 0;
+				} else {
+					s->count++;
+					r = 1;
+				}
+				pthread_mutex_unlock(&sh->lock);
+				return r;
+			}
+			idx = (idx + 1) & mask;
 		}
 	}
-	if (*n >= g->limit) {
-		r = 0;
-	} else {
-		(*n)++;
-		r = 1;
+
+	if (sh->cap == 0) {
+		if (gauge_rehash(sh, LIMIT_MAP_MIN_CAP) != 0) {
+			pthread_mutex_unlock(&sh->lock);
+			return -1;
+		}
+		dst = NULL;
+	} else if ((sh->used + 1) * 10 > sh->cap * 7) {
+		size_t new_cap = sh->count * 2 > sh->cap ? sh->cap * 2 : sh->cap;
+		if (gauge_rehash(sh, new_cap) != 0) {
+			pthread_mutex_unlock(&sh->lock);
+			return -1;
+		}
+		dst = NULL;
 	}
-	pthread_mutex_unlock(&g->lock);
-	return r;
+	if (!dst) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		while (slot_is_live(sh->slots[idx].hash) || sh->slots[idx].key != NULL) idx = (idx + 1) & mask;
+		dst = &sh->slots[idx];
+	}
+	size_t klen = strlen(key);
+	char *hkey = NULL;
+	if (klen >= sizeof(dst->kbuf)) {
+		hkey = alloc_key_if_needed(key, klen, dst->kbuf, sizeof(dst->kbuf));
+		if (!hkey) {
+			pthread_mutex_unlock(&sh->lock);
+			return -1;
+		}
+	} else {
+		memcpy(dst->kbuf, key, klen + 1);
+	}
+	if (dst->key == NULL) sh->used++;
+	dst->key = hkey;
+	dst->hash = hash;
+	dst->count = 1;
+	sh->count++;
+	atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+	pthread_mutex_unlock(&sh->lock);
+	return 1;
 }
 
 void hw_gauge_release(hw_gauge *g, const char *key) {
 	if (!g) return;
-	pthread_mutex_lock(&g->lock);
-	int *n = hw_smap_get(&g->holders, key);
-	if (n && --(*n) <= 0) {
-		hw_smap_remove(&g->holders, key);
-		free(n);
+	uint32_t hash = hw_str_hash(key);
+	gauge_shard *sh = &g->shards[shard_idx(hash)];
+	pthread_mutex_lock(&sh->lock);
+	if (sh->count > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		for (;;) {
+			gauge_slot *s = &sh->slots[idx];
+			if (!slot_is_live(s->hash)) {
+				if (s->key == NULL) break;
+			} else if (s->hash == hash && strcmp(slot_key_str(s->key, s->kbuf), key) == 0) {
+				if (--s->count <= 0) {
+					gauge_clear_slot(sh, s);
+					atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+				}
+				break;
+			}
+			idx = (idx + 1) & mask;
+		}
 	}
-	pthread_mutex_unlock(&g->lock);
+	pthread_mutex_unlock(&sh->lock);
 }
 
 int hw_gauge_value(hw_gauge *g, const char *key) {
 	if (!g) return 0;
-	pthread_mutex_lock(&g->lock);
-	const int *n = hw_smap_get(&g->holders, key);
-	int v = n ? *n : 0;
-	pthread_mutex_unlock(&g->lock);
+	uint32_t hash = hw_str_hash(key);
+	gauge_shard *sh = &g->shards[shard_idx(hash)];
+	if (atomic_load_explicit(&sh->pub_count, memory_order_acquire) == 0) return 0;
+	pthread_mutex_lock(&sh->lock);
+	int v = 0;
+	if (sh->count > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		for (;;) {
+			gauge_slot *s = &sh->slots[idx];
+			if (!slot_is_live(s->hash)) {
+				if (s->key == NULL) break;
+			} else if (s->hash == hash && strcmp(slot_key_str(s->key, s->kbuf), key) == 0) {
+				v = s->count;
+				break;
+			}
+			idx = (idx + 1) & mask;
+		}
+	}
+	pthread_mutex_unlock(&sh->lock);
 	return v;
 }
 
 // ---------------------------------------------------------------------------------- budget
 
+typedef struct budget_slot {
+	uint64_t held;
+	char *key;
+	uint32_t hash;
+	uint32_t pad;
+	char kbuf[16]; // fits all IPv4 addresses (15 chars + NUL) in a 40-byte slot; longer keys use heap
+} budget_slot;
+
+typedef struct budget_shard {
+	pthread_mutex_t lock;
+	budget_slot *slots;
+	size_t cap;
+	size_t count;
+	size_t used;
+	_Atomic size_t pub_count;
+	uint8_t pad[48];
+} budget_shard;
+
 struct hw_budget {
 	uint64_t total, per_key;
-	uint64_t held; // across every key
-	pthread_mutex_t lock;
-	hw_smap holders; // key -> uint64_t *, present only while it holds something
+	uint8_t pad_ro[48];
+	_Atomic uint64_t held; // own cache line so global updates do not false-share with total/shards[0]
+	uint8_t pad_held[56];
+	budget_shard shards[LIMIT_SHARDS];
 };
+
+static int budget_rehash(budget_shard *sh, size_t new_cap) {
+	budget_slot *slots = calloc(new_cap, sizeof(*slots));
+	if (!slots) return -1;
+	size_t mask = new_cap - 1;
+	for (size_t i = 0; i < sh->cap; i++) {
+		budget_slot *s = &sh->slots[i];
+		if (!slot_is_live(s->hash)) continue;
+		size_t idx = s->hash & mask;
+		while (slot_is_live(slots[idx].hash)) idx = (idx + 1) & mask;
+		slots[idx] = *s;
+	}
+	free(sh->slots);
+	sh->slots = slots;
+	sh->cap = new_cap;
+	sh->used = sh->count;
+	return 0;
+}
+
+static void budget_clear_slot(budget_shard *sh, budget_slot *s) {
+	slot_free_key(s->key);
+	s->hash = 0;
+	s->held = 0;
+	sh->count--;
+	size_t mask = sh->cap - 1;
+	size_t idx = (size_t)(s - sh->slots);
+	if (!slot_is_live(sh->slots[(idx + 1) & mask].hash) && sh->slots[(idx + 1) & mask].key == NULL) {
+		s->key = NULL;
+		sh->used--;
+		size_t prev = (idx - 1) & mask;
+		while (prev != idx && !slot_is_live(sh->slots[prev].hash) && sh->slots[prev].key == LIM_TOMB) {
+			sh->slots[prev].key = NULL;
+			sh->used--;
+			prev = (prev - 1) & mask;
+		}
+	} else {
+		s->key = LIM_TOMB;
+	}
+}
+
+static inline int atomic_try_add_u64(_Atomic uint64_t *target, uint64_t limit, uint64_t n) {
+	if (limit == 0) {
+		atomic_fetch_add_explicit(target, n, memory_order_release);
+		return 1;
+	}
+	uint64_t cur = atomic_load_explicit(target, memory_order_relaxed);
+	for (;;) {
+		if (n > limit - (cur < limit ? cur : limit)) return 0;
+		if (atomic_compare_exchange_weak_explicit(target, &cur, cur + n, memory_order_acq_rel, memory_order_relaxed)) {
+			return 1;
+		}
+	}
+}
 
 hw_budget *hw_budget_new(uint64_t total, uint64_t per_key) {
 	hw_budget *b = calloc(1, sizeof(*b));
 	if (!b) return NULL;
 	b->total = total;
 	b->per_key = per_key;
-	pthread_mutex_init(&b->lock, NULL);
-	hw_smap_init(&b->holders);
+	for (size_t i = 0; i < LIMIT_SHARDS; i++) pthread_mutex_init(&b->shards[i].lock, NULL);
 	return b;
 }
 
 void hw_budget_free(hw_budget *b) {
 	if (!b) return;
-	hw_smap_each(&b->holders, free_entry_visit, NULL);
-	hw_smap_free(&b->holders);
-	pthread_mutex_destroy(&b->lock);
+	for (size_t si = 0; si < LIMIT_SHARDS; si++) {
+		budget_shard *sh = &b->shards[si];
+		for (size_t i = 0; i < sh->cap; i++) {
+			if (slot_is_live(sh->slots[i].hash)) slot_free_key(sh->slots[i].key);
+		}
+		free(sh->slots);
+		pthread_mutex_destroy(&sh->lock);
+	}
 	free(b);
 }
 
 int hw_budget_take(hw_budget *b, const char *key, uint64_t n) {
 	if (!b) return -1;
-	int r = 1;
-	pthread_mutex_lock(&b->lock);
-	uint64_t *h = hw_smap_get(&b->holders, key);
-	uint64_t mine = h ? *h : 0;
-	if ((b->total && n > b->total - (b->held < b->total ? b->held : b->total)) ||
-	    (b->per_key && n > b->per_key - (mine < b->per_key ? mine : b->per_key))) {
-		r = 0;
-	} else if (!h) {
-		h = malloc(sizeof(*h));
-		if (!h || hw_smap_put(&b->holders, key, h) != 0) {
-			free(h);
-			r = -1; // out of memory: fail open, uncounted
-		} else {
-			*h = 0;
+	uint32_t hash = hw_str_hash(key);
+	budget_shard *sh = &b->shards[shard_idx(hash)];
+	pthread_mutex_lock(&sh->lock);
+
+	budget_slot *dst = NULL;
+	if (sh->cap > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		budget_slot *tomb = NULL;
+		for (;;) {
+			budget_slot *s = &sh->slots[idx];
+			if (!slot_is_live(s->hash)) {
+				if (s->key == NULL) {
+					dst = tomb ? tomb : s;
+					break;
+				}
+				if (!tomb) tomb = s;
+			} else if (s->hash == hash && strcmp(slot_key_str(s->key, s->kbuf), key) == 0) {
+				if (b->per_key && n > b->per_key - (s->held < b->per_key ? s->held : b->per_key)) {
+					pthread_mutex_unlock(&sh->lock);
+					return 0;
+				}
+				if (!atomic_try_add_u64(&b->held, b->total, n)) {
+					pthread_mutex_unlock(&sh->lock);
+					return 0;
+				}
+				s->held += n;
+				pthread_mutex_unlock(&sh->lock);
+				return 1;
+			}
+			idx = (idx + 1) & mask;
 		}
 	}
-	if (r == 1) {
-		*h += n;
-		b->held += n;
+
+	if (b->per_key && n > b->per_key) {
+		pthread_mutex_unlock(&sh->lock);
+		return 0;
 	}
-	pthread_mutex_unlock(&b->lock);
-	return r;
+	if (sh->cap == 0) {
+		if (budget_rehash(sh, LIMIT_MAP_MIN_CAP) != 0) {
+			pthread_mutex_unlock(&sh->lock);
+			return -1;
+		}
+		dst = NULL;
+	} else if ((sh->used + 1) * 10 > sh->cap * 7) {
+		size_t new_cap = sh->count * 2 > sh->cap ? sh->cap * 2 : sh->cap;
+		if (budget_rehash(sh, new_cap) != 0) {
+			pthread_mutex_unlock(&sh->lock);
+			return -1;
+		}
+		dst = NULL;
+	}
+	if (!dst) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		while (slot_is_live(sh->slots[idx].hash) || sh->slots[idx].key != NULL) idx = (idx + 1) & mask;
+		dst = &sh->slots[idx];
+	}
+	size_t klen = strlen(key);
+	char *hkey = NULL;
+	if (klen >= sizeof(dst->kbuf)) {
+		hkey = alloc_key_if_needed(key, klen, dst->kbuf, sizeof(dst->kbuf));
+		if (!hkey) {
+			pthread_mutex_unlock(&sh->lock);
+			return -1;
+		}
+	}
+	if (!atomic_try_add_u64(&b->held, b->total, n)) {
+		free(hkey);
+		pthread_mutex_unlock(&sh->lock);
+		return 0;
+	}
+	if (!hkey) memcpy(dst->kbuf, key, klen + 1);
+	if (dst->key == NULL) sh->used++;
+	dst->key = hkey;
+	dst->hash = hash;
+	dst->held = n;
+	sh->count++;
+	atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+	pthread_mutex_unlock(&sh->lock);
+	return 1;
 }
 
 void hw_budget_give(hw_budget *b, const char *key, uint64_t n) {
 	if (!b) return;
-	pthread_mutex_lock(&b->lock);
-	uint64_t *h = hw_smap_get(&b->holders, key);
-	if (h) {
-		if (n > *h) n = *h;
-		*h -= n;
-		b->held -= n;
-		if (*h == 0) {
-			hw_smap_remove(&b->holders, key);
-			free(h);
+	uint32_t hash = hw_str_hash(key);
+	budget_shard *sh = &b->shards[shard_idx(hash)];
+	pthread_mutex_lock(&sh->lock);
+	if (sh->count > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		for (;;) {
+			budget_slot *s = &sh->slots[idx];
+			if (!slot_is_live(s->hash)) {
+				if (s->key == NULL) break;
+			} else if (s->hash == hash && strcmp(slot_key_str(s->key, s->kbuf), key) == 0) {
+				if (n > s->held) n = s->held;
+				s->held -= n;
+				atomic_fetch_sub_explicit(&b->held, n, memory_order_release);
+				if (s->held == 0) {
+					budget_clear_slot(sh, s);
+					atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+				}
+				break;
+			}
+			idx = (idx + 1) & mask;
 		}
 	}
-	pthread_mutex_unlock(&b->lock);
+	pthread_mutex_unlock(&sh->lock);
 }
 
 uint64_t hw_budget_held(hw_budget *b, const char *key) {
 	if (!b) return 0;
-	pthread_mutex_lock(&b->lock);
-	uint64_t v = b->held;
-	if (key) {
-		const uint64_t *h = hw_smap_get(&b->holders, key);
-		v = h ? *h : 0;
+	if (!key) return atomic_load_explicit(&b->held, memory_order_acquire);
+	uint32_t hash = hw_str_hash(key);
+	budget_shard *sh = &b->shards[shard_idx(hash)];
+	if (atomic_load_explicit(&sh->pub_count, memory_order_acquire) == 0) return 0;
+	pthread_mutex_lock(&sh->lock);
+	uint64_t v = 0;
+	if (sh->count > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		for (;;) {
+			budget_slot *s = &sh->slots[idx];
+			if (!slot_is_live(s->hash)) {
+				if (s->key == NULL) break;
+			} else if (s->hash == hash && strcmp(slot_key_str(s->key, s->kbuf), key) == 0) {
+				v = s->held;
+				break;
+			}
+			idx = (idx + 1) & mask;
+		}
 	}
-	pthread_mutex_unlock(&b->lock);
+	pthread_mutex_unlock(&sh->lock);
 	return v;
 }
 
 // ---------------------------------------------------------------------------------- semaphore
 
 void hw_semaphore_init(hw_semaphore *s, int64_t max) {
-	atomic_store(&s->current, 0);
+	atomic_store_explicit(&s->current, 0, memory_order_relaxed);
 	s->max = max;
 }
 
 int hw_semaphore_try(hw_semaphore *s) {
 	if (s->max <= 0) return 1;
-	int64_t cur = atomic_load(&s->current);
+	int64_t cur = atomic_load_explicit(&s->current, memory_order_relaxed);
 	for (;;) {
 		if (cur >= s->max) return 0;
-		if (atomic_compare_exchange_weak(&s->current, &cur, cur + 1)) return 1;
+		if (atomic_compare_exchange_weak_explicit(&s->current, &cur, cur + 1, memory_order_acquire,
+		                                          memory_order_relaxed)) {
+			return 1;
+		}
 	}
 }
 
 void hw_semaphore_release(hw_semaphore *s) {
 	if (s->max <= 0) return;
-	atomic_fetch_sub(&s->current, 1);
+	atomic_fetch_sub_explicit(&s->current, 1, memory_order_release);
 }
 
 int64_t hw_semaphore_value(const hw_semaphore *s) {
-	return atomic_load(&s->current);
+	return atomic_load_explicit(&s->current, memory_order_acquire);
 }
 
 // ---------------------------------------------------------------------------------- bandwidth
 
-typedef struct bw_bucket {
+typedef struct bw_slot {
 	uint64_t next_us;   // when the key's virtual clock lets the next byte through
 	uint64_t last_seen; // ms
-} bw_bucket;
+	char *key;
+	uint32_t hash;
+	uint32_t pad;
+	char kbuf[16]; // fits all IPv4 addresses (15 chars + NUL) in a 48-byte slot; longer keys use heap
+} bw_slot;
+
+typedef struct bw_shard {
+	pthread_mutex_t lock;
+	bw_slot *slots;
+	size_t cap;
+	size_t count;
+	size_t used;
+	_Atomic size_t pub_count;
+	uint8_t pad[48];
+} bw_shard;
 
 struct hw_bandwidth {
 	uint64_t bytes_per_second;
-	pthread_mutex_t lock;
-	hw_smap buckets;
+	bw_shard shards[LIMIT_SHARDS];
 };
+
+static int bw_rehash(bw_shard *sh, size_t new_cap) {
+	bw_slot *slots = calloc(new_cap, sizeof(*slots));
+	if (!slots) return -1;
+	size_t mask = new_cap - 1;
+	for (size_t i = 0; i < sh->cap; i++) {
+		bw_slot *s = &sh->slots[i];
+		if (!slot_is_live(s->hash)) continue;
+		size_t idx = s->hash & mask;
+		while (slot_is_live(slots[idx].hash)) idx = (idx + 1) & mask;
+		slots[idx] = *s;
+	}
+	free(sh->slots);
+	sh->slots = slots;
+	sh->cap = new_cap;
+	sh->used = sh->count;
+	return 0;
+}
+
+static void bw_clear_slot(bw_shard *sh, bw_slot *s) {
+	slot_free_key(s->key);
+	s->hash = 0;
+	s->next_us = 0;
+	s->last_seen = 0;
+	sh->count--;
+	size_t mask = sh->cap - 1;
+	size_t idx = (size_t)(s - sh->slots);
+	if (!slot_is_live(sh->slots[(idx + 1) & mask].hash) && sh->slots[(idx + 1) & mask].key == NULL) {
+		s->key = NULL;
+		sh->used--;
+		size_t prev = (idx - 1) & mask;
+		while (prev != idx && !slot_is_live(sh->slots[prev].hash) && sh->slots[prev].key == LIM_TOMB) {
+			sh->slots[prev].key = NULL;
+			sh->used--;
+			prev = (prev - 1) & mask;
+		}
+	} else {
+		s->key = LIM_TOMB;
+	}
+}
 
 hw_bandwidth *hw_bandwidth_new(uint64_t bytes_per_second) {
 	if (bytes_per_second == 0) return NULL;
 	hw_bandwidth *b = calloc(1, sizeof(*b));
 	if (!b) return NULL;
 	b->bytes_per_second = bytes_per_second;
-	pthread_mutex_init(&b->lock, NULL);
-	hw_smap_init(&b->buckets);
+	for (size_t i = 0; i < LIMIT_SHARDS; i++) pthread_mutex_init(&b->shards[i].lock, NULL);
 	return b;
 }
 
 void hw_bandwidth_free(hw_bandwidth *b) {
 	if (!b) return;
-	hw_smap_each(&b->buckets, free_entry_visit, NULL);
-	hw_smap_free(&b->buckets);
-	pthread_mutex_destroy(&b->lock);
+	for (size_t si = 0; si < LIMIT_SHARDS; si++) {
+		bw_shard *sh = &b->shards[si];
+		for (size_t i = 0; i < sh->cap; i++) {
+			if (slot_is_live(sh->slots[i].hash)) slot_free_key(sh->slots[i].key);
+		}
+		free(sh->slots);
+		pthread_mutex_destroy(&sh->lock);
+	}
 	free(b);
+}
+
+static uint64_t bw_insert_slow(bw_shard *sh, const char *key, uint32_t hash, uint64_t now_ms, uint64_t now_us,
+                               uint64_t earliest, uint64_t cost_us, bw_slot *dst) {
+	if (sh->cap == 0) {
+		if (bw_rehash(sh, LIMIT_MAP_MIN_CAP) != 0) return 0;
+		dst = NULL;
+	} else if ((sh->used + 1) * 10 > sh->cap * 7) {
+		size_t new_cap = sh->count * 2 > sh->cap ? sh->cap * 2 : sh->cap;
+		if (bw_rehash(sh, new_cap) != 0) return 0;
+		dst = NULL;
+	}
+	if (!dst) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		while (slot_is_live(sh->slots[idx].hash) || sh->slots[idx].key != NULL) idx = (idx + 1) & mask;
+		dst = &sh->slots[idx];
+	}
+	size_t klen = strlen(key);
+	char *hkey = NULL;
+	if (klen >= sizeof(dst->kbuf)) {
+		hkey = alloc_key_if_needed(key, klen, dst->kbuf, sizeof(dst->kbuf));
+		if (!hkey) return 0;
+	} else {
+		memcpy(dst->kbuf, key, klen + 1);
+	}
+	if (dst->key == NULL) sh->used++;
+	dst->key = hkey;
+	dst->hash = hash;
+	uint64_t finish = earliest + cost_us;
+	dst->next_us = finish;
+	dst->last_seen = now_ms;
+	sh->count++;
+	atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+	if (finish <= now_us) return 0;
+	return (finish - now_us + 999) / 1000;
 }
 
 uint64_t hw_bandwidth_charge(hw_bandwidth *b, const char *key, size_t bytes) {
@@ -314,72 +846,95 @@ uint64_t hw_bandwidth_charge(hw_bandwidth *b, const char *key, size_t bytes) {
 	uint64_t now_ms = hw_now_ms();
 	uint64_t now_us = now_ms * 1000;
 	uint64_t cost_us = (uint64_t)bytes * 1000000u / b->bytes_per_second;
-	pthread_mutex_lock(&b->lock);
-	bw_bucket *k = hw_smap_get(&b->buckets, key);
-	if (!k) {
-		k = calloc(1, sizeof(*k));
-		if (!k || hw_smap_put(&b->buckets, key, k) != 0) {
-			free(k);
-			pthread_mutex_unlock(&b->lock);
-			return 0;
-		}
-	}
 	// A burst of one second is always free: the clock never lags more than that behind now.
 	uint64_t earliest = now_us > 1000000u ? now_us - 1000000u : 0;
-	uint64_t start = k->next_us > earliest ? k->next_us : earliest;
-	uint64_t finish = start + cost_us;
-	k->next_us = finish;
-	k->last_seen = now_ms;
-	pthread_mutex_unlock(&b->lock);
-	if (finish <= now_us) return 0;
-	return (finish - now_us + 999) / 1000;
-}
+	uint32_t hash = hw_str_hash(key);
+	bw_shard *sh = &b->shards[shard_idx(hash)];
+	pthread_mutex_lock(&sh->lock);
 
-static int bw_evict_visit(const char *key, void *value, void *ud) {
-	evict_ctx *ctx = ud;
-	bw_bucket *k = value;
-	if (k->last_seen < ctx->cutoff) {
-		hw_smap_remove(ctx->map, key);
-		free(k);
+	bw_slot *dst = NULL;
+	if (sh->cap > 0) {
+		size_t mask = sh->cap - 1;
+		size_t idx = hash & mask;
+		bw_slot *tomb = NULL;
+		for (;;) {
+			bw_slot *s = &sh->slots[idx];
+			if (s->hash == hash && strcmp(s->key ? s->key : s->kbuf, key) == 0) {
+				uint64_t start = s->next_us > earliest ? s->next_us : earliest;
+				uint64_t finish = start + cost_us;
+				s->next_us = finish;
+				s->last_seen = now_ms;
+				pthread_mutex_unlock(&sh->lock);
+				if (finish <= now_us) return 0;
+				return (finish - now_us + 999) / 1000;
+			}
+			if (s->hash == 0) {
+				if (s->key == NULL) {
+					dst = tomb ? tomb : s;
+					break;
+				}
+				if (!tomb) tomb = s;
+			}
+			idx = (idx + 1) & mask;
+		}
 	}
-	return 0;
+
+	uint64_t wait_ms = bw_insert_slow(sh, key, hash, now_ms, now_us, earliest, cost_us, dst);
+	pthread_mutex_unlock(&sh->lock);
+	return wait_ms;
 }
 
 void hw_bandwidth_evict(hw_bandwidth *b, uint64_t idle_ms) {
 	if (!b) return;
 	uint64_t now = hw_now_ms();
-	evict_ctx ctx = {.map = &b->buckets, .cutoff = now > idle_ms ? now - idle_ms : 0};
-	pthread_mutex_lock(&b->lock);
-	hw_smap_each(&b->buckets, bw_evict_visit, &ctx);
-	pthread_mutex_unlock(&b->lock);
+	uint64_t cutoff = now > idle_ms ? now - idle_ms : 0;
+	for (size_t si = 0; si < LIMIT_SHARDS; si++) {
+		bw_shard *sh = &b->shards[si];
+		if (atomic_load_explicit(&sh->pub_count, memory_order_acquire) == 0) continue;
+		pthread_mutex_lock(&sh->lock);
+		size_t before = sh->count;
+		for (size_t i = 0; i < sh->cap; i++) {
+			bw_slot *s = &sh->slots[i];
+			if (!slot_is_live(s->hash)) continue;
+			if (s->last_seen < cutoff) bw_clear_slot(sh, s);
+		}
+		if (sh->count != before) atomic_store_explicit(&sh->pub_count, sh->count, memory_order_release);
+		pthread_mutex_unlock(&sh->lock);
+	}
 }
 
 // ---------------------------------------------------------------------------------- signature
 
+_Static_assert((HW_SIGDET_RING & (HW_SIGDET_RING - 1)) == 0, "HW_SIGDET_RING must be power of two");
+
 void hw_sigdet_record(hw_sigdet *d, int ok, uint64_t now_ms, uint64_t window_ms) {
 	d->at[d->head] = now_ms;
 	d->ok[d->head] = ok ? 1 : 0;
-	d->head = (d->head + 1) % HW_SIGDET_RING;
+	d->head = (d->head + 1) & (HW_SIGDET_RING - 1);
 	if (d->count < HW_SIGDET_RING) d->count++;
 	// Age out samples older than the window from the tail.
 	uint64_t cutoff = now_ms > window_ms ? now_ms - window_ms : 0;
 	while (d->count > 0) {
-		int tail = (d->head - d->count + HW_SIGDET_RING) % HW_SIGDET_RING;
+		int tail = (d->head - d->count) & (HW_SIGDET_RING - 1);
 		if (d->at[tail] >= cutoff) break;
 		d->count--;
 	}
 }
 
 uint64_t hw_sigdet_last(const hw_sigdet *d) {
-	return d->at[(d->head - 1 + HW_SIGDET_RING) % HW_SIGDET_RING];
+	return d->at[(d->head - 1) & (HW_SIGDET_RING - 1)];
 }
 
 int hw_sigdet_match(const hw_sigdet *d, int min_samples, double failed_ratio) {
 	if (min_samples <= 0 || d->count < min_samples) return 0;
-	int failed = 0;
-	for (int i = 0; i < d->count; i++) {
-		int idx = (d->head - 1 - i + HW_SIGDET_RING) % HW_SIGDET_RING;
-		if (!d->ok[idx]) failed++;
-	}
-	return (double)failed / (double)d->count >= failed_ratio;
+	int count = d->count;
+	int start = (d->head - count) & (HW_SIGDET_RING - 1);
+	int first = HW_SIGDET_RING - start;
+	if (first > count) first = count;
+	int second = count - first;
+	int ok_sum = 0;
+	for (int i = 0; i < first; i++) ok_sum += d->ok[start + i];
+	for (int i = 0; i < second; i++) ok_sum += d->ok[i];
+	int failed = count - ok_sum;
+	return (double)failed / (double)count >= failed_ratio;
 }

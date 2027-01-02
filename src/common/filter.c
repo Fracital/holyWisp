@@ -5,83 +5,233 @@
 
 #include "holywisp/net.h"
 
-#include <ctype.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
+// ---------------------------------------------------------------------------------- ASCII helpers
+
+static inline int ascii_isspace(unsigned char c) {
+	return c == ' ' || (unsigned char)(c - '\t') < 5u;
+}
+
+static inline unsigned char ascii_tolower(unsigned char c) {
+	return (unsigned char)((unsigned)(c - 'A') < 26u ? (c | 0x20u) : c);
+}
+
+static inline uint32_t load_be32(const uint8_t *p) {
+	uint32_t v;
+	memcpy(&v, p, 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	return __builtin_bswap32(v);
+#else
+	return v;
+#endif
+}
+
+static inline uint64_t load_be64(const uint8_t *p) {
+	uint64_t v;
+	memcpy(&v, p, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	return __builtin_bswap64(v);
+#else
+	return v;
+#endif
+}
+
 // ---------------------------------------------------------------------------------- hostnames
 
-int hw_hostname_normalize(char *dst, size_t cap, const char *src, size_t src_len) {
-	while (src_len > 0 && isspace((unsigned char)src[0])) {
+#define MAX_FAST_DOTS 16
+
+static int host_trim_lower(char *dst, size_t cap, const char *src, size_t src_len, size_t *out_len) {
+	while (src_len > 0 && ascii_isspace((unsigned char)src[0])) {
 		src++;
 		src_len--;
 	}
-	while (src_len > 0 && (isspace((unsigned char)src[src_len - 1]) || src[src_len - 1] == '.')) src_len--;
+	while (src_len > 0 && (ascii_isspace((unsigned char)src[src_len - 1]) || src[src_len - 1] == '.')) src_len--;
 	int fits = src_len < cap;
 	size_t n = fits ? src_len : cap - 1;
-	for (size_t i = 0; i < n; i++) dst[i] = (char)tolower((unsigned char)src[i]);
+	for (size_t i = 0; i < n; i++) dst[i] = (char)ascii_tolower((unsigned char)src[i]);
 	dst[n] = '\0';
+	*out_len = n;
 	return fits ? 0 : -1;
+}
+
+// Trim, lowercase, and record interior dot positions in one pass so hostlist matching does not
+// call strlen() or rescan the normalized host for label boundaries.
+static int host_norm_with_dots(char dst[HW_FILTER_HOST_LEN], const char *src, size_t src_len, size_t *out_len,
+                               uint8_t dots[MAX_FAST_DOTS], int *out_ndots) {
+	while (src_len > 0 && ascii_isspace((unsigned char)src[0])) {
+		src++;
+		src_len--;
+	}
+	while (src_len > 0 && (ascii_isspace((unsigned char)src[src_len - 1]) || src[src_len - 1] == '.')) src_len--;
+	if (src_len >= HW_FILTER_HOST_LEN) return -1;
+	int ndots = 0;
+	for (size_t i = 0; i < src_len; i++) {
+		unsigned char c = ascii_tolower((unsigned char)src[i]);
+		dst[i] = (char)c;
+		// Suffix rules always have len >= 2 and require n > el, so only 1 <= i <= n - 2 matter.
+		if (c == '.' && i > 0 && i + 1 < src_len) {
+			if (ndots < MAX_FAST_DOTS) {
+				dots[ndots++] = (uint8_t)i;
+			} else {
+				ndots = MAX_FAST_DOTS + 1;
+			}
+		}
+	}
+	dst[src_len] = '\0';
+	*out_len = src_len;
+	*out_ndots = ndots;
+	return 0;
+}
+
+int hw_hostname_normalize(char *dst, size_t cap, const char *src, size_t src_len) {
+	size_t n;
+	return host_trim_lower(dst, cap, src, src_len, &n);
 }
 
 int hw_hostlist_add(hw_hostlist *l, const char *pattern) {
 	if (l->count >= HW_MAX_FILTER_HOSTS) return -1;
 	char norm[HW_FILTER_HOST_LEN];
-	if (hw_hostname_normalize(norm, sizeof(norm), pattern, strlen(pattern)) != 0) return -1;
-	if (!norm[0]) return -1;
+	size_t n;
+	if (host_trim_lower(norm, sizeof(norm), pattern, strlen(pattern), &n) != 0) return -1;
+	if (n == 0) return -1;
 	// "*.x" and ".x" are the same wildcard; store as ".x".
-	if (norm[0] == '*' && norm[1] == '.') memmove(norm, norm + 1, strlen(norm));
-	if (norm[0] == '.' && !norm[1]) return -1;
-	size_t n = strlen(norm);
+	const char *store = norm;
+	if (norm[0] == '*' && norm[1] == '.') {
+		store = norm + 1;
+		n--;
+	}
+	if (store[0] == '.' && n == 1) return -1;
 	if (l->used + n + 1 > sizeof(l->pool)) return -1;
-	memcpy(l->pool + l->used, norm, n + 1);
-	l->off[l->count] = (uint16_t)l->used;
-	l->len[l->count] = (uint8_t)n;
+	memcpy(l->pool + l->used, store, n + 1);
+	// Keep (off, len) sorted by (len, bytes) so lookups binary-search the exact candidate
+	// string even when hundreds of entries share the same length. Pool bytes never move.
+	uint8_t len_u8 = (uint8_t)n;
+	int lo = 0;
+	int hi = l->count;
+	while (lo < hi) {
+		int mid = lo + ((hi - lo) >> 1);
+		uint8_t ml = l->len[mid];
+		int cmp = (ml < len_u8) ? -1 : (ml > len_u8) ? 1 : memcmp(l->pool + l->off[mid], store, n);
+		if (cmp < 0) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	int pos = lo;
+	if (pos < l->count) {
+		size_t tail = (size_t)(l->count - pos);
+		memmove(&l->off[pos + 1], &l->off[pos], tail * sizeof(l->off[0]));
+		memmove(&l->len[pos + 1], &l->len[pos], tail * sizeof(l->len[0]));
+	}
+	l->off[pos] = (uint16_t)l->used;
+	l->len[pos] = len_u8;
 	l->count++;
 	l->used += n + 1;
+	return 0;
+}
+
+// Binary search for (target, key) in (off, len) sorted by (len, bytes).
+// Sets *out_hi to the upper bound index for entries strictly less than (target, key) when
+// returning 0, so descending suffix probes shrink their search range on every step.
+static inline int hostlist_bsearch(const hw_hostlist *l, int hi, uint8_t target, const char *key, int want_dot,
+                                   int *out_hi) {
+	const uint8_t *lens = l->len;
+	const uint16_t *offs = l->off;
+	const char *pool = l->pool;
+	int lo = 0;
+	while (lo < hi) {
+		int mid = lo + ((hi - lo) >> 1);
+		uint8_t ml = lens[mid];
+		if (ml < target) {
+			lo = mid + 1;
+		} else if (ml > target) {
+			hi = mid;
+		} else {
+			const char *e = pool + offs[mid];
+			int cmp = memcmp(e, key, (size_t)target);
+			if (cmp < 0) {
+				lo = mid + 1;
+			} else if (cmp > 0) {
+				hi = mid;
+			} else {
+				int is_dot = (e[0] == '.');
+				*out_hi = mid;
+				return is_dot == want_dot;
+			}
+		}
+	}
+	*out_hi = lo;
+	return 0;
+}
+
+static int hostlist_match_norm(const hw_hostlist *l, const char *norm, size_t n, const uint8_t dots[MAX_FAST_DOTS],
+                               int ndots) {
+	int count = l->count;
+	const uint8_t *lens = l->len;
+	const uint16_t *offs = l->off;
+	const char *pool = l->pool;
+
+	if (count <= 16 || ndots > MAX_FAST_DOTS) {
+		// Small list (or unusually many dots): linear scan over compact len[] skips pool reads
+		// unless length matches exactly or norm has a dot at the suffix boundary.
+		for (int i = 0; i < count; i++) {
+			size_t el = lens[i];
+			if (el > n) break; // lens[] is sorted ascending
+			if (el == n) {
+				const char *e = pool + offs[i];
+				if (e[0] != '.' && memcmp(e, norm, el) == 0) return 1;
+			} else if (norm[n - el] == '.') {
+				const char *e = pool + offs[i];
+				if (e[0] == '.' && memcmp(e + 1, norm + n - el + 1, el - 1) == 0) return 1;
+			}
+		}
+		return 0;
+	}
+
+	// Exact match: binary-search (n, norm).
+	int hi = count;
+	if (hostlist_bsearch(l, hi, (uint8_t)n, norm, 0, &hi)) return 1;
+	// Suffix matches: dots[] is ascending, so target = n - dots[d] strictly decreases and
+	// shrinks the binary-search upper bound on each step.
+	for (int d = 0; d < ndots && hi > 0; d++) {
+		size_t p = dots[d];
+		uint8_t target = (uint8_t)(n - p);
+		if (hostlist_bsearch(l, hi, target, norm + p, 1, &hi)) return 1;
+	}
 	return 0;
 }
 
 int hw_hostlist_match(const hw_hostlist *l, const char *host, size_t host_len) {
 	if (l->count == 0) return 0;
 	char norm[HW_FILTER_HOST_LEN];
+	size_t n;
+	uint8_t dots[MAX_FAST_DOTS];
+	int ndots;
 	// Never compare the part of a name that fits: its end is what a suffix rule is about.
-	if (hw_hostname_normalize(norm, sizeof(norm), host, host_len) != 0) return -1;
-	size_t n = strlen(norm);
-	for (int i = 0; i < l->count; i++) {
-		const char *e = l->pool + l->off[i];
-		size_t el = l->len[i];
-		if (e[0] == '.') {
-			// Suffix match on a label boundary: ".example.com" matches "a.example.com".
-			if (n > el && memcmp(norm + n - el, e, el) == 0) return 1;
-		} else if (n == el && memcmp(norm, e, el) == 0) {
-			return 1;
-		}
-	}
-	return 0;
+	if (host_norm_with_dots(norm, host, host_len, &n, dots, &ndots) != 0) return -1;
+	if (n == 0) return 0;
+	return hostlist_match_norm(l, norm, n, dots, ndots);
 }
 
 int hw_hostlist_allows_wildcard(const hw_hostlist *l, const char *host, size_t host_len) {
 	if (!l || l->count == 0) return 0;
 	char norm[HW_FILTER_HOST_LEN];
-	if (hw_hostname_normalize(norm, sizeof(norm), host, host_len) != 0) return 0;
-	size_t n = strlen(norm);
+	size_t n;
+	uint8_t dots[MAX_FAST_DOTS];
+	int ndots;
+	if (host_norm_with_dots(norm, host, host_len, &n, dots, &ndots) != 0) return 0;
 	if (n == 0) return 0;
-	for (int i = 0; i < l->count; i++) {
-		const char *e = l->pool + l->off[i];
-		size_t el = l->len[i];
-		if (el == 1 && e[0] == '*') return 1;
-		if (e[0] == '.') {
-			if (n > el && memcmp(norm + n - el, e, el) == 0) return 1;
-		} else if (n == el && memcmp(norm, e, el) == 0) {
-			return 1;
-		}
+	// Entries are sorted by length ascending, so any bare "*" entry lives at the front (len == 1).
+	for (int i = 0; i < l->count && l->len[i] == 1; i++) {
+		if (l->pool[l->off[i]] == '*') return 1;
 	}
-	return 0;
+	return hostlist_match_norm(l, norm, n, dots, ndots);
 }
 
 // ---------------------------------------------------------------------------------- ports
@@ -119,9 +269,18 @@ int hw_portset_add(hw_portset *s, const char *spec) {
 
 // ---------------------------------------------------------------------------------- CIDR
 
+typedef struct parsed_addr {
+	int family; // AF_INET or AF_INET6
+	uint32_t v4;
+	uint64_t v6_hi;
+	uint64_t v6_lo;
+} parsed_addr;
+
 int hw_cidr_parse(const char *text, hw_cidr *out) {
 	char buf[64];
-	snprintf(buf, sizeof(buf), "%s", text);
+	size_t n = strlen(text);
+	if (n >= sizeof(buf)) return -1;
+	memcpy(buf, text, n + 1);
 	char *slash = strchr(buf, '/');
 	int bits = -1;
 	if (slash) {
@@ -150,41 +309,57 @@ int hw_cidr_parse(const char *text, hw_cidr *out) {
 	return -1;
 }
 
-// Extract the address bytes of sa as IPv4 (4) or IPv6 (16), unwrapping ::ffff:a.b.c.d.
-static int addr_bytes(const struct sockaddr *sa, uint8_t out[16], int *family) {
+// Extract the address of sa as host-order integers, unwrapping ::ffff:a.b.c.d.
+static inline int addr_extract(const struct sockaddr *sa, parsed_addr *out) {
 	if (sa->sa_family == AF_INET) {
-		memcpy(out, &((const struct sockaddr_in *)sa)->sin_addr, 4);
-		*family = AF_INET;
+		out->family = AF_INET;
+		out->v4 = load_be32((const uint8_t *)&((const struct sockaddr_in *)sa)->sin_addr);
 		return 0;
 	}
 	if (sa->sa_family != AF_INET6) return -1;
 	const uint8_t *a = ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr;
-	static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-	if (memcmp(a, mapped, 12) == 0) {
-		memcpy(out, a + 12, 4);
-		*family = AF_INET;
+	uint64_t hi = load_be64(a);
+	uint64_t lo = load_be64(a + 8);
+	if ((hi | ((lo >> 32) ^ 0xffffu)) == 0) {
+		out->family = AF_INET;
+		out->v4 = (uint32_t)lo;
 		return 0;
 	}
-	memcpy(out, a, 16);
-	*family = AF_INET6;
+	out->family = AF_INET6;
+	out->v6_hi = hi;
+	out->v6_lo = lo;
 	return 0;
 }
 
+static inline int cidr_match_parsed(const hw_cidr *c, const parsed_addr *a) {
+	if (a->family != c->family) return 0;
+	if (a->family == AF_INET) {
+		if (c->bits <= 0) return 1;
+		uint32_t mask = c->bits >= 32 ? ~0u : (~0u << (32 - c->bits));
+		return ((a->v4 ^ load_be32(c->addr)) & mask) == 0;
+	}
+	if (c->bits <= 0) return 1;
+	if (c->bits <= 64) {
+		uint64_t mask = c->bits == 64 ? ~0ULL : (~0ULL << (64 - c->bits));
+		return ((a->v6_hi ^ load_be64(c->addr)) & mask) == 0;
+	}
+	if (a->v6_hi != load_be64(c->addr)) return 0;
+	uint64_t mask = c->bits >= 128 ? ~0ULL : (~0ULL << (128 - c->bits));
+	return ((a->v6_lo ^ load_be64(c->addr + 8)) & mask) == 0;
+}
+
 int hw_cidr_contains(const hw_cidr *c, const struct sockaddr *sa) {
-	uint8_t a[16];
-	int family;
-	if (addr_bytes(sa, a, &family) != 0 || family != c->family) return 0;
-	int full = c->bits / 8;
-	int rem = c->bits % 8;
-	if (memcmp(a, c->addr, (size_t)full) != 0) return 0;
-	if (rem == 0) return 1;
-	uint8_t mask = (uint8_t)(0xFF << (8 - rem));
-	return (a[full] & mask) == (c->addr[full] & mask);
+	parsed_addr a;
+	if (addr_extract(sa, &a) != 0) return 0;
+	return cidr_match_parsed(c, &a);
 }
 
 int hw_cidr_any_contains(const hw_cidr *list, int n, const struct sockaddr *sa) {
+	if (n <= 0 || !list) return 0;
+	parsed_addr a;
+	if (addr_extract(sa, &a) != 0) return 0;
 	for (int i = 0; i < n; i++) {
-		if (hw_cidr_contains(&list[i], sa)) return 1;
+		if (cidr_match_parsed(&list[i], &a)) return 1;
 	}
 	return 0;
 }
@@ -192,13 +367,29 @@ int hw_cidr_any_contains(const hw_cidr *list, int n, const struct sockaddr *sa) 
 // ---------------------------------------------------------------------------------- real IP
 
 const char *hw_addr_ip_str(const struct sockaddr *sa, char *buf, size_t cap) {
-	uint8_t a[16];
-	int family;
-	if (addr_bytes(sa, a, &family) != 0) {
-		snprintf(buf, cap, "?");
+	if (sa->sa_family == AF_INET) {
+		inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr, buf, (socklen_t)cap);
 		return buf;
 	}
-	inet_ntop(family, a, buf, (socklen_t)cap);
+	if (sa->sa_family != AF_INET6) {
+		if (cap > 0) {
+			if (cap > 1) {
+				buf[0] = '?';
+				buf[1] = '\0';
+			} else {
+				buf[0] = '\0';
+			}
+		}
+		return buf;
+	}
+	const uint8_t *a = ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr;
+	uint64_t hi = load_be64(a);
+	uint64_t lo = load_be64(a + 8);
+	if ((hi | ((lo >> 32) ^ 0xffffu)) == 0) {
+		inet_ntop(AF_INET, a + 12, buf, (socklen_t)cap);
+	} else {
+		inet_ntop(AF_INET6, a, buf, (socklen_t)cap);
+	}
 	return buf;
 }
 
@@ -228,8 +419,15 @@ static int parse_forwarded(const char *tok, size_t n, struct sockaddr_storage *o
 		}
 	}
 	if (port) {
-		size_t digits = strspn(port, "0123456789");
-		if (digits == 0 || digits > 5 || port[digits] != '\0' || strtol(port, NULL, 10) > 65535) return -1;
+		unsigned long val = 0;
+		size_t digits = 0;
+		for (const char *p = port; *p; p++) {
+			unsigned d = (unsigned)(unsigned char)(*p - '0');
+			if (d > 9u || digits >= 5) return -1;
+			val = val * 10u + d;
+			digits++;
+		}
+		if (digits == 0 || val > 65535u) return -1;
 	}
 	socklen_t len;
 	if (hw_addr_parse(buf, 0, out, &len) != 1) return -1;
@@ -249,8 +447,8 @@ static int walk_forwarded(const hw_real_ip_header *h, const hw_cidr *trusted, in
 			while (start > v && start[-1] != ',') start--;
 			const char *tok = start;
 			const char *tok_end = end;
-			while (tok < tok_end && isspace((unsigned char)*tok)) tok++;
-			while (tok_end > tok && isspace((unsigned char)tok_end[-1])) tok_end--;
+			while (tok < tok_end && ascii_isspace((unsigned char)*tok)) tok++;
+			while (tok_end > tok && ascii_isspace((unsigned char)tok_end[-1])) tok_end--;
 			struct sockaddr_storage ss;
 			if (parse_forwarded(tok, (size_t)(tok_end - tok), &ss) != 0) return -1;
 			if (!hw_cidr_any_contains(trusted, ntrusted, (struct sockaddr *)&ss)) {
@@ -266,13 +464,19 @@ static int walk_forwarded(const hw_real_ip_header *h, const hw_cidr *trusted, in
 
 int hw_real_ip(const struct sockaddr *peer, const hw_cidr *trusted, int ntrusted, const hw_real_ip_header *headers,
                int nheaders, char out[HW_IP_STR_LEN]) {
-	hw_addr_ip_str(peer, out, HW_IP_STR_LEN);
-	if (ntrusted == 0 || !hw_cidr_any_contains(trusted, ntrusted, peer)) return 0;
+	if (ntrusted == 0 || !hw_cidr_any_contains(trusted, ntrusted, peer)) {
+		hw_addr_ip_str(peer, out, HW_IP_STR_LEN);
+		return 0;
+	}
 	for (int h = 0; h < nheaders; h++) {
 		if (headers[h].count <= 0) continue;
-		// The walk writes out only when it has found the client: until then it is the peer.
+		// The walk writes out only when it has found the client: until then defer formatting peer.
 		int r = walk_forwarded(&headers[h], trusted, ntrusted, out);
-		if (r != 0) return r;
+		if (r != 0) {
+			if (r < 0) hw_addr_ip_str(peer, out, HW_IP_STR_LEN);
+			return r;
+		}
 	}
+	hw_addr_ip_str(peer, out, HW_IP_STR_LEN);
 	return 0;
 }

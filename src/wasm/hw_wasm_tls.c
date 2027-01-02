@@ -645,7 +645,7 @@ typedef struct {
 	uint32_t cert_count;
 	hw_sig_pubkey leaf_pk;
 	int has_leaf_pk;
-	uint32_t rx_len, tx_off, tx_len, app_off, app_len, hs_len, th_len;
+	uint32_t rx_off, rx_len, tx_off, tx_len, app_off, app_len, hs_len, th_len;
 	uint8_t rx[TLS_RX_CAP];
 	uint8_t tx[TLS_TX_CAP];
 	uint8_t app[TLS_APP_CAP];
@@ -843,19 +843,28 @@ static hw_tls_sess *tls_get(uint32_t id) {
 	return (s && s->used) ? s : NULL;
 }
 
-static int tls_tx_append(hw_tls_sess *s, const uint8_t *p, uint32_t n) {
+static int tls_app_reserve(hw_tls_sess *s, uint32_t need) {
+	if (s->app_off == s->app_len) s->app_off = s->app_len = 0;
+	if (need > TLS_APP_CAP - (s->app_len - s->app_off)) return -1;
+	if (s->app_off && need > TLS_APP_CAP - s->app_len) {
+		__builtin_memmove(s->app, s->app + s->app_off, s->app_len - s->app_off);
+		s->app_len -= s->app_off;
+		s->app_off = 0;
+	}
+	return 0;
+}
+
+static int tls_tx_reserve(hw_tls_sess *s, uint32_t need) {
 	if (s->tx_off == s->tx_len) s->tx_off = s->tx_len = 0;
-	if (n > TLS_TX_CAP - (s->tx_len - s->tx_off)) {
+	if (need > TLS_TX_CAP - (s->tx_len - s->tx_off)) {
 		tls_set_err(s, "tx queue full");
 		return -1;
 	}
-	if (s->tx_off && n > TLS_TX_CAP - s->tx_len) {
+	if (s->tx_off && need > TLS_TX_CAP - s->tx_len) {
 		__builtin_memmove(s->tx, s->tx + s->tx_off, s->tx_len - s->tx_off);
 		s->tx_len -= s->tx_off;
 		s->tx_off = 0;
 	}
-	__builtin_memcpy(s->tx + s->tx_len, p, n);
-	s->tx_len += n;
 	return 0;
 }
 
@@ -878,22 +887,23 @@ static void tls_derive_traffic(uint16_t cipher, const uint8_t secret[48], uint8_
 
 static int tls_send_record(hw_tls_sess *s, uint8_t ctype, const uint8_t *pt, uint32_t len) {
 	if (!s->wr_encrypted) {
-		uint8_t hdr[5] = {ctype, 0x03, 0x03, (uint8_t)(len >> 8), (uint8_t)len};
-		if (tls_tx_append(s, hdr, 5u) != 0) return -1;
-		return tls_tx_append(s, pt, len);
+		if (len > TLS_TX_CAP - 5u || tls_tx_reserve(s, 5u + len) != 0) {
+			if (s->state != TS_ERR) tls_set_err(s, "tx queue full");
+			return -1;
+		}
+		uint8_t *dst = s->tx + s->tx_len;
+		dst[0] = ctype;
+		dst[1] = 0x03;
+		dst[2] = 0x03;
+		dst[3] = (uint8_t)(len >> 8);
+		dst[4] = (uint8_t)len;
+		if (len) __builtin_memcpy(dst + 5u, pt, len);
+		s->tx_len += 5u + len;
+		return 0;
 	}
 	if (len > 16384u) return -1;
-	if (s->tx_off == s->tx_len) s->tx_off = s->tx_len = 0;
 	uint32_t need = 5u + len + 24u;
-	if (need > TLS_TX_CAP - (s->tx_len - s->tx_off)) {
-		tls_set_err(s, "tx queue full");
-		return -1;
-	}
-	if (s->tx_off && need > TLS_TX_CAP - s->tx_len) {
-		__builtin_memmove(s->tx, s->tx + s->tx_off, s->tx_len - s->tx_off);
-		s->tx_len -= s->tx_off;
-		s->tx_off = 0;
-	}
+	if (tls_tx_reserve(s, need) != 0) return -1;
 	int32_t r = s->is_tls12
 	                ? hw_wasm_tls12_seal_raw(s->cipher, s->wr_key, s->wr_iv, s->wr_seq++, ctype, pt, len,
 	                                         s->tx + s->tx_len)
@@ -2330,25 +2340,43 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 	if (!s || s->state == TS_ERR) return -1;
 	if (!hw_wasm_in_bounds(in_ptr, in_len)) return -1;
 	if (s->state == TS_EOF) return 0;
-	if (in_len > TLS_RX_CAP - s->rx_len) {
+	if (s->rx_off == s->rx_len) s->rx_off = s->rx_len = 0;
+	if (in_len > TLS_RX_CAP - (s->rx_len - s->rx_off)) {
 		tls_set_err(s, "rx overflow");
 		return -1;
 	}
-	if (in_len) {
-		__builtin_memcpy(s->rx + s->rx_len, (const uint8_t *)(uintptr_t)in_ptr, in_len);
-		s->rx_len += in_len;
+	// Fast path: when no partial record is buffered, parse directly from in_ptr without copying into s->rx.
+	const uint8_t *src;
+	uint32_t src_len;
+	int from_rx = 0;
+	if (s->rx_len == 0u) {
+		src = (const uint8_t *)(uintptr_t)in_ptr;
+		src_len = in_len;
+	} else {
+		if (s->rx_off && in_len > TLS_RX_CAP - s->rx_len) {
+			__builtin_memmove(s->rx, s->rx + s->rx_off, s->rx_len - s->rx_off);
+			s->rx_len -= s->rx_off;
+			s->rx_off = 0;
+		}
+		if (in_len) {
+			__builtin_memcpy(s->rx + s->rx_len, (const uint8_t *)(uintptr_t)in_ptr, in_len);
+			s->rx_len += in_len;
+		}
+		src = s->rx + s->rx_off;
+		src_len = s->rx_len - s->rx_off;
+		from_rx = 1;
 	}
 	uint32_t off = 0;
 	uint32_t max_pt_wipe = 0;
 	uint8_t *pt_buf = s->pt_tmp;
-	while (s->rx_len - off >= 5u && s->state != TS_ERR && s->state != TS_EOF) {
-		const uint8_t *rec = s->rx + off;
+	while (src_len - off >= 5u && s->state != TS_ERR && s->state != TS_EOF) {
+		const uint8_t *rec = src + off;
 		uint8_t rtype = rec[0];
 		uint32_t rlen = ((uint32_t)rec[3] << 8) | rec[4];
 		if (rec[1] != 0x03u) {
 			return tls_fail_alert(s, 70u, "bad record version");
 		}
-		if (s->rx_len - off < 5u + rlen) break;
+		if (src_len - off < 5u + rlen) break;
 		if (rtype == 0x14u) {
 			if (s->hs_len != 0u || rlen != 1u || rec[5] != 0x01u) {
 				return tls_fail_alert(s, 10u, "unexpected ChangeCipherSpec");
@@ -2383,71 +2411,91 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 			off += 5u + rlen;
 			continue;
 		}
-		uint32_t wipe_n = rlen <= sizeof(s->pt_tmp) ? rlen : (uint32_t)sizeof(s->pt_tmp);
-		if (wipe_n > max_pt_wipe) max_pt_wipe = wipe_n;
+		// Zero-copy direct decrypt into s->app when established so app records skip memcpy + 16 KiB pt_tmp wipe.
+		uint8_t *dst = pt_buf;
+		int direct_app = 0;
+		uint32_t out_max = 0;
+		if (s->state == TS_ESTABLISHED && s->hs_len == 0u && rtype == 0x17u && rlen <= HW_WASM_MAX_TLS_REC) {
+			uint32_t min_hdr = s->is_tls12 ? ((s->cipher == 0xcca8u) ? 16u : 24u) : 17u;
+			if (rlen >= min_hdr) {
+				out_max = s->is_tls12 ? (rlen - min_hdr) : (rlen - 16u);
+				if (tls_app_reserve(s, out_max) == 0 &&
+				    ((rec + 5u + rlen <= s->app + s->app_len) || (rec >= s->app + TLS_APP_CAP))) {
+					dst = s->app + s->app_len;
+					direct_app = 1;
+				}
+			}
+		}
+		if (!direct_app) {
+			uint32_t wipe_n = rlen <= sizeof(s->pt_tmp) ? rlen : (uint32_t)sizeof(s->pt_tmp);
+			if (wipe_n > max_pt_wipe) max_pt_wipe = wipe_n;
+		}
 		uint8_t ctype = 0;
 		uint32_t consumed = 0;
 		int32_t plen = s->is_tls12
-		                   ? hw_wasm_tls12_open_raw(s->cipher, s->rd_key, s->rd_iv, s->rd_seq++, rec, s->rx_len - off,
-		                                            pt_buf, &ctype, &consumed)
-		                   : hw_wasm_tls13_open_raw(s->cipher, s->rd_key, s->rd_iv, s->rd_seq++, rec, s->rx_len - off,
-		                                            pt_buf, &ctype, &consumed);
+		                   ? hw_wasm_tls12_open_raw(s->cipher, s->rd_key, s->rd_iv, s->rd_seq++, rec, src_len - off,
+		                                            dst, &ctype, &consumed)
+		                   : hw_wasm_tls13_open_raw(s->cipher, s->rd_key, s->rd_iv, s->rd_seq++, rec, src_len - off,
+		                                            dst, &ctype, &consumed);
 		if (plen < 0) {
-			if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-			return tls_fail_alert(s, 20u, "record decrypt failed");
+			if (direct_app && out_max) hw_wasm_wipe(dst, out_max);
+			tls_fail_alert(s, 20u, "record decrypt failed");
+			goto err_wipe;
 		}
-		if (ctype == 0x16u) {
-			if (plen == 0) {
-				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-				return tls_fail_alert(s, 10u, "empty handshake record");
-			}
-			if (tls_process_hs(s, pt_buf, (uint32_t)plen) != 0) {
-				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-				return -1;
-			}
-		} else if (ctype == 0x17u) {
-			// RFC 8446 section 5.1 / RFC 5246: reject application data before handshake completes
-			// (also keeps s->app empty for tls_handle_comp_cert during TS_WAIT_CERT_OR_CR).
-			if (s->state != TS_ESTABLISHED || s->hs_len != 0u) {
-				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-				return tls_fail_alert(s, 10u, "unexpected app data");
-			}
-			if (s->app_off == s->app_len) s->app_off = s->app_len = 0;
-			if ((uint32_t)plen > TLS_APP_CAP - (s->app_len - s->app_off)) {
-				tls_set_err(s, "app buffer full");
-				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-				return -1;
-			}
-			if (s->app_off && (uint32_t)plen > TLS_APP_CAP - s->app_len) {
-				__builtin_memmove(s->app, s->app + s->app_off, s->app_len - s->app_off);
-				s->app_len -= s->app_off;
-				s->app_off = 0;
-			}
-			__builtin_memcpy(s->app + s->app_len, pt_buf, (uint32_t)plen);
-			s->app_len += (uint32_t)plen;
-		} else if (ctype == 0x15u) {
-			if (plen != 2) {
-				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-				return tls_fail_alert(s, 10u, "bad alert len");
-			}
-			if (pt_buf[1] == 0u) {
-				s->state = TS_EOF;
+		if (ctype == 0x17u) {
+			if (direct_app) {
+				if (!s->is_tls12) dst[plen] = 0;
+				s->app_len += (uint32_t)plen;
 			} else {
-				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-				return tls_set_alert_err(s, pt_buf[1]);
+				// RFC 8446 section 5.1 / RFC 5246: reject application data before handshake completes
+				// (also keeps s->app empty for tls_handle_comp_cert during TS_WAIT_CERT_OR_CR).
+				if (s->state != TS_ESTABLISHED || s->hs_len != 0u) {
+					tls_fail_alert(s, 10u, "unexpected app data");
+					goto err_wipe;
+				}
+				if (tls_app_reserve(s, (uint32_t)plen) != 0) {
+					tls_set_err(s, "app buffer full");
+					goto err_wipe;
+				}
+				__builtin_memcpy(s->app + s->app_len, dst, (uint32_t)plen);
+				s->app_len += (uint32_t)plen;
 			}
 		} else {
-			if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-			return tls_fail_alert(s, 10u, "bad inner content type");
+			uint32_t wipe_dst = direct_app ? ((uint32_t)plen + (s->is_tls12 ? 0u : 1u)) : 0u;
+			int rc = 0;
+			if (ctype == 0x16u) {
+				rc = (plen == 0) ? tls_fail_alert(s, 10u, "empty handshake record")
+				                 : tls_process_hs(s, dst, (uint32_t)plen);
+			} else if (ctype == 0x15u) {
+				if (plen != 2) {
+					rc = tls_fail_alert(s, 10u, "bad alert len");
+				} else if (dst[1] == 0u) {
+					s->state = TS_EOF;
+				} else {
+					rc = tls_set_alert_err(s, dst[1]);
+				}
+			} else {
+				rc = tls_fail_alert(s, 10u, "bad inner content type");
+			}
+			if (wipe_dst) hw_wasm_wipe(dst, wipe_dst);
+			if (rc != 0) goto err_wipe;
 		}
 		off += consumed;
 	}
 	if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-	if (off > 0) {
-		s->rx_len -= off;
-		if (s->rx_len) __builtin_memmove(s->rx, s->rx + off, s->rx_len);
+	if (from_rx) {
+		s->rx_off += off;
+		if (s->rx_off == s->rx_len) s->rx_off = s->rx_len = 0;
+	} else if (off < src_len) {
+		uint32_t rem = src_len - off;
+		__builtin_memcpy(s->rx, src + off, rem);
+		s->rx_off = 0;
+		s->rx_len = rem;
 	}
 	return 0;
+err_wipe:
+	if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
+	return -1;
 }
 
 HW_WASM_EXPORT("hw_tls_is_handshaking")

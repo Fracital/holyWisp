@@ -98,6 +98,15 @@ static const char *ci_runner_name(void) {
 	return g_runner_name_cached;
 }
 
+static void ci_copy_runner_name(char *dst, size_t cap) {
+	if (!dst || cap == 0) return;
+	const char *src = ci_runner_name();
+	size_t n = strlen(src);
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
 static void ci_sh_quote(const char *src, char *out, size_t cap) {
 	if (!out || cap == 0) return;
 	size_t o = 0;
@@ -435,7 +444,7 @@ void hw_ci_parse_runner_config(const char *json, hw_ci_runner_cfg *out) {
 	if (!out) return;
 	memset(out, 0, sizeof(*out));
 	snprintf(out->prefer, sizeof(out->prefer), "bench");
-	snprintf(out->fallback, sizeof(out->fallback), "%s", ci_runner_name());
+	ci_copy_runner_name(out->fallback, sizeof(out->fallback));
 	out->max_jobs = 8;
 	out->memory_high_mb = 4096;
 	out->memory_max_mb = 5120;
@@ -2082,7 +2091,7 @@ typedef struct {
 	char sha[64];
 	char event[32];
 	char state[32];  // queued, running, success, failure, cancelled, superseded
-	char runner[32]; // local runner name (ci_runner_name()) or "host-bench"
+	char runner[64]; // local runner name (ci_runner_name()) or "host-bench"
 	char steps[256];
 	long duration_ms;
 	long worktree_setup_ms;
@@ -4670,7 +4679,7 @@ static void execute_ci_run(ci_run *r) {
 	int has_repo_cfg = load_repo_runner_cfg_ex(repo_dir, &rcfg, repo_cfg_raw, repo_cfg_raw ? 8192 : 0, repo_cfg_steps,
 	                                           sizeof(repo_cfg_steps));
 	(void)ghapp_report_check_run(r, &rcfg, "in_progress", NULL);
-	snprintf(r->runner, sizeof(r->runner), "%s", ci_runner_name());
+	ci_copy_runner_name(r->runner, sizeof(r->runner));
 	ci_sync_run_to_store(r);
 	const char *eff_steps = r->steps[0] ? r->steps : repo->default_steps;
 	int has_cross = (strstr(eff_steps, "cross:") != NULL || strstr(eff_steps, "arm64-s22") != NULL);
@@ -4743,7 +4752,7 @@ static void execute_ci_run(ci_run *r) {
 				return;
 			}
 			// Reset state for clean local runner retry.
-			snprintf(r->runner, sizeof(r->runner), "%s", ci_runner_name());
+			ci_copy_runner_name(r->runner, sizeof(r->runner));
 			r->error[0] = '\0';
 			r->step_count = 0;
 			r->target_count = 0;
@@ -7004,8 +7013,8 @@ static int reconcile_orphaned_runs(int force_legacy) {
 		}
 
 		char id[64] = "", repo[128] = "", slug[64] = "", branch[128] = "", sha[64] = "", event[32] = "",
-		     runner[32] = "";
-		snprintf(runner, sizeof(runner), "%s", ci_runner_name());
+		     runner[64] = "";
+		ci_copy_runner_name(runner, sizeof(runner));
 		(void)json_get_str_in(buf, "id", id, sizeof(id));
 		if (ci_run_is_cancelled(id)) continue;
 		(void)json_get_str_in(buf, "repo", repo, sizeof(repo));
@@ -7751,7 +7760,7 @@ int hw_ci_engine_cancel(const char *run_id) {
 	pid_t pgids[MAX_CI_STEPS];
 	int npgids = 0;
 	ci_run queued_copy;
-	char cancel_runner[32] = "";
+	char cancel_runner[64] = "";
 	int was_queued = 0;
 	int result = 0;
 

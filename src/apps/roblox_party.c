@@ -155,12 +155,28 @@ static void rp_gen_party_id_locked(char *out, size_t cap) {
 }
 
 static void rp_gen_access_code_locked(const char *party_id, int64_t place_id, char *out, size_t cap) {
+	if (!out || cap == 0) return;
 	uint64_t seq = g_rp_next_seq++;
 	uint64_t ts = (uint64_t)rp_now_sec();
 	uint64_t mix = (ts * 2654435761ULL) ^ (seq * 11400714819323198485ULL) ^ ((uint64_t)place_id * 0x9e3779b97f4a7c15ULL);
+	char hex[16];
+	snprintf(hex, sizeof(hex), "%08" PRIx32, (uint32_t)(mix & 0xffffffffULL));
+	if (cap <= 14) {
+		char short_code[16];
+		snprintf(short_code, sizeof(short_code), "rsv-%s", hex);
+		rp_copy_str(out, cap, short_code);
+		return;
+	}
 	char id_copy[HW_ROBLOX_PARTY_ID_LEN];
 	rp_copy_str(id_copy, sizeof(id_copy), party_id);
-	snprintf(out, cap, "rsv-%s-%08" PRIx32, id_copy, (uint32_t)(mix & 0xffffffffULL));
+	size_t id_len = strlen(id_copy);
+	size_t max_id = cap - 14;
+	if (id_len > max_id) id_len = rp_utf8_truncate_len(id_copy, max_id);
+	memcpy(out, "rsv-", 4);
+	memcpy(out + 4, id_copy, id_len);
+	out[4 + id_len] = '-';
+	memcpy(out + 5 + id_len, hex, 8);
+	out[13 + id_len] = '\0';
 }
 
 static void rp_format_voice_room_id(const char *party_id, char *out, size_t cap) {

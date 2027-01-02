@@ -16,6 +16,7 @@
 #include <libgen.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,12 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+
+#define REP_SHARDS      16u
+#define REP_MAP_MIN_CAP 16u
+
+static char REP_TOMB_STORAGE;
+#define REP_TOMB (&REP_TOMB_STORAGE)
 
 typedef struct rep_entry {
 	int score;
@@ -33,12 +40,37 @@ typedef struct rep_entry {
 	hw_smap seen_sources; // destinations only; value unused
 } rep_entry;
 
+typedef struct rep_slot {
+	char *key; // NULL = empty, REP_TOMB = deleted
+	uint32_t hash;
+	rep_entry *val;
+} rep_slot;
+
+typedef struct rep_map {
+	rep_slot *slots;
+	size_t cap;
+	size_t count;
+	size_t used;
+} rep_map;
+
+// Padded so adjacent shards do not share a cache line under multi-worker load.
+typedef struct rep_shard {
+	pthread_mutex_t lock;
+	rep_map map;
+	_Atomic size_t count;
+	_Atomic uint64_t bloom;
+	uint8_t pad[40];
+} rep_shard;
+
 struct hw_reputation {
 	hw_reputation_config cfg;
-	pthread_mutex_t lock;
-	hw_smap sources;
-	hw_smap dests;
+	pthread_mutex_t decay_lock;
 	uint64_t last_decay_ms;
+	_Atomic uint64_t last_decay_pub;
+	_Atomic size_t source_count;
+	_Atomic size_t dest_count;
+	rep_shard src_shards[REP_SHARDS];
+	rep_shard dest_shards[REP_SHARDS];
 };
 
 static const char *const EVENT_NAMES[HW_REP_EVENT_COUNT] = {
@@ -46,11 +78,179 @@ static const char *const EVENT_NAMES[HW_REP_EVENT_COUNT] = {
     "successfulStream", "requestKnownBadDest", "authFailure", "protocolViolation",
 };
 
+static inline uint64_t rep_bloom_mask(uint32_t h) {
+	return (1ULL << ((h >> 4) & 63u)) | (1ULL << ((h >> 10) & 63u));
+}
+
+static inline size_t rep_shard_idx(uint32_t h) {
+	return (size_t)(h & (REP_SHARDS - 1u));
+}
+
 static int64_t wall_ms(void) {
 	struct timespec ts;
 	clock_gettime(CLOCK_REALTIME, &ts);
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+
+static void entry_free(rep_entry *e) {
+	hw_smap_free(&e->seen_sources);
+	free(e);
+}
+
+// ---------------------------------------------------------------------------------- rep_map
+
+static void rep_map_free(rep_map *m) {
+	for (size_t i = 0; i < m->cap; i++) {
+		if (m->slots[i].key && m->slots[i].key != REP_TOMB) {
+			free(m->slots[i].key);
+			entry_free(m->slots[i].val);
+		}
+	}
+	free(m->slots);
+	memset(m, 0, sizeof(*m));
+}
+
+static int rep_map_rehash(rep_map *m, size_t new_cap) {
+	rep_slot *slots = calloc(new_cap, sizeof(*slots));
+	if (!slots) return -1;
+	rep_map old = *m;
+	m->slots = slots;
+	m->cap = new_cap;
+	m->count = 0;
+	m->used = 0;
+	size_t mask = new_cap - 1;
+	for (size_t i = 0; i < old.cap; i++) {
+		rep_slot *s = &old.slots[i];
+		if (!s->key || s->key == REP_TOMB) continue;
+		size_t idx = s->hash & mask;
+		while (m->slots[idx].key) idx = (idx + 1) & mask;
+		m->slots[idx] = *s;
+		m->count++;
+		m->used++;
+	}
+	free(old.slots);
+	return 0;
+}
+
+static rep_entry *rep_map_get(const rep_map *m, const char *key, uint32_t hash) {
+	if (m->count == 0) return NULL;
+	size_t mask = m->cap - 1;
+	size_t idx = hash & mask;
+	for (;;) {
+		const rep_slot *s = &m->slots[idx];
+		if (!s->key) return NULL;
+		if (s->hash == hash && strcmp(s->key, key) == 0) return s->val;
+		idx = (idx + 1) & mask;
+	}
+}
+
+// Cold insert path separated from lookup so hits stay compact without spilling registers.
+static rep_entry *rep_map_insert_slow(rep_map *m, const char *key, uint32_t hash, int64_t now_wall, rep_slot *dst) {
+	rep_entry *e = calloc(1, sizeof(*e));
+	if (!e) return NULL;
+	hw_smap_init(&e->seen_sources);
+	e->first_seen = now_wall;
+
+	size_t klen = strlen(key);
+	char *copy = malloc(klen + 1);
+	if (!copy) {
+		entry_free(e);
+		return NULL;
+	}
+	memcpy(copy, key, klen + 1);
+
+	if (m->cap == 0) {
+		if (rep_map_rehash(m, REP_MAP_MIN_CAP) != 0) {
+			free(copy);
+			entry_free(e);
+			return NULL;
+		}
+		dst = NULL;
+	} else if ((m->used + 1) * 10 > m->cap * 7) {
+		size_t new_cap = m->count * 2 > m->cap ? m->cap * 2 : m->cap;
+		if (rep_map_rehash(m, new_cap) != 0) {
+			free(copy);
+			entry_free(e);
+			return NULL;
+		}
+		dst = NULL;
+	}
+
+	if (!dst) {
+		size_t mask = m->cap - 1;
+		size_t idx = hash & mask;
+		while (m->slots[idx].key) idx = (idx + 1) & mask;
+		dst = &m->slots[idx];
+	}
+	if (!dst->key) m->used++;
+	dst->key = copy;
+	dst->hash = hash;
+	dst->val = e;
+	m->count++;
+	return e;
+}
+
+// Lookup or insert with a precomputed hash (avoids hashing twice on create).
+// Returns existing entry, or newly created entry (*created = 1), or NULL on ENOMEM.
+static inline rep_entry *rep_map_get_or_create(rep_map *m, const char *key, uint32_t hash, int64_t now_wall,
+                                               int *created) {
+	*created = 0;
+	rep_slot *dst = NULL;
+	if (m->cap > 0) {
+		size_t mask = m->cap - 1;
+		size_t idx = hash & mask;
+		rep_slot *tomb = NULL;
+		for (;;) {
+			rep_slot *s = &m->slots[idx];
+			if (!s->key) {
+				dst = tomb ? tomb : s;
+				break;
+			}
+			if (s->hash == hash && strcmp(s->key, key) == 0) return s->val;
+			if (s->key == REP_TOMB && !tomb) tomb = s;
+			idx = (idx + 1) & mask;
+		}
+	}
+	rep_entry *e = rep_map_insert_slow(m, key, hash, now_wall, dst);
+	if (e) *created = 1;
+	return e;
+}
+
+static void rep_map_clear_slot(rep_map *m, rep_slot *s) {
+	free(s->key);
+	entry_free(s->val);
+	s->hash = 0;
+	s->val = NULL;
+	m->count--;
+	size_t mask = m->cap - 1;
+	size_t idx = (size_t)(s - m->slots);
+	if (m->slots[(idx + 1) & mask].key == NULL) {
+		s->key = NULL;
+		m->used--;
+		size_t prev = (idx - 1) & mask;
+		while (prev != idx && m->slots[prev].key == REP_TOMB) {
+			m->slots[prev].key = NULL;
+			m->slots[prev].hash = 0;
+			m->used--;
+			prev = (prev - 1) & mask;
+		}
+	} else {
+		s->key = REP_TOMB;
+	}
+}
+
+// Recompute the shard bloom mask from live slots after removals (lock held).
+static void rep_shard_rebuild_bloom(rep_shard *sh) {
+	uint64_t b = 0;
+	for (size_t i = 0; i < sh->map.cap; i++) {
+		rep_slot *s = &sh->map.slots[i];
+		if (!s->key || s->key == REP_TOMB) continue;
+		b |= rep_bloom_mask(s->hash);
+	}
+	atomic_store_explicit(&sh->bloom, b, memory_order_release);
+}
+
+// ---------------------------------------------------------------------------------- config/names
 
 void hw_reputation_config_defaults(hw_reputation_config *cfg) {
 	memset(cfg, 0, sizeof(*cfg));
@@ -112,30 +312,26 @@ hw_reputation *hw_reputation_new(const hw_reputation_config *cfg) {
 	hw_reputation *r = calloc(1, sizeof(*r));
 	if (!r) return NULL;
 	r->cfg = *cfg;
-	pthread_mutex_init(&r->lock, NULL);
-	hw_smap_init(&r->sources);
-	hw_smap_init(&r->dests);
-	r->last_decay_ms = hw_now_ms();
+	pthread_mutex_init(&r->decay_lock, NULL);
+	for (size_t i = 0; i < REP_SHARDS; i++) {
+		pthread_mutex_init(&r->src_shards[i].lock, NULL);
+		pthread_mutex_init(&r->dest_shards[i].lock, NULL);
+	}
+	uint64_t now = hw_now_ms();
+	r->last_decay_ms = now;
+	atomic_store_explicit(&r->last_decay_pub, now, memory_order_relaxed);
 	return r;
-}
-
-static void entry_free(rep_entry *e) {
-	hw_smap_free(&e->seen_sources);
-	free(e);
-}
-
-static int free_visit(const char *key, void *value, void *ud) {
-	entry_free(value);
-	return 0;
 }
 
 void hw_reputation_free(hw_reputation *r) {
 	if (!r) return;
-	hw_smap_each(&r->sources, free_visit, NULL);
-	hw_smap_each(&r->dests, free_visit, NULL);
-	hw_smap_free(&r->sources);
-	hw_smap_free(&r->dests);
-	pthread_mutex_destroy(&r->lock);
+	for (size_t i = 0; i < REP_SHARDS; i++) {
+		rep_map_free(&r->src_shards[i].map);
+		rep_map_free(&r->dest_shards[i].map);
+		pthread_mutex_destroy(&r->src_shards[i].lock);
+		pthread_mutex_destroy(&r->dest_shards[i].lock);
+	}
+	pthread_mutex_destroy(&r->decay_lock);
 	free(r);
 }
 
@@ -145,54 +341,66 @@ static int clamp(int v) {
 	return v < 0 ? 0 : v > 100 ? 100 : v;
 }
 
-// Lock held.
-static rep_entry *entry_get_or_create(hw_smap *m, const char *key) {
-	rep_entry *e = hw_smap_get(m, key);
-	if (e) return e;
-	e = calloc(1, sizeof(*e));
-	if (!e) return NULL;
-	hw_smap_init(&e->seen_sources);
-	e->first_seen = wall_ms();
-	if (hw_smap_put(m, key, e) != 0) {
-		entry_free(e);
-		return NULL;
-	}
-	return e;
-}
-
 // The tier an entry went to from a score of `before`: HW_TIER_NORMAL unless it rose.
 static enum hw_rep_tier tier_rise(const hw_reputation *r, int before, int after) {
 	enum hw_rep_tier was = hw_reputation_tier(r, before), now = hw_reputation_tier(r, after);
 	return now > was ? now : HW_TIER_NORMAL;
 }
 
+// Publish bloom bit before inserting/counting so a concurrent lock-free reader that observes a
+// cleared bit happens-before the insert becomes visible.
+static void rep_shard_publish_insert(rep_shard *sh, _Atomic size_t *total, uint32_t h) {
+	uint64_t mask = rep_bloom_mask(h);
+	uint64_t cur = atomic_load_explicit(&sh->bloom, memory_order_relaxed);
+	if ((cur & mask) != mask) atomic_store_explicit(&sh->bloom, cur | mask, memory_order_release);
+	atomic_store_explicit(&sh->count, sh->map.count, memory_order_release);
+	atomic_fetch_add_explicit(total, 1, memory_order_release);
+}
+
 enum hw_rep_tier hw_reputation_add_source(hw_reputation *r, const char *ip, enum hw_rep_event e) {
 	if (!r || e < 0 || e >= HW_REP_EVENT_COUNT) return HW_TIER_NORMAL;
 	int delta = r->cfg.source_weights[e];
+	if (delta <= 0 && atomic_load_explicit(&r->source_count, memory_order_acquire) == 0) return HW_TIER_NORMAL;
+	uint32_t h = hw_str_hash(ip);
+	rep_shard *sh = &r->src_shards[rep_shard_idx(h)];
+	if (delta <= 0) {
+		if (atomic_load_explicit(&sh->count, memory_order_acquire) == 0) return HW_TIER_NORMAL;
+		uint64_t mask = rep_bloom_mask(h);
+		if ((atomic_load_explicit(&sh->bloom, memory_order_acquire) & mask) != mask) return HW_TIER_NORMAL;
+	}
+
+	int64_t now = wall_ms();
 	enum hw_rep_tier rose = HW_TIER_NORMAL;
-	pthread_mutex_lock(&r->lock);
+	pthread_mutex_lock(&sh->lock);
 	// L1: negative-weight events (e.g. HW_REP_SUCCESSFUL_STREAM) clamp at 0 and must not create
 	// unbounded source entries for clean clients.
-	rep_entry *en = delta <= 0 ? hw_smap_get(&r->sources, ip) : entry_get_or_create(&r->sources, ip);
+	int created = 0;
+	rep_entry *en = delta <= 0 ? rep_map_get(&sh->map, ip, h) : rep_map_get_or_create(&sh->map, ip, h, now, &created);
 	if (en) {
+		if (created) rep_shard_publish_insert(sh, &r->source_count, h);
 		int before = en->score;
-		en->last_seen = wall_ms();
+		en->last_seen = now;
 		en->events[e]++;
-		en->score = clamp(en->score + r->cfg.source_weights[e]);
+		en->score = clamp(en->score + delta);
 		rose = tier_rise(r, before, en->score);
 	}
-	pthread_mutex_unlock(&r->lock);
+	pthread_mutex_unlock(&sh->lock);
 	return rose;
 }
 
 enum hw_rep_tier hw_reputation_add_dest(hw_reputation *r, const char *dest, enum hw_rep_event e, const char *src_ip) {
 	if (!r || e < 0 || e >= HW_REP_EVENT_COUNT) return HW_TIER_NORMAL;
+	uint32_t h = hw_str_hash(dest);
+	rep_shard *sh = &r->dest_shards[rep_shard_idx(h)];
+	int64_t now = wall_ms();
 	enum hw_rep_tier rose = HW_TIER_NORMAL;
-	pthread_mutex_lock(&r->lock);
-	rep_entry *en = entry_get_or_create(&r->dests, dest);
+	pthread_mutex_lock(&sh->lock);
+	int created = 0;
+	rep_entry *en = rep_map_get_or_create(&sh->map, dest, h, now, &created);
 	if (en) {
+		if (created) rep_shard_publish_insert(sh, &r->dest_count, h);
 		int before = en->score;
-		en->last_seen = wall_ms();
+		en->last_seen = now;
 		en->events[e]++;
 		en->score = clamp(en->score + r->cfg.dest_weights[e]);
 		if (src_ip && hw_smap_put(&en->seen_sources, src_ip, en) == 0) {
@@ -201,26 +409,32 @@ enum hw_rep_tier hw_reputation_add_dest(hw_reputation *r, const char *dest, enum
 		}
 		rose = tier_rise(r, before, en->score);
 	}
-	pthread_mutex_unlock(&r->lock);
+	pthread_mutex_unlock(&sh->lock);
 	return rose;
+}
+
+static inline int shard_score(rep_shard *shards, _Atomic size_t *total, const char *key) {
+	if (atomic_load_explicit(total, memory_order_acquire) == 0) return 0;
+	uint32_t h = hw_str_hash(key);
+	rep_shard *sh = &shards[rep_shard_idx(h)];
+	if (atomic_load_explicit(&sh->count, memory_order_acquire) == 0) return 0;
+	uint64_t mask = rep_bloom_mask(h);
+	if ((atomic_load_explicit(&sh->bloom, memory_order_acquire) & mask) != mask) return 0;
+	pthread_mutex_lock(&sh->lock);
+	rep_entry *e = rep_map_get(&sh->map, key, h);
+	int s = e ? e->score : 0;
+	pthread_mutex_unlock(&sh->lock);
+	return s;
 }
 
 int hw_reputation_source_score(hw_reputation *r, const char *ip) {
 	if (!r) return 0;
-	pthread_mutex_lock(&r->lock);
-	rep_entry *e = hw_smap_get(&r->sources, ip);
-	int s = e ? e->score : 0;
-	pthread_mutex_unlock(&r->lock);
-	return s;
+	return shard_score(r->src_shards, &r->source_count, ip);
 }
 
 int hw_reputation_dest_score(hw_reputation *r, const char *dest) {
 	if (!r) return 0;
-	pthread_mutex_lock(&r->lock);
-	rep_entry *e = hw_smap_get(&r->dests, dest);
-	int s = e ? e->score : 0;
-	pthread_mutex_unlock(&r->lock);
-	return s;
+	return shard_score(r->dest_shards, &r->dest_count, dest);
 }
 
 enum hw_rep_tier hw_reputation_tier(const hw_reputation *r, int score) {
@@ -233,51 +447,62 @@ enum hw_rep_tier hw_reputation_tier(const hw_reputation *r, int score) {
 
 // ---------------------------------------------------------------------------------- maintenance
 
-static int decay_visit(const char *key, void *value, void *ud) {
-	rep_entry *e = value;
-	e->score = clamp(e->score - *(int *)ud);
-	return 0;
+static void decay_shard(rep_shard *sh, int delta) {
+	if (atomic_load_explicit(&sh->count, memory_order_acquire) == 0) return;
+	pthread_mutex_lock(&sh->lock);
+	for (size_t i = 0; i < sh->map.cap; i++) {
+		rep_slot *s = &sh->map.slots[i];
+		if (!s->key || s->key == REP_TOMB) continue;
+		s->val->score = clamp(s->val->score - delta);
+	}
+	pthread_mutex_unlock(&sh->lock);
 }
 
 void hw_reputation_decay(hw_reputation *r) {
 	if (!r || r->cfg.decay_per_hour <= 0) return;
 	uint64_t now = hw_now_ms();
-	pthread_mutex_lock(&r->lock);
+	uint64_t pub = atomic_load_explicit(&r->last_decay_pub, memory_order_relaxed);
+	if ((uint64_t)r->cfg.decay_per_hour * (now - pub) < 3600000u) return;
+
+	pthread_mutex_lock(&r->decay_lock);
 	uint64_t elapsed = now - r->last_decay_ms;
 	int delta = (int)((uint64_t)r->cfg.decay_per_hour * elapsed / 3600000u);
 	if (delta > 0) {
-		hw_smap_each(&r->sources, decay_visit, &delta);
-		hw_smap_each(&r->dests, decay_visit, &delta);
+		for (size_t i = 0; i < REP_SHARDS; i++) decay_shard(&r->src_shards[i], delta);
+		for (size_t i = 0; i < REP_SHARDS; i++) decay_shard(&r->dest_shards[i], delta);
 		// Keep the remainder so slow decay still happens when called often.
-		r->last_decay_ms = now - (elapsed - (uint64_t)delta * 3600000u / (uint64_t)r->cfg.decay_per_hour);
+		uint64_t next = now - (elapsed - (uint64_t)delta * 3600000u / (uint64_t)r->cfg.decay_per_hour);
+		r->last_decay_ms = next;
+		atomic_store_explicit(&r->last_decay_pub, next, memory_order_relaxed);
 	}
-	pthread_mutex_unlock(&r->lock);
+	pthread_mutex_unlock(&r->decay_lock);
 }
 
-typedef struct evict_ctx {
-	hw_smap *map;
-	int64_t cutoff;
-} evict_ctx;
-
-static int evict_visit(const char *key, void *value, void *ud) {
-	evict_ctx *ctx = ud;
-	rep_entry *e = value;
-	if (e->score < 5 && e->last_seen < ctx->cutoff) {
-		hw_smap_remove(ctx->map, key);
-		entry_free(e);
+static void evict_shard(rep_shard *sh, _Atomic size_t *total, int64_t cutoff) {
+	if (atomic_load_explicit(&sh->count, memory_order_acquire) == 0) return;
+	pthread_mutex_lock(&sh->lock);
+	size_t removed = 0;
+	for (size_t i = 0; i < sh->map.cap; i++) {
+		rep_slot *s = &sh->map.slots[i];
+		if (!s->key || s->key == REP_TOMB) continue;
+		if (s->val->score < 5 && s->val->last_seen < cutoff) {
+			rep_map_clear_slot(&sh->map, s);
+			removed++;
+		}
 	}
-	return 0;
+	if (removed > 0) {
+		atomic_store_explicit(&sh->count, sh->map.count, memory_order_release);
+		atomic_fetch_sub_explicit(total, removed, memory_order_release);
+		rep_shard_rebuild_bloom(sh);
+	}
+	pthread_mutex_unlock(&sh->lock);
 }
 
 void hw_reputation_evict(hw_reputation *r) {
 	if (!r || r->cfg.evict_after_days <= 0) return;
 	int64_t cutoff = wall_ms() - (int64_t)r->cfg.evict_after_days * 86400000LL;
-	pthread_mutex_lock(&r->lock);
-	evict_ctx s = {.map = &r->sources, .cutoff = cutoff};
-	hw_smap_each(&r->sources, evict_visit, &s);
-	evict_ctx d = {.map = &r->dests, .cutoff = cutoff};
-	hw_smap_each(&r->dests, evict_visit, &d);
-	pthread_mutex_unlock(&r->lock);
+	for (size_t i = 0; i < REP_SHARDS; i++) evict_shard(&r->src_shards[i], &r->source_count, cutoff);
+	for (size_t i = 0; i < REP_SHARDS; i++) evict_shard(&r->dest_shards[i], &r->dest_count, cutoff);
 }
 
 void hw_reputation_counts(hw_reputation *r, size_t *sources, size_t *dests) {
@@ -285,10 +510,8 @@ void hw_reputation_counts(hw_reputation *r, size_t *sources, size_t *dests) {
 		*sources = *dests = 0;
 		return;
 	}
-	pthread_mutex_lock(&r->lock);
-	*sources = hw_smap_count(&r->sources);
-	*dests = hw_smap_count(&r->dests);
-	pthread_mutex_unlock(&r->lock);
+	*sources = atomic_load_explicit(&r->source_count, memory_order_acquire);
+	*dests = atomic_load_explicit(&r->dest_count, memory_order_acquire);
 }
 
 // ---------------------------------------------------------------------------------- JSON out
@@ -323,17 +546,21 @@ static void out_fmt(writer *o, const char *fmt, ...) {
 
 static void json_string(writer *o, const char *s) {
 	out_put(o, "\"", 1);
+	const char *run = s;
 	for (; *s; s++) {
 		unsigned char c = (unsigned char)*s;
-		if (c == '"' || c == '\\') {
-			out_put(o, "\\", 1);
-			out_put(o, s, 1);
-		} else if (c < 0x20) {
-			out_fmt(o, "\\u%04x", c);
-		} else {
-			out_put(o, s, 1);
+		if (c == '"' || c == '\\' || c < 0x20) {
+			if (s > run) out_put(o, run, (size_t)(s - run));
+			if (c == '"' || c == '\\') {
+				char esc[2] = {'\\', (char)c};
+				out_put(o, esc, 2);
+			} else {
+				out_fmt(o, "\\u%04x", c);
+			}
+			run = s + 1;
 		}
 	}
+	if (s > run) out_put(o, run, (size_t)(s - run));
 	out_put(o, "\"", 1);
 }
 
@@ -351,9 +578,7 @@ static int seen_visit(const char *key, void *value, void *ud) {
 	return 0;
 }
 
-static int entry_visit(const char *key, void *value, void *ud) {
-	write_ctx *w = ud;
-	rep_entry *e = value;
+static void write_entry(write_ctx *w, const char *key, rep_entry *e) {
 	if (!w->first) out_str(w->o, ",\n");
 	w->first = 0;
 	out_str(w->o, "    ");
@@ -374,11 +599,25 @@ static int entry_visit(const char *key, void *value, void *ud) {
 		out_put(w->o, "]", 1);
 	}
 	out_put(w->o, "}", 1);
-	return 0;
 }
 
-// The table is formatted into memory under the lock and written to disk after it is released: every
-// worker takes this lock when a stream opens, and a slow or stalled disk must not stop them all.
+static void write_shards(writer *o, rep_shard *shards, int with_sources) {
+	write_ctx w = {.o = o, .first = 1, .with_sources = with_sources};
+	for (size_t sidx = 0; sidx < REP_SHARDS; sidx++) {
+		rep_shard *sh = &shards[sidx];
+		if (atomic_load_explicit(&sh->count, memory_order_acquire) == 0) continue;
+		pthread_mutex_lock(&sh->lock);
+		for (size_t i = 0; i < sh->map.cap; i++) {
+			rep_slot *s = &sh->map.slots[i];
+			if (!s->key || s->key == REP_TOMB) continue;
+			write_entry(&w, s->key, s->val);
+		}
+		pthread_mutex_unlock(&sh->lock);
+	}
+}
+
+// Each shard is formatted into memory under its own lock and written to disk after releasing it:
+// a slow or stalled disk never blocks workers, and formatting one shard leaves the others free.
 int hw_reputation_save(hw_reputation *r) {
 	if (!r || !r->cfg.store_path[0]) return 0;
 	char dir[512];
@@ -388,15 +627,11 @@ int hw_reputation_save(hw_reputation *r) {
 
 	writer o = {.failed = 0};
 	hw_buf_init(&o.buf);
-	pthread_mutex_lock(&r->lock);
 	out_str(&o, "{\n  \"sources\": {\n");
-	write_ctx w = {.o = &o, .first = 1, .with_sources = 0};
-	hw_smap_each(&r->sources, entry_visit, &w);
+	write_shards(&o, r->src_shards, 0);
 	out_str(&o, "\n  },\n  \"destinations\": {\n");
-	write_ctx wd = {.o = &o, .first = 1, .with_sources = 1};
-	hw_smap_each(&r->dests, entry_visit, &wd);
+	write_shards(&o, r->dest_shards, 1);
 	out_str(&o, "\n  }\n}\n");
-	pthread_mutex_unlock(&r->lock);
 	if (o.failed) {
 		hw_buf_free(&o.buf);
 		errno = ENOMEM;
@@ -590,20 +825,30 @@ static int parse_entry(parser *ps, rep_entry *e) {
 	return expect(ps, '}');
 }
 
-// Lock held.
-static int parse_table(parser *ps, hw_smap *m) {
+static int parse_table(parser *ps, rep_shard *shards, _Atomic size_t *total) {
 	if (!expect(ps, '{')) return 0;
 	while (!ps->err && !peek(ps, '}')) {
 		char key[128];
 		if (!parse_string(ps, key, sizeof(key)) || !expect(ps, ':')) return 0;
-		rep_entry *e = calloc(1, sizeof(*e));
-		if (!e) return 0;
-		hw_smap_init(&e->seen_sources);
-		if (!parse_entry(ps, e)) {
-			entry_free(e);
+		rep_entry tmp;
+		memset(&tmp, 0, sizeof(tmp));
+		hw_smap_init(&tmp.seen_sources);
+		if (!parse_entry(ps, &tmp)) {
+			hw_smap_free(&tmp.seen_sources);
 			return 0;
 		}
-		if (hw_smap_put(m, key, e) != 0) entry_free(e);
+		uint32_t h = hw_str_hash(key);
+		rep_shard *sh = &shards[rep_shard_idx(h)];
+		pthread_mutex_lock(&sh->lock);
+		int created = 0;
+		rep_entry *dst = rep_map_get_or_create(&sh->map, key, h, tmp.first_seen, &created);
+		if (dst && created) {
+			*dst = tmp;
+			rep_shard_publish_insert(sh, total, h);
+		} else {
+			hw_smap_free(&tmp.seen_sources);
+		}
+		pthread_mutex_unlock(&sh->lock);
 		if (!peek(ps, ',')) break;
 		ps->p++;
 	}
@@ -636,7 +881,6 @@ int hw_reputation_load(hw_reputation *r) {
 	data[got] = '\0'; // NOLINT(clang-analyzer-security.ArrayBound)
 	parser ps = {.p = data, .end = data + got, .err = 0};
 	int ok = 0;
-	pthread_mutex_lock(&r->lock);
 	if (expect(&ps, '{')) {
 		ok = 1;
 		while (ok && !ps.err && !peek(&ps, '}')) {
@@ -646,9 +890,9 @@ int hw_reputation_load(hw_reputation *r) {
 				break;
 			}
 			if (!strcmp(name, "sources")) {
-				ok = parse_table(&ps, &r->sources);
+				ok = parse_table(&ps, r->src_shards, &r->source_count);
 			} else if (!strcmp(name, "destinations")) {
-				ok = parse_table(&ps, &r->dests);
+				ok = parse_table(&ps, r->dest_shards, &r->dest_count);
 			} else {
 				skip_value(&ps);
 			}
@@ -657,7 +901,6 @@ int hw_reputation_load(hw_reputation *r) {
 		}
 		if (ok) ok = expect(&ps, '}');
 	}
-	pthread_mutex_unlock(&r->lock);
 	free(data);
 	if (!ok || ps.err) {
 		errno = EINVAL;

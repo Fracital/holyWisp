@@ -60,22 +60,23 @@ hw_qw_varint_put_asm:
 	cmpq	%rax, %rdx
 	ja	.Lput_zero
 
-	movq	%rdx, %r8
-	orq	$1, %r8
-	lzcntq	%r8, %rcx
-	movl	$65, %eax
-	subl	%ecx, %eax
-	shrl	$3, %eax
-	leal	(%rax, %rax), %ecx
-	movl	$0x3ffa4, %r8d
-	shrl	%cl, %r8d
-	andl	$3, %r8d		/* tag in 0..3 */
-	leal	(,%r8,8), %ecx		/* 8 * tag */
-	movl	$0x00203038, %eax
-	shrl	%cl, %eax		/* shift in {56, 48, 32, 0} */
-	movl	%eax, %ecx
-	shlq	%cl, %rdx		/* v << shift */
+	/* Packed (shift << 8) | tag with 3 compares + 2-level cmov tree. */
+	movl	$0x3800, %r8d		/* < 2^6:  shift=56, tag=0 */
+	movl	$0x3001, %r9d		/* < 2^14: shift=48, tag=1 */
+	cmpq	$0x3f, %rdx
+	cmoval	%r9d, %r8d
+	movl	$0x2002, %r10d		/* < 2^30: shift=32, tag=2 */
+	movl	$0x0003, %r11d		/* < 2^62: shift=0,  tag=3 */
+	cmpq	$0x3fffffff, %rdx
+	cmoval	%r11d, %r10d
+	cmpq	$0x3fff, %rdx
+	cmoval	%r10d, %r8d		/* r8d = (shift << 8) | tag */
+
 	movl	%r8d, %ecx
+	shrl	$8, %ecx		/* shift in {56, 48, 32, 0} */
+	andl	$3, %r8d		/* tag in {0, 1, 2, 3} */
+	shlq	%cl, %rdx		/* v << shift */
+	movl	%r8d, %ecx		/* save tag */
 	shlq	$62, %r8		/* tag << 62 */
 	orq	%r8, %rdx
 	bswapq	%rdx
@@ -145,11 +146,10 @@ hw_qw_varint_get_asm:
 	shrl	$6, %ecx
 	shlq	$2, %rax
 	movl	$1, %r8d
-	shll	%cl, %r8d
-	shll	$3, %ecx
-	movl	$0x0222323a, %r9d
-	shrl	%cl, %r9d
-	movl	%r9d, %ecx
+	shll	%cl, %r8d		/* n = 1 << tag in {1, 2, 4, 8} */
+	leal	(,%r8,8), %r9d		/* 8 * n in {8, 16, 32, 64} */
+	movl	$66, %ecx
+	subl	%r9d, %ecx		/* shift in {58, 50, 34, 2} */
 	shrq	%cl, %rax
 	movq	%rax, (%rdx)
 	movl	%r8d, %eax
@@ -206,38 +206,95 @@ hw_qw_varint_get_asm:
 hw_qw_varint_get_batch_asm:
 	pushq	%rbx
 	pushq	%r12
+	pushq	%r13
 	movq	%rdi, %r12		/* base p */
 	leaq	(%rdi, %rsi), %r10	/* end = p + len */
 	movq	%rcx, %r11		/* remaining count */
 	xorl	%eax, %eax		/* decoded count */
 	testq	%r11, %r11
 	jz	.Lbatch_done
+	cmpq	$8, %rsi
+	jb	.Lbatch_tail_calc
+	leaq	-8(%r10), %r9		/* end_m8 = end - 8 */
+	movabsq	$0xc0c0c0c0c0c0c0c0, %r13
 
+	.p2align 4
 .Lbatch_loop:
-	movq	%r10, %r9
-	subq	%rdi, %r9		/* left = end - p */
-	cmpq	$8, %r9
-	jb	.Lbatch_tail
+	cmpq	%r9, %rdi
+	ja	.Lbatch_tail_calc
 
 	movq	(%rdi), %rbx
-	movzbl	(%rdi), %ecx
+	cmpq	$8, %r11
+	jb	.Lbatch_one
+	testq	%r13, %rbx
+	jnz	.Lbatch_pair_check
+
+	/* 8 consecutive 1-byte varints from one 8-byte load. */
+	movzbl	%bl, %ecx
+	movq	%rcx, (%rdx, %rax, 8)
+	movzbl	%bh, %ecx
+	movq	%rcx, 8(%rdx, %rax, 8)
+	shrq	$16, %rbx
+	movzbl	%bl, %ecx
+	movq	%rcx, 16(%rdx, %rax, 8)
+	movzbl	%bh, %ecx
+	movq	%rcx, 24(%rdx, %rax, 8)
+	shrq	$16, %rbx
+	movzbl	%bl, %ecx
+	movq	%rcx, 32(%rdx, %rax, 8)
+	movzbl	%bh, %ecx
+	movq	%rcx, 40(%rdx, %rax, 8)
+	shrq	$16, %rbx
+	movzbl	%bl, %ecx
+	movq	%rcx, 48(%rdx, %rax, 8)
+	movzbl	%bh, %ecx
+	movq	%rcx, 56(%rdx, %rax, 8)
+	addq	$8, %rdi
+	addq	$8, %rax
+	subq	$8, %r11
+	jnz	.Lbatch_loop
+	jmp	.Lbatch_done
+
+.Lbatch_pair_check:
+	testl	$0xc0c0c0c0, %ebx
+	jnz	.Lbatch_one
+	/* 4 consecutive 1-byte varints from the low 32 bits. */
+	movzbl	%bl, %ecx
+	movq	%rcx, (%rdx, %rax, 8)
+	movzbl	%bh, %ecx
+	movq	%rcx, 8(%rdx, %rax, 8)
+	shrl	$16, %ebx
+	movzbl	%bl, %ecx
+	movq	%rcx, 16(%rdx, %rax, 8)
+	movzbl	%bh, %ecx
+	movq	%rcx, 24(%rdx, %rax, 8)
+	addq	$4, %rdi
+	addq	$4, %rax
+	subq	$4, %r11
+	jnz	.Lbatch_loop
+	jmp	.Lbatch_done
+
+.Lbatch_one:
+	movzbl	%bl, %ecx
 	bswapq	%rbx
 	shrl	$6, %ecx
 	shlq	$2, %rbx
-	movl	$1, %r9d
-	shll	%cl, %r9d		/* width = 1 << tag */
-	shll	$3, %ecx		/* 8 * tag */
-	movl	$0x0222323a, %esi
-	shrl	%cl, %esi
-	movl	%esi, %ecx
+	movl	$1, %esi
+	shll	%cl, %esi		/* width = 1 << tag */
+	leal	(,%rsi,8), %ecx		/* 8 * width */
+	negq	%rcx
+	addq	$66, %rcx		/* shift = 66 - 8*width in {58, 50, 34, 2} */
 	shrq	%cl, %rbx
 	movq	%rbx, (%rdx, %rax, 8)
-	addq	%r9, %rdi
+	addq	%rsi, %rdi
 	incq	%rax
 	decq	%r11
 	jnz	.Lbatch_loop
 	jmp	.Lbatch_done
 
+.Lbatch_tail_calc:
+	movq	%r10, %r9
+	subq	%rdi, %r9		/* left = end - p */
 .Lbatch_tail:
 	testq	%r9, %r9
 	jz	.Lbatch_done
@@ -253,8 +310,9 @@ hw_qw_varint_get_batch_asm:
 	movq	%rbx, (%rdx, %rax, 8)
 	incq	%rdi
 	incq	%rax
+	decq	%r9
 	decq	%r11
-	jnz	.Lbatch_loop
+	jnz	.Lbatch_tail
 	jmp	.Lbatch_done
 .Lbatch_tail_24:
 	cmpl	$1, %ecx
@@ -266,8 +324,9 @@ hw_qw_varint_get_batch_asm:
 	movq	%rbx, (%rdx, %rax, 8)
 	addq	$2, %rdi
 	incq	%rax
+	subq	$2, %r9
 	decq	%r11
-	jnz	.Lbatch_loop
+	jnz	.Lbatch_tail
 	jmp	.Lbatch_done
 .Lbatch_tail_4:
 	movl	(%rdi), %ebx
@@ -276,8 +335,9 @@ hw_qw_varint_get_batch_asm:
 	movq	%rbx, (%rdx, %rax, 8)
 	addq	$4, %rdi
 	incq	%rax
+	subq	$4, %r9
 	decq	%r11
-	jnz	.Lbatch_loop
+	jnz	.Lbatch_tail
 
 .Lbatch_done:
 	testq	%r8, %r8
@@ -285,6 +345,7 @@ hw_qw_varint_get_batch_asm:
 	subq	%r12, %rdi
 	movq	%rdi, (%r8)
 .Lbatch_ret:
+	popq	%r13
 	popq	%r12
 	popq	%rbx
 	ret

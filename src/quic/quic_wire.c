@@ -55,15 +55,23 @@ static void wipe(void *p, size_t n) {
 	while (n--) *v++ = 0;
 }
 
-static void put_be32(uint8_t *p, uint32_t v) {
-	p[0] = (uint8_t)(v >> 24);
-	p[1] = (uint8_t)(v >> 16);
-	p[2] = (uint8_t)(v >> 8);
-	p[3] = (uint8_t)v;
+static inline void put_be32(uint8_t *p, uint32_t v) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	uint32_t b = __builtin_bswap32(v);
+	memcpy(p, &b, 4);
+#else
+	memcpy(p, &v, 4);
+#endif
 }
 
-static uint32_t get_be32(const uint8_t *p) {
-	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+static inline uint32_t get_be32(const uint8_t *p) {
+	uint32_t v;
+	memcpy(&v, p, 4);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	return __builtin_bswap32(v);
+#else
+	return v;
+#endif
 }
 
 // ---- Variable-length integers ---------------------------------------------------------------
@@ -72,10 +80,8 @@ static uint32_t get_be32(const uint8_t *p) {
 // Standalone x86-64 GAS kernels remain exported in src/common/asm/quic_varint_x64.S.
 
 size_t hw_qw_varint_len(uint64_t v) {
-	if (v < 0x40) return 1;
-	if (v < 0x4000) return 2;
-	if (v < 0x40000000) return 4;
-	return 8;
+	unsigned q = (65u - (unsigned)__builtin_clzll(v | 1ULL)) >> 3;
+	return (size_t)((0x888884421ULL >> (q << 2)) & 0xfu);
 }
 
 size_t hw_qw_varint_put_n(uint8_t *p, size_t cap, uint64_t v, size_t n) {
@@ -167,46 +173,32 @@ size_t hw_qw_varint_get(const uint8_t *p, size_t len, uint64_t *v) {
 
 // ---- Packet headers -------------------------------------------------------------------------
 
-int hw_qw_parse(const uint8_t *p, size_t len, size_t dcid_len_short, hw_qw_hdr *h) {
-	h->scid = NULL;
-	h->scid_len = 0;
-	h->token = NULL;
-	h->token_len = 0;
-	h->pn_offset = 0;
-	if (len < 1) return -1;
-	uint8_t b0 = p[0];
-	if (!(b0 & 0x80)) {
-		// Short header: only version 1 has one, and its fixed bit is set.
-		if (!(b0 & 0x40) || dcid_len_short > CID_MAX || len < 1 + dcid_len_short) return -1;
-		h->type = HW_QW_SHORT;
-		h->version = HW_QUIC_VERSION_1;
-		h->dcid = p + 1;
-		h->dcid_len = (uint8_t)dcid_len_short;
-		h->pn_offset = 1 + dcid_len_short;
-		h->packet_len = len;
-		return 0;
-	}
-	if (len < VN_HDR_LEN) return -1;
+// Split out (noinline) so the short-header fast path in hw_qw_parse needs no stack frame or canary.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static int parse_long(const uint8_t *p, size_t len, uint8_t b0, hw_qw_hdr *h) {
+	if (HW_UNLIKELY(len < VN_HDR_LEN)) return -1;
 	h->version = get_be32(p + 1);
 	h->type = (b0 >> 4) & 3;
 	size_t off = 5;
 	size_t dl = p[off++];
-	if (dl > CID_MAX || len - off < dl + 1) return -1;
+	if (HW_UNLIKELY(dl > CID_MAX || len - off < dl + 1)) return -1;
 	h->dcid = p + off;
 	h->dcid_len = (uint8_t)dl;
 	off += dl;
 	size_t sl = p[off++];
-	if (sl > CID_MAX || len - off < sl) return -1;
+	if (HW_UNLIKELY(sl > CID_MAX || len - off < sl)) return -1;
 	h->scid = p + off;
 	h->scid_len = (uint8_t)sl;
 	off += sl;
-	if (h->version != HW_QUIC_VERSION_1) {
+	if (HW_UNLIKELY(h->version != HW_QUIC_VERSION_1)) {
 		// Version Negotiation or a version this does not speak: the invariants are all there is.
 		h->packet_len = len;
 		return 0;
 	}
-	if (!(b0 & 0x40)) return -1;
-	if (h->type == HW_QW_RETRY) {
+	if (HW_UNLIKELY(!(b0 & 0x40))) return -1;
+	if (HW_UNLIKELY(h->type == HW_QW_RETRY)) {
 		if (len - off < HW_AEAD_TAG) return -1;
 		h->token = p + off;
 		h->token_len = len - off - HW_AEAD_TAG;
@@ -217,20 +209,43 @@ int hw_qw_parse(const uint8_t *p, size_t len, size_t dcid_len_short, hw_qw_hdr *
 	size_t n;
 	if (h->type == HW_QW_INITIAL) {
 		n = hw_qw_varint_get(p + off, len - off, &v);
-		if (!n) return -1;
+		if (HW_UNLIKELY(!n)) return -1;
 		off += n;
-		if (v > len - off) return -1;
+		if (HW_UNLIKELY(v > len - off)) return -1;
 		h->token = p + off;
 		h->token_len = (size_t)v;
 		off += (size_t)v;
 	}
 	n = hw_qw_varint_get(p + off, len - off, &v);
-	if (!n) return -1;
+	if (HW_UNLIKELY(!n)) return -1;
 	off += n;
-	if (v > len - off) return -1;
+	if (HW_UNLIKELY(v > len - off)) return -1;
 	h->pn_offset = off;
 	h->packet_len = off + (size_t)v;
 	return 0;
+}
+
+int hw_qw_parse(const uint8_t *p, size_t len, size_t dcid_len_short, hw_qw_hdr *h) {
+	h->scid = NULL;
+	h->scid_len = 0;
+	h->token = NULL;
+	h->token_len = 0;
+	h->pn_offset = 0;
+	if (HW_UNLIKELY(len < 1)) return -1;
+	uint8_t b0 = p[0];
+	if (HW_LIKELY((b0 & 0xc0u) == 0x40u)) {
+		// Short header: only version 1 has one, and its fixed bit is set.
+		if (HW_UNLIKELY(dcid_len_short > CID_MAX || len < 1 + dcid_len_short)) return -1;
+		h->type = HW_QW_SHORT;
+		h->version = HW_QUIC_VERSION_1;
+		h->dcid = p + 1;
+		h->dcid_len = (uint8_t)dcid_len_short;
+		h->pn_offset = 1 + dcid_len_short;
+		h->packet_len = len;
+		return 0;
+	}
+	if (HW_UNLIKELY(!(b0 & 0x80u))) return -1;
+	return parse_long(p, len, b0, h);
 }
 
 uint64_t hw_qw_pn_decode(int64_t largest, uint64_t truncated, size_t pn_len) {
@@ -255,10 +270,7 @@ size_t hw_qw_pn_len(uint64_t pn, int64_t largest_acked) {
 		unacked = pn > (uint64_t)largest_acked ? pn - (uint64_t)largest_acked : 1;
 	}
 	// At least one bit more than log2 of the unacknowledged range: unacked <= 2^(8n - 1).
-	for (size_t n = 1; n < PN_LEN_MAX; n++) {
-		if (unacked <= (uint64_t)1 << (8 * n - 1)) return n;
-	}
-	return PN_LEN_MAX;
+	return 1u + (size_t)(unacked > 0x80u) + (size_t)(unacked > 0x8000u) + (size_t)(unacked > 0x800000u);
 }
 
 // ---- Packet protection ----------------------------------------------------------------------
@@ -334,8 +346,13 @@ int hw_qw_hp_mask(const hw_qw_keys *k, const uint8_t sample[16], uint8_t mask[5]
 	}
 	if (k->cipher == HW_TLS_CIPHER_CHACHA20) {
 		static const uint8_t zeros[5] = {0};
-		uint32_t counter = (uint32_t)sample[0] | (uint32_t)sample[1] << 8 | (uint32_t)sample[2] << 16 |
-		                   (uint32_t)sample[3] << 24;
+		uint32_t counter;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		memcpy(&counter, sample, 4);
+#else
+		counter = (uint32_t)sample[0] | (uint32_t)sample[1] << 8 | (uint32_t)sample[2] << 16 |
+		          (uint32_t)sample[3] << 24;
+#endif
 		hw_chacha20_xor(k->hp, counter, sample + 4, zeros, mask, 5);
 		return 0;
 	}
@@ -374,21 +391,25 @@ size_t hw_qw_protect_pieces(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset,
 	case 1:
 		pnb[0] = (uint8_t)pn;
 		break;
-	case 2:
+	case 2: {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		uint16_t b = __builtin_bswap16((uint16_t)pn);
+		memcpy(pnb, &b, 2);
+#else
 		pnb[0] = (uint8_t)(pn >> 8);
 		pnb[1] = (uint8_t)pn;
+#endif
 		break;
+	}
 	case 3:
 		pnb[0] = (uint8_t)(pn >> 16);
 		pnb[1] = (uint8_t)(pn >> 8);
 		pnb[2] = (uint8_t)pn;
 		break;
-	default:
-		pnb[0] = (uint8_t)(pn >> 24);
-		pnb[1] = (uint8_t)(pn >> 16);
-		pnb[2] = (uint8_t)(pn >> 8);
-		pnb[3] = (uint8_t)pn;
+	default: {
+		put_be32(pnb, (uint32_t)pn);
 		break;
+	}
 	}
 	size_t hdr_len = pn_offset + pn_len;
 	uint8_t nonce[HW_AEAD_NONCE];

@@ -8596,7 +8596,7 @@ static int compat_on_http(void *state, const hw_app_http_req *req, hw_app_http_r
 				if (req->body && req->body_len > 0) {
 					(void)json_extract_i64((const char *)req->body, req->body_len, "value", &val);
 				}
-				char ej[192];
+				char ej[sizeof(path_buf) + 64];
 				snprintf(ej, sizeof(ej), "{\"path\":\"%s\",\"value\":%" PRId64 "}", path_buf + 24, val);
 				return resp_send_static_json(resp, 200, ej, is_head);
 			}

@@ -775,7 +775,8 @@ static int find_and_copy_repo_poster(const char *repo_dir, const char *dst_path)
 	                                    "docs/poster.png", "public/poster.png", "public/og.png"};
 	for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
 		char src[PATH_MAX];
-		snprintf(src, sizeof(src), "%s/%s", repo_dir, cands[i]);
+		int sn = snprintf(src, sizeof(src), "%s/%s", repo_dir, cands[i]);
+		if (sn < 0 || (size_t)sn >= sizeof(src)) continue;
 		size_t len = 0;
 		uint8_t *b = read_file_bytes(src, 8u * 1024u * 1024u, &len);
 		if (b && len >= 8 && memcmp(b, PNG_SIG, 8) == 0) {
@@ -2902,9 +2903,11 @@ static int find_doc_file(const char *dir, const char *const *cands, size_t ncand
 	if (!dir || !dir[0]) return -1;
 	for (size_t i = 0; i < ncands; i++) {
 		char p[PATH_MAX];
-		snprintf(p, sizeof(p), "%s/%s", dir, cands[i]);
+		int pn = snprintf(p, sizeof(p), "%s/%s", dir, cands[i]);
+		if (pn < 0 || (size_t)pn >= sizeof(p)) continue;
 		if (access(p, R_OK) == 0) {
-			snprintf(out, cap, "%s", p);
+			int on = snprintf(out, cap, "%s", p);
+			if (on < 0 || (size_t)on >= cap) return -1;
 			return 0;
 		}
 	}
@@ -4537,7 +4540,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			static const char *const rp_cands[] = {"package.json", "node/package.json"};
 			for (size_t ri = 0; ri < 2; ri++) {
 				char pjp[PATH_MAX];
-				snprintf(pjp, sizeof(pjp), "%s/%s", repo_dir, rp_cands[ri]);
+				int pjn = snprintf(pjp, sizeof(pjp), "%s/%s", repo_dir, rp_cands[ri]);
+				if (pjn < 0 || (size_t)pjn >= sizeof(pjp)) continue;
 				size_t pjlen = 0;
 				uint8_t *pj = read_file_bytes(pjp, 256u * 1024u, &pjlen);
 				if (pj) {
