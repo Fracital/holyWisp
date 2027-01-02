@@ -22,19 +22,36 @@
 
 extern int hw_x25519_bmi2(uint8_t out[HW_X25519_LEN], const uint8_t scalar[HW_X25519_LEN],
                           const uint8_t point[HW_X25519_LEN]);
+extern int hw_x25519_avx512ifma(uint8_t out[HW_X25519_LEN], const uint8_t scalar[HW_X25519_LEN],
+                                const uint8_t point[HW_X25519_LEN]);
 
-static _Atomic int g_x25519_bmi2_adx = -1;
+/* 0 = scalar C, 1 = BMI2+ADX, 2 = AVX-512 IFMA + VL + BMI2 + ADX */
+static _Atomic int g_x25519_impl = -1;
 
-static int x25519_has_bmi2_adx(void) {
-	int v = atomic_load_explicit(&g_x25519_bmi2_adx, memory_order_relaxed);
+static uint64_t x25519_xgetbv0(void) {
+	unsigned eax = 0, edx = 0;
+	__asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
+	return ((uint64_t)edx << 32) | eax;
+}
+
+static int x25519_get_impl(void) {
+	int v = atomic_load_explicit(&g_x25519_impl, memory_order_relaxed);
 	if (v >= 0) return v;
 	unsigned a = 0, b = 0, c = 0, d = 0;
-	int ok = 0;
+	int impl = 0;
 	if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
-		ok = ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0);
+		int bmi2_adx = ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0);
+		if (bmi2_adx) {
+			impl = 1;
+			int avx512_ifma_vl =
+			    ((b & (1u << 16)) != 0) && ((b & (1u << 21)) != 0) && ((b & (1u << 31)) != 0);
+			if (avx512_ifma_vl && __get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27)) != 0) {
+				if ((x25519_xgetbv0() & 0xe6ULL) == 0xe6ULL) impl = 2;
+			}
+		}
 	}
-	atomic_store_explicit(&g_x25519_bmi2_adx, ok, memory_order_relaxed);
-	return ok;
+	atomic_store_explicit(&g_x25519_impl, impl, memory_order_relaxed);
+	return impl;
 }
 #elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
 extern int hw_x25519_arm64(uint8_t out[HW_X25519_LEN], const uint8_t scalar[HW_X25519_LEN],
@@ -406,7 +423,9 @@ static void wipe(void *p, size_t n) {
 
 int hw_x25519(uint8_t out[HW_X25519_LEN], const uint8_t scalar[HW_X25519_LEN], const uint8_t point[HW_X25519_LEN]) {
 #if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM)
-	if (x25519_has_bmi2_adx()) return hw_x25519_bmi2(out, scalar, point);
+	int impl = x25519_get_impl();
+	if (impl == 2) return hw_x25519_avx512ifma(out, scalar, point);
+	if (impl == 1) return hw_x25519_bmi2(out, scalar, point);
 #elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
 	return hw_x25519_arm64(out, scalar, point);
 #endif

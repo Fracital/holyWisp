@@ -1,137 +1,114 @@
 /*
- * src/common/asm/sha512_x64.S - AVX-512VL and AVX2+BMI2 SHA-512 compression kernels (SysV x86-64).
+ * src/common/asm/sha512_x64.S - Hybrid AVX-512VL/AVX2 + BMI2 SHA-512 compression kernels (SysV x86-64).
  *
  * Exports:
  *   void hw_sha512_blocks_avx512_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
  *   void hw_sha512_blocks_avx2_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
  *
+ * Design:
+ *   On Zen 4, EVEX vprorq has 2-cycle latency whereas GPR BMI2 rorx has 1-cycle latency and
+ *   4/cycle throughput across the integer ALU pipes, completely separate from the FP/SIMD pipes.
+ *   We run the 4-wide YMM message schedule (W[i..i+3] + K[i..i+3]) on the SIMD unit in parallel
+ *   with pipelined BMI2 rorx scalar rounds on the integer ALU unit, feeding WK through a hot
+ *   L1D stack buffer.
+ *   Both kernels preserve .note.GNU-stack PROGBITS and exit with vzeroupper.
+ *
  * Caller must verify CPU features via CPUID/XGETBV before calling:
- *   - avx512: AVX-512F + AVX-512VL + AVX-512BW (vprorq + vpternlogq + valignq + vpshufb)
- *   - avx2:   AVX2 + BMI2 (YMM 4-wide message schedule + rorx scalar rounds)
+ *   - avx512: AVX-512F + AVX-512VL + AVX-512BW (and BMI2 on x86-64 AVX-512 parts)
+ *   - avx2:   AVX2 + BMI2
  */
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 
 	.text
 
 /* ==========================================================================
- * AVX-512VL kernel: XMM-EVEX compression rounds with pre-pipelined
- * YMM-EVEX 4-wide message schedule (zero GPR<->XMM crossings, zero spills).
+ * Shared BMI2 rorx round macro (classic OpenSSL BMI2 pattern, 4-cyc latency).
  *
- * Schedule computes W[i+4..i+7] + K[i+4..i+7] into a double-buffered pair of
- * XMM register quads so the 4 rounds execute on the current WK while the
- * next 4 WK words run on the 256-bit ALU in parallel.
+ * Invariants on entry:
+ *   %rax = b ^ c
+ *   %rsp = WK[0..79] (640 bytes, 16-byte aligned)
+ * Clobbers: %rax, %r10, %r11, %r14, %r15.
+ * Updates: d <- e_new, h <- a_new, %rax <- a ^ b.
+ * ========================================================================== */
+.macro SHA512_RORX_ROUND a, b, c, d, e, f, g, h, wkoff
+	addq	\wkoff(%rsp), \h			/* h = h + wk */
+	movq	\f, %r11
+	xorq	\g, %r11			/* f ^ g */
+	andq	\e, %r11			/* e & (f^g) */
+	xorq	\g, %r11			/* Ch(e,f,g) */
+	addq	%r11, \h			/* h + wk + Ch */
+	rorx	$14, \e, %r14
+	rorx	$18, \e, %r15
+	rorx	$41, \e, %r11
+	xorq	%r15, %r14
+	xorq	%r11, %r14			/* s1(e) */
+	addq	%r14, \h			/* T1 */
+	addq	\h, \d				/* e_new = d + T1 */
+	movq	\a, %r10
+	xorq	\b, %r10			/* a ^ b (also next round's b^c) */
+	andq	%r10, %rax			/* (a^b) & (b^c) */
+	xorq	\b, %rax			/* Maj(a,b,c) */
+	addq	%rax, \h			/* T1 + Maj */
+	movq	%r10, %rax			/* next round: b^c = a^b */
+	rorx	$28, \a, %r14
+	rorx	$34, \a, %r15
+	rorx	$39, \a, %r11
+	xorq	%r15, %r14
+	xorq	%r11, %r14			/* s0(a) */
+	addq	%r14, \h			/* a_new = T1 + Maj + s0 */
+.endm
+
+/* Run 4 consecutive rounds at stack offsets base+0, +8, +16, +24. */
+.macro SHA512_RORX_4R a, b, c, d, e, f, g, h, base
+	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, (\base + 0)
+	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, (\base + 8)
+	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, (\base + 16)
+	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, (\base + 24)
+.endm
+
+/* ==========================================================================
+ * AVX-512VL hybrid kernel: YMM-EVEX 4-wide message schedule (valignq, vprorq,
+ * vpternlogq) interleaved inside the BMI2 rorx integer rounds.
+ *
+ * Schedule for W[k..k+3] runs during rounds (k-16)..(k-13), so every WK word
+ * is written to stack 16 rounds (~80-95 cycles) before it is consumed.
  * ========================================================================== */
 
-/* One round with s1(e)/Ch(e,f,g) and s0(a)/Maj(a,b,c) fully interleaved.
- * Pre-adds d + h + wk early so e_new retires 1 cycle ahead of a_new. */
-.macro SHA512_EVEX_ROUND a, b, c, d, e, f, g, h, wk
-	vpaddq		\wk, \h, %xmm17			/* h + wk */
-	vprorq		$14, \e, %xmm16
-	vprorq		$18, \e, %xmm18
-	vprorq		$41, \e, %xmm28
-	vmovdqa64	\e, %xmm19
-	vpternlogq	$0xca, \g, \f, %xmm19		/* Ch(e, f, g) */
-	vprorq		$28, \a, %xmm26
-	vprorq		$34, \a, %xmm27
-	vprorq		$39, \a, %xmm29
-	vpaddq		\d, %xmm17, %xmm30		/* d + h + wk */
-	vpternlogq	$0x96, %xmm18, %xmm28, %xmm16	/* s1(e) */
-	vpaddq		%xmm19, %xmm17, %xmm17		/* h + wk + Ch */
-	vpaddq		%xmm19, %xmm30, %xmm30		/* d + h + wk + Ch */
-	vmovdqa64	\a, \h
-	vpternlogq	$0xe8, \c, \b, \h		/* Maj(a, b, c) */
-	vpternlogq	$0x96, %xmm27, %xmm29, %xmm26	/* s0(a) */
-	vpaddq		%xmm16, %xmm17, %xmm17		/* T1 */
-	vpaddq		%xmm16, %xmm30, \d		/* e_new = d + T1 */
-	vpaddq		%xmm26, \h, \h			/* s0 + Maj */
-	vpaddq		%xmm17, \h, \h			/* a_new = T1 + s0 + Maj */
-.endm
+.macro SHA512_EVEX_4R_INTERLEAVED a, b, c, d, e, f, g, h, rbase, w0, w1, w2, w3, w0x, outoff
+	/* Round 0 + s0(W[i-15..i-12]) + W[i-16] + W[i-7] */
+	valignq		$1, \w0, \w1, %ymm8
+	valignq		$1, \w2, \w3, %ymm9
+	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, (\rbase + 0)
+	vprorq		$1, %ymm8, %ymm10
+	vprorq		$8, %ymm8, %ymm11
+	vpsrlq		$7, %ymm8, %ymm8
+	vpternlogq	$0x96, %ymm10, %ymm11, %ymm8	/* s0 */
+	vpaddq		%ymm9, \w0, \w0
+	vpaddq		%ymm8, \w0, \w0
 
-/* Advance W window by 4 words: w0 = W[i-16..i-13] -> W[i..i+3]. */
-.macro SHA512_EVEX_SCHED w0, w1, w2, w3
-	valignq		$1, \w0, \w1, %ymm13		/* W[i-15..i-12] */
-	valignq		$1, \w2, \w3, %ymm14		/* W[i-7..i-4] */
-	vprorq		$1, %ymm13, %ymm15
-	vprorq		$8, %ymm13, %ymm16
-	vpsrlq		$7, %ymm13, %ymm13
-	vpternlogq	$0x96, %ymm15, %ymm16, %ymm13	/* s0(W[i-15..i-12]) */
-	vpaddq		%ymm14, \w0, \w0
-	vpaddq		%ymm13, \w0, \w0
+	/* Round 1 + s1(W[i-2], W[i-1]) -> [W[i], W[i+1]] */
+	vextracti64x2	$1, \w3, %xmm10
+	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, (\rbase + 8)
+	vprorq		$19, %xmm10, %xmm11
+	vprorq		$61, %xmm10, %xmm12
+	vpsrlq		$6, %xmm10, %xmm10
+	vpternlogq	$0x96, %xmm11, %xmm12, %xmm10
+	vextracti64x2	$1, \w0, %xmm9
+	vpaddq		\w0x, %xmm10, %xmm10		/* [W[i], W[i+1]] */
 
-	vextracti64x2	$1, \w3, %xmm15			/* [W[i-2], W[i-1]] */
-	vprorq		$19, %xmm15, %xmm16
-	vprorq		$61, %xmm15, %xmm17
-	vpsrlq		$6, %xmm15, %xmm15
-	vpternlogq	$0x96, %xmm16, %xmm17, %xmm15	/* s1(W[i-2], W[i-1]) */
-	vmovdqa64	\w0, %ymm14
-	vpaddq		%xmm14, %xmm15, %xmm15		/* [W[i], W[i+1]] */
+	/* Round 2 + s1(W[i], W[i+1]) -> [W[i+2], W[i+3]] */
+	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, (\rbase + 16)
+	vprorq		$19, %xmm10, %xmm11
+	vprorq		$61, %xmm10, %xmm12
+	vpsrlq		$6, %xmm10, %xmm8
+	vpternlogq	$0x96, %xmm11, %xmm12, %xmm8
+	vpaddq		%xmm9, %xmm8, %xmm8		/* [W[i+2], W[i+3]] */
+	vinserti64x2	$1, %xmm8, %ymm10, \w0
 
-	vprorq		$19, %xmm15, %xmm16
-	vprorq		$61, %xmm15, %xmm17
-	vpsrlq		$6, %xmm15, %xmm18
-	vpternlogq	$0x96, %xmm16, %xmm17, %xmm18	/* s1(W[i], W[i+1]) */
-	vextracti64x2	$1, %ymm14, %xmm19
-	vpaddq		%xmm19, %xmm18, %xmm18		/* [W[i+2], W[i+3]] */
-	vinserti64x2	$1, %xmm18, %ymm15, \w0		/* W[i..i+3] */
-.endm
-
-/* Split wk_ymm + K[koff] into 4 low-qword XMM regs (xmm20..xmm23). */
-.macro SHA512_EVEX_PREP_WK wk_ymm, koff
-	vpaddq		\koff(%rax), \wk_ymm, %ymm20
-	vextracti64x2	$1, %ymm20, %xmm22
-	vpsrldq		$8, %xmm20, %xmm21
-	vpsrldq		$8, %xmm22, %xmm23
-.endm
-
-/* Run 4 rounds on xmm20..xmm23 while interleaving the NEXT 4-word schedule.
- * Splits SCHED across rounds 0..2? Simpler: run SCHED before extracting next WK. */
-.macro SHA512_EVEX_4ROUNDS_RUN a, b, c, d, e, f, g, h
-	SHA512_EVEX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, %xmm20
-	SHA512_EVEX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, %xmm21
-	SHA512_EVEX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, %xmm22
-	SHA512_EVEX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, %xmm23
-.endm
-
-/* Run 4 rounds using xmm20..xmm23, and compute next W window (w0 <- next) INSIDE rounds 0..3! */
-.macro SHA512_EVEX_4R_PIPELINED a, b, c, d, e, f, g, h, w0, w1, w2, w3, next_koff
-	/* Round 0 + first half of schedule (s0) */
-	valignq		$1, \w0, \w1, %ymm13
-	valignq		$1, \w2, \w3, %ymm14
-	SHA512_EVEX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, %xmm20
-	vprorq		$1, %ymm13, %ymm15
-	vprorq		$8, %ymm13, %ymm30
-	vpsrlq		$7, %ymm13, %ymm13
-	vpternlogq	$0x96, %ymm15, %ymm30, %ymm13
-	vpaddq		%ymm14, \w0, \w0
-	vpaddq		%ymm13, \w0, \w0
-
-	/* Round 1 + s1(w-2, w-1) */
-	vextracti64x2	$1, \w3, %xmm15
-	SHA512_EVEX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, %xmm21
-	vprorq		$19, %xmm15, %xmm30
-	vprorq		$61, %xmm15, %xmm31
-	vpsrlq		$6, %xmm15, %xmm15
-	vpternlogq	$0x96, %xmm30, %xmm31, %xmm15
-	vmovdqa64	\w0, %ymm14
-	vpaddq		%xmm14, %xmm15, %xmm15
-
-	/* Round 2 + s1(w0, w1) */
-	SHA512_EVEX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, %xmm22
-	vprorq		$19, %xmm15, %xmm30
-	vprorq		$61, %xmm15, %xmm31
-	vpsrlq		$6, %xmm15, %xmm13
-	vpternlogq	$0x96, %xmm30, %xmm31, %xmm13
-	vextracti64x2	$1, %ymm14, %xmm14
-	vpaddq		%xmm14, %xmm13, %xmm13
-	vinserti64x2	$1, %xmm13, %ymm15, \w0
-
-	/* Round 3 + prepare next WK (w0 + K[next_koff]) */
-	vpaddq		\next_koff(%rax), \w0, %ymm14
-	SHA512_EVEX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, %xmm23
-	vmovdqa64	%xmm14, %xmm20
-	vextracti64x2	$1, %ymm14, %xmm22
-	vpsrldq		$8, %xmm20, %xmm21
-	vpsrldq		$8, %xmm22, %xmm23
+	/* Round 3 + add K and store WK[outoff..outoff+31] */
+	vpaddq		(.Ls512_k + \outoff)(%rip), \w0, %ymm8
+	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, (\rbase + 24)
+	vmovdqu64	%ymm8, \outoff(%rsp)
 .endm
 
 	.p2align 5
@@ -141,91 +118,117 @@ hw_sha512_blocks_avx512_asm:
 	testq	%rdx, %rdx
 	jz	.Ls512_512_done
 
-	vmovdqa64	.Ls512_bswap(%rip), %ymm12
-	leaq		.Ls512_k(%rip), %rax
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	subq	$680, %rsp
+	movq	%rdi, 640(%rsp)
+	movq	%rsi, 648(%rsp)
+	movq	%rdx, 656(%rsp)
 
-	vmovdqu64	0(%rdi), %ymm24			/* h[0..3] */
-	vmovdqu64	32(%rdi), %ymm25		/* h[4..7] */
+	vmovdqa64	.Ls512_bswap(%rip), %ymm15
+
+	/* Load initial state h[0..7] once into GPRs across multi-block loops */
+	movq	0(%rdi), %rcx			/* a */
+	movq	8(%rdi), %rdx			/* b */
+	movq	16(%rdi), %rsi			/* c */
+	movq	24(%rdi), %rdi			/* d */
+	movq	640(%rsp), %rbx
+	movq	32(%rbx), %r8			/* e */
+	movq	40(%rbx), %r9			/* f */
+	movq	48(%rbx), %r12			/* g */
+	movq	56(%rbx), %r13			/* h */
 
 	.p2align 5
 .Ls512_512_loop:
-	/* Unpack state into xmm0..xmm7 */
-	vmovdqa64	%xmm24, %xmm0			/* a = h[0] */
-	vextracti64x2	$1, %ymm24, %xmm2		/* c = h[2] */
-	vmovdqa64	%xmm25, %xmm4			/* e = h[4] */
-	vextracti64x2	$1, %ymm25, %xmm6		/* g = h[6] */
-	vpsrldq		$8, %xmm0, %xmm1		/* b = h[1] */
-	vpsrldq		$8, %xmm2, %xmm3		/* d = h[3] */
-	vpsrldq		$8, %xmm4, %xmm5		/* f = h[5] */
-	vpsrldq		$8, %xmm6, %xmm7		/* h = h[7] */
+	movq	648(%rsp), %rax
+	vmovdqu64	0(%rax), %ymm4
+	vmovdqu64	32(%rax), %ymm5
+	vmovdqu64	64(%rax), %ymm6
+	vmovdqu64	96(%rax), %ymm7
+	addq		$128, %rax
+	movq		%rax, 648(%rsp)
 
-	/* Load & byte-swap 128-byte block into ymm8..ymm11 */
-	vmovdqu64	0(%rsi), %ymm8
-	vmovdqu64	32(%rsi), %ymm9
-	vmovdqu64	64(%rsi), %ymm10
-	vmovdqu64	96(%rsi), %ymm11
-	addq		$128, %rsi
-	vpshufb		%ymm12, %ymm8, %ymm8
-	vpshufb		%ymm12, %ymm9, %ymm9
-	vpshufb		%ymm12, %ymm10, %ymm10
-	vpshufb		%ymm12, %ymm11, %ymm11
+	vpshufb		%ymm15, %ymm4, %ymm4
+	vpshufb		%ymm15, %ymm5, %ymm5
+	vpshufb		%ymm15, %ymm6, %ymm6
+	vpshufb		%ymm15, %ymm7, %ymm7
 
-	/* Rounds 0..15 (no schedule needed yet) */
-	SHA512_EVEX_PREP_WK %ymm8, 0
-	SHA512_EVEX_4ROUNDS_RUN %xmm0, %xmm1, %xmm2, %xmm3, %xmm4, %xmm5, %xmm6, %xmm7
-	SHA512_EVEX_PREP_WK %ymm9, 32
-	SHA512_EVEX_4ROUNDS_RUN %xmm4, %xmm5, %xmm6, %xmm7, %xmm0, %xmm1, %xmm2, %xmm3
-	SHA512_EVEX_PREP_WK %ymm10, 64
-	SHA512_EVEX_4ROUNDS_RUN %xmm0, %xmm1, %xmm2, %xmm3, %xmm4, %xmm5, %xmm6, %xmm7
-	SHA512_EVEX_PREP_WK %ymm11, 96
-	/* Overlap W[16..19] schedule with rounds 12..15! */
-	SHA512_EVEX_4R_PIPELINED %xmm4, %xmm5, %xmm6, %xmm7, %xmm0, %xmm1, %xmm2, %xmm3, %ymm8, %ymm9, %ymm10, %ymm11, 128
+	vpaddq		(.Ls512_k + 0)(%rip), %ymm4, %ymm8
+	vpaddq		(.Ls512_k + 32)(%rip), %ymm5, %ymm9
+	vpaddq		(.Ls512_k + 64)(%rip), %ymm6, %ymm10
+	vpaddq		(.Ls512_k + 96)(%rip), %ymm7, %ymm11
+	vmovdqu64	%ymm8, 0(%rsp)
+	vmovdqu64	%ymm9, 32(%rsp)
+	vmovdqu64	%ymm10, 64(%rsp)
+	vmovdqu64	%ymm11, 96(%rsp)
 
-	/* Rounds 16..63: 3 x 16-round fully pipelined blocks */
-	.irp rbase, 128, 256, 384
-	SHA512_EVEX_4R_PIPELINED %xmm0, %xmm1, %xmm2, %xmm3, %xmm4, %xmm5, %xmm6, %xmm7, %ymm9,  %ymm10, %ymm11, %ymm8,  (\rbase + 32)
-	SHA512_EVEX_4R_PIPELINED %xmm4, %xmm5, %xmm6, %xmm7, %xmm0, %xmm1, %xmm2, %xmm3, %ymm10, %ymm11, %ymm8,  %ymm9,  (\rbase + 64)
-	SHA512_EVEX_4R_PIPELINED %xmm0, %xmm1, %xmm2, %xmm3, %xmm4, %xmm5, %xmm6, %xmm7, %ymm11, %ymm8,  %ymm9,  %ymm10, (\rbase + 96)
-	SHA512_EVEX_4R_PIPELINED %xmm4, %xmm5, %xmm6, %xmm7, %xmm0, %xmm1, %xmm2, %xmm3, %ymm8,  %ymm9,  %ymm10, %ymm11, (\rbase + 128)
+	/* Initialize round invariant: %rax = b ^ c */
+	movq	%rdx, %rax
+	xorq	%rsi, %rax
+
+	/* Rounds 0..63 overlapped with schedule for W[16..79] (16 rounds ahead) */
+	.irp rbase, 0, 128, 256, 384
+	SHA512_EVEX_4R_INTERLEAVED %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, (\rbase + 0),  %ymm4, %ymm5, %ymm6, %ymm7, %xmm4, (\rbase + 128)
+	SHA512_EVEX_4R_INTERLEAVED %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, (\rbase + 32), %ymm5, %ymm6, %ymm7, %ymm4, %xmm5, (\rbase + 160)
+	SHA512_EVEX_4R_INTERLEAVED %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, (\rbase + 64), %ymm6, %ymm7, %ymm4, %ymm5, %xmm6, (\rbase + 192)
+	SHA512_EVEX_4R_INTERLEAVED %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, (\rbase + 96), %ymm7, %ymm4, %ymm5, %ymm6, %xmm7, (\rbase + 224)
 	.endr
 
-	/* Rounds 64..79: stop scheduling after W[76..79] is prepared */
-	SHA512_EVEX_4R_PIPELINED %xmm0, %xmm1, %xmm2, %xmm3, %xmm4, %xmm5, %xmm6, %xmm7, %ymm9,  %ymm10, %ymm11, %ymm8,  544
-	SHA512_EVEX_4R_PIPELINED %xmm4, %xmm5, %xmm6, %xmm7, %xmm0, %xmm1, %xmm2, %xmm3, %ymm10, %ymm11, %ymm8,  %ymm9,  576
-	SHA512_EVEX_4R_PIPELINED %xmm0, %xmm1, %xmm2, %xmm3, %xmm4, %xmm5, %xmm6, %xmm7, %ymm11, %ymm8,  %ymm9,  %ymm10, 608
-	SHA512_EVEX_4ROUNDS_RUN  %xmm4, %xmm5, %xmm6, %xmm7, %xmm0, %xmm1, %xmm2, %xmm3
+	/* Rounds 64..79: consume final precomputed WK[64..79] */
+	SHA512_RORX_4R %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, 512
+	SHA512_RORX_4R %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, 544
+	SHA512_RORX_4R %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, 576
+	SHA512_RORX_4R %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, 608
 
-	/* Repack [a,b,c,d] and [e,f,g,h] and accumulate into h[0..7] */
-	vpunpcklqdq	%xmm1, %xmm0, %xmm0
-	vpunpcklqdq	%xmm3, %xmm2, %xmm2
-	vpunpcklqdq	%xmm5, %xmm4, %xmm4
-	vpunpcklqdq	%xmm7, %xmm6, %xmm6
-	vinserti64x2	$1, %xmm2, %ymm0, %ymm0
-	vinserti64x2	$1, %xmm6, %ymm4, %ymm4
-	vpaddq		%ymm0, %ymm24, %ymm24
-	vpaddq		%ymm4, %ymm25, %ymm25
+	movq	640(%rsp), %rbx
+	addq	0(%rbx), %rcx
+	addq	8(%rbx), %rdx
+	addq	16(%rbx), %rsi
+	addq	24(%rbx), %rdi
+	addq	32(%rbx), %r8
+	addq	40(%rbx), %r9
+	addq	48(%rbx), %r12
+	addq	56(%rbx), %r13
+	movq	%rcx, 0(%rbx)
+	movq	%rdx, 8(%rbx)
+	movq	%rsi, 16(%rbx)
+	movq	%rdi, 24(%rbx)
+	movq	%r8, 32(%rbx)
+	movq	%r9, 40(%rbx)
+	movq	%r12, 48(%rbx)
+	movq	%r13, 56(%rbx)
 
-	decq		%rdx
-	jnz		.Ls512_512_loop
+	decq	656(%rsp)
+	jnz	.Ls512_512_loop
 
-	vmovdqu64	%ymm24, 0(%rdi)
-	vmovdqu64	%ymm25, 32(%rdi)
 	vzeroupper
+	addq	$680, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
 .Ls512_512_done:
 	ret
 	.size hw_sha512_blocks_avx512_asm, .-hw_sha512_blocks_avx512_asm
 
 /* ==========================================================================
- * AVX2 + BMI2 kernel: 4-wide YMM message schedule into stack WK[80] +
- * 8-way unrolled BMI2 rorx scalar compression rounds.
+ * AVX2 + BMI2 hybrid kernel: 4-wide YMM message schedule interleaved inside
+ * the same pipelined BMI2 rorx integer rounds.
  * ========================================================================== */
 
-.macro SHA512_AVX2_LOAD_SCHED w0, w1, w2, w3, outoff
+.macro SHA512_AVX2_4R_INTERLEAVED a, b, c, d, e, f, g, h, rbase, w0, w1, w2, w3, outoff
+	/* Round 0 + s0(W[i-15..i-12]) + W[i-16] + W[i-7] */
 	vperm2i128	$0x21, \w1, \w0, %ymm8
 	vpalignr	$8, \w0, %ymm8, %ymm8
 	vperm2i128	$0x21, \w3, \w2, %ymm9
 	vpalignr	$8, \w2, %ymm9, %ymm9
-
+	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, (\rbase + 0)
 	vpsrlq		$1, %ymm8, %ymm10
 	vpsllq		$63, %ymm8, %ymm11
 	vpor		%ymm11, %ymm10, %ymm10
@@ -235,11 +238,12 @@ hw_sha512_blocks_avx512_asm:
 	vpxor		%ymm11, %ymm10, %ymm10
 	vpsrlq		$7, %ymm8, %ymm8
 	vpxor		%ymm8, %ymm10, %ymm10
-
 	vpaddq		%ymm9, \w0, \w0
 	vpaddq		%ymm10, \w0, \w0
 
+	/* Round 1 + s1(W[i-2], W[i-1]) -> [W[i], W[i+1]] */
 	vextracti128	$1, \w3, %xmm8
+	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, (\rbase + 8)
 	vpsrlq		$19, %xmm8, %xmm10
 	vpsllq		$45, %xmm8, %xmm11
 	vpor		%xmm11, %xmm10, %xmm10
@@ -249,10 +253,11 @@ hw_sha512_blocks_avx512_asm:
 	vpxor		%xmm11, %xmm10, %xmm10
 	vpsrlq		$6, %xmm8, %xmm8
 	vpxor		%xmm8, %xmm10, %xmm10
-
 	vextracti128	$0, \w0, %xmm9
 	vpaddq		%xmm10, %xmm9, %xmm9
 
+	/* Round 2 + s1(W[i], W[i+1]) -> [W[i+2], W[i+3]] */
+	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, (\rbase + 16)
 	vpsrlq		$19, %xmm9, %xmm10
 	vpsllq		$45, %xmm9, %xmm11
 	vpor		%xmm11, %xmm10, %xmm10
@@ -262,42 +267,14 @@ hw_sha512_blocks_avx512_asm:
 	vpxor		%xmm11, %xmm10, %xmm10
 	vpsrlq		$6, %xmm9, %xmm8
 	vpxor		%xmm8, %xmm10, %xmm10
-
 	vextracti128	$1, \w0, %xmm11
 	vpaddq		%xmm10, %xmm11, %xmm11
 	vinserti128	$1, %xmm11, %ymm9, \w0
 
-	vpaddq		\outoff(%rax), \w0, %ymm8
+	/* Round 3 + add K and store WK[outoff..outoff+31] */
+	vpaddq		(.Ls512_k + \outoff)(%rip), \w0, %ymm8
+	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, (\rbase + 24)
 	vmovdqu		%ymm8, \outoff(%rsp)
-.endm
-
-.macro SHA512_RORX_ROUND a, b, c, d, e, f, g, h, wkoff
-	addq		\wkoff(%rsp), \h		/* h += wk */
-	movq		\f, %r10
-	xorq		\g, %r10
-	rorx		$14, \e, %r14
-	rorx		$18, \e, %r15
-	andq		\e, %r10
-	xorq		\g, %r10			/* r10 = Ch(e, f, g) */
-	addq		%r10, \h			/* h += Ch */
-	rorx		$41, \e, %r11
-	xorq		%r15, %r14
-	xorq		%r11, %r14			/* r14 = s1(e) */
-	rorx		$28, \a, %r10
-	rorx		$34, \a, %r11
-	addq		%r14, \h			/* h = T1 */
-	addq		\h, \d				/* e_new = d + T1 */
-	xorq		%r11, %r10
-	rorx		$39, \a, %r11
-	xorq		%r11, %r10			/* r10 = s0(a) */
-	addq		%r10, \h			/* h = T1 + s0 */
-	movq		\a, %r10
-	orq		\b, %r10
-	andq		\c, %r10
-	movq		\a, %r11
-	andq		\b, %r11
-	orq		%r11, %r10			/* r10 = Maj(a, b, c) */
-	addq		%r10, \h			/* a_new = T1 + s0 + Maj */
 .endm
 
 	.p2align 5
@@ -319,74 +296,73 @@ hw_sha512_blocks_avx2_asm:
 	movq	%rdx, 656(%rsp)
 
 	vmovdqu	.Ls512_bswap(%rip), %ymm15
-	leaq	.Ls512_k(%rip), %rax
+
+	movq	0(%rdi), %rcx
+	movq	8(%rdi), %rdx
+	movq	16(%rdi), %rsi
+	movq	24(%rdi), %rdi
+	movq	640(%rsp), %rbx
+	movq	32(%rbx), %r8
+	movq	40(%rbx), %r9
+	movq	48(%rbx), %r12
+	movq	56(%rbx), %r13
 
 	.p2align 5
 .Ls512_256_loop:
-	movq	648(%rsp), %rsi
-	vmovdqu	0(%rsi), %ymm4
-	vmovdqu	32(%rsi), %ymm5
-	vmovdqu	64(%rsi), %ymm6
-	vmovdqu	96(%rsi), %ymm7
-	addq	$128, %rsi
-	movq	%rsi, 648(%rsp)
+	movq	648(%rsp), %rax
+	vmovdqu	0(%rax), %ymm4
+	vmovdqu	32(%rax), %ymm5
+	vmovdqu	64(%rax), %ymm6
+	vmovdqu	96(%rax), %ymm7
+	addq	$128, %rax
+	movq	%rax, 648(%rsp)
 
 	vpshufb	%ymm15, %ymm4, %ymm4
 	vpshufb	%ymm15, %ymm5, %ymm5
 	vpshufb	%ymm15, %ymm6, %ymm6
 	vpshufb	%ymm15, %ymm7, %ymm7
 
-	vpaddq	0(%rax), %ymm4, %ymm8
-	vpaddq	32(%rax), %ymm5, %ymm9
-	vpaddq	64(%rax), %ymm6, %ymm10
-	vpaddq	96(%rax), %ymm7, %ymm11
+	vpaddq	(.Ls512_k + 0)(%rip), %ymm4, %ymm8
+	vpaddq	(.Ls512_k + 32)(%rip), %ymm5, %ymm9
+	vpaddq	(.Ls512_k + 64)(%rip), %ymm6, %ymm10
+	vpaddq	(.Ls512_k + 96)(%rip), %ymm7, %ymm11
 	vmovdqu	%ymm8, 0(%rsp)
 	vmovdqu	%ymm9, 32(%rsp)
 	vmovdqu	%ymm10, 64(%rsp)
 	vmovdqu	%ymm11, 96(%rsp)
 
-	.irp rbase, 128, 256, 384, 512
-	SHA512_AVX2_LOAD_SCHED %ymm4, %ymm5, %ymm6, %ymm7, (\rbase + 0)
-	SHA512_AVX2_LOAD_SCHED %ymm5, %ymm6, %ymm7, %ymm4, (\rbase + 32)
-	SHA512_AVX2_LOAD_SCHED %ymm6, %ymm7, %ymm4, %ymm5, (\rbase + 64)
-	SHA512_AVX2_LOAD_SCHED %ymm7, %ymm4, %ymm5, %ymm6, (\rbase + 96)
+	movq	%rdx, %rax
+	xorq	%rsi, %rax
+
+	.irp rbase, 0, 128, 256, 384
+	SHA512_AVX2_4R_INTERLEAVED %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, (\rbase + 0),  %ymm4, %ymm5, %ymm6, %ymm7, (\rbase + 128)
+	SHA512_AVX2_4R_INTERLEAVED %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, (\rbase + 32), %ymm5, %ymm6, %ymm7, %ymm4, (\rbase + 160)
+	SHA512_AVX2_4R_INTERLEAVED %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, (\rbase + 64), %ymm6, %ymm7, %ymm4, %ymm5, (\rbase + 192)
+	SHA512_AVX2_4R_INTERLEAVED %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, (\rbase + 96), %ymm7, %ymm4, %ymm5, %ymm6, (\rbase + 224)
 	.endr
 
-	movq	640(%rsp), %rbx
-	movq	0(%rbx), %rcx
-	movq	8(%rbx), %rdx
-	movq	16(%rbx), %rsi
-	movq	24(%rbx), %rdi
-	movq	32(%rbx), %r8
-	movq	40(%rbx), %r9
-	movq	48(%rbx), %r12
-	movq	56(%rbx), %r13
-
-	xorl	%ebp, %ebp
-.Ls512_256_rloop:
-	SHA512_RORX_ROUND %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, 0
-	SHA512_RORX_ROUND %r13, %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, 8
-	SHA512_RORX_ROUND %r12, %r13, %rcx, %rdx, %rsi, %rdi, %r8, %r9, 16
-	SHA512_RORX_ROUND %r9, %r12, %r13, %rcx, %rdx, %rsi, %rdi, %r8, 24
-	SHA512_RORX_ROUND %r8, %r9, %r12, %r13, %rcx, %rdx, %rsi, %rdi, 32
-	SHA512_RORX_ROUND %rdi, %r8, %r9, %r12, %r13, %rcx, %rdx, %rsi, 40
-	SHA512_RORX_ROUND %rsi, %rdi, %r8, %r9, %r12, %r13, %rcx, %rdx, 48
-	SHA512_RORX_ROUND %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, %rcx, 56
-	addq	$64, %rsp
-	incl	%ebp
-	cmpl	$10, %ebp
-	jb	.Ls512_256_rloop
-	subq	$640, %rsp
+	SHA512_RORX_4R %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, 512
+	SHA512_RORX_4R %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, 544
+	SHA512_RORX_4R %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, 576
+	SHA512_RORX_4R %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, 608
 
 	movq	640(%rsp), %rbx
-	addq	%rcx, 0(%rbx)
-	addq	%rdx, 8(%rbx)
-	addq	%rsi, 16(%rbx)
-	addq	%rdi, 24(%rbx)
-	addq	%r8, 32(%rbx)
-	addq	%r9, 40(%rbx)
-	addq	%r12, 48(%rbx)
-	addq	%r13, 56(%rbx)
+	addq	0(%rbx), %rcx
+	addq	8(%rbx), %rdx
+	addq	16(%rbx), %rsi
+	addq	24(%rbx), %rdi
+	addq	32(%rbx), %r8
+	addq	40(%rbx), %r9
+	addq	48(%rbx), %r12
+	addq	56(%rbx), %r13
+	movq	%rcx, 0(%rbx)
+	movq	%rdx, 8(%rbx)
+	movq	%rsi, 16(%rbx)
+	movq	%rdi, 24(%rbx)
+	movq	%r8, 32(%rbx)
+	movq	%r9, 40(%rbx)
+	movq	%r12, 48(%rbx)
+	movq	%r13, 56(%rbx)
 
 	decq	656(%rsp)
 	jnz	.Ls512_256_loop

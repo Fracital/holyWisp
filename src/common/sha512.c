@@ -107,7 +107,7 @@ static int detect_sha512_level(void) {
 	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
 	if ((lo & 6) != 6) return 0;
 	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
-	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F) && (b & bit_AVX512VL) && (b & bit_AVX512BW)) return 2;
+	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F) && (b & bit_AVX512VL) && (b & bit_AVX512BW) && (b & bit_BMI2)) return 2;
 	if ((b & bit_AVX2) && (b & bit_BMI2)) return 1;
 	return 0;
 }

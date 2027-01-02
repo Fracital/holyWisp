@@ -68,13 +68,116 @@
 	movl	$0xffffffff, %eax
 	sbbq	%rax, %r13
 	sbbq	$0, %r14
-	sbbq	.Lp256_p3(%rip), %r15
+	movabsq	$0xffffffff00000001, %rcx
+	sbbq	%rcx, %r15
 	sbbq	$0, %rbp		/* CF=1 means t < p, keep r8..r11 */
 
 	cmovncq	%r12, %r8
 	cmovncq	%r13, %r9
 	cmovncq	%r14, %r10
 	cmovncq	%r15, %r11
+.endm
+
+/* --------------------------------------------------------------------------
+ * Inline macros for mod-p add / sub / double (zero call/ret overhead).
+ * Inputs: dst, a, b are stack-frame offsets (e.g. DJ_X1(%rsp)) or mem refs.
+ * Clobbers: rax, rcx, rdx, rsi, rdi, r8..r13.
+ * -------------------------------------------------------------------------- */
+.macro P256_ADD_P_OFF dst, a, b
+	movq	\a+0(%rsp), %r8
+	movq	\a+8(%rsp), %r9
+	movq	\a+16(%rsp), %r10
+	movq	\a+24(%rsp), %r11
+	xorl	%eax, %eax
+	addq	\b+0(%rsp), %r8
+	adcq	\b+8(%rsp), %r9
+	adcq	\b+16(%rsp), %r10
+	adcq	\b+24(%rsp), %r11
+	adcq	$0, %rax
+
+	movq	%r8, %r12
+	movq	%r9, %r13
+	movq	%r10, %rsi
+	movq	%r11, %rdx
+	subq	$-1, %r12
+	movl	$0xffffffff, %ecx
+	sbbq	%rcx, %r13
+	sbbq	$0, %rsi
+	movabsq	$0xffffffff00000001, %rdi
+	sbbq	%rdi, %rdx
+	sbbq	$0, %rax
+
+	cmovncq	%r12, %r8
+	cmovncq	%r13, %r9
+	cmovncq	%rsi, %r10
+	cmovncq	%rdx, %r11
+
+	movq	%r8, \dst+0(%rsp)
+	movq	%r9, \dst+8(%rsp)
+	movq	%r10, \dst+16(%rsp)
+	movq	%r11, \dst+24(%rsp)
+.endm
+
+.macro P256_DBL_P_OFF dst, a
+	movq	\a+0(%rsp), %r8
+	movq	\a+8(%rsp), %r9
+	movq	\a+16(%rsp), %r10
+	movq	\a+24(%rsp), %r11
+	xorl	%eax, %eax
+	addq	%r8, %r8
+	adcq	%r9, %r9
+	adcq	%r10, %r10
+	adcq	%r11, %r11
+	adcq	$0, %rax
+
+	movq	%r8, %r12
+	movq	%r9, %r13
+	movq	%r10, %rsi
+	movq	%r11, %rdx
+	subq	$-1, %r12
+	movl	$0xffffffff, %ecx
+	sbbq	%rcx, %r13
+	sbbq	$0, %rsi
+	movabsq	$0xffffffff00000001, %rdi
+	sbbq	%rdi, %rdx
+	sbbq	$0, %rax
+
+	cmovncq	%r12, %r8
+	cmovncq	%r13, %r9
+	cmovncq	%rsi, %r10
+	cmovncq	%rdx, %r11
+
+	movq	%r8, \dst+0(%rsp)
+	movq	%r9, \dst+8(%rsp)
+	movq	%r10, \dst+16(%rsp)
+	movq	%r11, \dst+24(%rsp)
+.endm
+
+.macro P256_SUB_P_OFF dst, a, b
+	movq	\a+0(%rsp), %r8
+	movq	\a+8(%rsp), %r9
+	movq	\a+16(%rsp), %r10
+	movq	\a+24(%rsp), %r11
+	subq	\b+0(%rsp), %r8
+	sbbq	\b+8(%rsp), %r9
+	sbbq	\b+16(%rsp), %r10
+	sbbq	\b+24(%rsp), %r11
+	sbbq	%rax, %rax
+
+	movq	%rax, %r12
+	movl	$0xffffffff, %ecx
+	andq	%rax, %rcx
+	movabsq	$0xffffffff00000001, %rdx
+	andq	%rax, %rdx
+	addq	%r12, %r8
+	adcq	%rcx, %r9
+	adcq	$0, %r10
+	adcq	%rdx, %r11
+
+	movq	%r8, \dst+0(%rsp)
+	movq	%r9, \dst+8(%rsp)
+	movq	%r10, \dst+16(%rsp)
+	movq	%r11, \dst+24(%rsp)
 .endm
 
 /* --------------------------------------------------------------------------
@@ -496,24 +599,175 @@ hw_p256_mont_mul_bmi2_adx:
 	ret
 
 /* --------------------------------------------------------------------------
+ * Macro: P256_REDC_N_STEP q_src, a0, a1, a2, a3, a4
+ * One SOS reduction step mod n (m_ptr in %rbp, m0inv in %rdi).
+ * Clobbers: rax, rbx, rcx, rdx.
+ * -------------------------------------------------------------------------- */
+.macro P256_REDC_N_STEP q_src, a0, a1, a2, a3, a4
+	movq	\q_src, %rdx
+	imulq	%rdi, %rdx
+	xorl	%eax, %eax
+	mulxq	0(%rbp), %rcx, %rbx
+	adcxq	%rcx, \a0
+	adoxq	%rbx, \a1
+	mulxq	8(%rbp), %rcx, %rbx
+	adcxq	%rcx, \a1
+	adoxq	%rbx, \a2
+	mulxq	16(%rbp), %rcx, %rbx
+	adcxq	%rcx, \a2
+	adoxq	%rbx, \a3
+	mulxq	24(%rbp), %rcx, %rbx
+	adcxq	%rcx, \a3
+	adoxq	%rbx, \a4
+	adcxq	%rax, \a4
+.endm
+
+/* --------------------------------------------------------------------------
+ * Internal: .Lp256_sqr_n_core
+ * Dedicated 10-mulx squaring + CIOS/SOS reduction mod group order n.
+ * rdi = out[4], rsi = a[4] (may alias freely).
+ * Uses register-resident operands & dual-carry chain with zero setc/seto.
+ * Clobbers: rax, rbx, rbp, rcx, rdx, r8..r15, rsi, rdi
+ * -------------------------------------------------------------------------- */
+	.p2align 4
+.Lp256_sqr_n_core:
+	pushq	%rdi
+	/* Off-diagonal: a0*a1, a0*a2, a0*a3 */
+	movq	0(%rsi), %rdx
+	mulxq	8(%rsi), %r9, %r10
+	mulxq	16(%rsi), %rax, %r11
+	addq	%rax, %r10
+	mulxq	24(%rsi), %rax, %r12
+	adcq	%rax, %r11
+	adcq	$0, %r12
+
+	/* a1*a2, a1*a3 */
+	movq	8(%rsi), %rdx
+	xorl	%eax, %eax
+	mulxq	16(%rsi), %rax, %rbx
+	adcxq	%rax, %r11
+	adoxq	%rbx, %r12
+	mulxq	24(%rsi), %rax, %r13
+	adcxq	%rax, %r12
+	movl	$0, %eax
+	adoxq	%rax, %r13
+	adcxq	%rax, %r13
+
+	/* a2*a3 */
+	movq	16(%rsi), %rdx
+	mulxq	24(%rsi), %rax, %r14
+	addq	%rax, %r13
+	adcq	$0, %r14
+
+	/* Double off-diagonal terms (r9..r14 << 1 -> r9..r15) */
+	xorl	%r15d, %r15d
+	addq	%r9, %r9
+	adcq	%r10, %r10
+	adcq	%r11, %r11
+	adcq	%r12, %r12
+	adcq	%r13, %r13
+	adcq	%r14, %r14
+	adcq	$0, %r15
+
+	/* Add diagonal squares */
+	movq	0(%rsi), %rdx
+	mulxq	%rdx, %r8, %rax
+	movq	8(%rsi), %rdx
+	mulxq	%rdx, %rbx, %rcx
+	addq	%rax, %r9
+	adcq	%rbx, %r10
+	adcq	%rcx, %r11
+	movq	16(%rsi), %rdx
+	mulxq	%rdx, %rax, %rbx
+	adcq	%rax, %r12
+	adcq	%rbx, %r13
+	movq	24(%rsi), %rdx
+	mulxq	%rdx, %rax, %rbx
+	adcq	%rax, %r14
+	adcq	%rbx, %r15
+
+	/* 4-round SOS reduction mod n into (r12..r15, rsi) */
+	leaq	.Lp256_n_m(%rip), %rbp
+	movq	.Lp256_n_m0inv(%rip), %rdi
+	xorl	%esi, %esi
+
+	/* Round 0: r8 -> zero; carry out CF+OF into r13..rsi */
+	P256_REDC_N_STEP %r8, %r8, %r9, %r10, %r11, %r12
+	setc	%al
+	seto	%cl
+	addb	%cl, %al
+	movzbl	%al, %eax
+	addq	%rax, %r13
+	adcq	$0, %r14
+	adcq	$0, %r15
+	adcq	$0, %rsi
+
+	/* Round 1 */
+	P256_REDC_N_STEP %r9, %r9, %r10, %r11, %r12, %r13
+	setc	%al
+	seto	%cl
+	addb	%cl, %al
+	movzbl	%al, %eax
+	addq	%rax, %r14
+	adcq	$0, %r15
+	adcq	$0, %rsi
+
+	/* Round 2 */
+	P256_REDC_N_STEP %r10, %r10, %r11, %r12, %r13, %r14
+	setc	%al
+	seto	%cl
+	addb	%cl, %al
+	movzbl	%al, %eax
+	addq	%rax, %r15
+	adcq	$0, %rsi
+
+	/* Round 3 */
+	P256_REDC_N_STEP %r11, %r11, %r12, %r13, %r14, %r15
+	setc	%al
+	seto	%cl
+	addb	%cl, %al
+	movzbl	%al, %eax
+	addq	%rax, %rsi
+
+	/* Conditional subtract n from (r12, r13, r14, r15, rsi) */
+	movq	%r12, %r8
+	movq	%r13, %r9
+	movq	%r14, %r10
+	movq	%r15, %r11
+	subq	0(%rbp), %r12
+	sbbq	8(%rbp), %r13
+	sbbq	16(%rbp), %r14
+	sbbq	24(%rbp), %r15
+	sbbq	$0, %rsi
+	cmovncq	%r12, %r8
+	cmovncq	%r13, %r9
+	cmovncq	%r14, %r10
+	cmovncq	%r15, %r11
+
+	popq	%rdi
+	movq	%r8, 0(%rdi)
+	movq	%r9, 8(%rdi)
+	movq	%r10, 16(%rdi)
+	movq	%r11, 24(%rdi)
+	ret
+
+/* --------------------------------------------------------------------------
  * Internal: .Lp256_sqr_k_n
- * Squares [rsi] `ecx` times mod n into [rdi].
+ * Squares [rsi] `ecx` times mod n into [rdi] using dedicated 10-mulx sqr_n.
  * -------------------------------------------------------------------------- */
 	.p2align 4
 .Lp256_sqr_k_n:
 	subq	$16, %rsp
 	movl	%ecx, 0(%rsp)
 	movq	%rdi, 8(%rsp)
-	movq	%rsi, %rcx
-	call	.Lp256_mul_n_core
+	call	.Lp256_sqr_n_core
 	decl	0(%rsp)
 	jz	2f
 	.p2align 4
 1:
 	movq	8(%rsp), %rdi
 	movq	%rdi, %rsi
-	movq	%rdi, %rcx
-	call	.Lp256_mul_n_core
+	call	.Lp256_sqr_n_core
 	decl	0(%rsp)
 	jnz	1b
 2:
@@ -1571,53 +1825,26 @@ hw_p256_point_double_bmi2_adx:
 	call	.Lp256_mul_p_core
 
 	/* alpha = 3 * (X1 - delta) * (X1 + delta) */
-	leaq	DJ_T0(%rsp), %rdi
-	leaq	DJ_X1(%rsp), %rsi
-	leaq	DJ_DELTA(%rsp), %rcx
-	call	.Lp256_sub_p_core
-	leaq	DJ_T1(%rsp), %rdi
-	leaq	DJ_X1(%rsp), %rsi
-	leaq	DJ_DELTA(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_SUB_P_OFF DJ_T0, DJ_X1, DJ_DELTA
+	P256_ADD_P_OFF DJ_T1, DJ_X1, DJ_DELTA
 	leaq	DJ_ALPHA(%rsp), %rdi
 	leaq	DJ_T0(%rsp), %rsi
 	leaq	DJ_T1(%rsp), %rcx
 	call	.Lp256_mul_p_core
-	leaq	DJ_T0(%rsp), %rdi
-	leaq	DJ_ALPHA(%rsp), %rsi
-	leaq	DJ_ALPHA(%rsp), %rcx
-	call	.Lp256_add_p_core
-	leaq	DJ_ALPHA(%rsp), %rdi
-	leaq	DJ_T0(%rsp), %rsi
-	leaq	DJ_ALPHA(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_DBL_P_OFF DJ_T0, DJ_ALPHA
+	P256_ADD_P_OFF DJ_ALPHA, DJ_T0, DJ_ALPHA
 
 	/* X3 = alpha^2 - 8 * beta */
 	leaq	DJ_X3(%rsp), %rdi
 	leaq	DJ_ALPHA(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	DJ_T0(%rsp), %rdi
-	leaq	DJ_BETA(%rsp), %rsi
-	leaq	DJ_BETA(%rsp), %rcx
-	call	.Lp256_add_p_core		/* 2*beta */
-	leaq	DJ_T0(%rsp), %rdi
-	leaq	DJ_T0(%rsp), %rsi
-	leaq	DJ_T0(%rsp), %rcx
-	call	.Lp256_add_p_core		/* 4*beta */
-	leaq	DJ_T1(%rsp), %rdi
-	leaq	DJ_T0(%rsp), %rsi
-	leaq	DJ_T0(%rsp), %rcx
-	call	.Lp256_add_p_core		/* 8*beta */
-	leaq	DJ_X3(%rsp), %rdi
-	leaq	DJ_X3(%rsp), %rsi
-	leaq	DJ_T1(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_DBL_P_OFF DJ_T0, DJ_BETA
+	P256_DBL_P_OFF DJ_T0, DJ_T0
+	P256_DBL_P_OFF DJ_T1, DJ_T0
+	P256_SUB_P_OFF DJ_X3, DJ_X3, DJ_T1
 
 	/* Y3 = alpha * (4 * beta - X3) - 8 * gamma^2 */
-	leaq	DJ_T0(%rsp), %rdi
-	leaq	DJ_T0(%rsp), %rsi
-	leaq	DJ_X3(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF DJ_T0, DJ_T0, DJ_X3
 	leaq	DJ_Y3(%rsp), %rdi
 	leaq	DJ_ALPHA(%rsp), %rsi
 	leaq	DJ_T0(%rsp), %rcx
@@ -1625,39 +1852,18 @@ hw_p256_point_double_bmi2_adx:
 	leaq	DJ_T1(%rsp), %rdi
 	leaq	DJ_GAMMA(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	DJ_T1(%rsp), %rdi
-	leaq	DJ_T1(%rsp), %rsi
-	leaq	DJ_T1(%rsp), %rcx
-	call	.Lp256_add_p_core		/* 2*gamma^2 */
-	leaq	DJ_T1(%rsp), %rdi
-	leaq	DJ_T1(%rsp), %rsi
-	leaq	DJ_T1(%rsp), %rcx
-	call	.Lp256_add_p_core		/* 4*gamma^2 */
-	leaq	DJ_T1(%rsp), %rdi
-	leaq	DJ_T1(%rsp), %rsi
-	leaq	DJ_T1(%rsp), %rcx
-	call	.Lp256_add_p_core		/* 8*gamma^2 */
-	leaq	DJ_Y3(%rsp), %rdi
-	leaq	DJ_Y3(%rsp), %rsi
-	leaq	DJ_T1(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_DBL_P_OFF DJ_T1, DJ_T1
+	P256_DBL_P_OFF DJ_T1, DJ_T1
+	P256_DBL_P_OFF DJ_T1, DJ_T1
+	P256_SUB_P_OFF DJ_Y3, DJ_Y3, DJ_T1
 
 	/* Z3 = (Y1 + Z1)^2 - gamma - delta */
-	leaq	DJ_T0(%rsp), %rdi
-	leaq	DJ_Y1(%rsp), %rsi
-	leaq	DJ_Z1(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_ADD_P_OFF DJ_T0, DJ_Y1, DJ_Z1
 	leaq	DJ_Z3(%rsp), %rdi
 	leaq	DJ_T0(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	DJ_Z3(%rsp), %rdi
-	leaq	DJ_Z3(%rsp), %rsi
-	leaq	DJ_GAMMA(%rsp), %rcx
-	call	.Lp256_sub_p_core
-	leaq	DJ_Z3(%rsp), %rdi
-	leaq	DJ_Z3(%rsp), %rsi
-	leaq	DJ_DELTA(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF DJ_Z3, DJ_Z3, DJ_GAMMA
+	P256_SUB_P_OFF DJ_Z3, DJ_Z3, DJ_DELTA
 
 	movq	DJ_R(%rsp), %rdi
 	.irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88
@@ -1814,28 +2020,19 @@ hw_p256_point_madd_jac_bmi2_adx:
 	jmp	.Lmadd_done
 
 2:
-	/* HH = H^2; I = 4 * HH; J = H * I */
+	/* H = U2 - X1; HH = H^2; I = 4 * HH; J = H * I */
 	leaq	MA_HH(%rsp), %rdi
 	leaq	MA_H(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	MA_I(%rsp), %rdi
-	leaq	MA_HH(%rsp), %rsi
-	leaq	MA_HH(%rsp), %rcx
-	call	.Lp256_add_p_core
-	leaq	MA_I(%rsp), %rdi
-	leaq	MA_I(%rsp), %rsi
-	leaq	MA_I(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_DBL_P_OFF MA_I, MA_HH
+	P256_DBL_P_OFF MA_I, MA_I
 	leaq	MA_J(%rsp), %rdi
 	leaq	MA_H(%rsp), %rsi
 	leaq	MA_I(%rsp), %rcx
 	call	.Lp256_mul_p_core
 
 	/* RV = 2 * (S2 - Y1) */
-	leaq	MA_RV(%rsp), %rdi
-	leaq	MA_RV(%rsp), %rsi
-	leaq	MA_RV(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_DBL_P_OFF MA_RV, MA_RV
 
 	/* V = X1 * I */
 	leaq	MA_V(%rsp), %rdi
@@ -1847,24 +2044,12 @@ hw_p256_point_madd_jac_bmi2_adx:
 	leaq	MA_X3(%rsp), %rdi
 	leaq	MA_RV(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	MA_X3(%rsp), %rdi
-	leaq	MA_X3(%rsp), %rsi
-	leaq	MA_J(%rsp), %rcx
-	call	.Lp256_sub_p_core
-	leaq	MA_T0(%rsp), %rdi
-	leaq	MA_V(%rsp), %rsi
-	leaq	MA_V(%rsp), %rcx
-	call	.Lp256_add_p_core
-	leaq	MA_X3(%rsp), %rdi
-	leaq	MA_X3(%rsp), %rsi
-	leaq	MA_T0(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF MA_X3, MA_X3, MA_J
+	P256_DBL_P_OFF MA_T0, MA_V
+	P256_SUB_P_OFF MA_X3, MA_X3, MA_T0
 
 	/* Y3 = RV * (V - X3) - 2 * Y1 * J */
-	leaq	MA_T0(%rsp), %rdi
-	leaq	MA_V(%rsp), %rsi
-	leaq	MA_X3(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF MA_T0, MA_V, MA_X3
 	leaq	MA_Y3(%rsp), %rdi
 	leaq	MA_RV(%rsp), %rsi
 	leaq	MA_T0(%rsp), %rcx
@@ -1874,14 +2059,8 @@ hw_p256_point_madd_jac_bmi2_adx:
 	addq	$32, %rsi
 	leaq	MA_J(%rsp), %rcx
 	call	.Lp256_mul_p_core
-	leaq	MA_T0(%rsp), %rdi
-	leaq	MA_T0(%rsp), %rsi
-	leaq	MA_T0(%rsp), %rcx
-	call	.Lp256_add_p_core
-	leaq	MA_Y3(%rsp), %rdi
-	leaq	MA_Y3(%rsp), %rsi
-	leaq	MA_T0(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_DBL_P_OFF MA_T0, MA_T0
+	P256_SUB_P_OFF MA_Y3, MA_Y3, MA_T0
 
 	/* Z3 = (Z1 + H)^2 - Z1Z1 - HH */
 	leaq	MA_T0(%rsp), %rdi
@@ -1892,14 +2071,8 @@ hw_p256_point_madd_jac_bmi2_adx:
 	leaq	MA_Z3(%rsp), %rdi
 	leaq	MA_T0(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	MA_Z3(%rsp), %rdi
-	leaq	MA_Z3(%rsp), %rsi
-	leaq	MA_Z1Z1(%rsp), %rcx
-	call	.Lp256_sub_p_core
-	leaq	MA_Z3(%rsp), %rdi
-	leaq	MA_Z3(%rsp), %rsi
-	leaq	MA_HH(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF MA_Z3, MA_Z3, MA_Z1Z1
+	P256_SUB_P_OFF MA_Z3, MA_Z3, MA_HH
 
 	movq	MA_R(%rsp), %rdi
 	.irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88
@@ -2475,34 +2648,19 @@ hw_p256_mul_g_bmi2_adx:
 	leaq	MG_T0(%rsp), %rcx
 	call	.Lp256_mul_p_core
 	/* H = U2 - X1; HH = H^2; I = 4 * HH; J = H * I */
-	leaq	MG_H(%rsp), %rdi
-	leaq	MG_U2(%rsp), %rsi
-	leaq	MG_ACC_X(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF MG_H, MG_U2, MG_ACC_X
 	leaq	MG_HH(%rsp), %rdi
 	leaq	MG_H(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	MG_I(%rsp), %rdi
-	leaq	MG_HH(%rsp), %rsi
-	leaq	MG_HH(%rsp), %rcx
-	call	.Lp256_add_p_core
-	leaq	MG_I(%rsp), %rdi
-	leaq	MG_I(%rsp), %rsi
-	leaq	MG_I(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_DBL_P_OFF MG_I, MG_HH
+	P256_DBL_P_OFF MG_I, MG_I
 	leaq	MG_J(%rsp), %rdi
 	leaq	MG_H(%rsp), %rsi
 	leaq	MG_I(%rsp), %rcx
 	call	.Lp256_mul_p_core
 	/* RV = 2 * (S2 - Y1) */
-	leaq	MG_RV(%rsp), %rdi
-	leaq	MG_S2(%rsp), %rsi
-	leaq	MG_ACC_Y(%rsp), %rcx
-	call	.Lp256_sub_p_core
-	leaq	MG_RV(%rsp), %rdi
-	leaq	MG_RV(%rsp), %rsi
-	leaq	MG_RV(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_SUB_P_OFF MG_RV, MG_S2, MG_ACC_Y
+	P256_DBL_P_OFF MG_RV, MG_RV
 	/* V = X1 * I */
 	leaq	MG_V(%rsp), %rdi
 	leaq	MG_ACC_X(%rsp), %rsi
@@ -2512,23 +2670,11 @@ hw_p256_mul_g_bmi2_adx:
 	leaq	MG_X3(%rsp), %rdi
 	leaq	MG_RV(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	MG_X3(%rsp), %rdi
-	leaq	MG_X3(%rsp), %rsi
-	leaq	MG_J(%rsp), %rcx
-	call	.Lp256_sub_p_core
-	leaq	MG_T0(%rsp), %rdi
-	leaq	MG_V(%rsp), %rsi
-	leaq	MG_V(%rsp), %rcx
-	call	.Lp256_add_p_core
-	leaq	MG_X3(%rsp), %rdi
-	leaq	MG_X3(%rsp), %rsi
-	leaq	MG_T0(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF MG_X3, MG_X3, MG_J
+	P256_DBL_P_OFF MG_T0, MG_V
+	P256_SUB_P_OFF MG_X3, MG_X3, MG_T0
 	/* Y3 = RV * (V - X3) - 2 * Y1 * J */
-	leaq	MG_T0(%rsp), %rdi
-	leaq	MG_V(%rsp), %rsi
-	leaq	MG_X3(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF MG_T0, MG_V, MG_X3
 	leaq	MG_Y3(%rsp), %rdi
 	leaq	MG_RV(%rsp), %rsi
 	leaq	MG_T0(%rsp), %rcx
@@ -2537,30 +2683,15 @@ hw_p256_mul_g_bmi2_adx:
 	leaq	MG_ACC_Y(%rsp), %rsi
 	leaq	MG_J(%rsp), %rcx
 	call	.Lp256_mul_p_core
-	leaq	MG_T0(%rsp), %rdi
-	leaq	MG_T0(%rsp), %rsi
-	leaq	MG_T0(%rsp), %rcx
-	call	.Lp256_add_p_core
-	leaq	MG_Y3(%rsp), %rdi
-	leaq	MG_Y3(%rsp), %rsi
-	leaq	MG_T0(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_DBL_P_OFF MG_T0, MG_T0
+	P256_SUB_P_OFF MG_Y3, MG_Y3, MG_T0
 	/* Z3 = (Z1 + H)^2 - Z1Z1 - HH */
-	leaq	MG_T0(%rsp), %rdi
-	leaq	MG_ACC_Z(%rsp), %rsi
-	leaq	MG_H(%rsp), %rcx
-	call	.Lp256_add_p_core
+	P256_ADD_P_OFF MG_T0, MG_ACC_Z, MG_H
 	leaq	MG_Z3(%rsp), %rdi
 	leaq	MG_T0(%rsp), %rsi
 	call	.Lp256_sqr_p_core
-	leaq	MG_Z3(%rsp), %rdi
-	leaq	MG_Z3(%rsp), %rsi
-	leaq	MG_Z1Z1(%rsp), %rcx
-	call	.Lp256_sub_p_core
-	leaq	MG_Z3(%rsp), %rdi
-	leaq	MG_Z3(%rsp), %rsi
-	leaq	MG_HH(%rsp), %rcx
-	call	.Lp256_sub_p_core
+	P256_SUB_P_OFF MG_Z3, MG_Z3, MG_Z1Z1
+	P256_SUB_P_OFF MG_Z3, MG_Z3, MG_HH
 
 	/* Branchless double select:
 	 *   tmp = (ACC_Z == 0) ? (qx, qy, R_MONT) : (X3, Y3, Z3)
@@ -2635,8 +2766,788 @@ hw_p256_mul_g_bmi2_adx:
 	ret
 	.size hw_p256_mul_g_bmi2_adx, .-hw_p256_mul_g_bmi2_adx
 
+/* --------------------------------------------------------------------------
+ * Exported: hw_p256_mul_g_avx512(x[4], y[4], z[4], k[4], table[][8])
+ * Constant-time w=6 signed Booth fixed-base multiplication using AVX-512F+VL
+ * unrolled-x4 64-byte ZMM masked linear table scans and inlined madd-2007-bl.
+ * Zero secret branches, zero secret-indexed loads, vzeroupper before return.
+ * -------------------------------------------------------------------------- */
+	.p2align 4
+	.globl hw_p256_mul_g_avx512
+	.type hw_p256_mul_g_avx512, @function
+hw_p256_mul_g_avx512:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	subq	$MG_SZ, %rsp
+
+	movq	%rdi, MG_OUT_X(%rsp)
+	movq	%rsi, MG_OUT_Y(%rsp)
+	movq	%rdx, MG_OUT_Z(%rsp)
+	movq	%r8,  MG_TAB(%rsp)
+
+	/* Copy k[0..3] with zero guard qword */
+	movq	0(%rcx), %rax
+	movq	%rax, MG_K+0(%rsp)
+	movq	8(%rcx), %rax
+	movq	%rax, MG_K+8(%rsp)
+	movq	16(%rcx), %rax
+	movq	%rax, MG_K+16(%rsp)
+	movq	24(%rcx), %rax
+	movq	%rax, MG_K+24(%rsp)
+	xorl	%eax, %eax
+	movq	%rax, MG_K+32(%rsp)
+
+	/* Window 0 Booth digit */
+	movq	MG_K+0(%rsp), %rax
+	shlq	$1, %rax
+	andl	$0x7f, %eax
+	movl	%eax, %ebx
+	shrl	$6, %ebx
+	andl	$0x3f, %eax
+	movl	%eax, %ecx
+	xorl	$0x3f, %ecx
+	testl	%ebx, %ebx
+	cmovnzq	%rcx, %rax
+	incq	%rax
+	shrq	$1, %rax
+	movq	%rax, MG_MAG(%rsp)
+
+	/* AVX-512 constant-time scan of window 0 (32 x 64 B entries, unrolled x4) */
+	vpbroadcastq	%rax, %zmm1
+	vpxorq		%zmm0, %zmm0, %zmm0
+	vpbroadcastq	.Lp256_scan_one(%rip), %zmm2
+	vmovdqa64	%zmm2, %zmm3
+	movq		MG_TAB(%rsp), %rsi
+	movl		$8, %ecx
+	.p2align 4
+.Lmga_scan0:
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	0(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	64(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	128(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	192(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	addq		$256, %rsi
+	decl		%ecx
+	jnz		.Lmga_scan0
+	movq		%rsi, MG_TAB(%rsp)
+	vmovdqu64	%zmm0, MG_QX(%rsp)
+
+	/* Conditional negate qy if sign != 0 && y != 0 */
+	movq	MG_QY+0(%rsp), %r12
+	movq	MG_QY+8(%rsp), %r13
+	movq	MG_QY+16(%rsp), %r14
+	movq	MG_QY+24(%rsp), %r15
+	movq	%r12, %rax
+	orq	%r13, %rax
+	orq	%r14, %rax
+	orq	%r15, %rax
+	testq	%rax, %rax
+	movl	$0, %ecx
+	cmovzq	%rcx, %rbx
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movabsq	$0xffffffff00000001, %rdi
+	subq	%r12, %rax
+	sbbq	%r13, %rdx
+	sbbq	%r14, %rcx
+	sbbq	%r15, %rdi
+	testq	%rbx, %rbx
+	cmovnzq	%rax, %r12
+	cmovnzq	%rdx, %r13
+	cmovnzq	%rcx, %r14
+	cmovnzq	%rdi, %r15
+
+	/* acc = mag ? (qx, qy, R_MONT) : (0, R_MONT, 0) */
+	movq	MG_MAG(%rsp), %rbx
+	testq	%rbx, %rbx
+	leaq	.Lp256_one_mont(%rip), %rsi
+	movq	MG_QX+0(%rsp), %r8
+	movq	MG_QX+8(%rsp), %r9
+	movq	MG_QX+16(%rsp), %r10
+	movq	MG_QX+24(%rsp), %r11
+	movq	%r8, MG_ACC_X+0(%rsp)
+	movq	%r9, MG_ACC_X+8(%rsp)
+	movq	%r10, MG_ACC_X+16(%rsp)
+	movq	%r11, MG_ACC_X+24(%rsp)
+	movq	0(%rsi), %rax
+	movq	8(%rsi), %rdx
+	movq	16(%rsi), %rcx
+	movq	24(%rsi), %rdi
+	cmovzq	%rax, %r12
+	cmovzq	%rdx, %r13
+	cmovzq	%rcx, %r14
+	cmovzq	%rdi, %r15
+	movq	%r12, MG_ACC_Y+0(%rsp)
+	movq	%r13, MG_ACC_Y+8(%rsp)
+	movq	%r14, MG_ACC_Y+16(%rsp)
+	movq	%r15, MG_ACC_Y+24(%rsp)
+	movl	$0, %r8d
+	cmovzq	%r8, %rax
+	cmovzq	%r8, %rdx
+	cmovzq	%r8, %rcx
+	cmovzq	%r8, %rdi
+	movq	%rax, MG_ACC_Z+0(%rsp)
+	movq	%rdx, MG_ACC_Z+8(%rsp)
+	movq	%rcx, MG_ACC_Z+16(%rsp)
+	movq	%rdi, MG_ACC_Z+24(%rsp)
+
+	/* Windows 1..42 (zmm2 keeps {1,1,...} live across entire loop) */
+	movq	$1, MG_WIN(%rsp)
+	.p2align 4
+.Lmga_loop:
+	movq	MG_WIN(%rsp), %rcx
+	leaq	(%rcx,%rcx,2), %rax
+	leaq	-1(%rax,%rax), %rcx
+	movq	%rcx, %rax
+	shrq	$6, %rax
+	movq	MG_K(%rsp,%rax,8), %rdx
+	movq	MG_K+8(%rsp,%rax,8), %r8
+	shrdq	%cl, %r8, %rdx
+	andl	$0x7f, %edx
+
+	movl	%edx, %ebx
+	shrl	$6, %ebx
+	andl	$0x3f, %edx
+	movl	%edx, %ecx
+	xorl	$0x3f, %ecx
+	testl	%ebx, %ebx
+	cmovnzq	%rcx, %rdx
+	incq	%rdx
+	shrq	$1, %rdx
+	movq	%rdx, MG_MAG(%rsp)
+
+	/* Public loop count: 8*4 = 32 for win 1..41, 4*4 = 16 for win 42 */
+	movl	$8, %ecx
+	movl	$4, %eax
+	cmpq	$42, MG_WIN(%rsp)
+	cmove	%eax, %ecx
+
+	vpbroadcastq	%rdx, %zmm1
+	vpxorq		%zmm0, %zmm0, %zmm0
+	vmovdqa64	%zmm2, %zmm3
+	movq		MG_TAB(%rsp), %rsi
+	.p2align 4
+.Lmga_scan:
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	0(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	64(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	128(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	vpcmpeqq	%zmm3, %zmm1, %k1
+	vmovdqu64	192(%rsi), %zmm4
+	vpblendmq	%zmm4, %zmm0, %zmm0{%k1}
+	vpaddq		%zmm2, %zmm3, %zmm3
+	addq		$256, %rsi
+	decl		%ecx
+	jnz		.Lmga_scan
+	movq		%rsi, MG_TAB(%rsp)
+	vmovdqu64	%zmm0, MG_QX(%rsp)
+
+	/* Conditional negate qy */
+	movq	MG_QY+0(%rsp), %r12
+	movq	MG_QY+8(%rsp), %r13
+	movq	MG_QY+16(%rsp), %r14
+	movq	MG_QY+24(%rsp), %r15
+	movq	%r12, %rax
+	orq	%r13, %rax
+	orq	%r14, %rax
+	orq	%r15, %rax
+	testq	%rax, %rax
+	movl	$0, %ecx
+	cmovzq	%rcx, %rbx
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movabsq	$0xffffffff00000001, %rdi
+	subq	%r12, %rax
+	sbbq	%r13, %rdx
+	sbbq	%r14, %rcx
+	sbbq	%r15, %rdi
+	testq	%rbx, %rbx
+	cmovnzq	%rax, %r12
+	cmovnzq	%rdx, %r13
+	cmovnzq	%rcx, %r14
+	cmovnzq	%rdi, %r15
+	movq	%r12, MG_QY+0(%rsp)
+	movq	%r13, MG_QY+8(%rsp)
+	movq	%r14, MG_QY+16(%rsp)
+	movq	%r15, MG_QY+24(%rsp)
+
+	/* Inlined madd-2007-bl (7M + 4S, zero add/sub call overhead) */
+	leaq	MG_Z1Z1(%rsp), %rdi
+	leaq	MG_ACC_Z(%rsp), %rsi
+	call	.Lp256_sqr_p_core
+	leaq	MG_U2(%rsp), %rdi
+	leaq	MG_QX(%rsp), %rsi
+	leaq	MG_Z1Z1(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	leaq	MG_T0(%rsp), %rdi
+	leaq	MG_ACC_Z(%rsp), %rsi
+	leaq	MG_Z1Z1(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	leaq	MG_S2(%rsp), %rdi
+	leaq	MG_QY(%rsp), %rsi
+	leaq	MG_T0(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	P256_SUB_P_OFF MG_H, MG_U2, MG_ACC_X
+	leaq	MG_HH(%rsp), %rdi
+	leaq	MG_H(%rsp), %rsi
+	call	.Lp256_sqr_p_core
+	P256_DBL_P_OFF MG_I, MG_HH
+	P256_DBL_P_OFF MG_I, MG_I
+	leaq	MG_J(%rsp), %rdi
+	leaq	MG_H(%rsp), %rsi
+	leaq	MG_I(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	P256_SUB_P_OFF MG_RV, MG_S2, MG_ACC_Y
+	P256_DBL_P_OFF MG_RV, MG_RV
+	leaq	MG_V(%rsp), %rdi
+	leaq	MG_ACC_X(%rsp), %rsi
+	leaq	MG_I(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	leaq	MG_X3(%rsp), %rdi
+	leaq	MG_RV(%rsp), %rsi
+	call	.Lp256_sqr_p_core
+	P256_SUB_P_OFF MG_X3, MG_X3, MG_J
+	P256_DBL_P_OFF MG_T0, MG_V
+	P256_SUB_P_OFF MG_X3, MG_X3, MG_T0
+	P256_SUB_P_OFF MG_T0, MG_V, MG_X3
+	leaq	MG_Y3(%rsp), %rdi
+	leaq	MG_RV(%rsp), %rsi
+	leaq	MG_T0(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	leaq	MG_T0(%rsp), %rdi
+	leaq	MG_ACC_Y(%rsp), %rsi
+	leaq	MG_J(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	P256_DBL_P_OFF MG_T0, MG_T0
+	P256_SUB_P_OFF MG_Y3, MG_Y3, MG_T0
+	P256_ADD_P_OFF MG_T0, MG_ACC_Z, MG_H
+	leaq	MG_Z3(%rsp), %rdi
+	leaq	MG_T0(%rsp), %rsi
+	call	.Lp256_sqr_p_core
+	P256_SUB_P_OFF MG_Z3, MG_Z3, MG_Z1Z1
+	P256_SUB_P_OFF MG_Z3, MG_Z3, MG_HH
+
+	/* Branchless double select with AVX-512 vpblendmq (96 B = 1 zmm + 1 ymm) */
+	movq	MG_ACC_Z+0(%rsp), %rax
+	orq	MG_ACC_Z+8(%rsp), %rax
+	orq	MG_ACC_Z+16(%rsp), %rax
+	orq	MG_ACC_Z+24(%rsp), %rax
+	negq	%rax			/* CF=0 iff acc_inf */
+	sbbq	%rax, %rax		/* -1 if valid, 0 if acc_inf */
+	notq	%rax			/* -1 if acc_inf, 0 if valid */
+	kmovd	%eax, %k1
+
+	movq	MG_MAG(%rsp), %rbx
+	negq	%rbx			/* CF=1 iff mag != 0 */
+	sbbq	%rbx, %rbx		/* -1 if use_new, 0 if q_zero */
+	kmovd	%ebx, %k2
+
+	/* X, Y (64 bytes in zmm) */
+	vmovdqu64	MG_X3(%rsp), %zmm0
+	vmovdqu64	MG_QX(%rsp), %zmm1
+	vpblendmq	%zmm1, %zmm0, %zmm0{%k1}
+	vmovdqu64	MG_ACC_X(%rsp), %zmm3
+	vpblendmq	%zmm0, %zmm3, %zmm3{%k2}
+	vmovdqu64	%zmm3, MG_ACC_X(%rsp)
+
+	/* Z (32 bytes in ymm) */
+	vmovdqu64	MG_Z3(%rsp), %ymm0
+	vmovdqu64	.Lp256_one_mont(%rip), %ymm1
+	vpblendmq	%ymm1, %ymm0, %ymm0{%k1}
+	vmovdqu64	MG_ACC_Z(%rsp), %ymm3
+	vpblendmq	%ymm0, %ymm3, %ymm3{%k2}
+	vmovdqu64	%ymm3, MG_ACC_Z(%rsp)
+
+	incq	MG_WIN(%rsp)
+	cmpq	$43, MG_WIN(%rsp)
+	jne	.Lmga_loop
+
+	/* Write result (x, y, z) */
+	movq	MG_OUT_X(%rsp), %rdi
+	movq	MG_OUT_Y(%rsp), %rsi
+	movq	MG_OUT_Z(%rsp), %rdx
+	.irp off, 0, 8, 16, 24
+	movq	MG_ACC_X+\off(%rsp), %rax
+	movq	%rax, \off(%rdi)
+	movq	MG_ACC_Y+\off(%rsp), %rax
+	movq	%rax, \off(%rsi)
+	movq	MG_ACC_Z+\off(%rsp), %rax
+	movq	%rax, \off(%rdx)
+	.endr
+
+	vzeroupper
+
+	/* Wipe stack workspace */
+	xorl	%eax, %eax
+	movq	%rsp, %rdi
+	movl	$(MG_SZ / 8), %ecx
+	rep stosq
+
+	addq	$MG_SZ, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+	.size hw_p256_mul_g_avx512, .-hw_p256_mul_g_avx512
+
+/* --------------------------------------------------------------------------
+ * Macro: P256_MUL_P_MEM_OFF dst_off, a_off, b_off
+ * Calls .Lp256_mul_p_core with stack-frame offsets.
+ * -------------------------------------------------------------------------- */
+/* --------------------------------------------------------------------------
+ * Exported: hw_p256_mul_shamir_bmi2_adx(r, w1, w2, top, g_table, q_aff)
+ * Public joint scalar mul u1*G + u2*Q using wNAF-6 (g_table, affine!) and
+ * wNAF-5 (q_tab, converted to affine in ONE batch inversion: 1 inv + 19 mul
+ * saves ~40 * 4M = 160 field multiplications per verify!).
+ * Zero C<->ASM calls inside the entire 256-bit Shamir loop.
+ * -------------------------------------------------------------------------- */
+	.equ	SH_ACC,   0	/* 96 bytes: current Jacobian accumulator */
+	.equ	SH_QTAB,  96	/* 8 * 96 = 768 bytes: (1,3,..,15)*Q in Jacobian */
+	.equ	SH_QAFF_T,864	/* 8 * 64 = 512 bytes: (1,3,..,15)*Q in Affine */
+	.equ	SH_Q2,    1376	/* 96 bytes: 2*Q */
+	.equ	SH_PROD,  1472	/* 8 * 32 = 256 bytes: prefix products of Z */
+	.equ	SH_GA,    1728	/* 64 bytes: negated affine point buffer */
+	.equ	SH_T0,    1792	/* 32 bytes: scratch */
+	.equ	SH_T1,    1824	/* 32 bytes: scratch */
+	.equ	SH_T2,    1856	/* 32 bytes: scratch */
+	.equ	SH_OUT,   1888	/* 8 bytes */
+	.equ	SH_W1,    1896	/* 8 bytes */
+	.equ	SH_W2,    1904	/* 8 bytes */
+	.equ	SH_GTAB,  1912	/* 8 bytes */
+	.equ	SH_QAFF,  1920	/* 8 bytes */
+	.equ	SH_I,     1928	/* 8 bytes */
+	.equ	SH_START, 1936	/* 8 bytes */
+	.equ	SH_SZ,    1952
+
+	.p2align 4
+	.globl hw_p256_mul_shamir_bmi2_adx
+	.type hw_p256_mul_shamir_bmi2_adx, @function
+hw_p256_mul_shamir_bmi2_adx:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	subq	$SH_SZ, %rsp
+
+	movq	%rdi, SH_OUT(%rsp)
+	movq	%rsi, SH_W1(%rsp)
+	movq	%rdx, SH_W2(%rsp)
+	movslq	%ecx, %rax
+	movq	%rax, SH_I(%rsp)
+	movq	%r8,  SH_GTAB(%rsp)
+	movq	%r9,  SH_QAFF(%rsp)
+	xorl	%eax, %eax
+	movq	%rax, SH_START(%rsp)
+
+	/* acc = infinity (0, ONE_MONT, 0) */
+	.irp off, 0, 8, 16, 24, 64, 72, 80, 88
+	movq	%rax, SH_ACC+\off(%rsp)
+	.endr
+	leaq	.Lp256_one_mont(%rip), %rsi
+	.irp off, 0, 8, 16, 24
+	movq	\off(%rsi), %rcx
+	movq	%rcx, SH_ACC+32+\off(%rsp)
+	movq	%rcx, SH_QTAB+64+\off(%rsp)
+	.endr
+
+	/* q_tab[0] = (q_aff.x, q_aff.y, ONE_MONT), q_aff_t[0] = q_aff */
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56
+	movq	\off(%r9), %rcx
+	movq	%rcx, SH_QTAB+\off(%rsp)
+	movq	%rcx, SH_QAFF_T+\off(%rsp)
+	.endr
+
+	/* q2 = 2 * Q */
+	leaq	SH_Q2(%rsp), %rdi
+	leaq	SH_QTAB(%rsp), %rsi
+	call	.Lp256_dbl_jac_core
+
+	/* q_tab[1..7] = q_tab[j-1] + q2 */
+	movq	$1, SH_START(%rsp)
+	.p2align 4
+.Lsh_pre_loop:
+	movq	SH_START(%rsp), %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB(%rsp,%rax,1), %rdi
+	leaq	-96(%rdi), %rsi
+	leaq	SH_Q2(%rsp), %rdx
+	call	hw_p256_point_add_jac_bmi2_adx
+	incq	SH_START(%rsp)
+	cmpq	$8, SH_START(%rsp)
+	jne	.Lsh_pre_loop
+
+	/* Check that no q_tab[1..7].z is zero (extremely rare small-order Q) */
+	xorl	%r13d, %r13d
+	movl	$1, %r12d
+1:
+	movq	%r12, %rax
+	imulq	$96, %rax, %rax
+	movq	SH_QTAB+64(%rsp,%rax,1), %rcx
+	orq	SH_QTAB+72(%rsp,%rax,1), %rcx
+	orq	SH_QTAB+80(%rsp,%rax,1), %rcx
+	orq	SH_QTAB+88(%rsp,%rax,1), %rcx
+	jnz	2f
+	movl	$1, %r13d
+2:
+	incl	%r12d
+	cmpl	$8, %r12d
+	jne	1b
+	testl	%r13d, %r13d
+	jnz	.Lsh_fallback_jac
+
+	/* Montgomery batch inversion of q_tab[1..7].z -> affine q_aff_t[1..7] */
+	/* prod[1] = q_tab[1].z */
+	.irp off, 0, 8, 16, 24
+	movq	SH_QTAB+96+64+\off(%rsp), %rax
+	movq	%rax, SH_PROD+32+\off(%rsp)
+	.endr
+	movq	$2, SH_START(%rsp)
+	.p2align 4
+.Lsh_pref:
+	movq	SH_START(%rsp), %rax
+	shlq	$5, %rax
+	leaq	SH_PROD(%rsp,%rax,1), %rdi
+	leaq	-32(%rdi), %rsi
+	movq	SH_START(%rsp), %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB+64(%rsp,%rax,1), %rcx
+	call	.Lp256_mul_p_core
+	incq	SH_START(%rsp)
+	cmpq	$8, SH_START(%rsp)
+	jne	.Lsh_pref
+
+	/* SH_T0 = inv(prod[7]) */
+	leaq	SH_T0(%rsp), %rdi
+	leaq	SH_PROD+224(%rsp), %rsi
+	call	hw_p256_mont_inv_p_bmi2_adx
+
+	/* Backward pass j = 7 down to 1: convert q_tab[j] -> q_aff_t[j]
+	 * Note: .Lp256_mul_p_core clobbers %rbp; save loop index in %r12?
+	 * Wait: .Lp256_mul_p_core clobbers %r12 too! Store j in SH_START(%rsp)! */
+	movq	$7, SH_START(%rsp)
+	.p2align 4
+.Lsh_back:
+	movq	SH_START(%rsp), %r12
+	cmpq	$1, %r12
+	je	.Lsh_back_last
+	/* SH_T1 (zinv) = SH_T0 * prod[j-1] */
+	movq	%r12, %rax
+	shlq	$5, %rax
+	leaq	SH_T1(%rsp), %rdi
+	leaq	SH_T0(%rsp), %rsi
+	leaq	SH_PROD-32(%rsp,%rax,1), %rcx
+	call	.Lp256_mul_p_core
+	/* SH_T0 = SH_T0 * q_tab[j].z */
+	movq	SH_START(%rsp), %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_T0(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_QTAB+64(%rsp,%rax,1), %rcx
+	call	.Lp256_mul_p_core
+	jmp	.Lsh_back_conv
+.Lsh_back_last:
+	.irp off, 0, 8, 16, 24
+	movq	SH_T0+\off(%rsp), %rax
+	movq	%rax, SH_T1+\off(%rsp)
+	.endr
+.Lsh_back_conv:
+	/* SH_T2 = zinv^2 */
+	leaq	SH_T2(%rsp), %rdi
+	leaq	SH_T1(%rsp), %rsi
+	call	.Lp256_sqr_p_core
+	/* q_aff_t[j].x = q_tab[j].x * zinv^2 */
+	movq	SH_START(%rsp), %r12
+	movq	%r12, %rax
+	shlq	$6, %rax
+	leaq	SH_QAFF_T(%rsp,%rax,1), %rdi
+	movq	%r12, %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB(%rsp,%rax,1), %rsi
+	leaq	SH_T2(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	/* SH_T2 = zinv^3 */
+	leaq	SH_T2(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_T1(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	/* q_aff_t[j].y = q_tab[j].y * zinv^3 */
+	movq	SH_START(%rsp), %r12
+	movq	%r12, %rax
+	shlq	$6, %rax
+	leaq	SH_QAFF_T+32(%rsp,%rax,1), %rdi
+	movq	%r12, %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB+32(%rsp,%rax,1), %rsi
+	leaq	SH_T2(%rsp), %rcx
+	call	.Lp256_mul_p_core
+
+	decq	SH_START(%rsp)
+	jnz	.Lsh_back
+	/* Reset SH_START = 0 for the main loop! */
+	movq	$0, SH_START(%rsp)
+
+	/* Main Shamir loop (ALL additions are mixed Jacobian+Affine: 7M+4S!) */
+	.p2align 4
+.Lsh_loop:
+	cmpq	$0, SH_START(%rsp)
+	je	1f
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	call	.Lp256_dbl_jac_core
+1:
+	/* d1 = w1[i] */
+	movq	SH_I(%rsp), %rax
+	movq	SH_W1(%rsp), %rsi
+	movsbq	(%rsi,%rax,1), %rbx
+	testq	%rbx, %rbx
+	jz	2f
+	movq	%rbx, %rcx
+	negq	%rcx
+	cmovlq	%rbx, %rcx
+	decq	%rcx
+	shlq	$6, %rcx
+	addq	SH_GTAB(%rsp), %rcx
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56
+	movq	\off(%rcx), %rax
+	movq	%rax, SH_GA+\off(%rsp)
+	.endr
+	testq	%rbx, %rbx
+	jns	10f
+	movq	SH_GA+32(%rsp), %r8
+	movq	SH_GA+40(%rsp), %r9
+	movq	SH_GA+48(%rsp), %r10
+	movq	SH_GA+56(%rsp), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	jz	10f
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movabsq	$0xffffffff00000001, %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	movq	%rax, SH_GA+32(%rsp)
+	movq	%rdx, SH_GA+40(%rsp)
+	movq	%rcx, SH_GA+48(%rsp)
+	movq	%rdi, SH_GA+56(%rsp)
+10:
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_GA(%rsp), %rdx
+	call	hw_p256_point_madd_jac_bmi2_adx
+	movq	$1, SH_START(%rsp)
+2:
+	/* d2 = w2[i] (now ALWAYS affine via SH_QAFF_T!) */
+	movq	SH_I(%rsp), %rax
+	movq	SH_W2(%rsp), %rsi
+	movsbq	(%rsi,%rax,1), %rbx
+	testq	%rbx, %rbx
+	jz	3f
+	movq	%rbx, %rcx
+	negq	%rcx
+	cmovlq	%rbx, %rcx
+	decq	%rcx
+	shrq	$1, %rcx
+	shlq	$6, %rcx
+	leaq	SH_QAFF_T(%rsp,%rcx,1), %rdx
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56
+	movq	\off(%rdx), %rax
+	movq	%rax, SH_GA+\off(%rsp)
+	.endr
+	testq	%rbx, %rbx
+	jns	21f
+	movq	SH_GA+32(%rsp), %r8
+	movq	SH_GA+40(%rsp), %r9
+	movq	SH_GA+48(%rsp), %r10
+	movq	SH_GA+56(%rsp), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	jz	21f
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movabsq	$0xffffffff00000001, %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	movq	%rax, SH_GA+32(%rsp)
+	movq	%rdx, SH_GA+40(%rsp)
+	movq	%rcx, SH_GA+48(%rsp)
+	movq	%rdi, SH_GA+56(%rsp)
+21:
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_GA(%rsp), %rdx
+	call	hw_p256_point_madd_jac_bmi2_adx
+	movq	$1, SH_START(%rsp)
+3:
+	decq	SH_I(%rsp)
+	jns	.Lsh_loop
+	jmp	.Lsh_done
+
+	/* Rare fallback if any odd multiple of Q hit infinity */
+.Lsh_fallback_jac:
+	.p2align 4
+.Lsh_fb_loop:
+	cmpq	$0, SH_START(%rsp)
+	je	1f
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	call	.Lp256_dbl_jac_core
+1:
+	movq	SH_I(%rsp), %rax
+	movq	SH_W1(%rsp), %rsi
+	movsbq	(%rsi,%rax,1), %rbx
+	testq	%rbx, %rbx
+	jz	2f
+	movq	%rbx, %rcx
+	negq	%rcx
+	cmovlq	%rbx, %rcx
+	decq	%rcx
+	shlq	$6, %rcx
+	addq	SH_GTAB(%rsp), %rcx
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56
+	movq	\off(%rcx), %rax
+	movq	%rax, SH_GA+\off(%rsp)
+	.endr
+	testq	%rbx, %rbx
+	jns	10f
+	movq	SH_GA+32(%rsp), %r8
+	movq	SH_GA+40(%rsp), %r9
+	movq	SH_GA+48(%rsp), %r10
+	movq	SH_GA+56(%rsp), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	jz	10f
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movabsq	$0xffffffff00000001, %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	movq	%rax, SH_GA+32(%rsp)
+	movq	%rdx, SH_GA+40(%rsp)
+	movq	%rcx, SH_GA+48(%rsp)
+	movq	%rdi, SH_GA+56(%rsp)
+10:
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_GA(%rsp), %rdx
+	call	hw_p256_point_madd_jac_bmi2_adx
+	movq	$1, SH_START(%rsp)
+2:
+	movq	SH_I(%rsp), %rax
+	movq	SH_W2(%rsp), %rsi
+	movsbq	(%rsi,%rax,1), %rbx
+	testq	%rbx, %rbx
+	jz	3f
+	movq	%rbx, %rcx
+	negq	%rcx
+	cmovlq	%rbx, %rcx
+	decq	%rcx
+	shrq	$1, %rcx
+	imulq	$96, %rcx, %rcx
+	leaq	SH_QTAB(%rsp,%rcx,1), %rdx
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88
+	movq	\off(%rdx), %rax
+	movq	%rax, SH_Q2+\off(%rsp)
+	.endr
+	testq	%rbx, %rbx
+	jns	22f
+	movq	SH_Q2+32(%rsp), %r8
+	movq	SH_Q2+40(%rsp), %r9
+	movq	SH_Q2+48(%rsp), %r10
+	movq	SH_Q2+56(%rsp), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	jz	22f
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movabsq	$0xffffffff00000001, %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	movq	%rax, SH_Q2+32(%rsp)
+	movq	%rdx, SH_Q2+40(%rsp)
+	movq	%rcx, SH_Q2+48(%rsp)
+	movq	%rdi, SH_Q2+56(%rsp)
+22:
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_Q2(%rsp), %rdx
+	call	hw_p256_point_add_jac_bmi2_adx
+	movq	$1, SH_START(%rsp)
+3:
+	decq	SH_I(%rsp)
+	jns	.Lsh_fb_loop
+
+.Lsh_done:
+	/* Write result */
+	movq	SH_OUT(%rsp), %rdi
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88
+	movq	SH_ACC+\off(%rsp), %rax
+	movq	%rax, \off(%rdi)
+	.endr
+
+	addq	$SH_SZ, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+	.size hw_p256_mul_shamir_bmi2_adx, .-hw_p256_mul_shamir_bmi2_adx
+
 	.section .rodata
 	.p2align 3
+.Lp256_scan_one:
+	.quad	1
 .Lp256_p3:
 	.quad	0xffffffff00000001
 .Lp256_one_mont:

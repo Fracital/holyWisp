@@ -41,19 +41,40 @@ extern void hw_p256_point_madd_jac_bmi2_adx(void *r, const void *p, const uint64
 extern void hw_p256_point_add_jac_bmi2_adx(void *r, const void *p, const void *q);
 extern void hw_p256_mul_g_bmi2_adx(uint64_t x[4], uint64_t y[4], uint64_t z[4], const uint64_t k[4],
                                    const uint64_t table[][8]);
+extern void hw_p256_mul_g_avx512(uint64_t x[4], uint64_t y[4], uint64_t z[4], const uint64_t k[4],
+                                 const uint64_t table[][8]);
+extern void hw_p256_mul_shamir_bmi2_adx(void *r, const int8_t w1[257], const int8_t w2[257], int top,
+                                        const uint64_t g_table[][8], const uint64_t q_aff[8]);
 
-static _Atomic int g_p256_bmi2_adx = -1;
+/* 0 = C11 fallback, 1 = BMI2+ADX, 2 = BMI2+ADX+AVX-512F+AVX-512VL */
+static _Atomic int g_p256_impl = -1;
 
-static int p256_has_bmi2_adx(void) {
-	int v = atomic_load_explicit(&g_p256_bmi2_adx, memory_order_relaxed);
+static uint64_t p256_xgetbv0(void) {
+	unsigned eax = 0, edx = 0;
+	__asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
+	return ((uint64_t)edx << 32) | eax;
+}
+
+static int p256_get_impl(void) {
+	int v = atomic_load_explicit(&g_p256_impl, memory_order_relaxed);
 	if (v >= 0) return v;
 	unsigned a = 0, b = 0, c = 0, d = 0;
-	int ok = 0;
+	int impl = 0;
 	if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
-		ok = ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0);
+		if (((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0)) {
+			impl = 1;
+			if (((b & (1u << 16)) != 0) && ((b & (1u << 31)) != 0) &&
+			    __get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27)) != 0) {
+				if ((p256_xgetbv0() & 0xe6ULL) == 0xe6ULL) impl = 2;
+			}
+		}
 	}
-	atomic_store_explicit(&g_p256_bmi2_adx, ok, memory_order_relaxed);
-	return ok;
+	atomic_store_explicit(&g_p256_impl, impl, memory_order_relaxed);
+	return impl;
+}
+
+static int p256_has_bmi2_adx(void) {
+	return p256_get_impl() >= 1;
 }
 #elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
 #define HW_P256_ARM64_ASM 1
@@ -2016,7 +2037,12 @@ static void select_affine_ct(u256 qx, u256 qy, const uint64_t table[][8], unsign
 // Constant-time w=6 signed Booth fixed-base multiplication: r = k * G for 1 <= k < n.
 static void point_mul_g(point_jac *r, const u256 k) {
 #if defined(HW_P256_X64_ASM)
-	if (p256_has_bmi2_adx()) {
+	int impl = p256_get_impl();
+	if (impl == 2) {
+		hw_p256_mul_g_avx512(r->x, r->y, r->z, k, P256_G_TABLE);
+		return;
+	}
+	if (impl == 1) {
 		hw_p256_mul_g_bmi2_adx(r->x, r->y, r->z, k, P256_G_TABLE);
 		return;
 	}
@@ -2193,6 +2219,13 @@ static void point_mul_shamir_pub(point_jac *r, const u256 u1, const u256 u2, con
 	memset(r, 0, sizeof(*r));
 	memcpy(r->y, MOD_P_ONE, sizeof(u256));
 	if (top < 0) return;
+
+#if defined(HW_P256_X64_ASM)
+	if (p256_has_bmi2_adx()) {
+		hw_p256_mul_shamir_bmi2_adx(r, w1, w2, top, P256_G_TABLE, q_aff);
+		return;
+	}
+#endif
 
 	// Precompute odd multiples of Q: q_tab[j] = (2*j + 1) * Q for j = 0..7 (1Q..15Q).
 	point_jac q_tab[8], q2;

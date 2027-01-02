@@ -498,9 +498,9 @@ static int rsa_modexp_be(rsa_scratch *sc, const uint8_t *msg, uint32_t nlen, con
 // ===========================================================================
 
 #define TLS_MAX_SESSIONS 8
-#define TLS_RX_CAP       20480u
-#define TLS_TX_CAP       20480u
-#define TLS_APP_CAP      20480u
+#define TLS_RX_CAP       65536u
+#define TLS_TX_CAP       65536u
+#define TLS_APP_CAP      65536u
 #define TLS_TH_CAP       24576u
 #define TLS_HS_CAP       20480u
 #define TLS_CERT_BUF_CAP 16384u
@@ -681,6 +681,7 @@ static int tls13_hkdf_expand(uint16_t cipher, const uint8_t secret[48], const ch
 
 // Zero g_tls on reset() because wasm_reset rewinds the bump heap that holds allocated sessions.
 void hw_wasm_tls_reset_pool(void) {
+	hw_wasm_inflate_reset_pool();
 	for (uint32_t i = 0; i < TLS_MAX_SESSIONS; i++) {
 		if (g_tls[i]) {
 			hw_wasm_wipe(g_tls[i]->priv, sizeof(g_tls[i]->priv));

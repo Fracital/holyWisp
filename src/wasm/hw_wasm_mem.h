@@ -243,6 +243,16 @@ int32_t hw_tls_write_app(uint32_t id, uint32_t in_ptr, uint32_t in_len);
 void hw_tls_close(uint32_t id);
 void hw_tls_free(uint32_t id);
 
+// Wave 7: streaming / uncapped Brotli + zlib + gzip + raw DEFLATE HTTP body decoders (0 imports).
+uint32_t hw_br_stream_new(void);
+int32_t hw_br_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len);
+int32_t hw_br_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap);
+void hw_br_stream_free(uint32_t id);
+uint32_t hw_zlib_stream_new(uint32_t mode);
+int32_t hw_zlib_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len);
+int32_t hw_zlib_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap);
+void hw_zlib_stream_free(uint32_t id);
+
 // Wave 5: SHA3/SHAKE, FIPS 203 ML-KEM-768, P-256 & P-384 ECDHE exports (0 imports).
 int32_t sha3_256_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);
 int32_t sha3_512_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);
@@ -256,6 +266,7 @@ int32_t p384_ecdh(uint32_t out_ptr, uint32_t scalar_ptr, uint32_t peer_ptr, uint
 // Internal helpers shared between hw_wasm_crypto.c and hw_wasm_tls.c (not exported).
 void hw_wasm_wipe(void *p, size_t n);
 void hw_wasm_tls_reset_pool(void);
+void hw_wasm_inflate_reset_pool(void);
 void hw_wasm_sha3_256_raw(const uint8_t *in, size_t in_len, uint8_t out[32]);
 void hw_wasm_sha3_512_raw(const uint8_t *in, size_t in_len, uint8_t out[64]);
 void hw_wasm_shake128_raw(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len);

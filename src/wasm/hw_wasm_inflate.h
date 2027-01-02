@@ -37,4 +37,27 @@ int hw_cert_decompress(uint16_t alg, const uint8_t *src, uint32_t src_len, uint3
 int32_t hw_inflate_zlib(uint32_t src_ptr, uint32_t src_len, uint32_t dst_ptr, uint32_t dst_cap);
 int32_t hw_inflate_brotli(uint32_t src_ptr, uint32_t src_len, uint32_t dst_ptr, uint32_t dst_cap);
 
+// Streaming / uncapped HTTP body decompression modes for hw_zlib_stream_new().
+#define HW_ZLIB_MODE_ZLIB   0u
+#define HW_ZLIB_MODE_GZIP   1u
+#define HW_ZLIB_MODE_RAW    2u
+
+// Streaming return codes for hw_{br,zlib}_stream_pull():
+//   > 0 : decompressed bytes written to dst[0..n)
+//     0 : need more compressed input
+//    -1 : fatal error (corrupt stream, CRC/Adler-32/ISIZE mismatch, trailing junk, invalid id/bounds)
+//    -2 : clean EOF reached (all output drained and end/trailer verified)
+#define HW_STREAM_ERR       (-1)
+#define HW_STREAM_EOF       (-2)
+
+uint32_t hw_br_stream_new(void);
+int32_t hw_br_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len);
+int32_t hw_br_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap);
+void hw_br_stream_free(uint32_t id);
+
+uint32_t hw_zlib_stream_new(uint32_t mode);
+int32_t hw_zlib_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len);
+int32_t hw_zlib_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap);
+void hw_zlib_stream_free(uint32_t id);
+
 #endif

@@ -8,15 +8,24 @@
  * Contract:
  *   - If last == 0: for each block in [0..blocks), adds 128 to t[0..1] (128-bit) and compresses with f0 = 0.
  *   - If last != 0: compresses `blocks` (caller passes 1) using t[0..1] as-is with f0 = ~0ULL.
+ *
+ * Schedule optimization (row1-in-place + hoisted mx/my + vpshufd ror32):
+ *   On Zen 4, vpermq is 4 cycles, vprorq/vpshufb are 2 cycles, vpshufd/vpaddq/vpxorq are 1 cycle.
+ *   Keeping row1 in place across column<->diagonal transitions rotates row0, row2, row3 instead:
+ *   - vpermq on row0 runs after step 9 (hidden behind row1's remaining ror16+add+xor+ror63).
+ *   - vpermq on row3 runs after step 12 (hidden behind row1's add+xor+ror63).
+ *   - vpermq on row2 runs after step 13 (finishes before next half-round's add row3, row2).
+ *   - Hoisting vpaddq mx/my onto row0 hides both message additions behind row1.
+ *   - Using vpshufd $0xb1 for ror32 saves 1 cycle per half-round over vprorq $32.
+ *   - Feed-forward uses vpternlogq $0x96 (3-input XOR in 1 instruction).
  */
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 
 	.text
 
 /* ==========================================================================
- * AVX-512VL kernel: pure 256-bit YMM AVX-512VL native vprorq + scalar-pair
- * gather overlapped ahead of G (zero 512-bit ZMM transitions, zero vpermi2q
- * double-pump latency on Zen 4).
+ * AVX-512VL kernel: pure 256-bit YMM, row1-in-place, hoisted mx/my,
+ * vpshufd ror32, native vprorq for ror24/16/63, overlapped scalar-pair gather.
  *   %rdi = h[8], %rsi = t[2], %rdx = data, %rcx = blocks, %r8d = last
  * ========================================================================== */
 
@@ -28,63 +37,67 @@
 	vinserti128	$1, \tmp, %ymm14, \reg
 .endm
 
-.macro B2B_512_G_OVERLAP mx, my, n0, n1, n2, n3, n4, n5, n6, n7
-	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\mx, %ymm0, %ymm0
+/* Precondition: ymm0 already has cur_x added! ymm8=free (reused for next_mx), ymm9=cur_y.
+ * Postcondition: ymm0 has rotated row0 + next_mx ready, ymm9 has next_my ready,
+ * ymm2/ymm3 rotated for the next half-round, ymm1 untouched in place. */
+.macro B2B_512_STEP_OVL p0, p2, p3, n0, n1, n2, n3, n4, n5, n6, n7
+	vpaddq		%ymm1, %ymm0, %ymm0		/* c1: row0 += row1 */
 	vmovq		(\n0 * 8)(%rdx), %xmm14
-	vpxorq		%ymm0, %ymm3, %ymm3
+	vpxorq		%ymm0, %ymm3, %ymm3		/* c2: row3 ^= row0 */
 	vpinsrq		$1, (\n2 * 8)(%rdx), %xmm14, %xmm14
-	vprorq		$32, %ymm3, %ymm3
+	vpshufd		$0xb1, %ymm3, %ymm3		/* c3: ror32(row3) (1c vs 2c vprorq) */
 	vmovq		(\n4 * 8)(%rdx), %xmm15
-	vpaddq		%ymm3, %ymm2, %ymm2
+	vpaddq		%ymm9, %ymm0, %ymm0		/* off-path: row0 += cur_y */
 	vpinsrq		$1, (\n6 * 8)(%rdx), %xmm15, %xmm15
-	vpxorq		%ymm2, %ymm1, %ymm1
-	vinserti128	$1, %xmm15, %ymm14, \mx
-	vprorq		$24, %ymm1, %ymm1
+	vpaddq		%ymm3, %ymm2, %ymm2		/* c4: row2 += row3 */
+	vinserti128	$1, %xmm15, %ymm14, %ymm8	/* next_mx ready */
+	vpxorq		%ymm2, %ymm1, %ymm1		/* c5: row1 ^= row2 */
 	vmovq		(\n1 * 8)(%rdx), %xmm14
-	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\my, %ymm0, %ymm0
+	vprorq		$24, %ymm1, %ymm1		/* c7: ror24(row1) */
 	vpinsrq		$1, (\n3 * 8)(%rdx), %xmm14, %xmm14
-	vpxorq		%ymm0, %ymm3, %ymm3
 	vmovq		(\n5 * 8)(%rdx), %xmm15
-	vprorq		$16, %ymm3, %ymm3
 	vpinsrq		$1, (\n7 * 8)(%rdx), %xmm15, %xmm15
-	vpaddq		%ymm3, %ymm2, %ymm2
-	vinserti128	$1, %xmm15, %ymm14, \my
-	vpxorq		%ymm2, %ymm1, %ymm1
-	vprorq		$63, %ymm1, %ymm1
+	vpaddq		%ymm1, %ymm0, %ymm0		/* c8: row0 += row1 */
+	vinserti128	$1, %xmm15, %ymm14, %ymm9	/* next_my ready */
+	vpxorq		%ymm0, %ymm3, %ymm3		/* c9: row3 ^= row0 */
+	vpermq		\p0, %ymm0, %ymm0		/* off-path: c8->c12 rotate row0 */
+	vprorq		$16, %ymm3, %ymm3		/* c11: ror16(row3) */
+	vpaddq		%ymm3, %ymm2, %ymm2		/* c12: row2 += row3 */
+	vpermq		\p3, %ymm3, %ymm3		/* off-path: c11->c15 rotate row3 */
+	vpxorq		%ymm2, %ymm1, %ymm1		/* c13: row1 ^= row2 */
+	vpaddq		%ymm8, %ymm0, %ymm0		/* off-path: c12->c13 row0 += next_mx */
+	vpermq		\p2, %ymm2, %ymm2		/* off-path: c12->c16 rotate row2 */
+	vprorq		$63, %ymm1, %ymm1		/* c15: ror63(row1) */
 .endm
 
-.macro B2B_512_G_LAST mx, my
+/* Final half-round (diagonal): ymm0 has cur_x added, ymm9 has cur_y. Un-rotates row0/2/3.
+ * Uses vpternlogq $0x96 for feed-forward. */
+.macro B2B_512_G_LAST
 	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\mx, %ymm0, %ymm0
 	vpxorq		%ymm0, %ymm3, %ymm3
-	vprorq		$32, %ymm3, %ymm3
+	vpshufd		$0xb1, %ymm3, %ymm3
+	vpaddq		%ymm9, %ymm0, %ymm0
 	vpaddq		%ymm3, %ymm2, %ymm2
 	vpxorq		%ymm2, %ymm1, %ymm1
 	vprorq		$24, %ymm1, %ymm1
 	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\my, %ymm0, %ymm0
 	vpxorq		%ymm0, %ymm3, %ymm3
+	vpermq		$0x39, %ymm0, %ymm0
 	vprorq		$16, %ymm3, %ymm3
 	vpaddq		%ymm3, %ymm2, %ymm2
+	vpermq		$0x4e, %ymm3, %ymm3
 	vpxorq		%ymm2, %ymm1, %ymm1
+	vpermq		$0x93, %ymm2, %ymm2
 	vprorq		$63, %ymm1, %ymm1
 .endm
 
-/* Half-step helper: current (mx,my) in ymm8/ymm9. */
-.macro B2B_512_COL_STEP cur_x, cur_y, n0, n1, n2, n3, n4, n5, n6, n7
-	B2B_512_G_OVERLAP \cur_x, \cur_y, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
-	vpermq		$0x39, %ymm1, %ymm1
-	vpermq		$0x4e, %ymm2, %ymm2
-	vpermq		$0x93, %ymm3, %ymm3
+/* Fast feed-forward using vpternlogq $0x96 (3-input XOR: h ^= row_even ^ row_odd in 1 uop!). */
+.macro B2B_512_COL_STEP n0, n1, n2, n3, n4, n5, n6, n7
+	B2B_512_STEP_OVL $0x93, $0x39, $0x4e, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
 .endm
 
-.macro B2B_512_DIAG_STEP cur_x, cur_y, n0, n1, n2, n3, n4, n5, n6, n7
-	B2B_512_G_OVERLAP \cur_x, \cur_y, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
-	vpermq		$0x93, %ymm1, %ymm1
-	vpermq		$0x4e, %ymm2, %ymm2
-	vpermq		$0x39, %ymm3, %ymm3
+.macro B2B_512_DIAG_STEP n0, n1, n2, n3, n4, n5, n6, n7
+	B2B_512_STEP_OVL $0x39, $0x93, $0x4e, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
 .endm
 
 	.p2align 5
@@ -113,77 +126,48 @@ hw_blake2b_blocks_avx512_asm:
 	addq		$128, %r9
 	adcq		$0, %r10
 .Lb2b_512_t_ready:
+	B2B_256_GATHER %ymm8, %xmm15,  0,  2,  4,  6
+	B2B_256_GATHER %ymm9, %xmm15,  1,  3,  5,  7
 	vmovdqa64	%ymm6, %ymm0
 	vmovdqa64	%ymm7, %ymm1
 	vmovdqa64	%ymm4, %ymm2
+	vpaddq		%ymm8, %ymm0, %ymm0		/* preload row0 += r0_col_mx */
 	vmovq		%r9, %xmm12
 	vpinsrq		$1, %r10, %xmm12, %xmm12
 	vmovq		%r11, %xmm13
 	vinserti64x2	$1, %xmm13, %ymm12, %ymm12
 	vpxorq		%ymm12, %ymm5, %ymm3
 
-	/* Preload round 0 col: 0,1,2,3,4,5,6,7 */
-	B2B_256_GATHER %ymm8, %xmm15,  0,  2,  4,  6
-	B2B_256_GATHER %ymm9, %xmm15,  1,  3,  5,  7
-
-	/* Each step executes current G in ymm8/ymm9 while overwriting ymm8/ymm9 with NEXT half-round */
-	/* r0 col -> r0 diag (8..15) */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  8,  9, 10, 11, 12, 13, 14, 15
-	/* r0 diag -> r1 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9, 14, 10,  4,  8,  9, 15, 13,  6
-	/* r1 col -> r1 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  1, 12,  0,  2, 11,  7,  5,  3
-	/* r1 diag -> r2 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9, 11,  8, 12,  0,  5,  2, 15, 13
-	/* r2 col -> r2 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9, 10, 14,  3,  6,  7,  1,  9,  4
-	/* r2 diag -> r3 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9,  7,  9,  3,  1, 13, 12, 11, 14
-	/* r3 col -> r3 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  2,  6,  5, 10,  4,  0, 15,  8
-	/* r3 diag -> r4 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9,  9,  0,  5,  7,  2,  4, 10, 15
-	/* r4 col -> r4 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9, 14,  1, 11, 12,  6,  8,  3, 13
-	/* r4 diag -> r5 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9,  2, 12,  6, 10,  0, 11,  8,  3
-	/* r5 col -> r5 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  4, 13,  7,  5, 15, 14,  1,  9
-	/* r5 diag -> r6 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9, 12,  5,  1, 15, 14, 13,  4, 10
-	/* r6 col -> r6 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  0,  7,  6,  3,  9,  2,  8, 11
-	/* r6 diag -> r7 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9, 13, 11,  7, 14, 12,  1,  3,  9
-	/* r7 col -> r7 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  5,  0, 15,  4,  8,  6,  2, 10
-	/* r7 diag -> r8 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9,  6, 15, 14,  9, 11,  3,  0,  8
-	/* r8 col -> r8 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9, 12,  2, 13,  7,  1,  4, 10,  5
-	/* r8 diag -> r9 col */
-	B2B_512_DIAG_STEP %ymm8, %ymm9, 10,  2,  8,  4,  7,  6,  1,  5
-	/* r9 col -> r9 diag */
-	B2B_512_COL_STEP  %ymm8, %ymm9, 15, 11,  9, 14,  3, 12, 13,  0
-	/* r9 diag -> r10 col (== r0 col) */
-	B2B_512_DIAG_STEP %ymm8, %ymm9,  0,  1,  2,  3,  4,  5,  6,  7
-	/* r10 col -> r10 diag (== r0 diag) */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  8,  9, 10, 11, 12, 13, 14, 15
-	/* r10 diag -> r11 col (== r1 col) */
-	B2B_512_DIAG_STEP %ymm8, %ymm9, 14, 10,  4,  8,  9, 15, 13,  6
-	/* r11 col -> r11 diag (== r1 diag) */
-	B2B_512_COL_STEP  %ymm8, %ymm9,  1, 12,  0,  2, 11,  7,  5,  3
-	/* r11 diag (final) */
-	B2B_512_G_LAST    %ymm8, %ymm9
-	vpermq		$0x93, %ymm1, %ymm1
-	vpermq		$0x4e, %ymm2, %ymm2
-	vpermq		$0x39, %ymm3, %ymm3
+	/* Note: DIAG next-gather order is rotated (d3, d0, d1, d2) = (s14,s15, s8,s9, s10,s11, s12,s13)
+	 * so row1 stays fixed in lanes [0,1,2,3]. */
+	B2B_512_COL_STEP  14, 15,  8,  9, 10, 11, 12, 13
+	B2B_512_DIAG_STEP 14, 10,  4,  8,  9, 15, 13,  6
+	B2B_512_COL_STEP   5,  3,  1, 12,  0,  2, 11,  7
+	B2B_512_DIAG_STEP 11,  8, 12,  0,  5,  2, 15, 13
+	B2B_512_COL_STEP   9,  4, 10, 14,  3,  6,  7,  1
+	B2B_512_DIAG_STEP  7,  9,  3,  1, 13, 12, 11, 14
+	B2B_512_COL_STEP  15,  8,  2,  6,  5, 10,  4,  0
+	B2B_512_DIAG_STEP  9,  0,  5,  7,  2,  4, 10, 15
+	B2B_512_COL_STEP   3, 13, 14,  1, 11, 12,  6,  8
+	B2B_512_DIAG_STEP  2, 12,  6, 10,  0, 11,  8,  3
+	B2B_512_COL_STEP   1,  9,  4, 13,  7,  5, 15, 14
+	B2B_512_DIAG_STEP 12,  5,  1, 15, 14, 13,  4, 10
+	B2B_512_COL_STEP   8, 11,  0,  7,  6,  3,  9,  2
+	B2B_512_DIAG_STEP 13, 11,  7, 14, 12,  1,  3,  9
+	B2B_512_COL_STEP   2, 10,  5,  0, 15,  4,  8,  6
+	B2B_512_DIAG_STEP  6, 15, 14,  9, 11,  3,  0,  8
+	B2B_512_COL_STEP  10,  5, 12,  2, 13,  7,  1,  4
+	B2B_512_DIAG_STEP 10,  2,  8,  4,  7,  6,  1,  5
+	B2B_512_COL_STEP  13,  0, 15, 11,  9, 14,  3, 12
+	B2B_512_DIAG_STEP  0,  1,  2,  3,  4,  5,  6,  7
+	B2B_512_COL_STEP  14, 15,  8,  9, 10, 11, 12, 13
+	B2B_512_DIAG_STEP 14, 10,  4,  8,  9, 15, 13,  6
+	B2B_512_COL_STEP   5,  3,  1, 12,  0,  2, 11,  7
+	B2B_512_G_LAST
 
 	addq		$128, %rdx
-	vpxorq		%ymm2, %ymm0, %ymm0
-	vpxorq		%ymm0, %ymm6, %ymm6
-	vpxorq		%ymm3, %ymm1, %ymm1
-	vpxorq		%ymm1, %ymm7, %ymm7
+	vpternlogq	$0x96, %ymm2, %ymm0, %ymm6	/* h[0..3] ^= row0 ^ row2 */
+	vpternlogq	$0x96, %ymm3, %ymm1, %ymm7	/* h[4..7] ^= row1 ^ row3 */
 
 	decq		%rcx
 	jnz		.Lb2b_512_loop
@@ -198,70 +182,69 @@ hw_blake2b_blocks_avx512_asm:
 	.size hw_blake2b_blocks_avx512_asm, .-hw_blake2b_blocks_avx512_asm
 
 /* ==========================================================================
- * AVX2 kernel: overlapped scalar-pair gather + vpshufb r24/r16
+ * AVX2 kernel: row1-in-place, hoisted mx/my, vpshufd/vpshufb, overlapped gather.
  *   %rdi = h[8], %rsi = t[2], %rdx = data, %rcx = blocks, %r8d = last
  * ========================================================================== */
 
-.macro B2B_256_G_OVERLAP mx, my, n0, n1, n2, n3, n4, n5, n6, n7
+.macro B2B_256_STEP_OVL p0, p2, p3, n0, n1, n2, n3, n4, n5, n6, n7
 	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\mx, %ymm0, %ymm0
 	vmovq		(\n0 * 8)(%rdx), %xmm14
 	vpxor		%ymm0, %ymm3, %ymm3
 	vpinsrq		$1, (\n2 * 8)(%rdx), %xmm14, %xmm14
 	vpshufd		$0xb1, %ymm3, %ymm3		/* ror 32 */
 	vmovq		(\n4 * 8)(%rdx), %xmm15
-	vpaddq		%ymm3, %ymm2, %ymm2
+	vpaddq		%ymm9, %ymm0, %ymm0		/* off-path: row0 += cur_y */
 	vpinsrq		$1, (\n6 * 8)(%rdx), %xmm15, %xmm15
-	vpxor		%ymm2, %ymm1, %ymm1
-	vinserti128	$1, %xmm15, %ymm14, \mx
-	vpshufb		%ymm10, %ymm1, %ymm1		/* ror 24 */
-	vmovq		(\n1 * 8)(%rdx), %xmm14
-	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\my, %ymm0, %ymm0
-	vpinsrq		$1, (\n3 * 8)(%rdx), %xmm14, %xmm14
-	vpxor		%ymm0, %ymm3, %ymm3
-	vmovq		(\n5 * 8)(%rdx), %xmm15
-	vpshufb		%ymm11, %ymm3, %ymm3		/* ror 16 */
-	vpinsrq		$1, (\n7 * 8)(%rdx), %xmm15, %xmm15
 	vpaddq		%ymm3, %ymm2, %ymm2
-	vinserti128	$1, %xmm15, %ymm14, \my
+	vinserti128	$1, %xmm15, %ymm14, %ymm8
 	vpxor		%ymm2, %ymm1, %ymm1
+	vmovq		(\n1 * 8)(%rdx), %xmm14
+	vpshufb		%ymm10, %ymm1, %ymm1		/* ror 24 */
+	vpinsrq		$1, (\n3 * 8)(%rdx), %xmm14, %xmm14
+	vmovq		(\n5 * 8)(%rdx), %xmm15
+	vpinsrq		$1, (\n7 * 8)(%rdx), %xmm15, %xmm15
+	vpaddq		%ymm1, %ymm0, %ymm0
+	vinserti128	$1, %xmm15, %ymm14, %ymm9
+	vpxor		%ymm0, %ymm3, %ymm3
+	vpermq		\p0, %ymm0, %ymm0
+	vpshufb		%ymm11, %ymm3, %ymm3		/* ror 16 */
+	vpaddq		%ymm3, %ymm2, %ymm2
+	vpermq		\p3, %ymm3, %ymm3
+	vpxor		%ymm2, %ymm1, %ymm1
+	vpaddq		%ymm8, %ymm0, %ymm0
+	vpermq		\p2, %ymm2, %ymm2
 	vpaddq		%ymm1, %ymm1, %ymm12
 	vpsrlq		$63, %ymm1, %ymm1
 	vpor		%ymm12, %ymm1, %ymm1		/* ror 63 */
 .endm
 
-.macro B2B_256_G_LAST mx, my
+.macro B2B_256_G_LAST
 	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\mx, %ymm0, %ymm0
 	vpxor		%ymm0, %ymm3, %ymm3
 	vpshufd		$0xb1, %ymm3, %ymm3
+	vpaddq		%ymm9, %ymm0, %ymm0
 	vpaddq		%ymm3, %ymm2, %ymm2
 	vpxor		%ymm2, %ymm1, %ymm1
 	vpshufb		%ymm10, %ymm1, %ymm1
 	vpaddq		%ymm1, %ymm0, %ymm0
-	vpaddq		\my, %ymm0, %ymm0
 	vpxor		%ymm0, %ymm3, %ymm3
+	vpermq		$0x39, %ymm0, %ymm0
 	vpshufb		%ymm11, %ymm3, %ymm3
 	vpaddq		%ymm3, %ymm2, %ymm2
+	vpermq		$0x4e, %ymm3, %ymm3
 	vpxor		%ymm2, %ymm1, %ymm1
+	vpermq		$0x93, %ymm2, %ymm2
 	vpaddq		%ymm1, %ymm1, %ymm12
 	vpsrlq		$63, %ymm1, %ymm1
 	vpor		%ymm12, %ymm1, %ymm1
 .endm
 
 .macro B2B_256_COL_STEP n0, n1, n2, n3, n4, n5, n6, n7
-	B2B_256_G_OVERLAP %ymm8, %ymm9, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
-	vpermq		$0x39, %ymm1, %ymm1
-	vpermq		$0x4e, %ymm2, %ymm2
-	vpermq		$0x93, %ymm3, %ymm3
+	B2B_256_STEP_OVL $0x93, $0x39, $0x4e, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
 .endm
 
 .macro B2B_256_DIAG_STEP n0, n1, n2, n3, n4, n5, n6, n7
-	B2B_256_G_OVERLAP %ymm8, %ymm9, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
-	vpermq		$0x93, %ymm1, %ymm1
-	vpermq		$0x4e, %ymm2, %ymm2
-	vpermq		$0x39, %ymm3, %ymm3
+	B2B_256_STEP_OVL $0x39, $0x93, $0x4e, \n0, \n1, \n2, \n3, \n4, \n5, \n6, \n7
 .endm
 
 	.p2align 5
@@ -292,45 +275,42 @@ hw_blake2b_blocks_avx2_asm:
 	addq	$128, %r9
 	adcq	$0, %r10
 .Lb2b_256_t_ready:
+	B2B_256_GATHER %ymm8, %xmm15,  0,  2,  4,  6
+	B2B_256_GATHER %ymm9, %xmm15,  1,  3,  5,  7
 	vmovdqa		%ymm6, %ymm0
 	vmovdqa		%ymm7, %ymm1
 	vmovdqa		%ymm4, %ymm2
+	vpaddq		%ymm8, %ymm0, %ymm0
 	vmovq		%r9, %xmm12
 	vpinsrq		$1, %r10, %xmm12, %xmm12
 	vmovq		%r11, %xmm13
 	vinserti128	$1, %xmm13, %ymm12, %ymm12
 	vpxor		%ymm12, %ymm5, %ymm3
 
-	B2B_256_GATHER %ymm8, %xmm15,  0,  2,  4,  6
-	B2B_256_GATHER %ymm9, %xmm15,  1,  3,  5,  7
-
-	B2B_256_COL_STEP   8,  9, 10, 11, 12, 13, 14, 15
+	B2B_256_COL_STEP  14, 15,  8,  9, 10, 11, 12, 13
 	B2B_256_DIAG_STEP 14, 10,  4,  8,  9, 15, 13,  6
-	B2B_256_COL_STEP   1, 12,  0,  2, 11,  7,  5,  3
+	B2B_256_COL_STEP   5,  3,  1, 12,  0,  2, 11,  7
 	B2B_256_DIAG_STEP 11,  8, 12,  0,  5,  2, 15, 13
-	B2B_256_COL_STEP  10, 14,  3,  6,  7,  1,  9,  4
+	B2B_256_COL_STEP   9,  4, 10, 14,  3,  6,  7,  1
 	B2B_256_DIAG_STEP  7,  9,  3,  1, 13, 12, 11, 14
-	B2B_256_COL_STEP   2,  6,  5, 10,  4,  0, 15,  8
+	B2B_256_COL_STEP  15,  8,  2,  6,  5, 10,  4,  0
 	B2B_256_DIAG_STEP  9,  0,  5,  7,  2,  4, 10, 15
-	B2B_256_COL_STEP  14,  1, 11, 12,  6,  8,  3, 13
+	B2B_256_COL_STEP   3, 13, 14,  1, 11, 12,  6,  8
 	B2B_256_DIAG_STEP  2, 12,  6, 10,  0, 11,  8,  3
-	B2B_256_COL_STEP   4, 13,  7,  5, 15, 14,  1,  9
+	B2B_256_COL_STEP   1,  9,  4, 13,  7,  5, 15, 14
 	B2B_256_DIAG_STEP 12,  5,  1, 15, 14, 13,  4, 10
-	B2B_256_COL_STEP   0,  7,  6,  3,  9,  2,  8, 11
+	B2B_256_COL_STEP   8, 11,  0,  7,  6,  3,  9,  2
 	B2B_256_DIAG_STEP 13, 11,  7, 14, 12,  1,  3,  9
-	B2B_256_COL_STEP   5,  0, 15,  4,  8,  6,  2, 10
+	B2B_256_COL_STEP   2, 10,  5,  0, 15,  4,  8,  6
 	B2B_256_DIAG_STEP  6, 15, 14,  9, 11,  3,  0,  8
-	B2B_256_COL_STEP  12,  2, 13,  7,  1,  4, 10,  5
+	B2B_256_COL_STEP  10,  5, 12,  2, 13,  7,  1,  4
 	B2B_256_DIAG_STEP 10,  2,  8,  4,  7,  6,  1,  5
-	B2B_256_COL_STEP  15, 11,  9, 14,  3, 12, 13,  0
+	B2B_256_COL_STEP  13,  0, 15, 11,  9, 14,  3, 12
 	B2B_256_DIAG_STEP  0,  1,  2,  3,  4,  5,  6,  7
-	B2B_256_COL_STEP   8,  9, 10, 11, 12, 13, 14, 15
+	B2B_256_COL_STEP  14, 15,  8,  9, 10, 11, 12, 13
 	B2B_256_DIAG_STEP 14, 10,  4,  8,  9, 15, 13,  6
-	B2B_256_COL_STEP   1, 12,  0,  2, 11,  7,  5,  3
-	B2B_256_G_LAST    %ymm8, %ymm9
-	vpermq		$0x93, %ymm1, %ymm1
-	vpermq		$0x4e, %ymm2, %ymm2
-	vpermq		$0x39, %ymm3, %ymm3
+	B2B_256_COL_STEP   5,  3,  1, 12,  0,  2, 11,  7
+	B2B_256_G_LAST
 
 	addq		$128, %rdx
 	vpxor		%ymm2, %ymm0, %ymm0

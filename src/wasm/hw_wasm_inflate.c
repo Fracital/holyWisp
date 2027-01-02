@@ -133,7 +133,7 @@ static int32_t huff_decode(hw_bits *b, const uint16_t count[16], const uint16_t 
 	for (uint32_t len = 1; len <= HW_HUFF_MAXBITS; len++) {
 		if (b->bitcnt == 0u) bits_fill(b);
 		if (b->bitcnt == 0u) {
-			b->err = 1;
+			b->err = 1; // underrun
 			return -1;
 		}
 		code |= (uint32_t)(b->bitbuf & 1ull);
@@ -145,41 +145,91 @@ static int32_t huff_decode(hw_bits *b, const uint16_t count[16], const uint16_t 
 		first = (first + c) << 1;
 		code <<= 1;
 	}
-	b->err = 1;
+	b->err = 2; // invalid Huffman code (not underrun)
 	return -1;
 }
 
 // ===========================================================================
-// 3. RFC 1951 Raw DEFLATE & RFC 1950 zlib Inflate
+// 3. RFC 1951 Raw DEFLATE, RFC 1950 zlib, & RFC 1952 gzip Inflate
 // ===========================================================================
+
+static const uint16_t FL_LEN_BASE[29] = {
+    3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 15, 17, 19,  23,  27,
+    31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+};
+static const uint8_t FL_LEN_EXT[29] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+};
+static const uint16_t FL_DIST_BASE[30] = {
+    1,   2,   3,   4,   5,   7,    9,    13,   17,   25,   33,   49,   65,    97,    129,
+    193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+};
+static const uint8_t FL_DIST_EXT[30] = {
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+};
+static const uint8_t FL_CL_ORD[19] = {
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+};
+
+static int fl_build_fixed(uint16_t lit_cnt[16], uint16_t lit_sym[288], uint16_t dst_cnt[16], uint16_t dst_sym[32],
+                          uint8_t lens[320]) {
+	for (uint32_t i = 0; i < 144u; i++) lens[i] = 8;
+	for (uint32_t i = 144u; i < 256u; i++) lens[i] = 9;
+	for (uint32_t i = 256u; i < 280u; i++) lens[i] = 7;
+	for (uint32_t i = 280u; i < 288u; i++) lens[i] = 8;
+	if (huff_build(lit_cnt, lit_sym, lens, 288u, 0, 0) != 0) return HW_INFLATE_ERR;
+	for (uint32_t i = 0; i < 32u; i++) lens[i] = 5;
+	if (huff_build(dst_cnt, dst_sym, lens, 32u, 0, 0) != 0) return HW_INFLATE_ERR;
+	return HW_INFLATE_OK;
+}
+
+static int fl_build_dynamic(hw_bits *b, uint16_t lit_cnt[16], uint16_t lit_sym[288], uint16_t dst_cnt[16],
+                            uint16_t dst_sym[32], uint8_t lens[320]) {
+	uint16_t cl_cnt[16], cl_sym[19];
+	uint32_t hlit = bits_read(b, 5u) + 257u;
+	uint32_t hdist = bits_read(b, 5u) + 1u;
+	uint32_t hclen = bits_read(b, 4u) + 4u;
+	if (b->err || hlit > 286u || hdist > 30u) return HW_INFLATE_ERR;
+	for (uint32_t i = 0; i < 19u; i++) lens[i] = 0;
+	for (uint32_t i = 0; i < hclen; i++) lens[FL_CL_ORD[i]] = (uint8_t)bits_read(b, 3u);
+	if (b->err || huff_build(cl_cnt, cl_sym, lens, 19u, 0, 0) != 0) return HW_INFLATE_ERR;
+	uint32_t total = hlit + hdist;
+	uint32_t idx = 0;
+	while (idx < total) {
+		int32_t sym = huff_decode(b, cl_cnt, cl_sym);
+		if (sym < 0) return HW_INFLATE_ERR;
+		if (sym < 16) {
+			lens[idx++] = (uint8_t)sym;
+		} else {
+			uint32_t rep = 0;
+			uint8_t val = 0;
+			if (sym == 16) {
+				if (idx == 0u) return HW_INFLATE_ERR;
+				val = lens[idx - 1u];
+				rep = 3u + bits_read(b, 2u);
+			} else if (sym == 17) {
+				rep = 3u + bits_read(b, 3u);
+			} else {
+				rep = 11u + bits_read(b, 7u);
+			}
+			if (b->err || idx + rep > total) return HW_INFLATE_ERR;
+			while (rep--) lens[idx++] = val;
+		}
+	}
+	if (huff_build(lit_cnt, lit_sym, lens, hlit, 0, 0) != 0) return HW_INFLATE_ERR;
+	if (huff_build(dst_cnt, dst_sym, lens + hlit, hdist, 1, 1) != 0) return HW_INFLATE_ERR;
+	return HW_INFLATE_OK;
+}
 
 static int hw_deflate_raw(const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap, uint32_t *out_len,
                           uint32_t *consumed_bytes) {
-	static const uint16_t len_base[29] = {
-	    3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 15, 17, 19,  23,  27,
-	    31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
-	};
-	static const uint8_t len_ext[29] = {
-	    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-	};
-	static const uint16_t dist_base[30] = {
-	    1,   2,   3,   4,   5,   7,    9,    13,   17,   25,   33,   49,   65,    97,    129,
-	    193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-	};
-	static const uint8_t dist_ext[30] = {
-	    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-	};
-	static const uint8_t cl_ord[19] = {
-	    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-	};
-
 	hw_bits b;
 	bits_init(&b, src, src_len);
 	uint32_t out = 0;
 	uint32_t bfinal = 0;
 
-	uint16_t lit_cnt[16], dst_cnt[16], cl_cnt[16];
-	uint16_t lit_sym[288], dst_sym[32], cl_sym[19];
+	uint16_t lit_cnt[16], dst_cnt[16];
+	uint16_t lit_sym[288], dst_sym[32];
 	uint8_t lens[320];
 
 	do {
@@ -200,46 +250,9 @@ static int hw_deflate_raw(const uint8_t *src, uint32_t src_len, uint8_t *dst, ui
 			continue;
 		}
 		if (btype == 1u) {
-			for (uint32_t i = 0; i < 144u; i++) lens[i] = 8;
-			for (uint32_t i = 144u; i < 256u; i++) lens[i] = 9;
-			for (uint32_t i = 256u; i < 280u; i++) lens[i] = 7;
-			for (uint32_t i = 280u; i < 288u; i++) lens[i] = 8;
-			if (huff_build(lit_cnt, lit_sym, lens, 288u, 0, 0) != 0) return HW_INFLATE_ERR;
-			for (uint32_t i = 0; i < 32u; i++) lens[i] = 5;
-			if (huff_build(dst_cnt, dst_sym, lens, 32u, 0, 0) != 0) return HW_INFLATE_ERR;
+			if (fl_build_fixed(lit_cnt, lit_sym, dst_cnt, dst_sym, lens) != HW_INFLATE_OK) return HW_INFLATE_ERR;
 		} else if (btype == 2u) {
-			uint32_t hlit = bits_read(&b, 5u) + 257u;
-			uint32_t hdist = bits_read(&b, 5u) + 1u;
-			uint32_t hclen = bits_read(&b, 4u) + 4u;
-			if (b.err || hlit > 286u || hdist > 30u) return HW_INFLATE_ERR;
-			for (uint32_t i = 0; i < 19u; i++) lens[i] = 0;
-			for (uint32_t i = 0; i < hclen; i++) lens[cl_ord[i]] = (uint8_t)bits_read(&b, 3u);
-			if (b.err || huff_build(cl_cnt, cl_sym, lens, 19u, 0, 0) != 0) return HW_INFLATE_ERR;
-			uint32_t total = hlit + hdist;
-			uint32_t idx = 0;
-			while (idx < total) {
-				int32_t sym = huff_decode(&b, cl_cnt, cl_sym);
-				if (sym < 0) return HW_INFLATE_ERR;
-				if (sym < 16) {
-					lens[idx++] = (uint8_t)sym;
-				} else {
-					uint32_t rep = 0;
-					uint8_t val = 0;
-					if (sym == 16) {
-						if (idx == 0u) return HW_INFLATE_ERR;
-						val = lens[idx - 1u];
-						rep = 3u + bits_read(&b, 2u);
-					} else if (sym == 17) {
-						rep = 3u + bits_read(&b, 3u);
-					} else {
-						rep = 11u + bits_read(&b, 7u);
-					}
-					if (b.err || idx + rep > total) return HW_INFLATE_ERR;
-					while (rep--) lens[idx++] = val;
-				}
-			}
-			if (huff_build(lit_cnt, lit_sym, lens, hlit, 0, 0) != 0) return HW_INFLATE_ERR;
-			if (huff_build(dst_cnt, dst_sym, lens + hlit, hdist, 1, 1) != 0) return HW_INFLATE_ERR;
+			if (fl_build_dynamic(&b, lit_cnt, lit_sym, dst_cnt, dst_sym, lens) != HW_INFLATE_OK) return HW_INFLATE_ERR;
 		} else {
 			return HW_INFLATE_ERR;
 		}
@@ -255,10 +268,10 @@ static int hw_deflate_raw(const uint8_t *src, uint32_t src_len, uint8_t *dst, ui
 			} else {
 				uint32_t lc = (uint32_t)(sym - 257);
 				if (lc >= 29u) return HW_INFLATE_ERR;
-				uint32_t length = len_base[lc] + bits_read(&b, len_ext[lc]);
+				uint32_t length = FL_LEN_BASE[lc] + bits_read(&b, FL_LEN_EXT[lc]);
 				int32_t ds = huff_decode(&b, dst_cnt, dst_sym);
 				if (b.err || ds < 0 || ds >= 30) return HW_INFLATE_ERR;
-				uint32_t dist = dist_base[ds] + bits_read(&b, dist_ext[ds]);
+				uint32_t dist = FL_DIST_BASE[ds] + bits_read(&b, FL_DIST_EXT[ds]);
 				if (b.err || dist == 0u || dist > out) return HW_INFLATE_ERR;
 				if (length > dst_cap - out) return HW_INFLATE_ERR_CAP;
 				for (uint32_t i = 0; i < length; i++) {
@@ -276,15 +289,36 @@ static int hw_deflate_raw(const uint8_t *src, uint32_t src_len, uint8_t *dst, ui
 	return HW_INFLATE_OK;
 }
 
-static uint32_t hw_adler32(const uint8_t *p, uint32_t n) {
-	uint32_t s1 = 1u, s2 = 0u;
+static void hw_adler32_update(uint32_t *s1p, uint32_t *s2p, const uint8_t *p, uint32_t n) {
+	uint32_t s1 = *s1p, s2 = *s2p;
 	for (uint32_t i = 0; i < n; i++) {
 		s1 += p[i];
 		if (s1 >= 65521u) s1 -= 65521u;
 		s2 += s1;
 		if (s2 >= 65521u) s2 -= 65521u;
 	}
+	*s1p = s1;
+	*s2p = s2;
+}
+
+static uint32_t hw_adler32(const uint8_t *p, uint32_t n) {
+	uint32_t s1 = 1u, s2 = 0u;
+	hw_adler32_update(&s1, &s2, p, n);
 	return (s2 << 16) | s1;
+}
+
+static uint32_t hw_crc32_update(uint32_t crc, const uint8_t *p, uint32_t n) {
+	static const uint32_t tbl[16] = {
+	    0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu, 0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+	    0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu, 0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu,
+	};
+	crc = ~crc;
+	for (uint32_t i = 0; i < n; i++) {
+		crc ^= p[i];
+		crc = (crc >> 4) ^ tbl[crc & 0x0fu];
+		crc = (crc >> 4) ^ tbl[crc & 0x0fu];
+	}
+	return ~crc;
 }
 
 int hw_zlib_inflate(const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap, uint32_t *out_len) {
@@ -4101,16 +4135,16 @@ static int br_decode_cl_sym(hw_bits *b) {
 	return (int)val[p];
 }
 
-static int br_read_tree(hw_bits *b, uint32_t alpha, br_tree **out) {
-	if (g_br.tree_used >= BR_MAX_TREES) return -1;
-	br_tree *t = &g_br.trees[g_br.tree_used++];
+static int br_read_tree(br_state *st, hw_bits *b, uint32_t alpha, br_tree **out) {
+	if (st->tree_used >= BR_MAX_TREES) return -1;
+	br_tree *t = &st->trees[st->tree_used++];
 	for (uint32_t i = 0; i < 16u; i++) t->count[i] = 0;
 	t->sym_off = 0;
 	t->single = 0;
 
 	uint32_t hskip = bits_read(b, 2u);
 	if (b->err) return -1;
-	uint8_t *lens = g_br.code_lens;
+	uint8_t *lens = st->code_lens;
 	for (uint32_t i = 0; i < alpha; i++) lens[i] = 0;
 
 	if (hskip == 1u) {
@@ -4235,21 +4269,21 @@ static int br_read_tree(hw_bits *b, uint32_t alpha, br_tree **out) {
 		*out = t;
 		return 0;
 	}
-	if (used > BR_SYM_POOL - g_br.sym_used) return -1;
-	t->sym_off = (uint16_t)g_br.sym_used;
-	if (huff_build(t->count, g_br.syms + t->sym_off, lens, alpha, 0, 0) != 0) return -1;
+	if (used > BR_SYM_POOL - st->sym_used) return -1;
+	t->sym_off = (uint16_t)st->sym_used;
+	if (huff_build(t->count, st->syms + t->sym_off, lens, alpha, 0, 0) != 0) return -1;
 	t->count[0] = 0;
-	g_br.sym_used += used;
+	st->sym_used += used;
 	*out = t;
 	return 0;
 }
 
-static int32_t br_read_sym(hw_bits *b, const br_tree *t) {
+static int32_t br_read_sym(const br_state *st, hw_bits *b, const br_tree *t) {
 	if (t->count[0]) return (int32_t)t->single;
-	return huff_decode(b, t->count, g_br.syms + t->sym_off);
+	return huff_decode(b, t->count, st->syms + t->sym_off);
 }
 
-static int br_decode_block_len(hw_bits *b, const br_tree *t, uint32_t *out) {
+static int br_decode_block_len(const br_state *st, hw_bits *b, const br_tree *t, uint32_t *out) {
 	static const uint32_t base[26] = {
 	    1,   5,   9,   13,  17,  25,  33,  41,  49,  65,  81,  97,  113,
 	    145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625,
@@ -4257,7 +4291,7 @@ static int br_decode_block_len(hw_bits *b, const br_tree *t, uint32_t *out) {
 	static const uint8_t nbits[26] = {
 	    2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24,
 	};
-	int32_t code = br_read_sym(b, t);
+	int32_t code = br_read_sym(st, b, t);
 	if (code < 0 || code >= 26) return -1;
 	uint32_t v = base[code] + bits_read(b, nbits[code]);
 	if (b->err) return -1;
@@ -4265,7 +4299,7 @@ static int br_decode_block_len(hw_bits *b, const br_tree *t, uint32_t *out) {
 	return 0;
 }
 
-static int br_decode_context_map(hw_bits *b, uint32_t map_size, uint8_t *cmap, uint32_t *ntrees_out) {
+static int br_decode_context_map(br_state *st, hw_bits *b, uint32_t map_size, uint8_t *cmap, uint32_t *ntrees_out) {
 	uint32_t ntrees = (uint32_t)br_decode_varlen_u8(b) + 1u;
 	if (b->err) return -1;
 	*ntrees_out = ntrees;
@@ -4277,10 +4311,10 @@ static int br_decode_context_map(hw_bits *b, uint32_t map_size, uint8_t *cmap, u
 	uint32_t rlemax = use_rle ? (bits_read(b, 4u) + 1u) : 0u;
 	if (b->err) return -1;
 	br_tree *t = NULL;
-	if (br_read_tree(b, ntrees + rlemax, &t) != 0) return -1;
+	if (br_read_tree(st, b, ntrees + rlemax, &t) != 0) return -1;
 	uint32_t i = 0;
 	while (i < map_size) {
-		int32_t code = br_read_sym(b, t);
+		int32_t code = br_read_sym(st, b, t);
 		if (code < 0) return -1;
 		if (code == 0) {
 			cmap[i++] = 0;
@@ -4295,13 +4329,13 @@ static int br_decode_context_map(hw_bits *b, uint32_t map_size, uint8_t *cmap, u
 	uint32_t imtf = bits_read(b, 1u);
 	if (b->err) return -1;
 	if (imtf) {
-		for (uint32_t k = 0; k < 256u; k++) g_br.mtf[k] = (uint8_t)k;
+		for (uint32_t k = 0; k < 256u; k++) st->mtf[k] = (uint8_t)k;
 		for (uint32_t k = 0; k < map_size; k++) {
 			uint8_t idx = cmap[k];
-			uint8_t v = g_br.mtf[idx];
+			uint8_t v = st->mtf[idx];
 			cmap[k] = v;
-			for (uint32_t j = idx; j > 0u; j--) g_br.mtf[j] = g_br.mtf[j - 1u];
-			g_br.mtf[0] = v;
+			for (uint32_t j = idx; j > 0u; j--) st->mtf[j] = st->mtf[j - 1u];
+			st->mtf[0] = v;
 		}
 	}
 	return 0;
@@ -4397,9 +4431,24 @@ static int br_decode_iac(uint32_t cmd, uint32_t *ins_code, uint32_t *copy_code, 
 	return 0;
 }
 
-static int br_switch_block(hw_bits *b, uint32_t nblt, const br_tree *bt_tree, const br_tree *bl_tree,
-                           uint32_t *cur, uint32_t *prev, uint32_t *rem) {
-	int32_t code = br_read_sym(b, bt_tree);
+static const uint32_t BR_INS_BASE[24] = {
+    0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594,
+};
+static const uint8_t BR_INS_BITS[24] = {
+    0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24,
+};
+static const uint32_t BR_COPY_BASE[24] = {
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118,
+};
+static const uint8_t BR_COPY_BITS[24] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24,
+};
+static const int8_t BR_DSHORT_IDX[16] = {0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1};
+static const int8_t BR_DSHORT_OFF[16] = {0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3};
+
+static int br_switch_block(const br_state *st, hw_bits *b, uint32_t nblt, const br_tree *bt_tree,
+                           const br_tree *bl_tree, uint32_t *cur, uint32_t *prev, uint32_t *rem) {
+	int32_t code = br_read_sym(st, b, bt_tree);
 	if (code < 0) return -1;
 	uint32_t next;
 	if (code == 0) {
@@ -4413,25 +4462,69 @@ static int br_switch_block(hw_bits *b, uint32_t nblt, const br_tree *bt_tree, co
 	if (next >= nblt) return -1;
 	*prev = *cur;
 	*cur = next;
-	return br_decode_block_len(b, bl_tree, rem);
+	return br_decode_block_len(st, b, bl_tree, rem);
+}
+
+static int br_parse_comp_hdr(br_state *st, hw_bits *b, uint32_t nblt[3], uint32_t btype[3], uint32_t bprev[3],
+                             uint32_t blen[3], uint16_t bt_idx[3], uint16_t bl_idx[3], uint32_t *npostfix_out,
+                             uint32_t *ndirect_out, uint32_t *ntrees_l_out, uint32_t *ntrees_d_out,
+                             uint16_t lit_idx[256], uint16_t iac_idx[256], uint16_t dst_idx[256]) {
+	st->tree_used = 0;
+	st->sym_used = 0;
+	for (uint32_t c = 0; c < 3u; c++) {
+		nblt[c] = (uint32_t)br_decode_varlen_u8(b) + 1u;
+		if (b->err || nblt[c] > 256u) return HW_INFLATE_ERR;
+		btype[c] = 0u;
+		bprev[c] = 1u;
+		bt_idx[c] = 0u;
+		bl_idx[c] = 0u;
+		if (nblt[c] >= 2u) {
+			br_tree *bt = NULL, *bl = NULL;
+			if (br_read_tree(st, b, nblt[c] + 2u, &bt) != 0) return HW_INFLATE_ERR;
+			if (br_read_tree(st, b, 26u, &bl) != 0) return HW_INFLATE_ERR;
+			if (br_decode_block_len(st, b, bl, &blen[c]) != 0) return HW_INFLATE_ERR;
+			bt_idx[c] = (uint16_t)(bt - st->trees);
+			bl_idx[c] = (uint16_t)(bl - st->trees);
+		} else {
+			blen[c] = 0xffffffffu;
+		}
+	}
+	uint32_t npostfix = bits_read(b, 2u);
+	uint32_t ndirect = bits_read(b, 4u) << npostfix;
+	if (b->err) return HW_INFLATE_ERR;
+	for (uint32_t i = 0; i < nblt[0]; i++) st->cmode[i] = (uint8_t)bits_read(b, 2u);
+	if (b->err) return HW_INFLATE_ERR;
+	uint32_t l_cmap_sz = nblt[0] * 64u;
+	uint32_t d_cmap_sz = nblt[2] * 4u;
+	if (l_cmap_sz > BR_CMAP_L_MAX || d_cmap_sz > BR_CMAP_D_MAX) return HW_INFLATE_ERR;
+	uint32_t ntrees_l = 0, ntrees_d = 0;
+	if (br_decode_context_map(st, b, l_cmap_sz, st->l_cmap, &ntrees_l) != 0) return HW_INFLATE_ERR;
+	if (br_decode_context_map(st, b, d_cmap_sz, st->d_cmap, &ntrees_d) != 0) return HW_INFLATE_ERR;
+	if (ntrees_l > 256u || ntrees_d > 256u) return HW_INFLATE_ERR;
+	for (uint32_t i = 0; i < ntrees_l; i++) {
+		br_tree *t = NULL;
+		if (br_read_tree(st, b, 256u, &t) != 0) return HW_INFLATE_ERR;
+		lit_idx[i] = (uint16_t)(t - st->trees);
+	}
+	for (uint32_t i = 0; i < nblt[1]; i++) {
+		br_tree *t = NULL;
+		if (br_read_tree(st, b, 704u, &t) != 0) return HW_INFLATE_ERR;
+		iac_idx[i] = (uint16_t)(t - st->trees);
+	}
+	uint32_t d_alpha = 16u + ndirect + (48u << npostfix);
+	for (uint32_t i = 0; i < ntrees_d; i++) {
+		br_tree *t = NULL;
+		if (br_read_tree(st, b, d_alpha, &t) != 0) return HW_INFLATE_ERR;
+		dst_idx[i] = (uint16_t)(t - st->trees);
+	}
+	*npostfix_out = npostfix;
+	*ndirect_out = ndirect;
+	*ntrees_l_out = ntrees_l;
+	*ntrees_d_out = ntrees_d;
+	return HW_INFLATE_OK;
 }
 
 int hw_brotli_decompress(const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap, uint32_t *out_len) {
-	static const uint32_t ins_base[24] = {
-	    0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594,
-	};
-	static const uint8_t ins_bits[24] = {
-	    0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24,
-	};
-	static const uint32_t copy_base[24] = {
-	    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118,
-	};
-	static const uint8_t copy_bits[24] = {
-	    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24,
-	};
-	static const int8_t dshort_idx[16] = {0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1};
-	static const int8_t dshort_off[16] = {0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3};
-
 	if (!src || !dst || !out_len || dst_cap > HW_INFLATE_MAX_OUT) return HW_INFLATE_ERR_CAP;
 	if (src_len == 0u) return HW_INFLATE_ERR;
 
@@ -4507,78 +4600,44 @@ int hw_brotli_decompress(const uint8_t *src, uint32_t src_len, uint8_t *dst, uin
 			}
 		}
 
-		g_br.tree_used = 0;
-		g_br.sym_used = 0;
-
 		uint32_t nblt[3], btype[3], bprev[3], blen[3];
-		br_tree *bt_tree[3] = {NULL, NULL, NULL};
-		br_tree *bl_tree[3] = {NULL, NULL, NULL};
-		for (uint32_t c = 0; c < 3u; c++) {
-			nblt[c] = (uint32_t)br_decode_varlen_u8(&b) + 1u;
-			if (b.err) return HW_INFLATE_ERR;
-			btype[c] = 0u;
-			bprev[c] = 1u;
-			if (nblt[c] >= 2u) {
-				if (br_read_tree(&b, nblt[c] + 2u, &bt_tree[c]) != 0) return HW_INFLATE_ERR;
-				if (br_read_tree(&b, 26u, &bl_tree[c]) != 0) return HW_INFLATE_ERR;
-				if (br_decode_block_len(&b, bl_tree[c], &blen[c]) != 0) return HW_INFLATE_ERR;
-			} else {
-				blen[c] = 1u << 24;
-			}
-		}
-
-		uint32_t npostfix = bits_read(&b, 2u);
-		uint32_t ndirect = bits_read(&b, 4u) << npostfix;
-		if (b.err) return HW_INFLATE_ERR;
-		for (uint32_t i = 0; i < nblt[0]; i++) g_br.cmode[i] = (uint8_t)bits_read(&b, 2u);
-		if (b.err) return HW_INFLATE_ERR;
-
-		uint32_t l_cmap_sz = nblt[0] * 64u;
-		uint32_t d_cmap_sz = nblt[2] * 4u;
-		if (l_cmap_sz > BR_CMAP_L_MAX || d_cmap_sz > BR_CMAP_D_MAX) return HW_INFLATE_ERR;
-		uint32_t ntrees_l = 0, ntrees_d = 0;
-		if (br_decode_context_map(&b, l_cmap_sz, g_br.l_cmap, &ntrees_l) != 0) return HW_INFLATE_ERR;
-		if (br_decode_context_map(&b, d_cmap_sz, g_br.d_cmap, &ntrees_d) != 0) return HW_INFLATE_ERR;
-
-		br_tree *lit_trees[256], *iac_trees[256], *dst_trees[256];
-		for (uint32_t i = 0; i < ntrees_l; i++) {
-			if (br_read_tree(&b, 256u, &lit_trees[i]) != 0) return HW_INFLATE_ERR;
-		}
-		for (uint32_t i = 0; i < nblt[1]; i++) {
-			if (br_read_tree(&b, 704u, &iac_trees[i]) != 0) return HW_INFLATE_ERR;
-		}
-		uint32_t d_alpha = 16u + ndirect + (48u << npostfix);
-		for (uint32_t i = 0; i < ntrees_d; i++) {
-			if (br_read_tree(&b, d_alpha, &dst_trees[i]) != 0) return HW_INFLATE_ERR;
+		uint16_t bt_idx[3], bl_idx[3];
+		uint32_t npostfix = 0, ndirect = 0, ntrees_l = 0, ntrees_d = 0;
+		uint16_t lit_idx[256], iac_idx[256], dst_idx[256];
+		if (br_parse_comp_hdr(&g_br, &b, nblt, btype, bprev, blen, bt_idx, bl_idx, &npostfix, &ndirect, &ntrees_l,
+		                      &ntrees_d, lit_idx, iac_idx, dst_idx) != HW_INFLATE_OK) {
+			return HW_INFLATE_ERR;
 		}
 
 		uint32_t meta_left = mlen;
 		uint32_t dmask = (1u << npostfix) - 1u;
 		while (meta_left > 0u) {
 			if (blen[1] == 0u) {
-				if (br_switch_block(&b, nblt[1], bt_tree[1], bl_tree[1], &btype[1], &bprev[1], &blen[1]) != 0)
+				if (br_switch_block(&g_br, &b, nblt[1], &g_br.trees[bt_idx[1]], &g_br.trees[bl_idx[1]], &btype[1],
+				                    &bprev[1], &blen[1]) != 0)
 					return HW_INFLATE_ERR;
 			}
-			blen[1]--;
-			int32_t cmd = br_read_sym(&b, iac_trees[btype[1]]);
+			if (nblt[1] >= 2u) blen[1]--;
+			int32_t cmd = br_read_sym(&g_br, &b, &g_br.trees[iac_idx[btype[1]]]);
 			if (cmd < 0) return HW_INFLATE_ERR;
 			uint32_t ic = 0, cc = 0;
 			int dzero = 0;
 			if (br_decode_iac((uint32_t)cmd, &ic, &cc, &dzero) != 0) return HW_INFLATE_ERR;
-			uint32_t ilen = ins_base[ic] + bits_read(&b, ins_bits[ic]);
-			uint32_t clen = copy_base[cc] + bits_read(&b, copy_bits[cc]);
+			uint32_t ilen = BR_INS_BASE[ic] + bits_read(&b, BR_INS_BITS[ic]);
+			uint32_t clen = BR_COPY_BASE[cc] + bits_read(&b, BR_COPY_BITS[cc]);
 			if (b.err) return HW_INFLATE_ERR;
 
 			for (uint32_t i = 0; i < ilen; i++) {
 				if (blen[0] == 0u) {
-					if (br_switch_block(&b, nblt[0], bt_tree[0], bl_tree[0], &btype[0], &bprev[0], &blen[0]) != 0)
+					if (br_switch_block(&g_br, &b, nblt[0], &g_br.trees[bt_idx[0]], &g_br.trees[bl_idx[0]], &btype[0],
+					                    &bprev[0], &blen[0]) != 0)
 						return HW_INFLATE_ERR;
 				}
-				blen[0]--;
+				if (nblt[0] >= 2u) blen[0]--;
 				uint8_t ctx = br_lit_ctx(g_br.cmode[btype[0]], prev1, prev2);
 				uint32_t tid = g_br.l_cmap[btype[0] * 64u + ctx];
 				if (tid >= ntrees_l) return HW_INFLATE_ERR;
-				int32_t lit = br_read_sym(&b, lit_trees[tid]);
+				int32_t lit = br_read_sym(&g_br, &b, &g_br.trees[lit_idx[tid]]);
 				if (lit < 0 || lit >= 256) return HW_INFLATE_ERR;
 				if (out >= dst_cap) return HW_INFLATE_ERR_CAP;
 				dst[out++] = (uint8_t)lit;
@@ -4596,18 +4655,20 @@ int hw_brotli_decompress(const uint8_t *src, uint32_t src_len, uint8_t *dst, uin
 				push_rb = 0;
 			} else {
 				if (blen[2] == 0u) {
-					if (br_switch_block(&b, nblt[2], bt_tree[2], bl_tree[2], &btype[2], &bprev[2], &blen[2]) != 0)
+					if (br_switch_block(&g_br, &b, nblt[2], &g_br.trees[bt_idx[2]], &g_br.trees[bl_idx[2]], &btype[2],
+					                    &bprev[2], &blen[2]) != 0)
 						return HW_INFLATE_ERR;
 				}
-				blen[2]--;
+				if (nblt[2] >= 2u) blen[2]--;
 				uint32_t dctx = (clen >= 5u) ? 3u : (clen - 2u);
 				uint32_t tid = g_br.d_cmap[btype[2] * 4u + dctx];
 				if (tid >= ntrees_d) return HW_INFLATE_ERR;
-				int32_t dc = br_read_sym(&b, dst_trees[tid]);
+				int32_t dc = br_read_sym(&g_br, &b, &g_br.trees[dst_idx[tid]]);
 				if (dc < 0) return HW_INFLATE_ERR;
 				uint32_t dcode = (uint32_t)dc;
 				if (dcode < 16u) {
-					int32_t base_d = (int32_t)dist_rb[(rb_idx - (uint32_t)dshort_idx[dcode]) & 3u] + dshort_off[dcode];
+					int32_t base_d =
+					    (int32_t)dist_rb[(rb_idx - (uint32_t)BR_DSHORT_IDX[dcode]) & 3u] + BR_DSHORT_OFF[dcode];
 					if (base_d <= 0) return HW_INFLATE_ERR;
 					dist = (uint32_t)base_d;
 					if (dcode == 0u) push_rb = 0;
@@ -4681,6 +4742,1055 @@ int hw_cert_decompress(uint16_t alg, const uint8_t *src, uint32_t src_len, uint3
 	if (got != expected_len) return HW_INFLATE_ERR_LEN;
 	*out_len = got;
 	return HW_INFLATE_OK;
+}
+
+// ===========================================================================
+// 6. Streaming / Uncapped HTTP Body Decoders (zlib, gzip, raw DEFLATE, Brotli)
+// ===========================================================================
+
+#define HW_STREAM_MAX     8u
+#define HW_STREAM_IN_INIT 65536u
+#define HW_STREAM_IN_MAX  (16u * 1024u * 1024u)
+#define HW_ZLIB_WIN_SIZE  32768u
+#define HW_ZLIB_WIN_MASK  32767u
+
+static int hw_inbuf_feed(uint8_t **buf, uint32_t *cap, uint32_t *pos, uint32_t *len, const uint8_t *in,
+                         uint32_t in_len) {
+	uint32_t rem = *len - *pos;
+	if (*pos > 0u) {
+		if (rem) __builtin_memmove(*buf, *buf + *pos, rem);
+		*pos = 0u;
+		*len = rem;
+	}
+	if (in_len == 0u) return 0;
+	if (in_len > HW_STREAM_IN_MAX - rem) return HW_STREAM_ERR;
+	uint32_t need = rem + in_len;
+	if (need > *cap) {
+		uint32_t ncap = *cap ? *cap : HW_STREAM_IN_INIT;
+		while (ncap < need) ncap = ncap > (HW_STREAM_IN_MAX >> 1) ? HW_STREAM_IN_MAX : (ncap << 1);
+		uint8_t *nbuf = (uint8_t *)(uintptr_t)wasm_alloc((int32_t)ncap);
+		if (!nbuf) return HW_STREAM_ERR;
+		if (rem) __builtin_memcpy(nbuf, *buf, rem);
+		*buf = nbuf;
+		*cap = ncap;
+	}
+	__builtin_memcpy(*buf + rem, in, in_len);
+	*len = need;
+	return 0;
+}
+
+static void bits_load_stream(hw_bits *b, const uint8_t *buf, uint32_t len, uint32_t pos, uint64_t bitbuf,
+                             uint32_t bitcnt) {
+	b->src = buf;
+	b->len = len;
+	b->pos = pos;
+	b->bitbuf = bitbuf;
+	b->bitcnt = bitcnt;
+	b->err = 0;
+}
+
+static void bits_save_stream(const hw_bits *b, uint32_t *pos, uint64_t *bitbuf, uint32_t *bitcnt) {
+	*pos = b->pos;
+	*bitbuf = b->bitbuf;
+	*bitcnt = b->bitcnt;
+}
+
+static uint32_t bits_take_aligned(hw_bits *b, uint8_t *dst, uint32_t max_n) {
+	uint32_t got = 0;
+	while (got < max_n && b->bitcnt >= 8u) {
+		if (dst) dst[got] = (uint8_t)b->bitbuf;
+		b->bitbuf >>= 8;
+		b->bitcnt -= 8u;
+		got++;
+	}
+	uint32_t avail = b->len - b->pos;
+	uint32_t rem = max_n - got;
+	if (rem > avail) rem = avail;
+	if (rem) {
+		if (dst) __builtin_memcpy(dst + got, b->src + b->pos, rem);
+		b->pos += rem;
+		got += rem;
+	}
+	return got;
+}
+
+// --- 6a. Streaming zlib / gzip / raw DEFLATE ---
+
+enum {
+	ZS_HDR = 0,
+	ZS_BLK_HDR = 1,
+	ZS_STORED = 2,
+	ZS_CODES = 3,
+	ZS_COPY = 4,
+	ZS_TRL = 5,
+	ZS_DONE = 6,
+	ZS_ERR = 7,
+};
+
+typedef struct {
+	int used;
+	uint32_t mode;
+	int state;
+	uint32_t bfinal;
+	uint8_t *in_buf;
+	uint32_t in_cap;
+	uint32_t in_pos;
+	uint32_t in_len;
+	uint64_t bitbuf;
+	uint32_t bitcnt;
+	uint32_t adler_s1;
+	uint32_t adler_s2;
+	uint32_t crc;
+	uint64_t total_out;
+	uint32_t copy_rem;
+	uint32_t copy_dist;
+	uint32_t win_pos;
+	uint8_t win[HW_ZLIB_WIN_SIZE];
+	uint16_t lit_cnt[16];
+	uint16_t dst_cnt[16];
+	uint16_t lit_sym[288];
+	uint16_t dst_sym[32];
+	uint8_t lens[320];
+} hw_zlib_stream;
+
+static hw_zlib_stream *g_zstreams[HW_STREAM_MAX];
+
+// Returns: 1 = header complete, 0 = need more input, -1 = error.
+static int zs_parse_hdr(hw_zlib_stream *s) {
+	if (s->mode == HW_ZLIB_MODE_RAW) return 1;
+	const uint8_t *p = s->in_buf + s->in_pos;
+	uint32_t avail = s->in_len - s->in_pos;
+	if (s->mode == HW_ZLIB_MODE_ZLIB) {
+		if (avail < 2u) return 0;
+		uint8_t cmf = p[0], flg = p[1];
+		if ((cmf & 0x0fu) != 8u || (cmf >> 4) > 7u) return -1;
+		if (((uint32_t)cmf * 256u + flg) % 31u != 0u) return -1;
+		if (flg & 0x20u) return -1; // FDICT unsupported
+		s->in_pos += 2u;
+		return 1;
+	}
+	// RFC 1952 gzip header
+	if (avail < 10u) return 0;
+	if (p[0] != 0x1fu || p[1] != 0x8bu || p[2] != 8u) return -1;
+	uint8_t flg = p[3];
+	if (flg & 0xe0u) return -1; // reserved flags
+	uint32_t off = 10u;
+	if (flg & 0x04u) { // FEXTRA
+		if (avail < off + 2u) return 0;
+		uint32_t xlen = hw_wasm_le16(p + off);
+		off += 2u;
+		if (avail < off + xlen) return 0;
+		off += xlen;
+	}
+	if (flg & 0x08u) { // FNAME
+		while (off < avail && p[off] != 0u) off++;
+		if (off >= avail) return 0;
+		off++;
+	}
+	if (flg & 0x10u) { // FCOMMENT
+		while (off < avail && p[off] != 0u) off++;
+		if (off >= avail) return 0;
+		off++;
+	}
+	if (flg & 0x02u) { // FHCRC
+		if (avail < off + 2u) return 0;
+		uint16_t want = hw_wasm_le16(p + off);
+		uint16_t got = (uint16_t)(hw_crc32_update(0u, p, off) & 0xffffu);
+		if (got != want) return -1;
+		off += 2u;
+	}
+	s->in_pos += off;
+	return 1;
+}
+
+static void zs_hash_slice(hw_zlib_stream *s, const uint8_t *dst, uint32_t from, uint32_t to) {
+	if (to <= from) return;
+	if (s->mode == HW_ZLIB_MODE_ZLIB) {
+		hw_adler32_update(&s->adler_s1, &s->adler_s2, dst + from, to - from);
+	} else if (s->mode == HW_ZLIB_MODE_GZIP) {
+		s->crc = hw_crc32_update(s->crc, dst + from, to - from);
+	}
+}
+
+HW_WASM_EXPORT("hw_zlib_stream_new")
+uint32_t hw_zlib_stream_new(uint32_t mode) {
+	if (mode > HW_ZLIB_MODE_RAW) return 0u;
+	uint32_t slot = 0;
+	for (uint32_t i = 0; i < HW_STREAM_MAX; i++) {
+		if (!g_zstreams[i] || !g_zstreams[i]->used) {
+			slot = i + 1u;
+			break;
+		}
+	}
+	if (!slot) return 0u;
+	hw_zlib_stream *s = g_zstreams[slot - 1u];
+	if (!s) {
+		s = (hw_zlib_stream *)(uintptr_t)wasm_alloc((int32_t)sizeof(*s));
+		g_zstreams[slot - 1u] = s;
+		s->in_buf = NULL;
+		s->in_cap = 0u;
+	}
+	uint8_t *ibuf = s->in_buf;
+	uint32_t icap = s->in_cap;
+	if (!ibuf) {
+		ibuf = (uint8_t *)(uintptr_t)wasm_alloc((int32_t)HW_STREAM_IN_INIT);
+		icap = HW_STREAM_IN_INIT;
+	}
+	s->used = 1;
+	s->mode = mode;
+	s->state = ZS_HDR;
+	s->bfinal = 0u;
+	s->in_buf = ibuf;
+	s->in_cap = icap;
+	s->in_pos = 0u;
+	s->in_len = 0u;
+	s->bitbuf = 0ull;
+	s->bitcnt = 0u;
+	s->adler_s1 = 1u;
+	s->adler_s2 = 0u;
+	s->crc = 0u;
+	s->total_out = 0ull;
+	s->copy_rem = 0u;
+	s->copy_dist = 0u;
+	s->win_pos = 0u;
+	return slot;
+}
+
+HW_WASM_EXPORT("hw_zlib_stream_feed")
+int32_t hw_zlib_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
+	if (id == 0u || id > HW_STREAM_MAX) return HW_STREAM_ERR;
+	hw_zlib_stream *s = g_zstreams[id - 1u];
+	if (!s || !s->used || s->state == ZS_ERR) return HW_STREAM_ERR;
+	if (!hw_wasm_in_bounds(in_ptr, in_len)) return HW_STREAM_ERR;
+	if (s->state == ZS_DONE) {
+		if (in_len > 0u) {
+			s->state = ZS_ERR;
+			return HW_STREAM_ERR;
+		}
+		return 0;
+	}
+	if (hw_inbuf_feed(&s->in_buf, &s->in_cap, &s->in_pos, &s->in_len, (const uint8_t *)(uintptr_t)in_ptr, in_len) !=
+	    0) {
+		s->state = ZS_ERR;
+		return HW_STREAM_ERR;
+	}
+	return (int32_t)in_len;
+}
+
+HW_WASM_EXPORT("hw_zlib_stream_pull")
+int32_t hw_zlib_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap) {
+	if (id == 0u || id > HW_STREAM_MAX) return HW_STREAM_ERR;
+	hw_zlib_stream *s = g_zstreams[id - 1u];
+	if (!s || !s->used || s->state == ZS_ERR) return HW_STREAM_ERR;
+	if (s->state == ZS_DONE) return HW_STREAM_EOF;
+	if (dst_cap > 0u && !hw_wasm_ensure_range(dst_ptr, dst_cap)) return HW_STREAM_ERR;
+
+	uint8_t *dst = (uint8_t *)(uintptr_t)dst_ptr;
+	uint32_t out = 0u;
+	uint32_t hashed = 0u;
+	hw_bits b;
+	bits_load_stream(&b, s->in_buf, s->in_len, s->in_pos, s->bitbuf, s->bitcnt);
+
+	for (;;) {
+		if (s->state == ZS_HDR) {
+			bits_save_stream(&b, &s->in_pos, &s->bitbuf, &s->bitcnt);
+			int hrc = zs_parse_hdr(s);
+			if (hrc < 0) {
+				s->state = ZS_ERR;
+				return HW_STREAM_ERR;
+			}
+			if (hrc == 0) break;
+			bits_load_stream(&b, s->in_buf, s->in_len, s->in_pos, s->bitbuf, s->bitcnt);
+			s->state = ZS_BLK_HDR;
+		} else if (s->state == ZS_BLK_HDR) {
+			hw_bits save = b;
+			uint32_t bfinal = bits_read(&b, 1u);
+			uint32_t btype = bits_read(&b, 2u);
+			if (b.err == 1) {
+				b = save;
+				break;
+			}
+			if (b.err) {
+				s->state = ZS_ERR;
+				return HW_STREAM_ERR;
+			}
+			if (btype == 0u) {
+				uint32_t rem = b.bitcnt & 7u;
+				if (rem) bits_drop(&b, rem);
+				uint8_t hdr[4];
+				if (bits_read_bytes(&b, hdr, 4u) != 0) {
+					if (b.err == 1) {
+						b = save;
+						break;
+					}
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+				uint16_t slen = hw_wasm_le16(hdr);
+				uint16_t nlen = hw_wasm_le16(hdr + 2u);
+				if ((uint16_t)(slen ^ 0xffffu) != nlen) {
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+				s->bfinal = bfinal;
+				s->copy_rem = slen;
+				s->state = ZS_STORED;
+			} else if (btype == 1u) {
+				if (fl_build_fixed(s->lit_cnt, s->lit_sym, s->dst_cnt, s->dst_sym, s->lens) != HW_INFLATE_OK) {
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+				s->bfinal = bfinal;
+				s->state = ZS_CODES;
+			} else if (btype == 2u) {
+				if (fl_build_dynamic(&b, s->lit_cnt, s->lit_sym, s->dst_cnt, s->dst_sym, s->lens) != HW_INFLATE_OK) {
+					if (b.err == 1) {
+						b = save;
+						break;
+					}
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+				s->bfinal = bfinal;
+				s->state = ZS_CODES;
+			} else {
+				s->state = ZS_ERR;
+				return HW_STREAM_ERR;
+			}
+		} else if (s->state == ZS_STORED) {
+			if (s->copy_rem == 0u) {
+				s->state = s->bfinal ? ZS_TRL : ZS_BLK_HDR;
+				continue;
+			}
+			if (out >= dst_cap) break;
+			uint32_t take = s->copy_rem;
+			if (take > dst_cap - out) take = dst_cap - out;
+			uint32_t got = bits_take_aligned(&b, dst + out, take);
+			if (got == 0u) break;
+			for (uint32_t i = 0; i < got; i++) s->win[(s->win_pos++) & HW_ZLIB_WIN_MASK] = dst[out + i];
+			out += got;
+			s->total_out += got;
+			s->copy_rem -= got;
+			if (s->copy_rem == 0u) s->state = s->bfinal ? ZS_TRL : ZS_BLK_HDR;
+		} else if (s->state == ZS_CODES) {
+			int need_in = 0;
+			while (out < dst_cap && s->state == ZS_CODES) {
+				hw_bits save = b;
+				int32_t sym = huff_decode(&b, s->lit_cnt, s->lit_sym);
+				if (sym < 0) {
+					if (b.err == 1) {
+						b = save;
+						need_in = 1;
+						break;
+					}
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+				if (sym < 256) {
+					uint8_t ch = (uint8_t)sym;
+					dst[out++] = ch;
+					s->win[(s->win_pos++) & HW_ZLIB_WIN_MASK] = ch;
+					s->total_out++;
+				} else if (sym == 256) {
+					s->state = s->bfinal ? ZS_TRL : ZS_BLK_HDR;
+				} else {
+					uint32_t lc = (uint32_t)(sym - 257);
+					if (lc >= 29u) {
+						s->state = ZS_ERR;
+						return HW_STREAM_ERR;
+					}
+					uint32_t length = FL_LEN_BASE[lc] + bits_read(&b, FL_LEN_EXT[lc]);
+					if (b.err == 1) {
+						b = save;
+						need_in = 1;
+						break;
+					}
+					int32_t ds = huff_decode(&b, s->dst_cnt, s->dst_sym);
+					if (b.err == 1) {
+						b = save;
+						need_in = 1;
+						break;
+					}
+					if (b.err || ds < 0 || ds >= 30) {
+						s->state = ZS_ERR;
+						return HW_STREAM_ERR;
+					}
+					uint32_t dist = FL_DIST_BASE[ds] + bits_read(&b, FL_DIST_EXT[ds]);
+					if (b.err == 1) {
+						b = save;
+						need_in = 1;
+						break;
+					}
+					if (b.err || dist == 0u || dist > HW_ZLIB_WIN_SIZE || (uint64_t)dist > s->total_out) {
+						s->state = ZS_ERR;
+						return HW_STREAM_ERR;
+					}
+					s->copy_rem = length;
+					s->copy_dist = dist;
+					s->state = ZS_COPY;
+				}
+			}
+			if (need_in || (out >= dst_cap && s->state == ZS_CODES)) break;
+		} else if (s->state == ZS_COPY) {
+			uint32_t take = s->copy_rem;
+			if (take > dst_cap - out) take = dst_cap - out;
+			for (uint32_t i = 0; i < take; i++) {
+				uint8_t ch = s->win[(s->win_pos - s->copy_dist) & HW_ZLIB_WIN_MASK];
+				s->win[(s->win_pos++) & HW_ZLIB_WIN_MASK] = ch;
+				dst[out++] = ch;
+			}
+			s->total_out += take;
+			s->copy_rem -= take;
+			if (s->copy_rem == 0u) s->state = ZS_CODES;
+			if (out >= dst_cap) break;
+		} else if (s->state == ZS_TRL) {
+			zs_hash_slice(s, dst, hashed, out);
+			hashed = out;
+			hw_bits save = b;
+			uint32_t rem = b.bitcnt & 7u;
+			if (rem) bits_drop(&b, rem);
+			if (s->mode == HW_ZLIB_MODE_ZLIB) {
+				uint8_t trl[4];
+				if (bits_read_bytes(&b, trl, 4u) != 0) {
+					b = save;
+					break;
+				}
+				uint32_t want = hw_wasm_be32(trl);
+				if (((s->adler_s2 << 16) | s->adler_s1) != want || bits_bytes_consumed(&b) != b.len) {
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+			} else if (s->mode == HW_ZLIB_MODE_GZIP) {
+				uint8_t trl[8];
+				if (bits_read_bytes(&b, trl, 8u) != 0) {
+					b = save;
+					break;
+				}
+				uint32_t want_crc = hw_wasm_le32(trl);
+				uint32_t want_sz = hw_wasm_le32(trl + 4u);
+				if (s->crc != want_crc || (uint32_t)s->total_out != want_sz || bits_bytes_consumed(&b) != b.len) {
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+			} else {
+				if (bits_bytes_consumed(&b) != b.len) {
+					s->state = ZS_ERR;
+					return HW_STREAM_ERR;
+				}
+			}
+			s->state = ZS_DONE;
+			bits_save_stream(&b, &s->in_pos, &s->bitbuf, &s->bitcnt);
+			return out > 0u ? (int32_t)out : HW_STREAM_EOF;
+		} else {
+			break;
+		}
+	}
+
+	zs_hash_slice(s, dst, hashed, out);
+	bits_save_stream(&b, &s->in_pos, &s->bitbuf, &s->bitcnt);
+	return (int32_t)out;
+}
+
+HW_WASM_EXPORT("hw_zlib_stream_free")
+void hw_zlib_stream_free(uint32_t id) {
+	if (id == 0u || id > HW_STREAM_MAX) return;
+	if (g_zstreams[id - 1u]) g_zstreams[id - 1u]->used = 0;
+}
+
+// --- 6b. Streaming Brotli (RFC 7932) ---
+
+enum {
+	BS_WBITS = 0,
+	BS_META_HDR = 1,
+	BS_SKIP_META = 2,
+	BS_UNCOMP = 3,
+	BS_COMP_HDR = 4,
+	BS_COMP_BODY = 5,
+	BS_END = 6,
+	BS_DONE = 7,
+	BS_ERR = 8,
+};
+
+typedef struct {
+	int used;
+	int state;
+	uint8_t *in_buf;
+	uint32_t in_cap;
+	uint32_t in_pos;
+	uint32_t in_len;
+	uint64_t bitbuf;
+	uint32_t bitcnt;
+	uint32_t wbits;
+	uint32_t max_dist;
+	uint8_t *win;
+	uint32_t win_cap;
+	uint32_t win_mask;
+	uint32_t win_pos;
+	uint64_t total_out;
+	uint32_t is_last;
+	uint32_t meta_left;
+	uint32_t dist_rb[4];
+	uint32_t rb_idx;
+	uint8_t prev1;
+	uint8_t prev2;
+	uint32_t nblt[3];
+	uint32_t btype[3];
+	uint32_t bprev[3];
+	uint32_t blen[3];
+	uint16_t bt_idx[3];
+	uint16_t bl_idx[3];
+	uint32_t npostfix;
+	uint32_t ndirect;
+	uint32_t dmask;
+	uint32_t ntrees_l;
+	uint32_t ntrees_d;
+	uint16_t lit_idx[256];
+	uint16_t iac_idx[256];
+	uint16_t dst_idx[256];
+	int cmd_phase;
+	uint32_t ins_rem;
+	uint32_t copy_len;
+	uint32_t copy_rem;
+	uint32_t copy_dist;
+	int cmd_dzero;
+	uint8_t dict_tmp[48];
+	uint32_t dict_off;
+	uint32_t dict_len;
+	br_state *br;
+} hw_br_stream;
+
+static hw_br_stream *g_bstreams[HW_STREAM_MAX];
+
+void hw_wasm_inflate_reset_pool(void) {
+	for (uint32_t i = 0; i < HW_STREAM_MAX; i++) {
+		g_zstreams[i] = NULL;
+		g_bstreams[i] = NULL;
+	}
+	g_br_dict_ready = 0;
+}
+
+HW_WASM_EXPORT("hw_br_stream_new")
+uint32_t hw_br_stream_new(void) {
+	uint32_t slot = 0;
+	for (uint32_t i = 0; i < HW_STREAM_MAX; i++) {
+		if (!g_bstreams[i] || !g_bstreams[i]->used) {
+			slot = i + 1u;
+			break;
+		}
+	}
+	if (!slot) return 0u;
+	hw_br_stream *s = g_bstreams[slot - 1u];
+	if (!s) {
+		s = (hw_br_stream *)(uintptr_t)wasm_alloc((int32_t)sizeof(*s));
+		g_bstreams[slot - 1u] = s;
+		s->in_buf = NULL;
+		s->in_cap = 0u;
+		s->win = NULL;
+		s->win_cap = 0u;
+		s->br = NULL;
+	}
+	if (!s->in_buf) {
+		s->in_buf = (uint8_t *)(uintptr_t)wasm_alloc((int32_t)HW_STREAM_IN_INIT);
+		s->in_cap = HW_STREAM_IN_INIT;
+	}
+	if (!s->br) s->br = (br_state *)(uintptr_t)wasm_alloc((int32_t)sizeof(br_state));
+	s->used = 1;
+	s->state = BS_WBITS;
+	s->in_pos = 0u;
+	s->in_len = 0u;
+	s->bitbuf = 0ull;
+	s->bitcnt = 0u;
+	s->wbits = 16u;
+	s->max_dist = 0u;
+	s->win_mask = 0u;
+	s->win_pos = 0u;
+	s->total_out = 0ull;
+	s->is_last = 0u;
+	s->meta_left = 0u;
+	s->dist_rb[0] = 16u;
+	s->dist_rb[1] = 15u;
+	s->dist_rb[2] = 11u;
+	s->dist_rb[3] = 4u;
+	s->rb_idx = 3u;
+	s->prev1 = 0u;
+	s->prev2 = 0u;
+	s->cmd_phase = 0;
+	s->ins_rem = 0u;
+	s->copy_len = 0u;
+	s->copy_rem = 0u;
+	s->copy_dist = 0u;
+	s->cmd_dzero = 0;
+	s->dict_off = 0u;
+	s->dict_len = 0u;
+	return slot;
+}
+
+HW_WASM_EXPORT("hw_br_stream_feed")
+int32_t hw_br_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
+	if (id == 0u || id > HW_STREAM_MAX) return HW_STREAM_ERR;
+	hw_br_stream *s = g_bstreams[id - 1u];
+	if (!s || !s->used || s->state == BS_ERR) return HW_STREAM_ERR;
+	if (!hw_wasm_in_bounds(in_ptr, in_len)) return HW_STREAM_ERR;
+	if (s->state == BS_DONE) {
+		if (in_len > 0u) {
+			s->state = BS_ERR;
+			return HW_STREAM_ERR;
+		}
+		return 0;
+	}
+	if (hw_inbuf_feed(&s->in_buf, &s->in_cap, &s->in_pos, &s->in_len, (const uint8_t *)(uintptr_t)in_ptr, in_len) !=
+	    0) {
+		s->state = BS_ERR;
+		return HW_STREAM_ERR;
+	}
+	return (int32_t)in_len;
+}
+
+static void bs_emit_byte(hw_br_stream *s, uint8_t *dst, uint32_t *out, uint8_t ch) {
+	s->win[(s->win_pos++) & s->win_mask] = ch;
+	dst[(*out)++] = ch;
+	s->prev2 = s->prev1;
+	s->prev1 = ch;
+	s->total_out++;
+}
+
+HW_WASM_EXPORT("hw_br_stream_pull")
+int32_t hw_br_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap) {
+	if (id == 0u || id > HW_STREAM_MAX) return HW_STREAM_ERR;
+	hw_br_stream *s = g_bstreams[id - 1u];
+	if (!s || !s->used || s->state == BS_ERR) return HW_STREAM_ERR;
+	if (s->state == BS_DONE) return HW_STREAM_EOF;
+	if (dst_cap > 0u && !hw_wasm_ensure_range(dst_ptr, dst_cap)) return HW_STREAM_ERR;
+
+	uint8_t *dst = (uint8_t *)(uintptr_t)dst_ptr;
+	uint32_t out = 0u;
+	br_state *st = s->br;
+	hw_bits b;
+	bits_load_stream(&b, s->in_buf, s->in_len, s->in_pos, s->bitbuf, s->bitcnt);
+
+	for (;;) {
+		if (s->state == BS_WBITS) {
+			hw_bits save = b;
+			uint32_t wbits = 16u;
+			if (bits_read(&b, 1u) == 1u) {
+				uint32_t n = bits_read(&b, 3u);
+				if (n != 0u) {
+					wbits = 17u + n;
+				} else {
+					uint32_t m = bits_read(&b, 3u);
+					if (b.err == 1) {
+						b = save;
+						break;
+					}
+					if (m == 1u) {
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					wbits = (m == 0u) ? 17u : (8u + m);
+				}
+			}
+			if (b.err == 1) {
+				b = save;
+				break;
+			}
+			if (b.err) {
+				s->state = BS_ERR;
+				return HW_STREAM_ERR;
+			}
+			uint32_t wcap = 1u << wbits;
+			if (wcap > s->win_cap) {
+				s->win = (uint8_t *)(uintptr_t)wasm_alloc((int32_t)wcap);
+				s->win_cap = wcap;
+			}
+			s->wbits = wbits;
+			s->max_dist = wcap - 16u;
+			s->win_mask = wcap - 1u;
+			s->state = BS_META_HDR;
+		} else if (s->state == BS_META_HDR) {
+			hw_bits save = b;
+			uint32_t is_last = bits_read(&b, 1u);
+			if (b.err == 1) {
+				b = save;
+				break;
+			}
+			if (is_last) {
+				uint32_t is_empty = bits_read(&b, 1u);
+				if (b.err == 1) {
+					b = save;
+					break;
+				}
+				if (is_empty) {
+					s->is_last = 1u;
+					s->state = BS_END;
+					continue;
+				}
+			}
+			uint32_t mnib = bits_read(&b, 2u);
+			if (b.err == 1) {
+				b = save;
+				break;
+			}
+			if (mnib == 3u) {
+				uint32_t res = bits_read(&b, 1u);
+				uint32_t mskip = bits_read(&b, 2u);
+				if (b.err == 1) {
+					b = save;
+					break;
+				}
+				if (res != 0u) {
+					s->state = BS_ERR;
+					return HW_STREAM_ERR;
+				}
+				uint32_t skip_len = 0u;
+				if (mskip > 0u) {
+					skip_len = bits_read(&b, mskip * 8u) + 1u;
+					if (b.err == 1) {
+						b = save;
+						break;
+					}
+					if (mskip > 1u && (skip_len - 1u) < (1u << ((mskip - 1u) * 8u))) {
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+				}
+				if (bits_align_zero(&b) != 0) {
+					s->state = BS_ERR;
+					return HW_STREAM_ERR;
+				}
+				s->is_last = is_last;
+				s->meta_left = skip_len;
+				s->state = BS_SKIP_META;
+				continue;
+			}
+			uint32_t nibs = mnib + 4u;
+			uint32_t mlen = bits_read(&b, nibs * 4u) + 1u;
+			if (b.err == 1) {
+				b = save;
+				break;
+			}
+			if (nibs > 4u && ((mlen - 1u) >> ((nibs - 1u) * 4u)) == 0u) {
+				s->state = BS_ERR;
+				return HW_STREAM_ERR;
+			}
+			if (!is_last) {
+				uint32_t is_uncomp = bits_read(&b, 1u);
+				if (b.err == 1) {
+					b = save;
+					break;
+				}
+				if (is_uncomp) {
+					if (bits_align_zero(&b) != 0) {
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					s->is_last = 0u;
+					s->meta_left = mlen;
+					s->state = BS_UNCOMP;
+					continue;
+				}
+			}
+			s->is_last = is_last;
+			s->meta_left = mlen;
+			s->state = BS_COMP_HDR;
+		} else if (s->state == BS_SKIP_META) {
+			if (s->meta_left == 0u) {
+				s->state = s->is_last ? BS_END : BS_META_HDR;
+				continue;
+			}
+			uint32_t got = bits_take_aligned(&b, NULL, s->meta_left);
+			if (got == 0u) break;
+			s->meta_left -= got;
+			if (s->meta_left == 0u) s->state = s->is_last ? BS_END : BS_META_HDR;
+		} else if (s->state == BS_UNCOMP) {
+			if (s->meta_left == 0u) {
+				s->state = BS_META_HDR;
+				continue;
+			}
+			if (out >= dst_cap) break;
+			uint32_t take = s->meta_left;
+			if (take > dst_cap - out) take = dst_cap - out;
+			uint32_t got = bits_take_aligned(&b, dst + out, take);
+			if (got == 0u) break;
+			for (uint32_t i = 0; i < got; i++) s->win[(s->win_pos++) & s->win_mask] = dst[out + i];
+			out += got;
+			s->total_out += got;
+			s->meta_left -= got;
+			if (out >= 2u) {
+				s->prev1 = dst[out - 1u];
+				s->prev2 = dst[out - 2u];
+			} else if (out == 1u) {
+				s->prev2 = s->prev1;
+				s->prev1 = dst[0];
+			}
+			if (s->meta_left == 0u) s->state = BS_META_HDR;
+		} else if (s->state == BS_COMP_HDR) {
+			hw_bits save = b;
+			if (br_parse_comp_hdr(st, &b, s->nblt, s->btype, s->bprev, s->blen, s->bt_idx, s->bl_idx, &s->npostfix,
+			                      &s->ndirect, &s->ntrees_l, &s->ntrees_d, s->lit_idx, s->iac_idx,
+			                      s->dst_idx) != HW_INFLATE_OK) {
+				if (b.err == 1) {
+					b = save;
+					break;
+				}
+				s->state = BS_ERR;
+				return HW_STREAM_ERR;
+			}
+			s->dmask = (1u << s->npostfix) - 1u;
+			s->cmd_phase = 0;
+			s->state = BS_COMP_BODY;
+		} else if (s->state == BS_COMP_BODY) {
+			if (s->meta_left == 0u) {
+				s->state = s->is_last ? BS_END : BS_META_HDR;
+				continue;
+			}
+			if (s->cmd_phase == 0) {
+				hw_bits save = b;
+				uint32_t sbtype = s->btype[1], sbprev = s->bprev[1], sblen = s->blen[1];
+				if (s->blen[1] == 0u) {
+					if (br_switch_block(st, &b, s->nblt[1], &st->trees[s->bt_idx[1]], &st->trees[s->bl_idx[1]],
+					                    &s->btype[1], &s->bprev[1], &s->blen[1]) != 0) {
+						if (b.err == 1) {
+							b = save;
+							s->btype[1] = sbtype;
+							s->bprev[1] = sbprev;
+							s->blen[1] = sblen;
+							break;
+						}
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+				}
+				if (s->nblt[1] >= 2u) s->blen[1]--;
+				int32_t cmd = br_read_sym(st, &b, &st->trees[s->iac_idx[s->btype[1]]]);
+				if (cmd < 0) {
+					if (b.err == 1) {
+						b = save;
+						s->btype[1] = sbtype;
+						s->bprev[1] = sbprev;
+						s->blen[1] = sblen;
+						break;
+					}
+					s->state = BS_ERR;
+					return HW_STREAM_ERR;
+				}
+				uint32_t ic = 0, cc = 0;
+				int dzero = 0;
+				if (br_decode_iac((uint32_t)cmd, &ic, &cc, &dzero) != 0) {
+					s->state = BS_ERR;
+					return HW_STREAM_ERR;
+				}
+				uint32_t ilen = BR_INS_BASE[ic] + bits_read(&b, BR_INS_BITS[ic]);
+				uint32_t clen = BR_COPY_BASE[cc] + bits_read(&b, BR_COPY_BITS[cc]);
+				if (b.err == 1) {
+					b = save;
+					s->btype[1] = sbtype;
+					s->bprev[1] = sbprev;
+					s->blen[1] = sblen;
+					break;
+				}
+				if (b.err) {
+					s->state = BS_ERR;
+					return HW_STREAM_ERR;
+				}
+				s->ins_rem = ilen;
+				s->copy_len = clen;
+				s->cmd_dzero = dzero;
+				s->cmd_phase = ilen > 0u ? 1 : 2;
+			} else if (s->cmd_phase == 1) {
+				int need_in = 0;
+				while (s->ins_rem > 0u && s->meta_left > 0u && out < dst_cap) {
+					hw_bits save = b;
+					uint32_t sbtype = s->btype[0], sbprev = s->bprev[0], sblen = s->blen[0];
+					if (s->blen[0] == 0u) {
+						if (br_switch_block(st, &b, s->nblt[0], &st->trees[s->bt_idx[0]], &st->trees[s->bl_idx[0]],
+						                    &s->btype[0], &s->bprev[0], &s->blen[0]) != 0) {
+							if (b.err == 1) {
+								b = save;
+								s->btype[0] = sbtype;
+								s->bprev[0] = sbprev;
+								s->blen[0] = sblen;
+								need_in = 1;
+								break;
+							}
+							s->state = BS_ERR;
+							return HW_STREAM_ERR;
+						}
+					}
+					if (s->nblt[0] >= 2u) s->blen[0]--;
+					uint8_t ctx = br_lit_ctx(st->cmode[s->btype[0]], s->prev1, s->prev2);
+					uint32_t tid = st->l_cmap[s->btype[0] * 64u + ctx];
+					if (tid >= s->ntrees_l) {
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					int32_t lit = br_read_sym(st, &b, &st->trees[s->lit_idx[tid]]);
+					if (lit < 0 || lit >= 256) {
+						if (b.err == 1) {
+							b = save;
+							s->btype[0] = sbtype;
+							s->bprev[0] = sbprev;
+							s->blen[0] = sblen;
+							need_in = 1;
+							break;
+						}
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					bs_emit_byte(s, dst, &out, (uint8_t)lit);
+					s->ins_rem--;
+					s->meta_left--;
+				}
+				if (s->meta_left == 0u) {
+					s->cmd_phase = 0;
+					s->state = s->is_last ? BS_END : BS_META_HDR;
+				} else if (s->ins_rem == 0u) {
+					s->cmd_phase = 2;
+				} else if (need_in || out >= dst_cap) {
+					break;
+				}
+			} else if (s->cmd_phase == 2) {
+				uint32_t dist = 0u;
+				int push_rb = 1;
+				if (s->cmd_dzero) {
+					dist = s->dist_rb[s->rb_idx & 3u];
+					push_rb = 0;
+				} else {
+					hw_bits save = b;
+					uint32_t sbtype = s->btype[2], sbprev = s->bprev[2], sblen = s->blen[2];
+					if (s->blen[2] == 0u) {
+						if (br_switch_block(st, &b, s->nblt[2], &st->trees[s->bt_idx[2]], &st->trees[s->bl_idx[2]],
+						                    &s->btype[2], &s->bprev[2], &s->blen[2]) != 0) {
+							if (b.err == 1) {
+								b = save;
+								s->btype[2] = sbtype;
+								s->bprev[2] = sbprev;
+								s->blen[2] = sblen;
+								break;
+							}
+							s->state = BS_ERR;
+							return HW_STREAM_ERR;
+						}
+					}
+					if (s->nblt[2] >= 2u) s->blen[2]--;
+					uint32_t dctx = (s->copy_len >= 5u) ? 3u : (s->copy_len - 2u);
+					uint32_t tid = st->d_cmap[s->btype[2] * 4u + dctx];
+					if (tid >= s->ntrees_d) {
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					int32_t dc = br_read_sym(st, &b, &st->trees[s->dst_idx[tid]]);
+					if (dc < 0) {
+						if (b.err == 1) {
+							b = save;
+							s->btype[2] = sbtype;
+							s->bprev[2] = sbprev;
+							s->blen[2] = sblen;
+							break;
+						}
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					uint32_t dcode = (uint32_t)dc;
+					if (dcode < 16u) {
+						int32_t base_d =
+						    (int32_t)s->dist_rb[(s->rb_idx - (uint32_t)BR_DSHORT_IDX[dcode]) & 3u] +
+						    BR_DSHORT_OFF[dcode];
+						if (base_d <= 0) {
+							s->state = BS_ERR;
+							return HW_STREAM_ERR;
+						}
+						dist = (uint32_t)base_d;
+						if (dcode == 0u) push_rb = 0;
+					} else if (dcode < 16u + s->ndirect) {
+						dist = dcode - 15u;
+					} else {
+						uint32_t adj = dcode - 16u - s->ndirect;
+						uint32_t h = adj >> s->npostfix;
+						uint32_t l = adj & s->dmask;
+						uint32_t ndistbits = 1u + (h >> 1);
+						uint32_t offset = ((2u + (h & 1u)) << ndistbits) - 4u;
+						uint32_t extra = bits_read(&b, ndistbits);
+						if (b.err == 1) {
+							b = save;
+							s->btype[2] = sbtype;
+							s->bprev[2] = sbprev;
+							s->blen[2] = sblen;
+							break;
+						}
+						if (b.err) {
+							s->state = BS_ERR;
+							return HW_STREAM_ERR;
+						}
+						dist = ((offset + extra) << s->npostfix) + l + s->ndirect + 1u;
+					}
+				}
+				uint32_t cur_max = s->total_out < (uint64_t)s->max_dist ? (uint32_t)s->total_out : s->max_dist;
+				if (dist > cur_max) {
+					uint32_t dict_id = dist - cur_max - 1u;
+					uint32_t wrote = 0u;
+					if (br_decode_dict_word(s->copy_len, dict_id, s->dict_tmp, (uint32_t)sizeof(s->dict_tmp), &wrote) !=
+					        HW_INFLATE_OK ||
+					    wrote > s->meta_left) {
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					s->dict_off = 0u;
+					s->dict_len = wrote;
+					s->cmd_phase = 4;
+				} else {
+					if (dist == 0u || (uint64_t)dist > s->total_out || s->copy_len > s->meta_left) {
+						s->state = BS_ERR;
+						return HW_STREAM_ERR;
+					}
+					if (push_rb) {
+						s->rb_idx = (s->rb_idx + 1u) & 3u;
+						s->dist_rb[s->rb_idx] = dist;
+					}
+					s->copy_dist = dist;
+					s->copy_rem = s->copy_len;
+					s->cmd_phase = 3;
+				}
+			} else if (s->cmd_phase == 3) {
+				if (out >= dst_cap) break;
+				uint32_t take = s->copy_rem;
+				if (take > dst_cap - out) take = dst_cap - out;
+				for (uint32_t i = 0; i < take; i++) {
+					uint8_t ch = s->win[(s->win_pos - s->copy_dist) & s->win_mask];
+					bs_emit_byte(s, dst, &out, ch);
+				}
+				s->copy_rem -= take;
+				s->meta_left -= take;
+				if (s->copy_rem == 0u) s->cmd_phase = 0;
+			} else { // cmd_phase == 4: static dictionary word bytes
+				if (out >= dst_cap) break;
+				uint32_t take = s->dict_len - s->dict_off;
+				if (take > dst_cap - out) take = dst_cap - out;
+				for (uint32_t i = 0; i < take; i++) bs_emit_byte(s, dst, &out, s->dict_tmp[s->dict_off + i]);
+				s->dict_off += take;
+				s->meta_left -= take;
+				if (s->dict_off == s->dict_len) s->cmd_phase = 0;
+			}
+		} else if (s->state == BS_END) {
+			if (bits_align_zero(&b) != 0 || bits_bytes_consumed(&b) != b.len) {
+				s->state = BS_ERR;
+				return HW_STREAM_ERR;
+			}
+			s->state = BS_DONE;
+			bits_save_stream(&b, &s->in_pos, &s->bitbuf, &s->bitcnt);
+			return out > 0u ? (int32_t)out : HW_STREAM_EOF;
+		} else {
+			break;
+		}
+	}
+
+	bits_save_stream(&b, &s->in_pos, &s->bitbuf, &s->bitcnt);
+	return (int32_t)out;
+}
+
+HW_WASM_EXPORT("hw_br_stream_free")
+void hw_br_stream_free(uint32_t id) {
+	if (id == 0u || id > HW_STREAM_MAX) return;
+	if (g_bstreams[id - 1u]) g_bstreams[id - 1u]->used = 0;
 }
 
 // Thin WASM exports for direct unit & negative testing.

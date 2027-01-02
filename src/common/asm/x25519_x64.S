@@ -1126,6 +1126,943 @@ hw_x25519_bmi2:
 	ret
 	.size	hw_x25519_bmi2, .-hw_x25519_bmi2
 
+/* ==========================================================================
+ * AVX-512 IFMA + VL 4-way parallel X25519 Montgomery ladder (radix 2^51).
+ *
+ * State packed across 4 qword lanes of five YMM registers:
+ *   lane 0 = x2, lane 1 = z2, lane 2 = x3, lane 3 = z3.
+ * Round 1 computes [AA, BB, DA, CB] = [A, B, D, C] * [A, B, A, B] in parallel.
+ * Round 2 computes [x2, x3, t3, z2] = [AA, t1, t2, E] * [BB, t1, t2, t4].
+ * Round 3 computes z3 = x1 * t3 in a single 5-lane ZMM pass (18 IFMA ops).
+ * Final inversion reuses the register-resident BMI2+ADX fe25519 core.
+ *
+ * Constant-time: zero secret-dependent branches or memory indexing.
+ * Always executes vzeroupper before returning.
+ * ========================================================================== */
+
+.macro FE51_MUL19_YMM dst, src, tmp
+	vpsllq	$4, \src, \tmp
+	vpaddq	\src, \tmp, \tmp
+	vpsllq	$1, \src, \dst
+	vpaddq	\tmp, \dst, \dst
+.endm
+
+/* Parallel carry across 5 limbs in ymm registers. Requires ymm0 = MASK51.
+ * Clobbers ymm23..ymm27, ymm31. */
+.macro FE51_CARRY_YMM r0, r1, r2, r3, r4
+	vpsrlq	$51, \r0, %ymm23
+	vpsrlq	$51, \r1, %ymm24
+	vpsrlq	$51, \r2, %ymm25
+	vpsrlq	$51, \r3, %ymm26
+	vpsrlq	$51, \r4, %ymm27
+	vpandq	%ymm0, \r0, \r0
+	vpandq	%ymm0, \r1, \r1
+	vpandq	%ymm0, \r2, \r2
+	vpandq	%ymm0, \r3, \r3
+	vpandq	%ymm0, \r4, \r4
+	vpaddq	%ymm23, \r1, \r1
+	vpaddq	%ymm24, \r2, \r2
+	vpaddq	%ymm25, \r3, \r3
+	vpaddq	%ymm26, \r4, \r4
+	FE51_MUL19_YMM %ymm27, %ymm27, %ymm31
+	vpaddq	%ymm27, \r0, \r0
+.endm
+
+/* 4-way parallel 5x51-bit multiplication mod 2^255 - 19.
+ * Inputs:  opA = ymm3..ymm7, opB = ymm8..ymm12, ymm0 = MASK51.
+ * Outputs: ymm3..ymm7 (each limb <= 2^51 + 4863).
+ * Clobbers: ymm3..ymm31. */
+.macro FE51_MUL_4X
+	vpxorq	%ymm13, %ymm13, %ymm13
+	vpxorq	%ymm14, %ymm14, %ymm14
+	vpxorq	%ymm15, %ymm15, %ymm15
+	vpxorq	%ymm16, %ymm16, %ymm16
+	vpxorq	%ymm17, %ymm17, %ymm17
+	vpxorq	%ymm18, %ymm18, %ymm18
+	vpxorq	%ymm19, %ymm19, %ymm19
+	vpxorq	%ymm20, %ymm20, %ymm20
+	vpxorq	%ymm21, %ymm21, %ymm21
+	vpxorq	%ymm22, %ymm22, %ymm22
+	vpxorq	%ymm23, %ymm23, %ymm23
+	vpxorq	%ymm24, %ymm24, %ymm24
+	vpxorq	%ymm25, %ymm25, %ymm25
+	vpxorq	%ymm26, %ymm26, %ymm26
+	vpxorq	%ymm27, %ymm27, %ymm27
+	vpxorq	%ymm28, %ymm28, %ymm28
+	vpxorq	%ymm29, %ymm29, %ymm29
+	vpxorq	%ymm30, %ymm30, %ymm30
+
+	/* i = 0 */
+	vpmadd52luq	%ymm8,  %ymm3, %ymm13
+	vpmadd52huq	%ymm8,  %ymm3, %ymm18
+	vpmadd52luq	%ymm9,  %ymm3, %ymm14
+	vpmadd52huq	%ymm9,  %ymm3, %ymm19
+	vpmadd52luq	%ymm10, %ymm3, %ymm15
+	vpmadd52huq	%ymm10, %ymm3, %ymm20
+	vpmadd52luq	%ymm11, %ymm3, %ymm16
+	vpmadd52huq	%ymm11, %ymm3, %ymm21
+	vpmadd52luq	%ymm12, %ymm3, %ymm17
+	vpmadd52huq	%ymm12, %ymm3, %ymm22
+
+	/* i = 1 */
+	vpmadd52luq	%ymm8,  %ymm4, %ymm14
+	vpmadd52huq	%ymm8,  %ymm4, %ymm19
+	vpmadd52luq	%ymm9,  %ymm4, %ymm15
+	vpmadd52huq	%ymm9,  %ymm4, %ymm20
+	vpmadd52luq	%ymm10, %ymm4, %ymm16
+	vpmadd52huq	%ymm10, %ymm4, %ymm21
+	vpmadd52luq	%ymm11, %ymm4, %ymm17
+	vpmadd52huq	%ymm11, %ymm4, %ymm22
+	vpmadd52luq	%ymm12, %ymm4, %ymm23
+	vpmadd52huq	%ymm12, %ymm4, %ymm27
+
+	/* i = 2 */
+	vpmadd52luq	%ymm8,  %ymm5, %ymm15
+	vpmadd52huq	%ymm8,  %ymm5, %ymm20
+	vpmadd52luq	%ymm9,  %ymm5, %ymm16
+	vpmadd52huq	%ymm9,  %ymm5, %ymm21
+	vpmadd52luq	%ymm10, %ymm5, %ymm17
+	vpmadd52huq	%ymm10, %ymm5, %ymm22
+	vpmadd52luq	%ymm11, %ymm5, %ymm23
+	vpmadd52huq	%ymm11, %ymm5, %ymm27
+	vpmadd52luq	%ymm12, %ymm5, %ymm24
+	vpmadd52huq	%ymm12, %ymm5, %ymm28
+
+	/* i = 3 */
+	vpmadd52luq	%ymm8,  %ymm6, %ymm16
+	vpmadd52huq	%ymm8,  %ymm6, %ymm21
+	vpmadd52luq	%ymm9,  %ymm6, %ymm17
+	vpmadd52huq	%ymm9,  %ymm6, %ymm22
+	vpmadd52luq	%ymm10, %ymm6, %ymm23
+	vpmadd52huq	%ymm10, %ymm6, %ymm27
+	vpmadd52luq	%ymm11, %ymm6, %ymm24
+	vpmadd52huq	%ymm11, %ymm6, %ymm28
+	vpmadd52luq	%ymm12, %ymm6, %ymm25
+	vpmadd52huq	%ymm12, %ymm6, %ymm29
+
+	/* i = 4 */
+	vpmadd52luq	%ymm8,  %ymm7, %ymm17
+	vpmadd52huq	%ymm8,  %ymm7, %ymm22
+	vpmadd52luq	%ymm9,  %ymm7, %ymm23
+	vpmadd52huq	%ymm9,  %ymm7, %ymm27
+	vpmadd52luq	%ymm10, %ymm7, %ymm24
+	vpmadd52huq	%ymm10, %ymm7, %ymm28
+	vpmadd52luq	%ymm11, %ymm7, %ymm25
+	vpmadd52huq	%ymm11, %ymm7, %ymm29
+	vpmadd52luq	%ymm12, %ymm7, %ymm26
+	vpmadd52huq	%ymm12, %ymm7, %ymm30
+
+	/* Fold (lo0..4 = 13..17, hi0..4 = 18..22, lo_w0..3 = 23..26, hi_w0..3 = 27..30):
+	 *   s0 = lo0 + 19*(lo_w0 + 2*hi4)
+	 *   s1 = lo1 + 2*hi0 + 19*(lo_w1 + 2*hi_w0)
+	 *   s2 = lo2 + 2*hi1 + 19*(lo_w2 + 2*hi_w1)
+	 *   s3 = lo3 + 2*hi2 + 19*(lo_w3 + 2*hi_w2)
+	 *   s4 = lo4 + 2*hi3 + 38*hi_w3
+	 */
+	vpaddq	%ymm22, %ymm22, %ymm22
+	vpaddq	%ymm22, %ymm23, %ymm23
+	FE51_MUL19_YMM %ymm23, %ymm23, %ymm31
+	vpaddq	%ymm23, %ymm13, %ymm3
+
+	vpaddq	%ymm27, %ymm27, %ymm27
+	vpaddq	%ymm27, %ymm24, %ymm24
+	FE51_MUL19_YMM %ymm24, %ymm24, %ymm31
+	vpaddq	%ymm18, %ymm18, %ymm18
+	vpaddq	%ymm18, %ymm14, %ymm4
+	vpaddq	%ymm24, %ymm4, %ymm4
+
+	vpaddq	%ymm28, %ymm28, %ymm28
+	vpaddq	%ymm28, %ymm25, %ymm25
+	FE51_MUL19_YMM %ymm25, %ymm25, %ymm31
+	vpaddq	%ymm19, %ymm19, %ymm19
+	vpaddq	%ymm19, %ymm15, %ymm5
+	vpaddq	%ymm25, %ymm5, %ymm5
+
+	vpaddq	%ymm29, %ymm29, %ymm29
+	vpaddq	%ymm29, %ymm26, %ymm26
+	FE51_MUL19_YMM %ymm26, %ymm26, %ymm31
+	vpaddq	%ymm20, %ymm20, %ymm20
+	vpaddq	%ymm20, %ymm16, %ymm6
+	vpaddq	%ymm26, %ymm6, %ymm6
+
+	FE51_MUL19_YMM %ymm30, %ymm30, %ymm31
+	vpaddq	%ymm30, %ymm30, %ymm30
+	vpaddq	%ymm21, %ymm21, %ymm21
+	vpaddq	%ymm21, %ymm17, %ymm7
+	vpaddq	%ymm30, %ymm7, %ymm7
+
+	FE51_CARRY_YMM %ymm3, %ymm4, %ymm5, %ymm6, %ymm7
+.endm
+
+/* 64-byte-aligned stack frame for hw_x25519_avx512ifma (all zeroed before return). */
+	.equ	AV_X1R,   0	/* 5 * 64 = 320 bytes: rotated x1 in ZMM */
+	.equ	AV_STATE, 320	/* 5 * 32 = 160 bytes: [x2, z2, x3, z3] */
+	.equ	AV_A,     480	/* 32 bytes (reused for inversion slots) */
+	.equ	AV_B,     512	/* 32 bytes */
+	.equ	AV_C,     544	/* 32 bytes */
+	.equ	AV_D,     576	/* 32 bytes */
+	.equ	AV_DA,    608	/* 32 bytes */
+	.equ	AV_CB,    640	/* 32 bytes */
+	.equ	AV_X2,    672	/* 32 bytes */
+	.equ	AV_Z2,    704	/* 32 bytes */
+	.equ	AV_K,     736	/* 32 bytes */
+	.equ	AV_OUT,   768	/* 8 bytes */
+	.equ	AV_SIZE,  832	/* multiple of 64 */
+
+	.globl	hw_x25519_avx512ifma
+	.type	hw_x25519_avx512ifma, @function
+	.p2align 4
+hw_x25519_avx512ifma:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movq	%rsp, %rbp
+	andq	$-64, %rsp
+	subq	$AV_SIZE, %rsp
+
+	movq	%rdi, AV_OUT(%rsp)
+
+	/* Copy and clamp scalar k */
+	movq	0(%rsi), %rax
+	andq	$~7, %rax
+	movq	%rax, AV_K+0(%rsp)
+	movq	8(%rsi), %rax
+	movq	%rax, AV_K+8(%rsp)
+	movq	16(%rsi), %rax
+	movq	%rax, AV_K+16(%rsp)
+	movq	24(%rsi), %rax
+	movq	$0x7fffffffffffffff, %rcx
+	andq	%rcx, %rax
+	movq	$0x4000000000000000, %rcx
+	orq	%rcx, %rax
+	movq	%rax, AV_K+24(%rsp)
+
+	/* Unpack point u (clearing bit 255) into 5x51-bit limbs: r8..r12 */
+	movq	0(%rdx), %rax
+	movq	8(%rdx), %rbx
+	movq	16(%rdx), %rcx
+	movq	24(%rdx), %rdx
+	movq	$0x7fffffffffffffff, %rsi
+	andq	%rsi, %rdx
+	movq	$0x0007ffffffffffff, %rdi	/* MASK51 */
+
+	movq	%rax, %r8
+	andq	%rdi, %r8			/* x1_0 */
+	movq	%rax, %r9
+	shrq	$51, %r9
+	movq	%rbx, %rsi
+	shlq	$13, %rsi
+	orq	%rsi, %r9
+	andq	%rdi, %r9			/* x1_1 */
+	movq	%rbx, %r10
+	shrq	$38, %r10
+	movq	%rcx, %rsi
+	shlq	$26, %rsi
+	orq	%rsi, %r10
+	andq	%rdi, %r10			/* x1_2 */
+	movq	%rcx, %r11
+	shrq	$25, %r11
+	movq	%rdx, %rsi
+	shlq	$39, %rsi
+	orq	%rsi, %r11
+	andq	%rdi, %r11			/* x1_3 */
+	movq	%rdx, %r12
+	shrq	$12, %r12
+	andq	%rdi, %r12			/* x1_4 */
+
+	/* Store rotated ZMM tables x1_r0..x1_r4 in AV_X1R */
+	movq	%r8,  AV_X1R+0+0(%rsp)
+	movq	%r9,  AV_X1R+0+8(%rsp)
+	movq	%r10, AV_X1R+0+16(%rsp)
+	movq	%r11, AV_X1R+0+24(%rsp)
+	movq	%r12, AV_X1R+0+32(%rsp)
+	xorl	%eax, %eax
+	movq	%rax, AV_X1R+0+40(%rsp)
+	movq	%rax, AV_X1R+0+48(%rsp)
+	movq	%rax, AV_X1R+0+56(%rsp)
+
+	movq	%r12, AV_X1R+64+0(%rsp)
+	movq	%r8,  AV_X1R+64+8(%rsp)
+	movq	%r9,  AV_X1R+64+16(%rsp)
+	movq	%r10, AV_X1R+64+24(%rsp)
+	movq	%r11, AV_X1R+64+32(%rsp)
+	movq	%rax, AV_X1R+64+40(%rsp)
+	movq	%rax, AV_X1R+64+48(%rsp)
+	movq	%rax, AV_X1R+64+56(%rsp)
+
+	movq	%r11, AV_X1R+128+0(%rsp)
+	movq	%r12, AV_X1R+128+8(%rsp)
+	movq	%r8,  AV_X1R+128+16(%rsp)
+	movq	%r9,  AV_X1R+128+24(%rsp)
+	movq	%r10, AV_X1R+128+32(%rsp)
+	movq	%rax, AV_X1R+128+40(%rsp)
+	movq	%rax, AV_X1R+128+48(%rsp)
+	movq	%rax, AV_X1R+128+56(%rsp)
+
+	movq	%r10, AV_X1R+192+0(%rsp)
+	movq	%r11, AV_X1R+192+8(%rsp)
+	movq	%r12, AV_X1R+192+16(%rsp)
+	movq	%r8,  AV_X1R+192+24(%rsp)
+	movq	%r9,  AV_X1R+192+32(%rsp)
+	movq	%rax, AV_X1R+192+40(%rsp)
+	movq	%rax, AV_X1R+192+48(%rsp)
+	movq	%rax, AV_X1R+192+56(%rsp)
+
+	movq	%r9,  AV_X1R+256+0(%rsp)
+	movq	%r10, AV_X1R+256+8(%rsp)
+	movq	%r11, AV_X1R+256+16(%rsp)
+	movq	%r12, AV_X1R+256+24(%rsp)
+	movq	%r8,  AV_X1R+256+32(%rsp)
+	movq	%rax, AV_X1R+256+40(%rsp)
+	movq	%rax, AV_X1R+256+48(%rsp)
+	movq	%rax, AV_X1R+256+56(%rsp)
+
+	/* Initialize state [x2=1, z2=0, x3=x1, z3=1] in AV_STATE */
+	movq	$1,   AV_STATE+0+0(%rsp)
+	movq	%rax, AV_STATE+0+8(%rsp)
+	movq	%r8,  AV_STATE+0+16(%rsp)
+	movq	$1,   AV_STATE+0+24(%rsp)
+
+	movq	%rax, AV_STATE+32+0(%rsp)
+	movq	%rax, AV_STATE+32+8(%rsp)
+	movq	%r9,  AV_STATE+32+16(%rsp)
+	movq	%rax, AV_STATE+32+24(%rsp)
+
+	movq	%rax, AV_STATE+64+0(%rsp)
+	movq	%rax, AV_STATE+64+8(%rsp)
+	movq	%r10, AV_STATE+64+16(%rsp)
+	movq	%rax, AV_STATE+64+24(%rsp)
+
+	movq	%rax, AV_STATE+96+0(%rsp)
+	movq	%rax, AV_STATE+96+8(%rsp)
+	movq	%r11, AV_STATE+96+16(%rsp)
+	movq	%rax, AV_STATE+96+24(%rsp)
+
+	movq	%rax, AV_STATE+128+0(%rsp)
+	movq	%rax, AV_STATE+128+8(%rsp)
+	movq	%r12, AV_STATE+128+16(%rsp)
+	movq	%rax, AV_STATE+128+24(%rsp)
+
+	/* Persistent constants in ymm0..ymm2 (full zmm0 for MASK51 in Round 3) */
+	vpbroadcastq	.Lfe51_mask51(%rip), %zmm0
+	vpbroadcastq	.Lfe51_2p0(%rip), %ymm1
+	vpbroadcastq	.Lfe51_2p1(%rip), %ymm2
+
+	/* Load constant masks for ZMM 5-lane x1 multiply (k1..k4 stay live) */
+	movl	$0x01, %eax
+	kmovd	%eax, %k1
+	movl	$0x03, %eax
+	kmovd	%eax, %k2
+	movl	$0x07, %eax
+	kmovd	%eax, %k3
+	movl	$0x0f, %eax
+	kmovd	%eax, %k4
+
+	movl	$254, %r12d		/* loop i = 254 downto 0 */
+	xorl	%r13d, %r13d		/* swap = 0 */
+
+	.p2align 4
+.Lav_loop:
+	/* Extract scalar bit i and compute swap ^= bit */
+	movl	%r12d, %ecx
+	movl	%ecx, %eax
+	shrl	$3, %eax
+	movzbl	AV_K(%rsp, %rax, 1), %eax
+	andl	$7, %ecx
+	shrl	%cl, %eax
+	andl	$1, %eax
+	movl	%eax, %edx
+	xorl	%r13d, %edx		/* swap_diff = prev_swap ^ bit */
+	movl	%eax, %r13d		/* prev_swap = bit */
+	negl	%edx			/* 0 or 0xffffffff */
+	kmovd	%edx, %k5		/* mask: 0x0f if swap else 0 */
+
+	/* Load state [x2, z2, x3, z3] into ymm3..ymm7 and apply branchless cswap */
+	vmovdqa64	AV_STATE+0(%rsp), %ymm3
+	vpermq		$0x4e, %ymm3, %ymm8
+	vpblendmq	%ymm8, %ymm3, %ymm3{%k5}
+	vmovdqa64	AV_STATE+32(%rsp), %ymm4
+	vpermq		$0x4e, %ymm4, %ymm9
+	vpblendmq	%ymm9, %ymm4, %ymm4{%k5}
+	vmovdqa64	AV_STATE+64(%rsp), %ymm5
+	vpermq		$0x4e, %ymm5, %ymm10
+	vpblendmq	%ymm10, %ymm5, %ymm5{%k5}
+	vmovdqa64	AV_STATE+96(%rsp), %ymm6
+	vpermq		$0x4e, %ymm6, %ymm11
+	vpblendmq	%ymm11, %ymm6, %ymm6{%k5}
+	vmovdqa64	AV_STATE+128(%rsp), %ymm7
+	vpermq		$0x4e, %ymm7, %ymm12
+	vpblendmq	%ymm12, %ymm7, %ymm7{%k5}
+
+	/* Build [A, B, C, D] = [x2+z2, x2-z2, x3+z3, x3-z3] in ymm3..ymm7 */
+	movl	$0x0a, %eax		/* lanes 1, 3 = sub; lanes 0, 2 = add */
+	kmovd	%eax, %k5
+
+.macro FE51_ABCD_LANE reg, rx, rz, rsum, tp
+	vpermq		$0xa0, \reg, \rx
+	vpermq		$0xf5, \reg, \rz
+	vpaddq		\rz, \rx, \rsum
+	vpaddq		\tp, \rx, \rx
+	vpsubq		\rz, \rx, \rx
+	vpblendmq	\rx, \rsum, \reg{%k5}
+.endm
+	FE51_ABCD_LANE %ymm3, %ymm8,  %ymm13, %ymm18, %ymm1
+	FE51_ABCD_LANE %ymm4, %ymm9,  %ymm14, %ymm19, %ymm2
+	FE51_ABCD_LANE %ymm5, %ymm10, %ymm15, %ymm20, %ymm2
+	FE51_ABCD_LANE %ymm6, %ymm11, %ymm16, %ymm21, %ymm2
+	FE51_ABCD_LANE %ymm7, %ymm12, %ymm17, %ymm22, %ymm2
+	FE51_CARRY_YMM %ymm3, %ymm4, %ymm5, %ymm6, %ymm7
+
+	/* Round 1: opA = [A, B, D, C] (0xb4), opB = [A, B, A, B] (0x44) */
+	vpermq	$0x44, %ymm3, %ymm8
+	vpermq	$0xb4, %ymm3, %ymm3
+	vpermq	$0x44, %ymm4, %ymm9
+	vpermq	$0xb4, %ymm4, %ymm4
+	vpermq	$0x44, %ymm5, %ymm10
+	vpermq	$0xb4, %ymm5, %ymm5
+	vpermq	$0x44, %ymm6, %ymm11
+	vpermq	$0xb4, %ymm6, %ymm6
+	vpermq	$0x44, %ymm7, %ymm12
+	vpermq	$0xb4, %ymm7, %ymm7
+	FE51_MUL_4X
+	/* Output R1 = ymm3..ymm7 = [AA, BB, DA, CB] */
+
+	/* Build opA2 = [AA, t1, t2, E] in ymm8..ymm12 and save BB in AV_STATE */
+	movl	$0x02, %eax
+	kmovd	%eax, %k5
+	movl	$0x0c, %eax
+	kmovd	%eax, %k6
+.macro FE51_STAGE2_LANE r1, dst, t_a, t_b, t_s, tp, soff
+	vpermq		$0xa0, \r1, \t_a		/* [AA, AA, DA, DA] */
+	vpermq		$0xf5, \r1, \t_b		/* [BB, BB, CB, CB] */
+	vmovdqa64	\t_b, \soff(%rsp)		/* save BB in lanes 0,1 */
+	vpaddq		\t_b, \t_a, \t_s		/* sum: lane 2 = t1 */
+	vpaddq		\tp, \t_a, \t_a
+	vpsubq		\t_b, \t_a, \t_a		/* dif: lane 1 = E, lane 3 = t2 */
+	vpermq		$0x08, \t_s, \t_s		/* pos 1 = t1 */
+	vpermq		$0x78, \t_a, \t_a		/* pos 2 = t2, pos 3 = E */
+	vpblendmq	\t_s, \r1, \dst{%k5}		/* [AA, t1, _, _] */
+	vpblendmq	\t_a, \dst, \dst{%k6}		/* [AA, t1, t2, E] */
+.endm
+	FE51_STAGE2_LANE %ymm3, %ymm8,  %ymm13, %ymm18, %ymm23, %ymm1, AV_STATE+0
+	FE51_STAGE2_LANE %ymm4, %ymm9,  %ymm14, %ymm19, %ymm24, %ymm2, AV_STATE+32
+	FE51_STAGE2_LANE %ymm5, %ymm10, %ymm15, %ymm20, %ymm25, %ymm2, AV_STATE+64
+	FE51_STAGE2_LANE %ymm6, %ymm11, %ymm16, %ymm21, %ymm26, %ymm2, AV_STATE+96
+	FE51_STAGE2_LANE %ymm7, %ymm12, %ymm17, %ymm22, %ymm27, %ymm2, AV_STATE+128
+	FE51_CARRY_YMM %ymm8, %ymm9, %ymm10, %ymm11, %ymm12
+
+	/* Compute t4 = BB + 121666 * E (using opA2 = ymm8..ymm12 where E is in lane 3). */
+	vpbroadcastq	.Lfe51_121666(%rip), %ymm28
+.macro FE51_MUL_A24 src, lo, hi
+	vpxorq		\lo, \lo, \lo
+	vpxorq		\hi, \hi, \hi
+	vpmadd52luq	%ymm28, \src, \lo
+	vpmadd52huq	%ymm28, \src, \hi
+.endm
+	FE51_MUL_A24 %ymm8,  %ymm13, %ymm18
+	FE51_MUL_A24 %ymm9,  %ymm14, %ymm19
+	FE51_MUL_A24 %ymm10, %ymm15, %ymm20
+	FE51_MUL_A24 %ymm11, %ymm16, %ymm21
+	FE51_MUL_A24 %ymm12, %ymm17, %ymm22
+
+	/* Combine lo_i + 2*hi_{i-1} (and 38*hi_4 -> lane 0) + BB (from AV_STATE lane 0) */
+	vpaddq	%ymm22, %ymm22, %ymm22
+	FE51_MUL19_YMM %ymm22, %ymm22, %ymm31
+	vpaddq	%ymm22, %ymm13, %ymm13
+	vpaddq	%ymm18, %ymm18, %ymm18
+	vpaddq	%ymm18, %ymm14, %ymm14
+	vpaddq	%ymm19, %ymm19, %ymm19
+	vpaddq	%ymm19, %ymm15, %ymm15
+	vpaddq	%ymm20, %ymm20, %ymm20
+	vpaddq	%ymm20, %ymm16, %ymm16
+	vpaddq	%ymm21, %ymm21, %ymm21
+	vpaddq	%ymm21, %ymm17, %ymm17
+
+	vmovdqa64	AV_STATE+0(%rsp), %ymm18
+	vpermq		$0x00, %ymm18, %ymm18
+	vpaddq		%ymm18, %ymm13, %ymm13
+	vmovdqa64	AV_STATE+32(%rsp), %ymm19
+	vpermq		$0x00, %ymm19, %ymm19
+	vpaddq		%ymm19, %ymm14, %ymm14
+	vmovdqa64	AV_STATE+64(%rsp), %ymm20
+	vpermq		$0x00, %ymm20, %ymm20
+	vpaddq		%ymm20, %ymm15, %ymm15
+	vmovdqa64	AV_STATE+96(%rsp), %ymm21
+	vpermq		$0x00, %ymm21, %ymm21
+	vpaddq		%ymm21, %ymm16, %ymm16
+	vmovdqa64	AV_STATE+128(%rsp), %ymm22
+	vpermq		$0x00, %ymm22, %ymm22
+	vpaddq		%ymm22, %ymm17, %ymm17
+	FE51_CARRY_YMM %ymm13, %ymm14, %ymm15, %ymm16, %ymm17
+
+	/* Pack Round 2: opA2 in ymm3..ymm7, opB2 = [BB, t1, t2, t4] in ymm8..ymm12 */
+	movl	$0x01, %eax
+	kmovd	%eax, %k5
+	movl	$0x08, %eax
+	kmovd	%eax, %k6
+.macro FE51_PACK_R2 src_a2, dst_a2, bb, t4
+	vmovdqa64	\src_a2, \dst_a2
+	vpblendmq	\bb, \src_a2, \src_a2{%k5}
+	vpblendmq	\t4, \src_a2, \src_a2{%k6}
+.endm
+	FE51_PACK_R2 %ymm8,  %ymm3, %ymm18, %ymm13
+	FE51_PACK_R2 %ymm9,  %ymm4, %ymm19, %ymm14
+	FE51_PACK_R2 %ymm10, %ymm5, %ymm20, %ymm15
+	FE51_PACK_R2 %ymm11, %ymm6, %ymm21, %ymm16
+	FE51_PACK_R2 %ymm12, %ymm7, %ymm22, %ymm17
+	FE51_MUL_4X
+	/* Output R2 = ymm3..ymm7 = [x2_new, x3_new, t3, z2_new] */
+
+	/* Round 3: z3_new = x1 * t3 in 5-lane ZMM (18 vpmadd52 ops).
+	 * First save [x2_new, z2_new, x3_new, _] into AV_STATE (vpermq $0x9c). */
+	vpxorq	%zmm13, %zmm13, %zmm13	/* lo_main */
+	vpxorq	%zmm14, %zmm14, %zmm14	/* hi_main */
+	vpxorq	%zmm15, %zmm15, %zmm15	/* lo_wrap */
+	vpxorq	%zmm16, %zmm16, %zmm16	/* hi_wrap */
+
+	/* i = 0: all 5 lanes in main (no wrap) */
+	vpermq		$0x9c, %ymm3, %ymm17
+	vmovdqa64	%ymm17, AV_STATE+0(%rsp)
+	vextracti64x2	$1, %ymm3, %xmm18
+	vpbroadcastq	%xmm18, %zmm18
+	vmovdqa64	AV_X1R+0(%rsp), %zmm19
+	vpmadd52luq	%zmm19, %zmm18, %zmm13
+	vpmadd52huq	%zmm19, %zmm18, %zmm14
+
+	/* i = 1: wrap k1 = 0x01, main k5 = 0x1e */
+	movl		$0x1e, %eax
+	kmovd		%eax, %k5
+	vpermq		$0x9c, %ymm4, %ymm17
+	vmovdqa64	%ymm17, AV_STATE+32(%rsp)
+	vextracti64x2	$1, %ymm4, %xmm18
+	vpbroadcastq	%xmm18, %zmm18
+	vmovdqa64	AV_X1R+64(%rsp), %zmm19
+	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
+	vpmadd52huq	%zmm19, %zmm18, %zmm14{%k5}
+	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k1}
+	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k1}
+
+	/* i = 2: wrap k2 = 0x03, main k5 = 0x1c */
+	movl		$0x1c, %eax
+	kmovd		%eax, %k5
+	vpermq		$0x9c, %ymm5, %ymm17
+	vmovdqa64	%ymm17, AV_STATE+64(%rsp)
+	vextracti64x2	$1, %ymm5, %xmm18
+	vpbroadcastq	%xmm18, %zmm18
+	vmovdqa64	AV_X1R+128(%rsp), %zmm19
+	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
+	vpmadd52huq	%zmm19, %zmm18, %zmm14{%k5}
+	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k2}
+	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k2}
+
+	/* i = 3: wrap k3 = 0x07, main k5 = 0x18 */
+	movl		$0x18, %eax
+	kmovd		%eax, %k5
+	vpermq		$0x9c, %ymm6, %ymm17
+	vmovdqa64	%ymm17, AV_STATE+96(%rsp)
+	vextracti64x2	$1, %ymm6, %xmm18
+	vpbroadcastq	%xmm18, %zmm18
+	vmovdqa64	AV_X1R+192(%rsp), %zmm19
+	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
+	vpmadd52huq	%zmm19, %zmm18, %zmm14{%k5}
+	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k3}
+	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k3}
+
+	/* i = 4: wrap k4 = 0x0f, main k5 = 0x10 */
+	movl		$0x10, %eax
+	kmovd		%eax, %k5
+	vpermq		$0x9c, %ymm7, %ymm17
+	vmovdqa64	%ymm17, AV_STATE+128(%rsp)
+	vextracti64x2	$1, %ymm7, %xmm18
+	vpbroadcastq	%xmm18, %zmm18
+	vmovdqa64	AV_X1R+256(%rsp), %zmm19
+	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
+	vpmadd52huq	%zmm19, %zmm18, %zmm14{%k5}
+	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k4}
+	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k4}
+
+	/* Fold ZMM 5-lane result:
+	 *   s = lo_main + 19*lo_wrap + rotl1(2*hi_main + 38*hi_wrap)
+	 * where lane 4 of hi_main wraps into lane 0 with factor 38 (= 19*2).
+	 */
+	vpsllq	$1, %zmm15, %zmm17
+	vpaddq	%zmm15, %zmm17, %zmm18
+	vpsllq	$4, %zmm15, %zmm17
+	vpaddq	%zmm17, %zmm18, %zmm18		/* 19 * lo_wrap */
+	vpaddq	%zmm18, %zmm13, %zmm13		/* lo_main + 19*lo_wrap */
+
+	vpsllq	$1, %zmm16, %zmm17
+	vpaddq	%zmm16, %zmm17, %zmm18
+	vpsllq	$4, %zmm16, %zmm17
+	vpaddq	%zmm17, %zmm18, %zmm18		/* 19 * hi_wrap */
+	vpaddq	%zmm18, %zmm14, %zmm14		/* hi_main + 19*hi_wrap */
+	vpaddq	%zmm14, %zmm14, %zmm14		/* 2 * (hi_main + 19*hi_wrap) */
+
+	vmovdqa64	.Lfe51_rotl1_idx(%rip), %zmm20
+	vpermq		%zmm14, %zmm20, %zmm14		/* lane 4 -> lane 0, shift left 1 */
+	/* Multiply lane 0 (wrapped hi_main[4]) by 19 */
+	vpsllq		$1, %zmm14, %zmm17
+	vpaddq		%zmm14, %zmm17, %zmm18
+	vpsllq		$4, %zmm14, %zmm17
+	vpaddq		%zmm17, %zmm18, %zmm18
+	vpblendmq	%zmm18, %zmm14, %zmm14{%k1}
+	vpaddq		%zmm14, %zmm13, %zmm13
+
+	/* Parallel carry across 5 lanes in ZMM */
+	vpsrlq		$51, %zmm13, %zmm14
+	vpandq		%zmm0, %zmm13, %zmm13
+	vpermq		%zmm14, %zmm20, %zmm14
+	vpsllq		$1, %zmm14, %zmm17
+	vpaddq		%zmm14, %zmm17, %zmm18
+	vpsllq		$4, %zmm14, %zmm17
+	vpaddq		%zmm17, %zmm18, %zmm18
+	vpblendmq	%zmm18, %zmm14, %zmm14{%k1}
+	vpaddq		%zmm14, %zmm13, %zmm13
+
+	/* Store z3_new limbs into lane 3 (offset +24) of AV_STATE[0..4] */
+	vmovq		%xmm13, AV_STATE+0+24(%rsp)
+	vpextrq		$1, %xmm13, AV_STATE+32+24(%rsp)
+	vextracti64x2	$1, %zmm13, %xmm14
+	vmovq		%xmm14, AV_STATE+64+24(%rsp)
+	vpextrq		$1, %xmm14, AV_STATE+96+24(%rsp)
+	vextracti64x2	$2, %zmm13, %xmm14
+	vmovq		%xmm14, AV_STATE+128+24(%rsp)
+
+	decl	%r12d
+	jns	.Lav_loop
+
+	/* Final cswap((x2, z2), (x3, z3), prev_swap) */
+	negl	%r13d
+	kmovd	%r13d, %k5
+	vmovdqa64	AV_STATE+0(%rsp), %ymm3
+	vpermq		$0x4e, %ymm3, %ymm8
+	vpblendmq	%ymm8, %ymm3, %ymm3{%k5}
+	vmovdqa64	%ymm3, AV_STATE+0(%rsp)
+	vmovdqa64	AV_STATE+32(%rsp), %ymm4
+	vpermq		$0x4e, %ymm4, %ymm9
+	vpblendmq	%ymm9, %ymm4, %ymm4{%k5}
+	vmovdqa64	%ymm4, AV_STATE+32(%rsp)
+	vmovdqa64	AV_STATE+64(%rsp), %ymm5
+	vpermq		$0x4e, %ymm5, %ymm10
+	vpblendmq	%ymm10, %ymm5, %ymm5{%k5}
+	vmovdqa64	%ymm5, AV_STATE+64(%rsp)
+	vmovdqa64	AV_STATE+96(%rsp), %ymm6
+	vpermq		$0x4e, %ymm6, %ymm11
+	vpblendmq	%ymm11, %ymm6, %ymm6{%k5}
+	vmovdqa64	%ymm6, AV_STATE+96(%rsp)
+	vmovdqa64	AV_STATE+128(%rsp), %ymm7
+	vpermq		$0x4e, %ymm7, %ymm12
+	vpblendmq	%ymm12, %ymm7, %ymm7{%k5}
+	vmovdqa64	%ymm7, AV_STATE+128(%rsp)
+
+	/* Clean upper vector state before scalar extraction & inversion */
+	vzeroupper
+
+	/* Helper sequence to reduce 5x51-bit -> 4x64-bit strictly < 2^255:
+	 * First extract x2 (lane 0 -> AV_X2). */
+	movq	$0x0007ffffffffffff, %rsi
+	movq	AV_STATE+0+0(%rsp), %r8
+	movq	AV_STATE+32+0(%rsp), %r9
+	movq	AV_STATE+64+0(%rsp), %r10
+	movq	AV_STATE+96+0(%rsp), %r11
+	movq	AV_STATE+128+0(%rsp), %r12
+	/* Carry pass 1 & 2 */
+	.rept 2
+	movq	%r8, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r8
+	addq	%rax, %r9
+	movq	%r9, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r9
+	addq	%rax, %r10
+	movq	%r10, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r10
+	addq	%rax, %r11
+	movq	%r11, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r11
+	addq	%rax, %r12
+	movq	%r12, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r12
+	imulq	$19, %rax, %rax
+	addq	%rax, %r8
+	.endr
+	movq	%r8, %rax
+	movq	%r9, %rbx
+	shlq	$51, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_X2+0(%rsp)
+	movq	%r9, %rax
+	shrq	$13, %rax
+	movq	%r10, %rbx
+	shlq	$38, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_X2+8(%rsp)
+	movq	%r10, %rax
+	shrq	$26, %rax
+	movq	%r11, %rbx
+	shlq	$25, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_X2+16(%rsp)
+	movq	%r11, %rax
+	shrq	$39, %rax
+	movq	%r12, %rbx
+	shlq	$12, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_X2+24(%rsp)
+
+	/* Extract z2 (lane 1 -> AV_Z2). */
+	movq	AV_STATE+0+8(%rsp), %r8
+	movq	AV_STATE+32+8(%rsp), %r9
+	movq	AV_STATE+64+8(%rsp), %r10
+	movq	AV_STATE+96+8(%rsp), %r11
+	movq	AV_STATE+128+8(%rsp), %r12
+	.rept 2
+	movq	%r8, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r8
+	addq	%rax, %r9
+	movq	%r9, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r9
+	addq	%rax, %r10
+	movq	%r10, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r10
+	addq	%rax, %r11
+	movq	%r11, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r11
+	addq	%rax, %r12
+	movq	%r12, %rax
+	shrq	$51, %rax
+	andq	%rsi, %r12
+	imulq	$19, %rax, %rax
+	addq	%rax, %r8
+	.endr
+	movq	%r8, %rax
+	movq	%r9, %rbx
+	shlq	$51, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_Z2+0(%rsp)
+	movq	%r9, %rax
+	shrq	$13, %rax
+	movq	%r10, %rbx
+	shlq	$38, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_Z2+8(%rsp)
+	movq	%r10, %rax
+	shrq	$26, %rax
+	movq	%r11, %rbx
+	shlq	$25, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_Z2+16(%rsp)
+	movq	%r11, %rax
+	shrq	$39, %rax
+	movq	%r12, %rbx
+	shlq	$12, %rbx
+	orq	%rbx, %rax
+	movq	%rax, AV_Z2+24(%rsp)
+
+	/* Note: .Lfe25519_sqr_n_core clobbers %rbp! Save it in %r15? No, save on stack!
+	 * Wait: store original rsp inside AV_SIZE? We already have AV_OUT at 768;
+	 * put saved_rsp at 776. */
+	movq	%rbp, 776(%rsp)
+
+	/* Invert z2: z2^(2^255 - 21) using existing BMI2+ADX register-resident core */
+	leaq	AV_A(%rsp), %rdi	/* z_2 = z^2 */
+	leaq	AV_Z2(%rsp), %rsi
+	call	.Lfe25519_sqr_core
+
+	leaq	AV_D(%rsp), %rdi	/* a = z^8 */
+	leaq	AV_A(%rsp), %rsi
+	movl	$2, %ecx
+	call	.Lfe25519_sqr_n_core
+
+	leaq	AV_B(%rsp), %rdi	/* z_9 = z^9 */
+	leaq	AV_D(%rsp), %rsi
+	leaq	AV_Z2(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_C(%rsp), %rdi	/* z11 = z^11 */
+	leaq	AV_B(%rsp), %rsi
+	leaq	AV_A(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_D(%rsp), %rdi	/* a = z^22 */
+	leaq	AV_C(%rsp), %rsi
+	call	.Lfe25519_sqr_core
+
+	leaq	AV_D(%rsp), %rdi	/* a = z^(2^5 - 1) */
+	leaq	AV_D(%rsp), %rsi
+	leaq	AV_B(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_DA(%rsp), %rdi	/* b = z^(2^10 - 1) */
+	leaq	AV_D(%rsp), %rsi
+	movl	$5, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_DA(%rsp), %rdi
+	leaq	AV_DA(%rsp), %rsi
+	leaq	AV_D(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_CB(%rsp), %rdi	/* c = z^(2^20 - 1) */
+	leaq	AV_DA(%rsp), %rsi
+	movl	$10, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_CB(%rsp), %rdi
+	leaq	AV_CB(%rsp), %rsi
+	leaq	AV_DA(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_D(%rsp), %rdi	/* a = z^(2^40 - 1) */
+	leaq	AV_CB(%rsp), %rsi
+	movl	$20, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_D(%rsp), %rdi
+	leaq	AV_D(%rsp), %rsi
+	leaq	AV_CB(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_D(%rsp), %rdi	/* a = z^(2^50 - 1) */
+	leaq	AV_D(%rsp), %rsi
+	movl	$10, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_D(%rsp), %rdi
+	leaq	AV_D(%rsp), %rsi
+	leaq	AV_DA(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_DA(%rsp), %rdi	/* b = z^(2^100 - 1) */
+	leaq	AV_D(%rsp), %rsi
+	movl	$50, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_DA(%rsp), %rdi
+	leaq	AV_DA(%rsp), %rsi
+	leaq	AV_D(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_CB(%rsp), %rdi	/* c = z^(2^200 - 1) */
+	leaq	AV_DA(%rsp), %rsi
+	movl	$100, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_CB(%rsp), %rdi
+	leaq	AV_CB(%rsp), %rsi
+	leaq	AV_DA(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_CB(%rsp), %rdi	/* c = z^(2^250 - 1) */
+	leaq	AV_CB(%rsp), %rsi
+	movl	$50, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_CB(%rsp), %rdi
+	leaq	AV_CB(%rsp), %rsi
+	leaq	AV_D(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	leaq	AV_CB(%rsp), %rdi	/* c = z^(2^255 - 32) */
+	leaq	AV_CB(%rsp), %rsi
+	movl	$5, %ecx
+	call	.Lfe25519_sqr_n_core
+	leaq	AV_Z2(%rsp), %rdi	/* z2 = z^(2^255 - 21) */
+	leaq	AV_CB(%rsp), %rsi
+	leaq	AV_C(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	/* x2 = x2 * z2 */
+	leaq	AV_X2(%rsp), %rdi
+	leaq	AV_X2(%rsp), %rsi
+	leaq	AV_Z2(%rsp), %rcx
+	call	.Lfe25519_mul_core
+
+	/* Canonical reduction mod p = 2^255 - 19 */
+	movq	AV_X2+0(%rsp), %r8
+	movq	AV_X2+8(%rsp), %r9
+	movq	AV_X2+16(%rsp), %r10
+	movq	AV_X2+24(%rsp), %r11
+
+	movq	%r11, %rax
+	shrq	$63, %rax
+	movq	$0x7fffffffffffffff, %rcx
+	andq	%rcx, %r11
+	imulq	$19, %rax, %rax
+	addq	%rax, %r8
+	adcq	$0, %r9
+	adcq	$0, %r10
+	adcq	$0, %r11
+
+	movq	%r8, %r12
+	movq	%r9, %r13
+	movq	%r10, %r14
+	movq	%r11, %r15
+	addq	$19, %r12
+	adcq	$0, %r13
+	adcq	$0, %r14
+	adcq	$0, %r15
+	movq	%r15, %rax
+	andq	%rcx, %rax
+	testq	%r15, %r15
+	cmovsq	%r12, %r8
+	cmovsq	%r13, %r9
+	cmovsq	%r14, %r10
+	cmovsq	%rax, %r11
+
+	movq	AV_OUT(%rsp), %rdi
+	movq	%r8, 0(%rdi)
+	movq	%r9, 8(%rdi)
+	movq	%r10, 16(%rdi)
+	movq	%r11, 24(%rdi)
+
+	/* Check all-zero output */
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	negq	%rax
+	sbbq	%rax, %rax
+	notq	%rax
+	movl	%eax, %ebx
+
+	/* Restore saved original rsp before wiping stack */
+	movq	776(%rsp), %rbp
+
+	/* Wipe stack workspace */
+	xorl	%eax, %eax
+	movq	%rsp, %rdi
+	movl	$(AV_SIZE / 8), %ecx
+	rep stosq
+
+	movl	%ebx, %eax
+	movq	%rbp, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+	.size	hw_x25519_avx512ifma, .-hw_x25519_avx512ifma
+
+	.section .rodata
+	.p2align 6
+.Lfe51_rotl1_idx:
+	.quad	4, 0, 1, 2, 3, 5, 6, 7
+.Lfe51_mask51:
+	.quad	0x0007ffffffffffff
+.Lfe51_2p0:
+	.quad	0x000fffffffffffda	/* 2 * (2^51 - 19) */
+.Lfe51_2p1:
+	.quad	0x000ffffffffffffe	/* 2 * (2^51 - 1) */
+.Lfe51_121666:
+	.quad	121666
+
 #endif /* __x86_64__ && __linux__ */
 
 .section .note.GNU-stack,"",@progbits
