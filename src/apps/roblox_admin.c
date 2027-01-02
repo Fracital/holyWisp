@@ -311,10 +311,11 @@ static const char *find_header(const hw_app_http_req *req, const char *name) {
 
 static void set_sec_headers(hw_app_http_resp *resp) {
 	if (!resp) return;
+	static const char K_XCTO[] = "X-Content-Type-Options: nosniff";
+	static const char K_CC[] = "Cache-Control: no-store";
 	if (resp->extra_header_count + 2 <= HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
-		         "X-Content-Type-Options: nosniff");
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Cache-Control: no-store");
+		memcpy(resp->extra_headers[resp->extra_header_count++], K_XCTO, sizeof(K_XCTO));
+		memcpy(resp->extra_headers[resp->extra_header_count++], K_CC, sizeof(K_CC));
 	}
 }
 
@@ -352,11 +353,21 @@ static int buf_append_str(hw_buf *b, const char *s) {
 }
 
 static int buf_append_json_str(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			char esc[8];
-			switch (*p) {
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p) {
+				unsigned char c = *p;
+				if (c < 0x20u || c == '"' || c == '\\') break;
+				p++;
+			}
+			if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+			if (!*p) break;
+			unsigned char c = *p++;
+			switch (c) {
 			case '"':
 				if (hw_buf_append(b, "\\\"", 2) != 0) return -1;
 				break;
@@ -378,32 +389,38 @@ static int buf_append_json_str(hw_buf *b, const char *s) {
 			case '\t':
 				if (hw_buf_append(b, "\\t", 2) != 0) return -1;
 				break;
-			default:
-				if (*p < 0x20u) {
-					int n = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
-					if (n < 0 || hw_buf_append(b, esc, (size_t)n) != 0) return -1;
-				} else {
-					if (hw_buf_append_u8(b, *p) != 0) return -1;
-				}
+			default: {
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+				if (hw_buf_append(b, esc, 6) != 0) return -1;
 				break;
+			}
 			}
 		}
 	}
 	return hw_buf_append_u8(b, '"');
 }
 
-static int buf_append_i64(hw_buf *b, int64_t v) {
-	char tmp[32];
-	int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
-	if (n < 0) return -1;
-	return hw_buf_append(b, tmp, (size_t)n);
+static int buf_append_u64(hw_buf *b, uint64_t v) {
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	do {
+		*--p = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	return hw_buf_append(b, p, (size_t)(tmp + sizeof(tmp) - p));
 }
 
-static int buf_append_u64(hw_buf *b, uint64_t v) {
-	char tmp[32];
-	int n = snprintf(tmp, sizeof(tmp), "%" PRIu64, v);
-	if (n < 0) return -1;
-	return hw_buf_append(b, tmp, (size_t)n);
+static int buf_append_i64(hw_buf *b, int64_t v) {
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	int neg = v < 0;
+	uint64_t u = neg ? ((uint64_t)(-(v + 1)) + 1u) : (uint64_t)v;
+	do {
+		*--p = (char)('0' + (u % 10u));
+		u /= 10u;
+	} while (u != 0);
+	if (neg) *--p = '-';
+	return hw_buf_append(b, p, (size_t)(tmp + sizeof(tmp) - p));
 }
 
 static void trim_inplace(char *s) {

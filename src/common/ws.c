@@ -862,8 +862,11 @@ int hw_http_parse_request(const uint8_t *data, size_t len, hw_http_request *req)
 }
 
 const char *hw_http_header_get(const hw_http_request *req, const char *name) {
+	if (!name || !name[0]) return NULL;
+	unsigned char c0 = (unsigned char)name[0] | 0x20u;
 	for (int i = 0; i < req->header_count; i++) {
-		if (strcasecmp(req->headers[i].name, name) == 0) return req->headers[i].value;
+		const char *hn = req->headers[i].name;
+		if (((unsigned char)hn[0] | 0x20u) == c0 && strcasecmp(hn, name) == 0) return req->headers[i].value;
 	}
 	return NULL;
 }
@@ -871,8 +874,11 @@ const char *hw_http_header_get(const hw_http_request *req, const char *name) {
 int hw_http_header_all(const hw_http_request *req, const char *name, const char **values, int cap, int *cut) {
 	int n = 0;
 	*cut = 0;
+	if (!name || !name[0]) return 0;
+	unsigned char c0 = (unsigned char)name[0] | 0x20u;
 	for (int i = 0; i < req->header_count; i++) {
-		if (strcasecmp(req->headers[i].name, name) != 0) continue;
+		const char *hn = req->headers[i].name;
+		if (((unsigned char)hn[0] | 0x20u) != c0 || strcasecmp(hn, name) != 0) continue;
 		if (req->headers[i].cut) *cut = 1;
 		if (n < cap) values[n] = req->headers[i].value;
 		n++;
