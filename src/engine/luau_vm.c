@@ -605,21 +605,75 @@ size_t hw_luau_table_len(const hw_luau_table *t) {
 	return n;
 }
 
+static int luau_fmt_i64(char *dst, int64_t v) {
+	char tmp[24];
+	uint64_t uv;
+	int neg = 0;
+	if (v < 0) {
+		neg = 1;
+		uv = (uint64_t)(-(v + 1)) + 1u;
+	} else {
+		uv = (uint64_t)v;
+	}
+	int n = 0;
+	do {
+		tmp[n++] = (char)('0' + (uv % 10u));
+		uv /= 10u;
+	} while (uv != 0);
+	int pos = 0;
+	if (neg) dst[pos++] = '-';
+	while (n > 0) dst[pos++] = tmp[--n];
+	dst[pos] = '\0';
+	return pos;
+}
+
+static int luau_fmt_u64(char *dst, uint64_t uv) {
+	char tmp[24];
+	int n = 0;
+	do {
+		tmp[n++] = (char)('0' + (uv % 10u));
+		uv /= 10u;
+	} while (uv != 0);
+	int pos = 0;
+	while (n > 0) dst[pos++] = tmp[--n];
+	dst[pos] = '\0';
+	return pos;
+}
+
+static int luau_fmt_hex(char *dst, uint64_t uv, int upper) {
+	static const char HEX_L[] = "0123456789abcdef";
+	static const char HEX_U[] = "0123456789ABCDEF";
+	const char *hex = upper ? HEX_U : HEX_L;
+	char tmp[20];
+	int n = 0;
+	do {
+		tmp[n++] = hex[uv & 0x0fu];
+		uv >>= 4;
+	} while (uv != 0);
+	int pos = 0;
+	while (n > 0) dst[pos++] = tmp[--n];
+	dst[pos] = '\0';
+	return pos;
+}
+
 hw_luau_str *hw_luau_val_tostring(hw_luau_vm *vm, hw_luau_val v) {
 	char buf[64];
 	switch (v.type) {
 	case HW_LUAU_NIL:
-		return hw_luau_str_from_cstr(vm, "nil");
+		return hw_luau_str_new(vm, "nil", 3);
 	case HW_LUAU_BOOL:
-		return hw_luau_str_from_cstr(vm, v.as.b ? "true" : "false");
+		return v.as.b ? hw_luau_str_new(vm, "true", 4) : hw_luau_str_new(vm, "false", 5);
 	case HW_LUAU_NUM: {
 		double d = v.as.n;
+		int len;
 		if (d == hw_luau_floor(d) && abs_d(d) < 9007199254740992.0) {
-			snprintf(buf, sizeof(buf), "%lld", (long long)d);
+			len = luau_fmt_i64(buf, (int64_t)d);
 		} else {
-			snprintf(buf, sizeof(buf), "%.14g", d);
+			len = snprintf(buf, sizeof(buf), "%.14g", d);
+			if (len < 0) len = 0;
+			if ((size_t)len >= sizeof(buf)) len = (int)(sizeof(buf) - 1);
 		}
-		return hw_luau_str_from_cstr(vm, buf);
+		return hw_luau_str_new(vm, buf, (size_t)len);
 	}
 	case HW_LUAU_STR:
 		return v.as.s ? v.as.s : hw_luau_str_from_cstr(vm, "");
@@ -3723,20 +3777,20 @@ static int str_format_fn(hw_luau_vm *vm, const hw_luau_val *a, int n, hw_luau_va
 			} else if (width > 0) {
 				w = snprintf(tmp, sizeof(tmp), "%*lld", width, iv);
 			} else {
-				w = snprintf(tmp, sizeof(tmp), "%lld", iv);
+				w = luau_fmt_i64(tmp, (int64_t)iv);
 			}
 		} else if (spec == 'u') {
 			unsigned long long uv = (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
 			w = zero_pad && width > 0 ? snprintf(tmp, sizeof(tmp), "%0*llu", width, uv)
-			                          : snprintf(tmp, sizeof(tmp), "%llu", uv);
+			                          : luau_fmt_u64(tmp, (uint64_t)uv);
 		} else if (spec == 'x') {
 			unsigned long long uv = (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
 			w = zero_pad && width > 0 ? snprintf(tmp, sizeof(tmp), "%0*llx", width, uv)
-			                          : snprintf(tmp, sizeof(tmp), "%llx", uv);
+			                          : luau_fmt_hex(tmp, (uint64_t)uv, 0);
 		} else if (spec == 'X') {
 			unsigned long long uv = (unsigned long long)(av.type == HW_LUAU_NUM ? av.as.n : 0.0);
 			w = zero_pad && width > 0 ? snprintf(tmp, sizeof(tmp), "%0*llX", width, uv)
-			                          : snprintf(tmp, sizeof(tmp), "%llX", uv);
+			                          : luau_fmt_hex(tmp, (uint64_t)uv, 1);
 		} else if (spec == 'g') {
 			double d = av.type == HW_LUAU_NUM ? av.as.n : 0.0;
 			w = (prec >= 0 && prec <= 15) ? snprintf(tmp, sizeof(tmp), "%.*g", prec, d)

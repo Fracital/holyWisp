@@ -52,14 +52,24 @@ static int has_suffix_ci(const char *s, const char *suffix) {
 	size_t slen = strlen(s);
 	size_t suflen = strlen(suffix);
 	if (slen < suflen) return 0;
+	if (suflen == 0) return 1;
+	unsigned char a = (unsigned char)s[slen - 1];
+	unsigned char b = (unsigned char)suffix[suflen - 1];
+	if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+	if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+	if (a != b) return 0;
 	return strcasecmp(s + slen - suflen, suffix) == 0;
 }
 
 static int contains_ci(const char *haystack, const char *needle) {
 	if (!haystack || !needle || !*needle) return 0;
 	size_t nlen = strlen(needle);
+	unsigned char n0 = (unsigned char)needle[0];
+	unsigned char fl = (n0 >= 'A' && n0 <= 'Z') ? (unsigned char)(n0 + 32) : n0;
 	for (const char *p = haystack; *p; p++) {
-		if (strncasecmp(p, needle, nlen) == 0) return 1;
+		unsigned char c = (unsigned char)*p;
+		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+		if (c == fl && strncasecmp(p, needle, nlen) == 0) return 1;
 	}
 	return 0;
 }
