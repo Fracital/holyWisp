@@ -3270,6 +3270,19 @@ void hw_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[HW_AEAD
 		return;
 	}
 #endif
+	if (len <= 192) {
+		uint8_t buf[256];
+		chacha_init(st, key, 0, nonce);
+		memset(buf, 0, 64);
+		if (len) memcpy(buf + 64, in, len);
+		if (len < 192) memset(buf + 64 + len, 0, 192 - len);
+		chacha_v4_run(st, buf, buf);
+		if (len) memcpy(out, buf + 64, len);
+		aead_tag(buf, aad, aad_len, out, len, out + len);
+		wipe(buf, sizeof buf);
+		wipe(st, sizeof st);
+		return;
+	}
 	uint8_t buf[CHACHA_V8_BYTES];
 	size_t n = HW_MIN(len, (size_t)AEAD_HEAD);
 	aead_head(st, key, nonce, in, n, buf);
@@ -3562,6 +3575,24 @@ int hw_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[HW_AEAD_
 		return hw_chacha20poly1305_open_neon_asm(key, nonce, aad, aad_len, in, len, out);
 	}
 #endif
+	if (len <= 192) {
+		uint8_t buf[256];
+		chacha_init(st, key, 0, nonce);
+		memset(buf, 0, 64);
+		if (len) memcpy(buf + 64, in, len);
+		if (len < 192) memset(buf + 64 + len, 0, 192 - len);
+		chacha_v4_run(st, buf, buf);
+		aead_tag(buf, aad, aad_len, in, len, tag);
+		int ok = hw_ct_equal(tag, in + len, 16);
+		if (ok) {
+			if (len) memcpy(out, buf + 64, len);
+		} else if (len) {
+			memset(out, 0, len);
+		}
+		wipe(buf, sizeof buf);
+		wipe(st, sizeof st);
+		return ok ? 0 : -1;
+	}
 	uint8_t buf[CHACHA_V8_BYTES];
 	size_t n = HW_MIN(len, (size_t)AEAD_HEAD);
 	aead_head(st, key, nonce, in, n, buf);
