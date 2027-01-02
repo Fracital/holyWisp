@@ -484,7 +484,7 @@ void hw_edge_dispatcher_init(hw_edge_dispatcher *disp) {
 
 void hw_edge_dispatcher_set_sites(hw_edge_dispatcher *disp, hw_site_table *sites) {
 	if (!disp) return;
-	if (sites) atomic_fetch_add(&sites->refs, 1);
+	if (sites) atomic_fetch_add_explicit(&sites->refs, 1, memory_order_relaxed);
 	hw_site_table *old = NULL;
 	int old_owned = 0;
 	if (disp->sites_mu_init) pthread_mutex_lock(&disp->sites_mu);

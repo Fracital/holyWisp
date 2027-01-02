@@ -428,8 +428,8 @@ static int builtin_invalidate(void *vctx, const char *module_path, uint64_t gene
 	(void)module_path;
 	builtin_js_ctx *ctx = vctx;
 	if (!ctx) return -1;
-	atomic_fetch_add(&ctx->invalidations, 1);
-	atomic_store(&ctx->generation, generation);
+	atomic_fetch_add_explicit(&ctx->invalidations, 1, memory_order_relaxed);
+	atomic_store_explicit(&ctx->generation, generation, memory_order_release);
 	return 0;
 }
 

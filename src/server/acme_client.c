@@ -533,7 +533,7 @@ int hw_acme_domain_eligible(hw_acme_client *c, const char *domain, char norm_out
 	// 1. Configured explicit server_name check.
 	pthread_mutex_lock(&c->wire_mu);
 	hw_site_table *st = c->sites;
-	if (st) atomic_fetch_add(&st->refs, 1);
+	if (st) atomic_fetch_add_explicit(&st->refs, 1, memory_order_relaxed);
 	pthread_mutex_unlock(&c->wire_mu);
 
 	int matched = site_table_allows_domain(st, norm);
@@ -2324,7 +2324,7 @@ int hw_acme_client_check_renewals(hw_acme_client *c) {
 	// Seed exact configured non-wildcard server_name hosts so they are also checked periodically.
 	pthread_mutex_lock(&c->wire_mu);
 	hw_site_table *st = c->sites;
-	if (st) atomic_fetch_add(&st->refs, 1);
+	if (st) atomic_fetch_add_explicit(&st->refs, 1, memory_order_relaxed);
 	pthread_mutex_unlock(&c->wire_mu);
 
 	if (st) {
@@ -2514,7 +2514,7 @@ hw_acme_client *hw_acme_client_new(const hw_acme_config *cfg) {
 	pthread_mutex_init(&c->work_mu, NULL);
 
 	if (c->cfg.sites) {
-		atomic_fetch_add(&c->cfg.sites->refs, 1);
+		atomic_fetch_add_explicit(&c->cfg.sites->refs, 1, memory_order_relaxed);
 		c->sites = c->cfg.sites;
 	}
 	c->tls_ctx = c->cfg.tls_ctx;
@@ -2559,7 +2559,7 @@ void hw_acme_client_free(hw_acme_client *c) {
 
 void hw_acme_client_set_sites(hw_acme_client *c, hw_site_table *sites) {
 	if (!c) return;
-	if (sites) atomic_fetch_add(&sites->refs, 1);
+	if (sites) atomic_fetch_add_explicit(&sites->refs, 1, memory_order_relaxed);
 	pthread_mutex_lock(&c->wire_mu);
 	hw_site_table *old = c->sites;
 	c->sites = sites;
