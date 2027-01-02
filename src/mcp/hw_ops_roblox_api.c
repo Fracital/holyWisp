@@ -2712,11 +2712,13 @@ static void decode_html_entities(const char *src, hw_buf *out) {
 static const char *find_tag_ci(const char *hay, const char *tag_open) {
 	if (!hay || !tag_open) return NULL;
 	size_t tlen = strlen(tag_open);
-	for (const char *p = hay; *p; p++) {
-		if (*p == '<' && strncasecmp(p, tag_open, tlen) == 0) {
+	const char *p = hay;
+	while ((p = strchr(p, '<')) != NULL) {
+		if (strncasecmp(p, tag_open, tlen) == 0) {
 			char next = p[tlen];
 			if (next == '>' || next == ' ' || next == '\t' || next == '\r' || next == '\n' || next == '/') return p;
 		}
+		p++;
 	}
 	return NULL;
 }
@@ -2735,25 +2737,47 @@ static const char *find_str_ci(const char *hay, const char *needle) {
 
 static void strip_html_block(const char *src, size_t len, const char *tag_name, hw_buf *out) {
 	char open[32], close[32];
-	snprintf(open, sizeof(open), "<%s", tag_name);
-	snprintf(close, sizeof(close), "</%s>", tag_name);
-	size_t olen = strlen(open), clen = strlen(close);
+	size_t tlen = strlen(tag_name);
+	if (tlen + 4u > sizeof(close)) return;
+	open[0] = '<';
+	memcpy(open + 1, tag_name, tlen);
+	open[tlen + 1] = '\0';
+	close[0] = '<';
+	close[1] = '/';
+	memcpy(close + 2, tag_name, tlen);
+	close[tlen + 2] = '>';
+	close[tlen + 3] = '\0';
+	size_t olen = tlen + 1u, clen = tlen + 3u;
 	size_t i = 0;
 	while (i < len) {
-		if (src[i] == '<' && i + olen <= len && strncasecmp(src + i, open, olen) == 0 &&
-		    (i + olen == len || src[i + olen] == '>' || isspace((unsigned char)src[i + olen]))) {
-			size_t j = i + olen;
+		const char *lt = memchr(src + i, '<', len - i);
+		if (!lt) {
+			(void)hw_buf_append(out, src + i, len - i);
+			break;
+		}
+		size_t pos = (size_t)(lt - src);
+		if (pos > i) (void)hw_buf_append(out, src + i, pos - i);
+		if (pos + olen <= len && strncasecmp(lt, open, olen) == 0 &&
+		    (pos + olen == len || lt[olen] == '>' || isspace((unsigned char)lt[olen]))) {
+			size_t j = pos + olen;
 			while (j < len) {
-				if (src[j] == '<' && j + clen <= len && strncasecmp(src + j, close, clen) == 0) {
-					j += clen;
+				const char *cl = memchr(src + j, '<', len - j);
+				if (!cl) {
+					j = len;
 					break;
 				}
-				j++;
+				size_t cpos = (size_t)(cl - src);
+				if (cpos + clen <= len && strncasecmp(cl, close, clen) == 0) {
+					j = cpos + clen;
+					break;
+				}
+				j = cpos + 1;
 			}
 			(void)hw_buf_append_u8(out, ' ');
 			i = j;
 		} else {
-			(void)hw_buf_append_u8(out, (uint8_t)src[i++]);
+			(void)hw_buf_append_u8(out, '<');
+			i = pos + 1;
 		}
 	}
 }
@@ -2763,27 +2787,56 @@ static void html_to_plain_text(const char *src, size_t len, hw_buf *out) {
 	hw_buf_init(&raw);
 	size_t i = 0;
 	while (i < len) {
-		if (src[i] == '<') {
-			size_t j = i + 1;
-			while (j < len && src[j] != '>') j++;
-			if (j >= len) break;
-			// Check if block tag that inserts newline.
-			const char *t = src + i + 1;
-			if (strncasecmp(t, "p", 1) == 0 && (t[1] == '>' || isspace((unsigned char)t[1]))) {
-				(void)hw_buf_append_u8(&raw, '\n');
-			} else if ((strncasecmp(t, "div", 3) == 0 && (t[3] == '>' || isspace((unsigned char)t[3]))) ||
-			           (strncasecmp(t, "pre", 3) == 0 && (t[3] == '>' || isspace((unsigned char)t[3])))) {
-				(void)hw_buf_append_u8(&raw, '\n');
-			} else if ((strncasecmp(t, "li", 2) == 0 || strncasecmp(t, "br", 2) == 0 || strncasecmp(t, "tr", 2) == 0) &&
-			           (t[2] == '>' || t[2] == '/' || isspace((unsigned char)t[2]))) {
-				(void)hw_buf_append_u8(&raw, '\n');
-			} else {
-				(void)hw_buf_append_u8(&raw, ' ');
-			}
-			i = j + 1;
-		} else {
-			(void)hw_buf_append_u8(&raw, (uint8_t)src[i++]);
+		const char *lt = memchr(src + i, '<', len - i);
+		if (!lt) {
+			(void)hw_buf_append(&raw, src + i, len - i);
+			break;
 		}
+		size_t pos = (size_t)(lt - src);
+		if (pos > i) (void)hw_buf_append(&raw, src + i, pos - i);
+		const char *gt = memchr(lt + 1, '>', len - pos - 1);
+		if (!gt) break;
+		const char *t = lt + 1;
+		size_t tlen = (size_t)(gt - t);
+		uint8_t sep = ' ';
+		if (tlen >= 1) {
+			switch ((unsigned char)t[0] | 0x20u) {
+			case 'p':
+				if (tlen == 1 || isspace((unsigned char)t[1])) {
+					sep = '\n';
+				} else if (tlen >= 3 && strncasecmp(t, "pre", 3) == 0 && (tlen == 3 || isspace((unsigned char)t[3]))) {
+					sep = '\n';
+				}
+				break;
+			case 'd':
+				if (tlen >= 3 && strncasecmp(t, "div", 3) == 0 && (tlen == 3 || isspace((unsigned char)t[3]))) {
+					sep = '\n';
+				}
+				break;
+			case 'l':
+				if (tlen >= 2 && ((unsigned char)t[1] | 0x20u) == 'i' &&
+				    (tlen == 2 || t[2] == '/' || isspace((unsigned char)t[2]))) {
+					sep = '\n';
+				}
+				break;
+			case 'b':
+				if (tlen >= 2 && ((unsigned char)t[1] | 0x20u) == 'r' &&
+				    (tlen == 2 || t[2] == '/' || isspace((unsigned char)t[2]))) {
+					sep = '\n';
+				}
+				break;
+			case 't':
+				if (tlen >= 2 && ((unsigned char)t[1] | 0x20u) == 'r' &&
+				    (tlen == 2 || t[2] == '/' || isspace((unsigned char)t[2]))) {
+					sep = '\n';
+				}
+				break;
+			default:
+				break;
+			}
+		}
+		(void)hw_buf_append_u8(&raw, sep);
+		i = (size_t)(gt - src) + 1;
 	}
 	(void)hw_buf_append_u8(&raw, '\0');
 	hw_buf dec;
