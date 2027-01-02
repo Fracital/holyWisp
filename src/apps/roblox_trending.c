@@ -222,8 +222,9 @@ static int json_parse_string(json_cursor *c, char **out) {
 	hw_buf b;
 	hw_buf_init(&b);
 	while (c->p < c->end) {
-		unsigned char ch = (unsigned char)*c->p++;
+		unsigned char ch = (unsigned char)*c->p;
 		if (ch == '"') {
+			c->p++;
 			if (hw_buf_append_u8(&b, 0) != 0) goto fail;
 			*out = (char *)b.data;
 			return 0;
@@ -233,9 +234,16 @@ static int json_parse_string(json_cursor *c, char **out) {
 			goto fail;
 		}
 		if (ch != '\\') {
-			if (hw_buf_append_u8(&b, ch) != 0) goto fail;
+			const char *run = c->p;
+			while (c->p < c->end) {
+				unsigned char rc = (unsigned char)*c->p;
+				if (rc == '"' || rc == '\\' || rc < 0x20u) break;
+				c->p++;
+			}
+			if (hw_buf_append(&b, run, (size_t)(c->p - run)) != 0) goto fail;
 			continue;
 		}
+		c->p++;
 		if (c->p >= c->end) {
 			errno = EINVAL;
 			goto fail;
@@ -1006,41 +1014,63 @@ static int buf_puts(hw_buf *b, const char *s) {
 static int buf_json_str(hw_buf *b, const char *s) {
 	if (!s) return buf_puts(b, "null");
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+	const unsigned char *p = (const unsigned char *)s;
+	const unsigned char *run = p;
+	for (; *p; p++) {
 		unsigned char ch = *p;
+		const char *esc = NULL;
+		size_t elen = 0;
+		char uesc[6];
 		switch (ch) {
 		case '"':
-			if (buf_puts(b, "\\\"") != 0) return -1;
+			esc = "\\\"";
+			elen = 2;
 			break;
 		case '\\':
-			if (buf_puts(b, "\\\\") != 0) return -1;
+			esc = "\\\\";
+			elen = 2;
 			break;
 		case '\b':
-			if (buf_puts(b, "\\b") != 0) return -1;
+			esc = "\\b";
+			elen = 2;
 			break;
 		case '\f':
-			if (buf_puts(b, "\\f") != 0) return -1;
+			esc = "\\f";
+			elen = 2;
 			break;
 		case '\n':
-			if (buf_puts(b, "\\n") != 0) return -1;
+			esc = "\\n";
+			elen = 2;
 			break;
 		case '\r':
-			if (buf_puts(b, "\\r") != 0) return -1;
+			esc = "\\r";
+			elen = 2;
 			break;
 		case '\t':
-			if (buf_puts(b, "\\t") != 0) return -1;
+			esc = "\\t";
+			elen = 2;
 			break;
 		default:
 			if (ch < 0x20u) {
 				static const char HEX[] = "0123456789abcdef";
-				char esc[6] = {'\\', 'u', '0', '0', HEX[(ch >> 4) & 0x0fu], HEX[ch & 0x0fu]};
-				if (hw_buf_append(b, esc, 6) != 0) return -1;
-			} else {
-				if (hw_buf_append_u8(b, ch) != 0) return -1;
+				uesc[0] = '\\';
+				uesc[1] = 'u';
+				uesc[2] = '0';
+				uesc[3] = '0';
+				uesc[4] = HEX[(ch >> 4) & 0x0fu];
+				uesc[5] = HEX[ch & 0x0fu];
+				esc = uesc;
+				elen = 6;
 			}
 			break;
 		}
+		if (esc) {
+			if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+			if (hw_buf_append(b, esc, elen) != 0) return -1;
+			run = p + 1;
+		}
 	}
+	if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
 	return hw_buf_append_u8(b, '"');
 }
 

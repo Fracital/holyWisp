@@ -320,18 +320,27 @@ static int str_icontains(const char *hay, const char *needle) {
 	if (!needle || !*needle) return 1;
 	if (!hay || !*hay) return 0;
 	size_t nlen = strlen(needle);
+	unsigned char n0 = (unsigned char)needle[0];
+	unsigned char nl = (n0 >= 'A' && n0 <= 'Z') ? (unsigned char)(n0 + 32) : n0;
 	for (const char *p = hay; *p; p++) {
-		if (strncasecmp(p, needle, nlen) == 0) return 1;
+		unsigned char c = (unsigned char)*p;
+		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+		if (c == nl && strncasecmp(p, needle, nlen) == 0) return 1;
 	}
 	return 0;
 }
 
 static const char *strip_category_prefix(const char *seg) {
 	if (!seg) return "";
-	static const char *const PREFIXES[] = {"Marketplace", "Free", "Group", "Recent", "My"};
+	static const struct {
+		const char *s;
+		size_t len;
+	} PREFIXES[] = {
+	    {"Marketplace", 11}, {"Free", 4}, {"Group", 5}, {"Recent", 6}, {"My", 2},
+	};
 	for (size_t i = 0; i < sizeof(PREFIXES) / sizeof(PREFIXES[0]); i++) {
-		size_t plen = strlen(PREFIXES[i]);
-		if (strncasecmp(seg, PREFIXES[i], plen) == 0 && seg[plen] != '\0') {
+		size_t plen = PREFIXES[i].len;
+		if (strncasecmp(seg, PREFIXES[i].s, plen) == 0 && seg[plen] != '\0') {
 			return seg + plen;
 		}
 	}
