@@ -49,11 +49,134 @@ int hw_hnpm_cf_cli(int argc, char **argv);
 #define CF_MAX_BATCH_BYTES  (18u * 1024u * 1024u)
 #define CF_MAX_FILE_BYTES   (25u * 1024u * 1024u)
 
+static const char CF_HEX_LOWER[] = "0123456789abcdef";
+static const char CF_HEX_UPPER[] = "0123456789ABCDEF";
+
+static const uint8_t CF_WS_LUT[256] = {
+	[' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1,
+};
+
+static const uint8_t CF_URL_UNRESERVED_LUT[256] = {
+	['-'] = 1, ['.'] = 1, ['_'] = 1, ['~'] = 1,
+	['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1,
+	['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1,
+	['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1,
+	['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+	['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1,
+	['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
+	['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1,
+	['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
+	['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
+static const int8_t CF_HEX_VAL_LUT[256] = {
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+};
+
+static uint64_t cf_hash32_key(const char hex[33]) {
+	uint64_t v = 0;
+	for (int i = 0; i < 16; i++) {
+		int8_t d = CF_HEX_VAL_LUT[(unsigned char)hex[i]];
+		v = (v << 4) | (uint64_t)(d >= 0 ? d : 0);
+	}
+	return v ? v : 1u;
+}
+
+typedef struct {
+	char (*keys)[33];
+	uint64_t *tags;
+	size_t cap;
+	size_t count;
+} cf_hash_set;
+
+static void cf_hset_free(cf_hash_set *hs) {
+	free(hs->keys);
+	free(hs->tags);
+	hs->keys = NULL;
+	hs->tags = NULL;
+	hs->cap = 0;
+	hs->count = 0;
+}
+
+static int cf_hset_grow(cf_hash_set *hs, size_t new_cap) {
+	char (*nkeys)[33] = calloc(new_cap, sizeof(*nkeys));
+	uint64_t *ntags = calloc(new_cap, sizeof(*ntags));
+	if (!nkeys || !ntags) {
+		free(nkeys);
+		free(ntags);
+		return -1;
+	}
+	size_t mask = new_cap - 1;
+	for (size_t i = 0; i < hs->cap; i++) {
+		if (!hs->tags[i]) continue;
+		size_t slot = (size_t)(hs->tags[i] & mask);
+		while (ntags[slot]) slot = (slot + 1) & mask;
+		ntags[slot] = hs->tags[i];
+		memcpy(nkeys[slot], hs->keys[i], 33);
+	}
+	free(hs->keys);
+	free(hs->tags);
+	hs->keys = nkeys;
+	hs->tags = ntags;
+	hs->cap = new_cap;
+	return 0;
+}
+
+static int cf_hset_contains(const cf_hash_set *hs, const char hex[33]) {
+	if (!hs || hs->cap == 0) return 0;
+	uint64_t tag = cf_hash32_key(hex);
+	size_t mask = hs->cap - 1;
+	size_t slot = (size_t)(tag & mask);
+	while (hs->tags[slot]) {
+		if (hs->tags[slot] == tag && memcmp(hs->keys[slot], hex, 32) == 0) return 1;
+		slot = (slot + 1) & mask;
+	}
+	return 0;
+}
+
+// Returns 1 if newly inserted, 0 if already present, -1 on OOM.
+static int cf_hset_insert(cf_hash_set *hs, const char hex[33]) {
+	if (hs->cap == 0) {
+		if (cf_hset_grow(hs, 256) != 0) return -1;
+	} else if (hs->count * 2 >= hs->cap) {
+		if (cf_hset_grow(hs, hs->cap * 2) != 0) return -1;
+	}
+	uint64_t tag = cf_hash32_key(hex);
+	size_t mask = hs->cap - 1;
+	size_t slot = (size_t)(tag & mask);
+	while (hs->tags[slot]) {
+		if (hs->tags[slot] == tag && memcmp(hs->keys[slot], hex, 32) == 0) return 0;
+		slot = (slot + 1) & mask;
+	}
+	hs->tags[slot] = tag;
+	memcpy(hs->keys[slot], hex, 32);
+	hs->keys[slot][32] = '\0';
+	hs->count++;
+	return 1;
+}
+
 /* ---- Pure C11 BLAKE3 (32-hex-char / 128-bit output for Cloudflare Pages) ---- */
 static const uint32_t B3_IV[8] = {
     0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
 };
-static const uint8_t B3_MSG_PERM[16] = {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8};
 
 #define B3_CHUNK_START 1u
 #define B3_CHUNK_END   2u
@@ -107,9 +230,14 @@ static void b3_compress(const uint32_t cv[8], const uint32_t block_words[16], ui
 		b3_g(s, 2, 7, 8, 13, m[12], m[13]);
 		b3_g(s, 3, 4, 9, 14, m[14], m[15]);
 		if (r < 6) {
-			uint32_t next[16];
-			for (int i = 0; i < 16; i++) next[i] = m[B3_MSG_PERM[i]];
-			memcpy(m, next, sizeof(m));
+			uint32_t m0 = m[2], m1 = m[6], m2 = m[3], m3 = m[10];
+			uint32_t m4 = m[7], m5 = m[0], m6 = m[4], m7 = m[13];
+			uint32_t m8 = m[1], m9 = m[11], m10 = m[12], m11 = m[5];
+			uint32_t m12 = m[9], m13 = m[14], m14 = m[15], m15 = m[8];
+			m[0] = m0; m[1] = m1; m[2] = m2; m[3] = m3;
+			m[4] = m4; m[5] = m5; m[6] = m6; m[7] = m7;
+			m[8] = m8; m[9] = m9; m[10] = m10; m[11] = m11;
+			m[12] = m12; m[13] = m13; m[14] = m14; m[15] = m15;
 		}
 	}
 	for (int i = 0; i < 8; i++) {
@@ -120,10 +248,19 @@ static void b3_compress(const uint32_t cv[8], const uint32_t block_words[16], ui
 }
 
 static void b3_words_from_bytes(const uint8_t *bytes, size_t len, uint32_t w[16]) {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+	if (len == 64) {
+		memcpy(w, bytes, 64);
+		return;
+	}
+	memset(w, 0, 16 * sizeof(uint32_t));
+	if (len > 0) memcpy(w, bytes, len);
+#else
 	memset(w, 0, 16 * sizeof(uint32_t));
 	for (size_t i = 0; i < len; i++) {
 		w[i >> 2] |= (uint32_t)bytes[i] << ((i & 3u) * 8u);
 	}
+#endif
 }
 
 static void b3_push_cv(uint32_t stack[54][8], size_t *stack_len, uint32_t cv[8], uint64_t total_chunks) {
@@ -218,13 +355,12 @@ void hw_blake3_hex32(const uint8_t *data, size_t len, char out_hex[33]) {
 
 	uint32_t final_state[16];
 	b3_compress(output_cv, output_block, output_block_len, output_counter, output_flags, final_state);
-	static const char HEX[] = "0123456789abcdef";
 	for (int i = 0; i < 4; i++) {
 		uint32_t w = final_state[i];
 		for (int b = 0; b < 4; b++) {
 			uint8_t byte = (uint8_t)((w >> (b * 8)) & 0xffu);
-			out_hex[i * 8 + b * 2] = HEX[byte >> 4];
-			out_hex[i * 8 + b * 2 + 1] = HEX[byte & 0x0fu];
+			out_hex[i * 8 + b * 2] = CF_HEX_LOWER[byte >> 4];
+			out_hex[i * 8 + b * 2 + 1] = CF_HEX_LOWER[byte & 0x0fu];
 		}
 	}
 	out_hex[32] = '\0';
@@ -275,18 +411,23 @@ static void cf_sb_puts(cf_sb *b, const char *s) {
 }
 
 static void cf_sb_json_esc(cf_sb *b, const char *s) {
-	for (const char *p = s; p && *p; p++) {
-		if (*p == '"' || *p == '\\') {
-			char esc[2] = {'\\', *p};
+	if (!s) return;
+	const char *p = s;
+	while (*p) {
+		const char *run = p;
+		while (*p && *p != '"' && *p != '\\' && *p != '\n' && *p != '\r' && *p != '\t') p++;
+		if (p > run) cf_sb_append_n(b, run, (size_t)(p - run));
+		if (!*p) break;
+		char c = *p++;
+		if (c == '"' || c == '\\') {
+			char esc[2] = {'\\', c};
 			cf_sb_append_n(b, esc, 2);
-		} else if (*p == '\n') {
+		} else if (c == '\n') {
 			cf_sb_append_n(b, "\\n", 2);
-		} else if (*p == '\r') {
+		} else if (c == '\r') {
 			cf_sb_append_n(b, "\\r", 2);
-		} else if (*p == '\t') {
+		} else if (c == '\t') {
 			cf_sb_append_n(b, "\\t", 2);
-		} else {
-			cf_sb_append_n(b, p, 1);
 		}
 	}
 }
@@ -316,7 +457,8 @@ static int cf_json_get_str(const char *json, const char *key, char *out, size_t 
 
 /* ---- Lightweight JSON cursor helpers for Cloudflare API objects/arrays ---- */
 static const char *cf_jws(const char *p) {
-	while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+	if (!p) return NULL;
+	while (CF_WS_LUT[(unsigned char)*p]) p++;
 	return p;
 }
 
@@ -623,18 +765,17 @@ static int parse_iso_utc(const char *s, time_t *out) {
 }
 
 static int url_encode_form(const char *src, char *out, size_t cap) {
-	static const char HEX[] = "0123456789ABCDEF";
 	size_t o = 0;
 	for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
 		unsigned char c = *p;
-		if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+		if (CF_URL_UNRESERVED_LUT[c]) {
 			if (o + 1 >= cap) return -1;
 			out[o++] = (char)c;
 		} else {
 			if (o + 3 >= cap) return -1;
 			out[o++] = '%';
-			out[o++] = HEX[c >> 4];
-			out[o++] = HEX[c & 0x0fu];
+			out[o++] = CF_HEX_UPPER[c >> 4];
+			out[o++] = CF_HEX_UPPER[c & 0x0fu];
 		}
 	}
 	out[o] = '\0';
@@ -830,31 +971,61 @@ static int cf_is_pages_meta_name(const char *n) {
 	return n && (strcmp(n, "_headers") == 0 || strcmp(n, "_redirects") == 0);
 }
 
-static void cf_walk_dir(const char *root, const char *rel, cf_asset_list *list) {
+static void cf_walk_dir(const char *root, size_t root_len, const char *rel, size_t rel_len, cf_asset_list *list,
+                        cf_hash_set *seen) {
 	char dir_path[PATH_MAX];
-	if (rel[0])
-		snprintf(dir_path, sizeof(dir_path), "%s/%s", root, rel);
-	else
-		snprintf(dir_path, sizeof(dir_path), "%s", root);
+	if (rel_len > 0) {
+		if (root_len + 1 + rel_len >= sizeof(dir_path)) return;
+		memcpy(dir_path, root, root_len);
+		dir_path[root_len] = '/';
+		memcpy(dir_path + root_len + 1, rel, rel_len + 1);
+	} else {
+		if (root_len >= sizeof(dir_path)) return;
+		memcpy(dir_path, root, root_len + 1);
+	}
 	DIR *d = opendir(dir_path);
 	if (!d) return;
 	struct dirent *ent;
 	while ((ent = readdir(d)) != NULL) {
 		const char *n = ent->d_name;
-		if (strcmp(n, ".") == 0 || strcmp(n, "..") == 0) continue;
+		if (n[0] == '.' && (n[1] == '\0' || (n[1] == '.' && n[2] == '\0'))) continue;
 		// Cloudflare Pages compiles top-level _headers and _redirects from multipart form fields,
 		// so exclude them from the asset manifest and hash upload.
-		if (!rel[0] && cf_is_pages_meta_name(n)) continue;
+		if (rel_len == 0 && cf_is_pages_meta_name(n)) continue;
+		size_t nlen = strlen(n);
 		char nrel[512];
-		int rn = rel[0] ? snprintf(nrel, sizeof(nrel), "%s/%s", rel, n) : snprintf(nrel, sizeof(nrel), "%s", n);
-		if (rn <= 0 || (size_t)rn >= sizeof(nrel)) continue;
+		size_t nrel_len;
+		if (rel_len > 0) {
+			if (rel_len + 1 + nlen >= sizeof(nrel)) continue;
+			memcpy(nrel, rel, rel_len);
+			nrel[rel_len] = '/';
+			memcpy(nrel + rel_len + 1, n, nlen + 1);
+			nrel_len = rel_len + 1 + nlen;
+		} else {
+			if (nlen >= sizeof(nrel)) continue;
+			memcpy(nrel, n, nlen + 1);
+			nrel_len = nlen;
+		}
 		char full[PATH_MAX];
-		snprintf(full, sizeof(full), "%s/%s", root, nrel);
-		struct stat st;
-		if (lstat(full, &st) != 0) continue;
-		if (S_ISDIR(st.st_mode)) {
-			cf_walk_dir(root, nrel, list);
-		} else if (S_ISREG(st.st_mode)) {
+		if (root_len + 1 + nrel_len >= sizeof(full)) continue;
+		memcpy(full, root, root_len);
+		full[root_len] = '/';
+		memcpy(full + root_len + 1, nrel, nrel_len + 1);
+
+		int is_dir = 0, is_reg = 0;
+		if (ent->d_type == DT_DIR) {
+			is_dir = 1;
+		} else if (ent->d_type == DT_REG) {
+			is_reg = 1;
+		} else if (ent->d_type == DT_UNKNOWN) {
+			struct stat st;
+			if (lstat(full, &st) != 0) continue;
+			is_dir = S_ISDIR(st.st_mode);
+			is_reg = S_ISREG(st.st_mode);
+		}
+		if (is_dir) {
+			cf_walk_dir(root, root_len, nrel, nrel_len, list, seen);
+		} else if (is_reg) {
 			size_t raw_len = 0;
 			uint8_t *raw = cf_read_file(full, CF_MAX_FILE_BYTES, &raw_len);
 			if (!raw) continue;
@@ -892,15 +1063,10 @@ static void cf_walk_dir(const char *root, const char *rel, cf_asset_list *list) 
 				list->items = ni;
 				list->cap = ncap;
 			}
-			int dup = 0;
-			for (size_t i = 0; i < list->count; i++) {
-				if (strcmp(list->items[i].hash, hash) == 0) {
-					dup = 1;
-					break;
-				}
-			}
+			int ins = cf_hset_insert(seen, hash);
+			int dup = (ins == 0);
 			cf_asset *a = &list->items[list->count++];
-			snprintf(a->rel, sizeof(a->rel), "%s", nrel);
+			memcpy(a->rel, nrel, nrel_len + 1);
 			memcpy(a->hash, hash, 33);
 			a->ctype = cf_guess_ctype(nrel);
 			if (dup) {
@@ -998,18 +1164,31 @@ static void cf_manifest_text(const cf_asset_list *list, const cf_meta_file meta[
 	}
 }
 
-static void cf_manifest_check_entry(const char *txt, const char *rel, const char *hash, size_t *matched, size_t *added,
-                                    size_t *changed) {
-	char needle[600];
-	snprintf(needle, sizeof(needle), "\n%s\t", rel);
-	const char *hit = strstr(txt, needle + 1) == txt ? txt - 1 : strstr(txt, needle);
+typedef struct {
+	const char *rel;
+	size_t rel_len;
+	const char *hash;
+} cf_prev_entry;
+
+static int cf_prev_entry_cmp(const void *a, const void *b) {
+	const cf_prev_entry *pa = (const cf_prev_entry *)a;
+	const cf_prev_entry *pb = (const cf_prev_entry *)b;
+	size_t min_len = pa->rel_len < pb->rel_len ? pa->rel_len : pb->rel_len;
+	int c = min_len ? memcmp(pa->rel, pb->rel, min_len) : 0;
+	if (c != 0) return c;
+	return (pa->rel_len < pb->rel_len) ? -1 : (pa->rel_len > pb->rel_len ? 1 : 0);
+}
+
+static void cf_manifest_lookup_sorted(const cf_prev_entry *prev, size_t nprev, const char *rel, const char *hash,
+                                      size_t *matched, size_t *added, size_t *changed) {
+	cf_prev_entry key = {rel, strlen(rel), NULL};
+	const cf_prev_entry *hit = nprev ? bsearch(&key, prev, nprev, sizeof(*prev), cf_prev_entry_cmp) : NULL;
 	if (!hit) {
 		(*added)++;
 		return;
 	}
 	(*matched)++;
-	const char *h = hit + strlen(needle);
-	if (strncmp(h, hash, 32) != 0) (*changed)++;
+	if (memcmp(hit->hash, hash, 32) != 0) (*changed)++;
 }
 
 /* Diff the list (plus _headers/_redirects hashes) against the previous deployment's manifest.
@@ -1027,26 +1206,44 @@ static int cf_manifest_diff(const char *project, const cf_asset_list *list, cons
 	size_t plen = 0;
 	uint8_t *prev = cf_read_file(sp, 64u * 1024u * 1024u, &plen);
 	if (!prev) return -1;
-	char *txt = malloc(plen + 1);
-	if (!txt) {
-		free(prev);
-		return -1;
+
+	size_t nprev = 0, cap = 0;
+	cf_prev_entry *entries = NULL;
+	const char *p = (const char *)prev;
+	const char *end = p + plen;
+	while (p < end) {
+		const char *nl = memchr(p, '\n', (size_t)(end - p));
+		const char *lend = nl ? nl : end;
+		const char *tab = memchr(p, '\t', (size_t)(lend - p));
+		if (tab && (size_t)(lend - (tab + 1)) >= 32) {
+			if (nprev == cap) {
+				size_t ncap = cap ? cap * 2 : 128;
+				cf_prev_entry *ne = realloc(entries, ncap * sizeof(*ne));
+				if (!ne) break;
+				entries = ne;
+				cap = ncap;
+			}
+			entries[nprev].rel = p;
+			entries[nprev].rel_len = (size_t)(tab - p);
+			entries[nprev].hash = tab + 1;
+			nprev++;
+		}
+		p = nl ? nl + 1 : end;
 	}
-	memcpy(txt, prev, plen);
-	txt[plen] = '\0';
-	free(prev);
-	size_t seen_prev = 0, matched = 0;
+	if (nprev > 1) qsort(entries, nprev, sizeof(*entries), cf_prev_entry_cmp);
+
+	size_t matched = 0;
 	*added = 0;
 	for (size_t i = 0; i < list->count; i++) {
-		cf_manifest_check_entry(txt, list->items[i].rel, list->items[i].hash, &matched, added, changed);
+		cf_manifest_lookup_sorted(entries, nprev, list->items[i].rel, list->items[i].hash, &matched, added, changed);
 	}
 	for (size_t i = 0; i < 2; i++) {
 		if (!meta[i].data) continue;
-		cf_manifest_check_entry(txt, meta[i].name, meta[i].hash, &matched, added, changed);
+		cf_manifest_lookup_sorted(entries, nprev, meta[i].name, meta[i].hash, &matched, added, changed);
 	}
-	for (const char *l = txt; *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : l + strlen(l)) seen_prev++;
-	*removed = seen_prev > matched ? seen_prev - matched : 0;
-	free(txt);
+	*removed = nprev > matched ? nprev - matched : 0;
+	free(entries);
+	free(prev);
 	return 0;
 }
 
@@ -1126,7 +1323,9 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	const char *br = (branch && branch[0]) ? branch : "main";
 
 	cf_asset_list list = {NULL, 0, 0};
-	cf_walk_dir(dir, "", &list);
+	cf_hash_set seen_hashes = {NULL, NULL, 0, 0};
+	cf_walk_dir(dir, strlen(dir), "", 0, &list, &seen_hashes);
+	cf_hset_free(&seen_hashes);
 	if (list.count == 0) {
 		fprintf(stderr, "holywisp cf pages: no files found in %s\n", dir);
 		cf_assets_free(&list);
@@ -1282,6 +1481,23 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	}
 
 	/* 4. Upload missing assets in <= 18 MiB base64 JSON batches. */
+	cf_hash_set missing_set = {NULL, NULL, 0, 0};
+	int use_missing_set = 0;
+	if (resp) {
+		const char *mres = cf_jfind((const char *)resp, "result");
+		if (mres && *mres == '[') {
+			use_missing_set = 1;
+			const char *mcur = NULL, *melem = NULL;
+			while (cf_jiter(mres, &mcur, &melem)) {
+				if (*melem == '"' && strlen(melem + 1) >= 32) {
+					char mh[33];
+					memcpy(mh, melem + 1, 32);
+					mh[32] = '\0';
+					(void)cf_hset_insert(&missing_set, mh);
+				}
+			}
+		}
+	}
 	cf_sb batch;
 	cf_sb_init(&batch);
 	size_t batch_count = 0, uploaded = 0;
@@ -1289,7 +1505,11 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 	for (size_t i = 0; i < list.count; i++) {
 		cf_asset *a = &list.items[i];
 		if (!a->is_unique) continue;
-		if (!resp || strstr((const char *)resp, a->hash) == NULL) continue;
+		if (use_missing_set) {
+			if (!cf_hset_contains(&missing_set, a->hash)) continue;
+		} else if (!resp || strstr((const char *)resp, a->hash) == NULL) {
+			continue;
+		}
 		size_t entry_est = a->b64_len + 256;
 		if (batch_count > 0 && batch.len + entry_est > CF_MAX_BATCH_BYTES) {
 			if (cf_flush_batch(jwt, &batch, batch_count, &uploaded) != 0) {
@@ -1314,6 +1534,7 @@ int hw_hnpm_cf_pages_deploy(const char *dir, const char *project, const char *do
 		batch_count++;
 	}
 	free(resp);
+	cf_hset_free(&missing_set);
 	if (!up_err && batch_count > 0 && cf_flush_batch(jwt, &batch, batch_count, &uploaded) != 0) up_err = 1;
 	cf_sb_free(&batch);
 	if (up_err) {
