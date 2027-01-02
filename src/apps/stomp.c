@@ -133,47 +133,72 @@ static int sb_append_ch(stomp_sb *sb, char c, size_t limit) {
 
 static int sb_append_json_str(stomp_sb *sb, const char *s, size_t n, size_t limit) {
 	if (sb_append_ch(sb, '"', limit) != 0) return -1;
+	size_t start = 0;
 	for (size_t i = 0; i < n; i++) {
 		unsigned char c = (unsigned char)s[i];
+		const char *esc = NULL;
+		size_t elen = 0;
+		char ubuf[7];
 		switch (c) {
 		case '"':
-			if (sb_append(sb, "\\\"", 2, limit) != 0) return -1;
+			esc = "\\\"";
+			elen = 2;
 			break;
 		case '\\':
-			if (sb_append(sb, "\\\\", 2, limit) != 0) return -1;
+			esc = "\\\\";
+			elen = 2;
 			break;
 		case '\b':
-			if (sb_append(sb, "\\b", 2, limit) != 0) return -1;
+			esc = "\\b";
+			elen = 2;
 			break;
 		case '\f':
-			if (sb_append(sb, "\\f", 2, limit) != 0) return -1;
+			esc = "\\f";
+			elen = 2;
 			break;
 		case '\n':
-			if (sb_append(sb, "\\n", 2, limit) != 0) return -1;
+			esc = "\\n";
+			elen = 2;
 			break;
 		case '\r':
-			if (sb_append(sb, "\\r", 2, limit) != 0) return -1;
+			esc = "\\r";
+			elen = 2;
 			break;
 		case '\t':
-			if (sb_append(sb, "\\t", 2, limit) != 0) return -1;
+			esc = "\\t";
+			elen = 2;
 			break;
 		default:
 			if (c < 0x20) {
-				char esc[7];
-				snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
-				if (sb_append(sb, esc, 6, limit) != 0) return -1;
-			} else {
-				if (sb_append_ch(sb, (char)c, limit) != 0) return -1;
+				static const char hex[] = "0123456789abcdef";
+				ubuf[0] = '\\';
+				ubuf[1] = 'u';
+				ubuf[2] = '0';
+				ubuf[3] = '0';
+				ubuf[4] = hex[c >> 4];
+				ubuf[5] = hex[c & 0x0f];
+				esc = ubuf;
+				elen = 6;
 			}
 			break;
 		}
+		if (esc) {
+			if (i > start && sb_append(sb, s + start, i - start, limit) != 0) return -1;
+			if (sb_append(sb, esc, elen, limit) != 0) return -1;
+			start = i + 1;
+		}
 	}
+	if (n > start && sb_append(sb, s + start, n - start, limit) != 0) return -1;
 	return sb_append_ch(sb, '"', limit);
 }
 
 static void add_hdr(hw_app_http_resp *resp, const char *line) {
 	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
+		size_t n = strlen(line);
+		if (n >= HW_APP_MAX_HDR_LINE) n = HW_APP_MAX_HDR_LINE - 1;
+		char *dst = resp->extra_headers[resp->extra_header_count++];
+		memcpy(dst, line, n);
+		dst[n] = '\0';
 	}
 }
 
@@ -204,6 +229,13 @@ static int valid_held_token(const char *tok) {
 	return 1;
 }
 
+typedef struct stomp_lit {
+	const char *s;
+	size_t len;
+} stomp_lit;
+
+#define STOMP_LIT(x) {x, sizeof(x) - 1}
+
 // Restrict stored Content-Type to a safe allowlist to prevent stored XSS (e.g. text/html, image/svg+xml).
 static const char *sanitize_held_content_type(const char *ct) {
 	if (!ct || !*ct) return "application/octet-stream";
@@ -211,14 +243,14 @@ static const char *sanitize_held_content_type(const char *ct) {
 	const char *semi = strchr(ct, ';');
 	size_t len = semi ? (size_t)(semi - ct) : strlen(ct);
 	while (len > 0 && (ct[len - 1] == ' ' || ct[len - 1] == '\t')) len--;
-	static const char *const allowed[] = {
-	    "text/javascript",
-	    "application/javascript",
-	    "text/plain",
-	    "application/octet-stream",
+	static const stomp_lit allowed[] = {
+	    STOMP_LIT("text/javascript"),
+	    STOMP_LIT("application/javascript"),
+	    STOMP_LIT("text/plain"),
+	    STOMP_LIT("application/octet-stream"),
 	};
 	for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
-		if (len == strlen(allowed[i]) && strncasecmp(ct, allowed[i], len) == 0) return allowed[i];
+		if (len == allowed[i].len && strncasecmp(ct, allowed[i].s, len) == 0) return allowed[i].s;
 	}
 	return "application/octet-stream";
 }
@@ -245,12 +277,12 @@ static const char *sanitize_handoff_ct(const char *ct, uint32_t kind) {
 			}
 			if (ok) return ct;
 		}
-		static const char *const allowed[] = {
-		    "application/wasm",         "application/javascript",        "text/javascript",
-		    "application/octet-stream", "application/vnd.apple.mpegurl", "application/dash+xml",
+		static const stomp_lit allowed[] = {
+		    STOMP_LIT("application/wasm"),         STOMP_LIT("application/javascript"),        STOMP_LIT("text/javascript"),
+		    STOMP_LIT("application/octet-stream"), STOMP_LIT("application/vnd.apple.mpegurl"), STOMP_LIT("application/dash+xml"),
 		};
 		for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
-			if (len == strlen(allowed[i]) && strncasecmp(ct, allowed[i], len) == 0) return allowed[i];
+			if (len == allowed[i].len && strncasecmp(ct, allowed[i].s, len) == 0) return allowed[i].s;
 		}
 	}
 	switch (kind) {
@@ -266,9 +298,14 @@ static const char *sanitize_handoff_ct(const char *ct, uint32_t kind) {
 // Extract a flat JSON string field `"key":"value"` from small handoff metadata JSON.
 static int meta_json_str(const char *json, const char *key, char *out, size_t cap) {
 	if (!json || !*json || !key || !out || cap < 2) return 0;
+	size_t klen = strlen(key);
 	char pat[64];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return 0;
+	if (klen + 3 > sizeof(pat)) return 0;
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[klen + 1] = '"';
+	pat[klen + 2] = '\0';
+	int pn = (int)(klen + 2);
 	const char *p = strstr(json, pat);
 	if (!p) return 0;
 	p += pn;
@@ -357,7 +394,7 @@ static void expire_held_locked(stomp_state *st, int64_t now) {
 
 static int handle_held_load(stomp_state *st, stomp_held_slot *slots, const char *token, const hw_app_http_req *req,
                             hw_app_http_resp *resp) {
-	atomic_fetch_add(&st->requests, 1);
+	atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 	add_hdr(resp, "Cache-Control: no-store");
 	add_hdr(resp, "X-Content-Type-Options: nosniff");
 	if (!valid_held_token(token)) {
@@ -445,14 +482,29 @@ static int handle_held_load(stomp_state *st, stomp_held_slot *slots, const char 
 
 /* ---- Sync relay helpers: base64 decode, JSON parser, URL parser, decompressors ---- */
 
-static int b64_val(unsigned char c) {
-	if (c >= 'A' && c <= 'Z') return c - 'A';
-	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-	if (c >= '0' && c <= '9') return c - '0' + 52;
-	if (c == '+') return 62;
-	if (c == '/') return 63;
-	return -1;
-}
+static const int8_t STOMP_B64_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+    -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+    22, 23, 24, 25, -1, -1, -1, -1, -1, -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+    45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
+static const int8_t STOMP_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
 
 static uint8_t *b64_decode(const char *s, size_t len, size_t *out_len) {
 	*out_len = 0;
@@ -465,9 +517,8 @@ static uint8_t *b64_decode(const char *s, size_t len, size_t *out_len) {
 	size_t n = 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
-		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
 		if (c == '=') break;
-		int v = b64_val(c);
+		int v = STOMP_B64_VAL[c];
 		if (v < 0) continue;
 		acc = (acc << 6) | (uint32_t)v;
 		bits += 6;
@@ -492,21 +543,12 @@ static void json_skip_ws(const char **pp, const char *end) {
 
 static int hex4(const char *p, const char *end, uint32_t *out) {
 	if (end - p < 4) return -1;
-	uint32_t v = 0;
-	for (int i = 0; i < 4; i++) {
-		char c = p[i];
-		uint32_t d;
-		if (c >= '0' && c <= '9')
-			d = (uint32_t)(c - '0');
-		else if (c >= 'a' && c <= 'f')
-			d = (uint32_t)(c - 'a' + 10);
-		else if (c >= 'A' && c <= 'F')
-			d = (uint32_t)(c - 'A' + 10);
-		else
-			return -1;
-		v = (v << 4) | d;
-	}
-	*out = v;
+	int d0 = STOMP_HEX_VAL[(unsigned char)p[0]];
+	int d1 = STOMP_HEX_VAL[(unsigned char)p[1]];
+	int d2 = STOMP_HEX_VAL[(unsigned char)p[2]];
+	int d3 = STOMP_HEX_VAL[(unsigned char)p[3]];
+	if ((d0 | d1 | d2 | d3) < 0) return -1;
+	*out = ((uint32_t)d0 << 12) | ((uint32_t)d1 << 8) | ((uint32_t)d2 << 4) | (uint32_t)d3;
 	return 0;
 }
 
@@ -533,9 +575,12 @@ static int json_parse_string(const char **pp, const char *end, stomp_sb *out, si
 	const char *p = *pp;
 	if (p >= end || *p != '"') return -1;
 	p++;
+	const char *run = p;
 	while (p < end && *p != '"') {
-		unsigned char c = (unsigned char)*p++;
+		unsigned char c = (unsigned char)*p;
 		if (c == '\\') {
+			if (p > run && sb_append(out, run, (size_t)(p - run), limit) != 0) return -1;
+			p++;
 			if (p >= end) return -1;
 			char esc = *p++;
 			switch (esc) {
@@ -576,13 +621,15 @@ static int json_parse_string(const char **pp, const char *end, stomp_sb *out, si
 			default:
 				return -1;
 			}
+			run = p;
 		} else if (c < 0x20) {
 			return -1;
 		} else {
-			if (sb_append_ch(out, (char)c, limit) != 0) return -1;
+			p++;
 		}
 	}
 	if (p >= end || *p != '"') return -1;
+	if (p > run && sb_append(out, run, (size_t)(p - run), limit) != 0) return -1;
 	*pp = p + 1;
 	return 0;
 }
@@ -731,13 +778,15 @@ static int hdr_list_add(sr_hdr_list *hl, const char *name, size_t nlen, const ch
 }
 
 static int hdr_is_dropped(const char *name) {
-	static const char *const dropped[] = {
-	    "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length",
+	static const stomp_lit dropped[] = {
+	    STOMP_LIT("connection"), STOMP_LIT("keep-alive"), STOMP_LIT("transfer-encoding"), STOMP_LIT("upgrade"),
+	    STOMP_LIT("te"),         STOMP_LIT("trailer"),    STOMP_LIT("host"),              STOMP_LIT("content-length"),
 	};
+	size_t n = strlen(name);
 	for (size_t i = 0; i < sizeof(dropped) / sizeof(dropped[0]); i++) {
-		if (strcasecmp(name, dropped[i]) == 0) return 1;
+		if (n == dropped[i].len && strncasecmp(name, dropped[i].s, n) == 0) return 1;
 	}
-	return strncasecmp(name, "proxy-", 6) == 0;
+	return n >= 6 && strncasecmp(name, "proxy-", 6) == 0;
 }
 
 static int hdr_is_body_header(const char *name) {
@@ -745,13 +794,17 @@ static int hdr_is_body_header(const char *name) {
 	       strcasecmp(name, "content-language") == 0 || strcasecmp(name, "content-location") == 0;
 }
 
+static const unsigned char STOMP_TCHAR_LUT[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0,
+};
+
 static int valid_http_token(const char *s) {
 	if (!s || !*s) return 0;
 	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-		unsigned char c = *p;
-		int ok = isalnum(c) || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*' ||
-		         c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
-		if (!ok) return 0;
+		if (!STOMP_TCHAR_LUT[*p]) return 0;
 	}
 	return 1;
 }
@@ -1861,6 +1914,7 @@ static int sr_exchange(const stomp_state *st, const stomp_url *u, const char *me
 
 	stomp_sb raw = {0};
 	size_t hdr_end = 0;
+	size_t scan_pos = 0;
 	uint8_t tmp[16384];
 	while (hdr_end == 0) {
 		ssize_t n = sr_read_some(&conn, tmp, sizeof(tmp));
@@ -1882,17 +1936,20 @@ static int sr_exchange(const stomp_state *st, const stomp_url *u, const char *me
 			snprintf(err, err_cap, "response headers too large");
 			return -1;
 		}
-		for (size_t i = 0; i + 3 < raw.len; i++) {
+		for (size_t i = scan_pos; i + 3 < raw.len; i++) {
 			if (raw.data[i] == '\r' && raw.data[i + 1] == '\n' && raw.data[i + 2] == '\r' && raw.data[i + 3] == '\n') {
 				hdr_end = i + 4;
 				break;
 			}
 		}
-		if (hdr_end == 0 && raw.len > STOMP_MAX_HDR_BYTES) {
-			sb_free(&raw);
-			sr_conn_close(&conn);
-			snprintf(err, err_cap, "response headers too large");
-			return -1;
+		if (hdr_end == 0) {
+			scan_pos = raw.len > 3 ? raw.len - 3 : 0;
+			if (raw.len > STOMP_MAX_HDR_BYTES) {
+				sb_free(&raw);
+				sr_conn_close(&conn);
+				snprintf(err, err_cap, "response headers too large");
+				return -1;
+			}
 		}
 	}
 
@@ -2318,7 +2375,7 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 	if (!st || !req || !req->path || !resp) return 0;
 
 	if (strcmp(req->path, "/api/status") == 0 || strcmp(req->path, "/stomp/health") == 0) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		int64_t now = (int64_t)time(NULL);
 		size_t active = 0;
@@ -2337,7 +2394,8 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		         "{\"ok\":true,\"app\":\"stomp\",\"engine\":\"holywisp-c11\",\"held\":%zu,\"uptime\":%lld,"
 		         "\"requests\":%llu,\"page_bundle\":%s,\"pb_gen\":%llu,"
 		         "\"handoffs\":[\"ws\",\"media\",\"rtc\",\"wasm\",\"snap\",\"worker\"]}\n",
-		         active, (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests),
+		         active, (long long)(up > 0 ? up : 0),
+		         (unsigned long long)atomic_load_explicit(&st->requests, memory_order_relaxed),
 		         pb_on ? "true" : "false", (unsigned long long)pb_gen);
 		hw_app_http_resp_set_json(resp, 200, json);
 		return 1;
@@ -2345,7 +2403,7 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 
 	// Obscured HTTP/3 / H2 / H1.1 Page Bundle POST bridge (same binary wire format as Wisp stream 0x05).
 	if (strcmp(req->path, "/stomp/pb") == 0 || strcmp(req->path, "/_pb") == 0) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		add_hdr(resp, "X-Content-Type-Options: nosniff");
 		if (strcmp(req->method, "POST") != 0) {
@@ -2392,7 +2450,7 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 		ho_rest = req->path + 5;
 	}
 	if (ho_rest) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: private, no-store");
 		add_hdr(resp, "X-Content-Type-Options: nosniff");
 		add_hdr(resp, "Cross-Origin-Resource-Policy: same-origin");
@@ -2475,7 +2533,7 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 
 	// Fail-closed Tor sync-relay: never relay Tor-scoped synchronous requests through the host.
 	if (strcmp(req->path, "/stomp-tor/sync-relay") == 0 || strcmp(req->path, "/runtime-tor/sync-relay") == 0) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		add_hdr(resp, "X-Content-Type-Options: nosniff");
 		if (strcmp(req->method, "POST") != 0) {
@@ -2488,7 +2546,7 @@ static int stomp_on_http(void *state, const hw_app_http_req *req, hw_app_http_re
 
 	// Exact 1:1 parity with powerMouse demo/syncRelay.js: POST /stomp/sync-relay and /runtime/sync-relay
 	if (strcmp(req->path, "/stomp/sync-relay") == 0 || strcmp(req->path, "/runtime/sync-relay") == 0) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		return handle_sync_relay(st, req, resp);
 	}
 

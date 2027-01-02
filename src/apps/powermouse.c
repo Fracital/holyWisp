@@ -109,35 +109,55 @@ static int pm_sb_str(pm_sb *sb, const char *s, size_t limit) {
 
 static int pm_sb_json_str(pm_sb *sb, const char *s, size_t limit) {
 	if (pm_sb_append(sb, "\"", 1, limit) != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+	const unsigned char *p = (const unsigned char *)s;
+	const unsigned char *start = p;
+	for (; *p; p++) {
 		unsigned char c = *p;
+		const char *esc = NULL;
+		size_t elen = 0;
+		char ubuf[7];
 		switch (c) {
 		case '"':
-			if (pm_sb_append(sb, "\\\"", 2, limit) != 0) return -1;
+			esc = "\\\"";
+			elen = 2;
 			break;
 		case '\\':
-			if (pm_sb_append(sb, "\\\\", 2, limit) != 0) return -1;
+			esc = "\\\\";
+			elen = 2;
 			break;
 		case '\n':
-			if (pm_sb_append(sb, "\\n", 2, limit) != 0) return -1;
+			esc = "\\n";
+			elen = 2;
 			break;
 		case '\r':
-			if (pm_sb_append(sb, "\\r", 2, limit) != 0) return -1;
+			esc = "\\r";
+			elen = 2;
 			break;
 		case '\t':
-			if (pm_sb_append(sb, "\\t", 2, limit) != 0) return -1;
+			esc = "\\t";
+			elen = 2;
 			break;
 		default:
 			if (c < 0x20) {
-				char esc[8];
-				snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
-				if (pm_sb_append(sb, esc, 6, limit) != 0) return -1;
-			} else {
-				if (pm_sb_append(sb, p, 1, limit) != 0) return -1;
+				static const char hex[] = "0123456789abcdef";
+				ubuf[0] = '\\';
+				ubuf[1] = 'u';
+				ubuf[2] = '0';
+				ubuf[3] = '0';
+				ubuf[4] = hex[c >> 4];
+				ubuf[5] = hex[c & 0x0f];
+				esc = ubuf;
+				elen = 6;
 			}
 			break;
 		}
+		if (esc) {
+			if (p > start && pm_sb_append(sb, start, (size_t)(p - start), limit) != 0) return -1;
+			if (pm_sb_append(sb, esc, elen, limit) != 0) return -1;
+			start = p + 1;
+		}
 	}
+	if (p > start && pm_sb_append(sb, start, (size_t)(p - start), limit) != 0) return -1;
 	return pm_sb_append(sb, "\"", 1, limit);
 }
 
@@ -309,7 +329,11 @@ static int safe_js_str(const char *s) {
 
 static void pm_add_hdr(hw_app_http_resp *resp, const char *line) {
 	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
-		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "%s", line);
+		size_t n = strlen(line);
+		if (n >= HW_APP_MAX_HDR_LINE) n = HW_APP_MAX_HDR_LINE - 1;
+		char *dst = resp->extra_headers[resp->extra_header_count++];
+		memcpy(dst, line, n);
+		dst[n] = '\0';
 	}
 }
 
@@ -843,10 +867,21 @@ static int pm_json_find_i64(const char *json, size_t len, const char *key, int64
 	}
 }
 
+static int pm_parse_dig2(const char *s, int *out) {
+	if ((unsigned)(s[0] - '0') > 9u || (unsigned)(s[1] - '0') > 9u) return -1;
+	*out = (s[0] - '0') * 10 + (s[1] - '0');
+	return 0;
+}
+
 static int64_t parse_iso8601_ms(const char *s) {
-	if (!s || strlen(s) < 19) return 0;
-	int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
-	if (sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &h, &mi, &se) != 6) return 0;
+	if (!s || strlen(s) < 19 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':') return 0;
+	int yh = 0, yl = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+	if (pm_parse_dig2(s, &yh) != 0 || pm_parse_dig2(s + 2, &yl) != 0 || pm_parse_dig2(s + 5, &mo) != 0 ||
+	    pm_parse_dig2(s + 8, &d) != 0 || pm_parse_dig2(s + 11, &h) != 0 || pm_parse_dig2(s + 14, &mi) != 0 ||
+	    pm_parse_dig2(s + 17, &se) != 0) {
+		return 0;
+	}
+	int y = yh * 100 + yl;
 	struct tm t;
 	memset(&t, 0, sizeof(t));
 	t.tm_year = y - 1900;
@@ -1507,10 +1542,22 @@ static void pm_tor_snap_clear(pm_tor_snap *sn) {
 	memset(sn, 0, sizeof(*sn));
 }
 
+static void pm_join_path(char *dst, size_t cap, const char *dir, size_t dlen, const char *name, size_t nlen) {
+	if (dlen + 1 + nlen >= cap) {
+		dst[0] = '\0';
+		return;
+	}
+	memcpy(dst, dir, dlen);
+	dst[dlen] = '/';
+	memcpy(dst + dlen + 1, name, nlen + 1);
+}
+
 static int pm_tor_snap_refresh_locked(pm_state *st) {
 	if (!st->tor_dir[0]) return 0;
+	size_t dlen = strlen(st->tor_dir);
 	char meta_path[600];
-	snprintf(meta_path, sizeof(meta_path), "%s/bootstrap.json", st->tor_dir);
+	pm_join_path(meta_path, sizeof(meta_path), st->tor_dir, dlen, "bootstrap.json", 14);
+	if (!meta_path[0]) return 0;
 	struct stat mst;
 	if (stat(meta_path, &mst) != 0) {
 		pm_tor_snap_clear(&st->snap);
@@ -1534,9 +1581,9 @@ static int pm_tor_snap_refresh_locked(pm_state *st) {
 	if (!ok || bytes < 0) return 0;
 
 	char p_raw[600], p_gz[600], p_br[600];
-	snprintf(p_raw, sizeof(p_raw), "%s/bootstrap.zip", st->tor_dir);
-	snprintf(p_gz, sizeof(p_gz), "%s/bootstrap.zip.gz", st->tor_dir);
-	snprintf(p_br, sizeof(p_br), "%s/bootstrap.zip.br", st->tor_dir);
+	pm_join_path(p_raw, sizeof(p_raw), st->tor_dir, dlen, "bootstrap.zip", 13);
+	pm_join_path(p_gz, sizeof(p_gz), st->tor_dir, dlen, "bootstrap.zip.gz", 16);
+	pm_join_path(p_br, sizeof(p_br), st->tor_dir, dlen, "bootstrap.zip.br", 16);
 
 	size_t rlen = 0;
 	uint8_t *raw = pm_read_file(p_raw, PM_SNAP_MAX_BYTES, &rlen);
