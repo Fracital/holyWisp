@@ -2668,43 +2668,49 @@ static void wiki_cache_filename(const char *mode, const char *topic, char *out, 
 }
 
 static void decode_html_entities(const char *src, hw_buf *out) {
-	for (const char *p = src; *p; p++) {
-		if (*p == '&') {
-			if (strncmp(p, "&nbsp;", 6) == 0) {
-				(void)hw_buf_append_u8(out, ' ');
-				p += 5;
-			} else if (strncmp(p, "&amp;", 5) == 0) {
-				(void)hw_buf_append_u8(out, '&');
-				p += 4;
-			} else if (strncmp(p, "&lt;", 4) == 0) {
-				(void)hw_buf_append_u8(out, '<');
-				p += 3;
-			} else if (strncmp(p, "&gt;", 4) == 0) {
-				(void)hw_buf_append_u8(out, '>');
-				p += 3;
-			} else if (strncmp(p, "&quot;", 6) == 0) {
-				(void)hw_buf_append_u8(out, '"');
-				p += 5;
-			} else if (strncmp(p, "&#39;", 5) == 0) {
-				(void)hw_buf_append_u8(out, '\'');
-				p += 4;
-			} else if (strncmp(p, "&#x27;", 6) == 0) {
-				(void)hw_buf_append_u8(out, '\'');
-				p += 5;
-			} else if (p[1] == '#' && isdigit((unsigned char)p[2])) {
-				char *ep = NULL;
-				unsigned long cp = strtoul(p + 2, &ep, 10);
-				if (ep && *ep == ';' && cp > 0 && cp <= 0x10FFFF) {
-					j_append_utf8(out, (unsigned)cp);
-					p = ep;
-				} else {
-					(void)hw_buf_append_u8(out, '&');
-				}
+	const char *p = src;
+	while (*p) {
+		const char *amp = strchr(p, '&');
+		if (!amp) {
+			(void)hw_buf_append(out, p, strlen(p));
+			break;
+		}
+		if (amp > p) (void)hw_buf_append(out, p, (size_t)(amp - p));
+		p = amp;
+		if (strncmp(p, "&nbsp;", 6) == 0) {
+			(void)hw_buf_append_u8(out, ' ');
+			p += 6;
+		} else if (strncmp(p, "&amp;", 5) == 0) {
+			(void)hw_buf_append_u8(out, '&');
+			p += 5;
+		} else if (strncmp(p, "&lt;", 4) == 0) {
+			(void)hw_buf_append_u8(out, '<');
+			p += 4;
+		} else if (strncmp(p, "&gt;", 4) == 0) {
+			(void)hw_buf_append_u8(out, '>');
+			p += 4;
+		} else if (strncmp(p, "&quot;", 6) == 0) {
+			(void)hw_buf_append_u8(out, '"');
+			p += 6;
+		} else if (strncmp(p, "&#39;", 5) == 0) {
+			(void)hw_buf_append_u8(out, '\'');
+			p += 5;
+		} else if (strncmp(p, "&#x27;", 6) == 0) {
+			(void)hw_buf_append_u8(out, '\'');
+			p += 6;
+		} else if (p[1] == '#' && isdigit((unsigned char)p[2])) {
+			char *ep = NULL;
+			unsigned long cp = strtoul(p + 2, &ep, 10);
+			if (ep && *ep == ';' && cp > 0 && cp <= 0x10FFFF) {
+				j_append_utf8(out, (unsigned)cp);
+				p = ep + 1;
 			} else {
 				(void)hw_buf_append_u8(out, '&');
+				p++;
 			}
 		} else {
-			(void)hw_buf_append_u8(out, (uint8_t)*p);
+			(void)hw_buf_append_u8(out, '&');
+			p++;
 		}
 	}
 }
@@ -2849,18 +2855,22 @@ static void html_to_plain_text(const char *src, size_t len, hw_buf *out) {
 	const char *p = (const char *)hw_buf_head(&dec);
 	while (*p && isspace((unsigned char)*p)) p++;
 	int sp = 0, nl = 0;
-	for (; *p; p++) {
+	while (*p) {
 		if (*p == '\n' || *p == '\r') {
 			if (*p == '\r' && p[1] == '\n') p++;
+			p++;
 			sp = 0;
 			if (++nl <= 2) (void)hw_buf_append_u8(out, '\n');
 		} else if (*p == ' ' || *p == '\t') {
 			sp = 1;
+			p++;
 		} else {
 			if (sp && nl == 0) (void)hw_buf_append_u8(out, ' ');
 			sp = 0;
 			nl = 0;
-			(void)hw_buf_append_u8(out, (uint8_t)*p);
+			const char *run = p;
+			while (*p && *p != '\n' && *p != '\r' && *p != ' ' && *p != '\t') p++;
+			(void)hw_buf_append(out, run, (size_t)(p - run));
 		}
 	}
 	while (hw_buf_avail(out) > 0) {

@@ -2197,6 +2197,10 @@ static int jp_parse_string(jp_cur *c, hw_buf *out) {
 	c->p++;
 	hw_buf_clear(out);
 	while (c->p < c->end) {
+		const char *run = c->p;
+		while (c->p < c->end && (unsigned char)*c->p >= 0x20u && *c->p != '"' && *c->p != '\\') c->p++;
+		if (c->p > run && hw_buf_append(out, run, (size_t)(c->p - run)) != 0) return -1;
+		if (c->p >= c->end) return -1;
 		char ch = *c->p++;
 		if (ch == '"') {
 			return hw_buf_append_u8(out, '\0');
@@ -2237,26 +2241,20 @@ static int jp_parse_string(jp_cur *c, hw_buf *out) {
 				if (cp < 0x80) {
 					if (hw_buf_append_u8(out, (uint8_t)cp) != 0) return -1;
 				} else if (cp < 0x800) {
-					if (hw_buf_append_u8(out, (uint8_t)(0xC0 | (cp >> 6))) != 0 ||
-					    hw_buf_append_u8(out, (uint8_t)(0x80 | (cp & 0x3F))) != 0) {
-						return -1;
-					}
+					uint8_t u8b[2] = {(uint8_t)(0xC0 | (cp >> 6)), (uint8_t)(0x80 | (cp & 0x3F))};
+					if (hw_buf_append(out, u8b, 2) != 0) return -1;
 				} else {
-					if (hw_buf_append_u8(out, (uint8_t)(0xE0 | (cp >> 12))) != 0 ||
-					    hw_buf_append_u8(out, (uint8_t)(0x80 | ((cp >> 6) & 0x3F))) != 0 ||
-					    hw_buf_append_u8(out, (uint8_t)(0x80 | (cp & 0x3F))) != 0) {
-						return -1;
-					}
+					uint8_t u8b[3] = {(uint8_t)(0xE0 | (cp >> 12)), (uint8_t)(0x80 | ((cp >> 6) & 0x3F)),
+					                  (uint8_t)(0x80 | (cp & 0x3F))};
+					if (hw_buf_append(out, u8b, 3) != 0) return -1;
 				}
 				break;
 			}
 			default:
 				return -1;
 			}
-		} else if ((unsigned char)ch < 0x20) {
-			return -1;
 		} else {
-			if (hw_buf_append_u8(out, (uint8_t)ch) != 0) return -1;
+			return -1;
 		}
 	}
 	return -1;
