@@ -120,81 +120,82 @@ static void buf_append_fmt(hw_buf *b, const char *fmt, ...) {
 	}
 }
 
-static void buf_append_json_str(hw_buf *b, const char *s) {
+static const char BK_HEX_LOWER[] = "0123456789abcdef";
+
+static const uint8_t BK_WS_LUT[256] = {
+	[' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1,
+};
+
+static const int8_t BK_HEX_VAL_LUT[256] = {
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+};
+
+static void buf_append_json_bytes(hw_buf *b, const char *s, size_t len) {
 	hw_buf_append(b, "\"", 1);
-	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			switch (*p) {
-			case '"':
-				buf_append_str(b, "\\\"");
-				break;
-			case '\\':
-				buf_append_str(b, "\\\\");
-				break;
-			case '\b':
-				buf_append_str(b, "\\b");
-				break;
-			case '\f':
-				buf_append_str(b, "\\f");
-				break;
-			case '\n':
-				buf_append_str(b, "\\n");
-				break;
-			case '\r':
-				buf_append_str(b, "\\r");
-				break;
-			case '\t':
-				buf_append_str(b, "\\t");
-				break;
-			default:
-				if (*p < 0x20) {
-					buf_append_fmt(b, "\\u%04x", (unsigned)*p);
-				} else {
-					hw_buf_append(b, p, 1);
-				}
-				break;
-			}
+	size_t i = 0;
+	while (i < len) {
+		size_t run = i;
+		while (i < len) {
+			unsigned char c = (unsigned char)s[i];
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			i++;
+		}
+		if (i > run) hw_buf_append(b, s + run, i - run);
+		if (i >= len) break;
+		unsigned char c = (unsigned char)s[i++];
+		switch (c) {
+		case '"':
+			hw_buf_append(b, "\\\"", 2);
+			break;
+		case '\\':
+			hw_buf_append(b, "\\\\", 2);
+			break;
+		case '\b':
+			hw_buf_append(b, "\\b", 2);
+			break;
+		case '\f':
+			hw_buf_append(b, "\\f", 2);
+			break;
+		case '\n':
+			hw_buf_append(b, "\\n", 2);
+			break;
+		case '\r':
+			hw_buf_append(b, "\\r", 2);
+			break;
+		case '\t':
+			hw_buf_append(b, "\\t", 2);
+			break;
+		default: {
+			char esc[6] = {'\\', 'u', '0', '0', BK_HEX_LOWER[(c >> 4) & 0xf], BK_HEX_LOWER[c & 0xf]};
+			hw_buf_append(b, esc, sizeof(esc));
+			break;
+		}
 		}
 	}
 	hw_buf_append(b, "\"", 1);
 }
 
-static void buf_append_json_bytes(hw_buf *b, const char *s, size_t len) {
-	hw_buf_append(b, "\"", 1);
-	for (size_t i = 0; i < len; i++) {
-		unsigned char c = (unsigned char)s[i];
-		switch (c) {
-		case '"':
-			buf_append_str(b, "\\\"");
-			break;
-		case '\\':
-			buf_append_str(b, "\\\\");
-			break;
-		case '\b':
-			buf_append_str(b, "\\b");
-			break;
-		case '\f':
-			buf_append_str(b, "\\f");
-			break;
-		case '\n':
-			buf_append_str(b, "\\n");
-			break;
-		case '\r':
-			buf_append_str(b, "\\r");
-			break;
-		case '\t':
-			buf_append_str(b, "\\t");
-			break;
-		default:
-			if (c < 0x20) {
-				buf_append_fmt(b, "\\u%04x", (unsigned)c);
-			} else {
-				hw_buf_append(b, &c, 1);
-			}
-			break;
-		}
+static void buf_append_json_str(hw_buf *b, const char *s) {
+	if (!s) {
+		hw_buf_append(b, "\"\"", 2);
+		return;
 	}
-	hw_buf_append(b, "\"", 1);
+	buf_append_json_bytes(b, s, strlen(s));
 }
 
 static char *dup_buf_str(const hw_buf *b) {
@@ -217,7 +218,8 @@ static char *dup_cstr(const char *s) {
 /* ---------- Minimal recursive JSON helpers ---------- */
 
 static const char *j_skip_ws(const char *p) {
-	while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+	if (!p) return NULL;
+	while (BK_WS_LUT[(unsigned char)*p]) p++;
 	return p;
 }
 
@@ -261,14 +263,8 @@ static const char *j_parse_str_raw(const char *p, char *out, size_t cap) {
 			case 'u': {
 				unsigned int code = 0;
 				for (int i = 0; i < 4 && *p; i++) {
-					char h = *p++;
-					code <<= 4;
-					if (h >= '0' && h <= '9')
-						code |= (unsigned)(h - '0');
-					else if (h >= 'a' && h <= 'f')
-						code |= (unsigned)(10 + h - 'a');
-					else if (h >= 'A' && h <= 'F')
-						code |= (unsigned)(10 + h - 'A');
+					int8_t d = BK_HEX_VAL_LUT[(unsigned char)*p++];
+					code = (code << 4) | (unsigned)(d >= 0 ? d : 0);
 				}
 				ch = (code < 0x80) ? (unsigned char)code : '?';
 				break;
@@ -430,7 +426,7 @@ int hw_backup_validate_snapshot_id(const char *id, char *out, size_t cap) {
 	size_t len = strlen(tmp);
 	if (len < 6 || len > 64) return -1;
 	for (size_t i = 0; i < len; i++) {
-		if (!isxdigit((unsigned char)tmp[i])) return -1;
+		if (BK_HEX_VAL_LUT[(unsigned char)tmp[i]] < 0) return -1;
 	}
 	if (out && cap > 0) {
 		if (len >= cap) return -1;
@@ -635,6 +631,8 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir, const 
 	size_t prefix_len = strlen(prefix);
 
 	if (ndjson && ndjson[0]) {
+		char *lbuf = NULL;
+		size_t lbuf_cap = 0;
 		const char *line = ndjson;
 		while (*line) {
 			const char *eol = strchr(line, '\n');
@@ -643,10 +641,17 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir, const 
 				llen--;
 			}
 			if (llen > 0) {
-				char *lbuf = malloc(llen + 1);
-				if (!lbuf) {
-					free(entries);
-					return -1;
+				if (llen + 1 > lbuf_cap) {
+					size_t ncap = lbuf_cap ? lbuf_cap * 2 : 2048;
+					while (ncap < llen + 1) ncap *= 2;
+					char *nlb = realloc(lbuf, ncap);
+					if (!nlb) {
+						free(lbuf);
+						free(entries);
+						return -1;
+					}
+					lbuf = nlb;
+					lbuf_cap = ncap;
 				}
 				memcpy(lbuf, line, llen);
 				lbuf[llen] = '\0';
@@ -683,7 +688,7 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir, const 
 										if (slen >= sizeof(e.name)) slen = sizeof(e.name) - 1;
 										memcpy(e.name, rel, slen);
 										e.name[slen] = '\0';
-										size_t plen = strlen(prefix);
+										size_t plen = prefix_len;
 										if (plen < sizeof(e.path) - 1) {
 											memcpy(e.path, prefix, plen);
 											size_t avail = sizeof(e.path) - 1 - plen;
@@ -705,11 +710,11 @@ int hw_backup_parse_ls_output(const char *ndjson, const char *target_dir, const 
 						}
 					}
 				}
-				free(lbuf);
 			}
 			if (!eol) break;
 			line = eol + 1;
 		}
+		free(lbuf);
 	}
 
 	if (cnt > 1) qsort(entries, cnt, sizeof(*entries), entry_cmp);
