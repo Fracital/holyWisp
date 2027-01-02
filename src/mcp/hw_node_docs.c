@@ -144,18 +144,56 @@ static int buf_append_str(hw_buf *b, const char *s) {
 	return hw_buf_append(b, s, strlen(s));
 }
 
+static const char ND_HEX_LOWER[] = "0123456789abcdef";
+
+static const uint8_t ND_VER_LUT[256] = {
+	['-'] = 1, ['.'] = 1,
+	['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1,
+	['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1,
+	['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1,
+	['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+	['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1,
+	['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
+	['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1,
+	['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
+	['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
 static int buf_append_fmt_int(hw_buf *b, long long v) {
-	char tmp[32];
-	int n = snprintf(tmp, sizeof(tmp), "%lld", v);
-	if (n <= 0 || (size_t)n >= sizeof(tmp)) return -1;
-	return hw_buf_append(b, tmp, (size_t)n);
+	char rev[24];
+	size_t n = 0;
+	uint64_t u;
+	int neg = 0;
+	if (v < 0) {
+		neg = 1;
+		u = (uint64_t)(-(v + 1)) + 1u;
+	} else {
+		u = (uint64_t)v;
+	}
+	do {
+		rev[n++] = (char)('0' + (u % 10u));
+		u /= 10u;
+	} while (u > 0);
+	char tmp[25];
+	size_t o = 0;
+	if (neg) tmp[o++] = '-';
+	for (size_t i = 0; i < n; i++) tmp[o++] = rev[n - 1 - i];
+	return hw_buf_append(b, tmp, o);
 }
 
 static int buf_append_json_str(hw_buf *b, const char *s) {
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			unsigned char c = *p;
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p >= 0x20 && *p != '"' && *p != '\\') p++;
+			if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+			if (!*p) break;
+			unsigned char c = *p++;
 			if (c == '"' || c == '\\') {
 				char esc[2] = {'\\', (char)c};
 				if (hw_buf_append(b, esc, 2) != 0) return -1;
@@ -165,12 +203,9 @@ static int buf_append_json_str(hw_buf *b, const char *s) {
 				if (hw_buf_append(b, "\\r", 2) != 0) return -1;
 			} else if (c == '\t') {
 				if (hw_buf_append(b, "\\t", 2) != 0) return -1;
-			} else if (c < 0x20) {
-				char u[7];
-				snprintf(u, sizeof(u), "\\u%04x", (unsigned)c);
-				if (hw_buf_append(b, u, 6) != 0) return -1;
 			} else {
-				if (hw_buf_append_u8(b, c) != 0) return -1;
+				char u[6] = {'\\', 'u', '0', '0', ND_HEX_LOWER[(c >> 4) & 0x0f], ND_HEX_LOWER[c & 0x0f]};
+				if (hw_buf_append(b, u, 6) != 0) return -1;
 			}
 		}
 	}
@@ -178,12 +213,11 @@ static int buf_append_json_str(hw_buf *b, const char *s) {
 }
 
 static void sha256_hex(const void *data, size_t len, char out[65]) {
-	static const char HEX[] = "0123456789abcdef";
 	uint8_t digest[HW_SHA256_LEN];
 	hw_sha256(data, len, digest);
 	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
-		out[i * 2] = HEX[(digest[i] >> 4) & 0x0f];
-		out[i * 2 + 1] = HEX[digest[i] & 0x0f];
+		out[i * 2] = ND_HEX_LOWER[(digest[i] >> 4) & 0x0f];
+		out[i * 2 + 1] = ND_HEX_LOWER[digest[i] & 0x0f];
 	}
 	out[64] = '\0';
 }
@@ -233,16 +267,12 @@ static int has_path_traversal(const char *s) {
 }
 
 static int is_safe_version_dir(const char *v) {
-	if (!v || v[0] != 'v' || !isdigit((unsigned char)v[1])) return 0;
-	size_t len = strlen(v);
-	if (len < 3 || len >= 48) return 0;
-	for (size_t i = 0; i < len; i++) {
-		unsigned char c = (unsigned char)v[i];
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
-			return 0;
-		}
+	if (!v || v[0] != 'v' || (unsigned)(v[1] - '0') > 9u) return 0;
+	size_t i = 0;
+	for (; v[i]; i++) {
+		if (i >= 47 || !ND_VER_LUT[(unsigned char)v[i]]) return 0;
 	}
-	return strstr(v, "..") == NULL;
+	return i >= 3 && strstr(v, "..") == NULL;
 }
 
 // ---- Public options & path/URL builders ------------------------------------------------------
