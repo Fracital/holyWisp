@@ -747,15 +747,13 @@ static int serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, u
 		pthread_rwlock_unlock(&st->lock);
 		return send_zero_block(conn, idx);
 	}
-	snprintf(hash, sizeof(hash), "%s", st->hashes[idx]);
-	int pn = snprintf(path, sizeof(path), "%s/%s/%s.bin.br", st->bundle_dir, st->chunk_dir, hash);
+	size_t hlen = strlen(st->hashes[idx]);
+	if (hlen >= sizeof(hash)) hlen = sizeof(hash) - 1;
+	memcpy(hash, st->hashes[idx], hlen);
+	hash[hlen] = '\0';
 	chunk_size = st->chunk_size;
 	pthread_rwlock_unlock(&st->lock);
 
-	if (pn <= 0 || (size_t)pn >= sizeof(path)) {
-		HW_WARN("blkstream", "block %u path truncated for hash %s", idx, hash);
-		return send_zero_block(conn, idx);
-	}
 	if (blk_conn_ensure_cap(ctx, chunk_size) != 0) {
 		HW_WARN("blkstream", "block %u scratch realloc failed (chunk=%u)", idx, chunk_size);
 		return send_zero_block(conn, idx);
@@ -767,6 +765,29 @@ static int serve_block(blk_state *st, blk_conn_ctx *ctx, hw_app_ws_conn *conn, u
 	                 ctx->def_cap - BLK_HDR_LEN, &hit_len)) {
 		write_hdr(ctx->def_buf, idx, hit_flags);
 		return conn->send(conn, HW_APP_WS_BINARY, ctx->def_buf, BLK_HDR_LEN + hit_len) < 0 ? -1 : 0;
+	}
+
+	pthread_rwlock_rdlock(&st->lock);
+	size_t bd_len = strlen(st->bundle_dir);
+	size_t cd_len = strlen(st->chunk_dir);
+	static const char suf[] = ".bin.br";
+	int path_ok = (bd_len + 1u + cd_len + 1u + hlen + sizeof(suf) <= sizeof(path));
+	if (path_ok) {
+		char *p = path;
+		memcpy(p, st->bundle_dir, bd_len);
+		p += bd_len;
+		*p++ = '/';
+		memcpy(p, st->chunk_dir, cd_len);
+		p += cd_len;
+		*p++ = '/';
+		memcpy(p, hash, hlen);
+		p += hlen;
+		memcpy(p, suf, sizeof(suf));
+	}
+	pthread_rwlock_unlock(&st->lock);
+	if (!path_ok) {
+		HW_WARN("blkstream", "block %u path truncated for hash %s", idx, hash);
+		return send_zero_block(conn, idx);
 	}
 
 	int cfd = open(path, O_RDONLY | O_CLOEXEC);

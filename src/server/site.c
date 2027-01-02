@@ -390,10 +390,11 @@ int hw_site_load_file_ex(const char *path, hw_site *out, int allow_missing_root,
 	memset(out, 0, sizeof(*out));
 	out->root_fd = -1;
 	out->has_root_fd = 0;
-	snprintf(out->x_content_type_options, sizeof(out->x_content_type_options), "nosniff");
-	snprintf(out->cors_methods, sizeof(out->cors_methods), "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
-	snprintf(out->cors_headers, sizeof(out->cors_headers), "Content-Type, Authorization");
-	snprintf(out->error_404, sizeof(out->error_404), "404.html");
+	memcpy(out->x_content_type_options, "nosniff", sizeof("nosniff"));
+	memcpy(out->cors_methods, "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+	       sizeof("GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"));
+	memcpy(out->cors_headers, "Content-Type, Authorization", sizeof("Content-Type, Authorization"));
+	memcpy(out->error_404, "404.html", sizeof("404.html"));
 	out->prebake_lightningcss = 1;
 	out->prebake_minify = 1;
 	out->prebake_compress = 1;
