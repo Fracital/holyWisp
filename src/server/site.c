@@ -834,6 +834,180 @@ int hw_site_ip_allowed(const hw_site *site, const struct sockaddr *peer) {
 	return site->ip_deny_all ? 0 : 1;
 }
 
+static inline unsigned char ascii_lower(unsigned char c) {
+	return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static int ascii_ieq(const char *a, const char *b) {
+	while (*a && *b) {
+		if (ascii_lower((unsigned char)*a) != ascii_lower((unsigned char)*b)) return 0;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+static int ascii_ieq_n(const char *a, size_t len, const char *b) {
+	for (size_t i = 0; i < len; i++) {
+		if (ascii_lower((unsigned char)a[i]) != ascii_lower((unsigned char)b[i])) return 0;
+	}
+	return 1;
+}
+
+static size_t u64_to_hex(uint64_t v, char *out) {
+	static const char hex[] = "0123456789abcdef";
+	char tmp[16];
+	size_t n = 0;
+	do {
+		tmp[n++] = hex[v & 0x0fu];
+		v >>= 4;
+	} while (v != 0);
+	for (size_t i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+	return n;
+}
+
+static uint32_t fnv1a_32(const char *s, size_t len);
+
+#define HW_HOST_HASH_CAP    512u // power of 2
+#define HW_WILD_HASH_CAP    256u // power of 2
+#define HW_HOST_CACHE_SLOTS 4u
+
+typedef struct host_exact_slot {
+	uint32_t hash;
+	int16_t site_idx;          // -1 = empty
+	int16_t explicit_site_idx; // first non-catch-all exact match, -1 if none
+	uint16_t host_idx;
+} host_exact_slot;
+
+typedef struct host_wild_slot {
+	uint32_t hash;
+	int16_t site_idx; // -1 = empty (stores minimum site_idx for suffix)
+	uint16_t host_idx;
+} host_wild_slot;
+
+typedef struct host_match_cache {
+	const hw_site_table *table;
+	const hw_site *sites_ptr;
+	uint64_t epoch;
+	int count;
+	int overflow;
+	int has_wild;
+	int16_t fallback_idx;
+	host_exact_slot exact[HW_HOST_HASH_CAP];
+	host_wild_slot wild[HW_WILD_HASH_CAP];
+} host_match_cache;
+
+static _Thread_local host_match_cache g_host_cache[HW_HOST_CACHE_SLOTS];
+
+static const host_match_cache *host_cache_get(const hw_site_table *t) {
+	uint64_t epoch = atomic_load_explicit(&g_site_epoch, memory_order_acquire);
+	size_t slot = (((uintptr_t)t) >> 6) & (HW_HOST_CACHE_SLOTS - 1u);
+	host_match_cache *c = &g_host_cache[slot];
+	if (c->table == t && c->sites_ptr == t->sites && c->epoch == epoch && c->count == t->count) return c;
+
+	c->table = t;
+	c->sites_ptr = t->sites;
+	c->epoch = epoch;
+	c->count = t->count;
+	c->overflow = 0;
+	c->has_wild = 0;
+	c->fallback_idx = -1;
+	for (size_t i = 0; i < HW_HOST_HASH_CAP; i++) c->exact[i].site_idx = -1;
+	for (size_t i = 0; i < HW_WILD_HASH_CAP; i++) c->wild[i].site_idx = -1;
+
+	size_t exact_used = 0;
+	size_t wild_used = 0;
+	for (int i = 0; i < t->count; i++) {
+		const hw_site *s = &t->sites[i];
+		if (c->fallback_idx < 0 && s->catch_all) c->fallback_idx = (int16_t)i;
+		for (int j = 0; j < s->hosts.count; j++) {
+			const char *e = s->hosts.pool + s->hosts.off[j];
+			size_t el = s->hosts.len[j];
+			if (el == 0) continue;
+			uint32_t h = fnv1a_32(e, el);
+			if (e[0] == '.') {
+				c->has_wild = 1;
+				size_t pos = h & (HW_WILD_HASH_CAP - 1u);
+				for (;;) {
+					host_wild_slot *ws = &c->wild[pos];
+					if (ws->site_idx < 0) {
+						if ((wild_used + 1u) * 10u > HW_WILD_HASH_CAP * 7u) {
+							c->overflow = 1;
+							return c;
+						}
+						ws->hash = h;
+						ws->site_idx = (int16_t)i;
+						ws->host_idx = (uint16_t)j;
+						wild_used++;
+						break;
+					}
+					if (ws->hash == h) {
+						const hw_site *ps = &t->sites[ws->site_idx];
+						const char *pe = ps->hosts.pool + ps->hosts.off[ws->host_idx];
+						if (ps->hosts.len[ws->host_idx] == el && memcmp(pe, e, el) == 0) break; // keep smallest site_idx
+					}
+					pos = (pos + 1u) & (HW_WILD_HASH_CAP - 1u);
+				}
+			} else {
+				size_t pos = h & (HW_HOST_HASH_CAP - 1u);
+				for (;;) {
+					host_exact_slot *es = &c->exact[pos];
+					if (es->site_idx < 0) {
+						if ((exact_used + 1u) * 10u > HW_HOST_HASH_CAP * 7u) {
+							c->overflow = 1;
+							return c;
+						}
+						es->hash = h;
+						es->site_idx = (int16_t)i;
+						es->explicit_site_idx = s->catch_all ? -1 : (int16_t)i;
+						es->host_idx = (uint16_t)j;
+						exact_used++;
+						break;
+					}
+					if (es->hash == h) {
+						const hw_site *ps = &t->sites[es->site_idx];
+						const char *pe = ps->hosts.pool + ps->hosts.off[es->host_idx];
+						if (ps->hosts.len[es->host_idx] == el && memcmp(pe, e, el) == 0) {
+							if (es->explicit_site_idx < 0 && !s->catch_all) es->explicit_site_idx = (int16_t)i;
+							break;
+						}
+					}
+					pos = (pos + 1u) & (HW_HOST_HASH_CAP - 1u);
+				}
+			}
+		}
+	}
+	return c;
+}
+
+static size_t normalize_host_hdr_fast(const char *host_hdr, char *host, size_t cap) {
+	if (!host_hdr || !*host_hdr) {
+		host[0] = '\0';
+		return 0;
+	}
+	size_t len = 0;
+	size_t max_len = cap - 1;
+	if (host_hdr[0] == '[') {
+		// IPv6 literal: [::1]:8080 -> [::1]
+		host[len++] = '[';
+		for (size_t i = 1;; i++) {
+			unsigned char ch = (unsigned char)host_hdr[i];
+			if (ch == '\0') break;
+			if (len < max_len) host[len++] = (char)ascii_lower(ch);
+			if (ch == ']') break;
+		}
+	} else {
+		for (size_t i = 0;; i++) {
+			unsigned char ch = (unsigned char)host_hdr[i];
+			if (ch == '\0' || ch == ':') break;
+			if (len < max_len) host[len++] = (char)ascii_lower(ch);
+		}
+		while (len > 0 && host[len - 1] == '.') len--;
+	}
+	host[len] = '\0';
+	return len;
+}
+
 static int site_host_match_rank(const hw_hostlist *l, const char *host, size_t len) {
 	if (!l || l->count == 0 || len == 0) return 0;
 	int best = 0;
@@ -852,21 +1026,50 @@ static int site_host_match_rank(const hw_hostlist *l, const char *host, size_t l
 const hw_site *hw_site_match_host(const hw_site_table *t, const char *host_hdr) {
 	if (!t || t->count == 0) return NULL;
 	char host[256];
-	size_t len = 0;
-	if (host_hdr && *host_hdr) {
-		if (host_hdr[0] == '[') {
-			// IPv6 literal: [::1]:8080 -> [::1]
-			const char *rb = strchr(host_hdr, ']');
-			len = rb ? (size_t)(rb - host_hdr + 1) : strlen(host_hdr);
-		} else {
-			const char *colon = strchr(host_hdr, ':');
-			len = colon ? (size_t)(colon - host_hdr) : strlen(host_hdr);
+	size_t len = normalize_host_hdr_fast(host_hdr, host, sizeof(host));
+
+	if (t->count >= 2 && len > 0) {
+		const host_match_cache *hc = host_cache_get(t);
+		if (!hc->overflow) {
+			uint32_t h = fnv1a_32(host, len);
+			size_t pos = h & (HW_HOST_HASH_CAP - 1u);
+			for (;;) {
+				const host_exact_slot *es = &hc->exact[pos];
+				if (es->site_idx < 0) break;
+				if (es->hash == h) {
+					const hw_site *s = &t->sites[es->site_idx];
+					const char *e = s->hosts.pool + s->hosts.off[es->host_idx];
+					if (s->hosts.len[es->host_idx] == len && memcmp(e, host, len) == 0) return s;
+				}
+				pos = (pos + 1u) & (HW_HOST_HASH_CAP - 1u);
+			}
+			if (hc->has_wild) {
+				int best_site = -1;
+				for (size_t i = 1; i < len; i++) {
+					if (host[i] != '.') continue;
+					const char *suf = host + i;
+					size_t slen = len - i;
+					uint32_t wh = fnv1a_32(suf, slen);
+					size_t wpos = wh & (HW_WILD_HASH_CAP - 1u);
+					for (;;) {
+						const host_wild_slot *ws = &hc->wild[wpos];
+						if (ws->site_idx < 0) break;
+						if (ws->hash == wh) {
+							const hw_site *s = &t->sites[ws->site_idx];
+							const char *e = s->hosts.pool + s->hosts.off[ws->host_idx];
+							if (s->hosts.len[ws->host_idx] == slen && memcmp(e, suf, slen) == 0) {
+								if (best_site < 0 || ws->site_idx < best_site) best_site = ws->site_idx;
+								break;
+							}
+						}
+						wpos = (wpos + 1u) & (HW_WILD_HASH_CAP - 1u);
+					}
+				}
+				if (best_site >= 0) return &t->sites[best_site];
+			}
+			return hc->fallback_idx >= 0 ? &t->sites[hc->fallback_idx] : NULL;
 		}
-		if (len >= sizeof(host)) len = sizeof(host) - 1;
-		for (size_t i = 0; i < len; i++) host[i] = (char)tolower((unsigned char)host_hdr[i]);
-		while (len > 0 && host[len - 1] == '.') len--;
 	}
-	host[len] = '\0';
 
 	const hw_site *wild_match = NULL;
 	const hw_site *fallback = NULL;
@@ -887,6 +1090,25 @@ const hw_site *hw_site_match_explicit_host(const hw_site_table *t, const char *h
 	size_t nlen = strlen(norm);
 	// Match exact hostnames only (rank == 2); never hijack arbitrary wildcard subdomains
 	// (*.fracit.al, *.wisp.baby) that may be hosted externally (e.g. Cloudflare Pages).
+	if (t->count >= 2 && nlen > 0) {
+		const host_match_cache *hc = host_cache_get(t);
+		if (!hc->overflow) {
+			uint32_t h = fnv1a_32(norm, nlen);
+			size_t pos = h & (HW_HOST_HASH_CAP - 1u);
+			for (;;) {
+				const host_exact_slot *es = &hc->exact[pos];
+				if (es->site_idx < 0) return NULL;
+				if (es->hash == h) {
+					const hw_site *s = &t->sites[es->site_idx];
+					const char *e = s->hosts.pool + s->hosts.off[es->host_idx];
+					if (s->hosts.len[es->host_idx] == nlen && memcmp(e, norm, nlen) == 0) {
+						return es->explicit_site_idx >= 0 ? &t->sites[es->explicit_site_idx] : NULL;
+					}
+				}
+				pos = (pos + 1u) & (HW_HOST_HASH_CAP - 1u);
+			}
+		}
+	}
 	for (int i = 0; i < t->count; i++) {
 		const hw_site *s = &t->sites[i];
 		if (s->catch_all) continue;
@@ -984,7 +1206,8 @@ static const char *clean_path_fast(const char *target, size_t *len_out) {
 	const char *p = target + 1;
 	while (*p) {
 		unsigned char ch = (unsigned char)*p;
-		if (ch == '?' || ch == '%' || ch == '\\' || ch < 0x20 || ch == 0x7f) return NULL;
+		if (ch == '?') break;
+		if (ch == '%' || ch == '\\' || ch < 0x20 || ch == 0x7f) return NULL;
 		if (ch == '/' && prev == '/') return NULL;
 		if (ch == '.' && prev == '/') return NULL;
 		prev = (char)ch;
@@ -996,19 +1219,22 @@ static const char *clean_path_fast(const char *target, size_t *len_out) {
 	return target;
 }
 
-static int decode_clean_path(const char *target, char *out, size_t cap);
+static int decode_clean_path(const char *target, char *out, size_t cap, size_t *len_out);
 
 const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_target) {
 	if (!site || !req_target || site->route_count <= 0) return NULL;
 	size_t path_len = 0;
 	const char *path = clean_path_fast(req_target, &path_len);
 	char path_buf[4096];
+	int path_nul = 0;
 	if (!path) {
 		// Match routes against the percent-decoded, slash-collapsed path so "//admin" or "/%61dmin"
 		// cannot bypass a route rule and fall through to static file serving.
-		if (decode_clean_path(req_target, path_buf, sizeof(path_buf)) != 0) return NULL;
+		if (decode_clean_path(req_target, path_buf, sizeof(path_buf), &path_len) != 0) return NULL;
 		path = path_buf;
-		path_len = strlen(path);
+		path_nul = 1;
+	} else {
+		path_nul = (path[path_len] == '\0');
 	}
 
 	int start = 0;
@@ -1031,16 +1257,22 @@ const hw_site_route *hw_site_match_route(const hw_site *site, const char *req_ta
 
 	for (int i = start; i < site->route_count; i++) {
 		const hw_site_route *rt = &site->routes[i];
-		if (rt->match == HW_ROUTE_EXACT) {
+		if (rt->match == HW_ROUTE_PREFIX) {
+			size_t n = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
+			if (path_len >= n && memcmp(path, rt->pattern, n) == 0) {
+				// "/api" matches "/api" and "/api/foo", not "/apiv2"; "/" matches everything.
+				if (n == 1 || rt->pattern[n - 1] == '/' || path_len == n || path[n] == '/') return rt;
+			}
+		} else if (rt->match == HW_ROUTE_EXACT) {
 			size_t rlen = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
 			if (rlen == path_len && memcmp(path, rt->pattern, path_len) == 0) return rt;
-		} else if (rt->match == HW_ROUTE_PREFIX) {
-			size_t n = rt->pattern_len ? rt->pattern_len : strlen(rt->pattern);
-			if (strncmp(path, rt->pattern, n) == 0) {
-				// "/api" matches "/api" and "/api/foo", not "/apiv2"; "/" matches everything.
-				if (n == 1 || rt->pattern[n - 1] == '/' || path[n] == '\0' || path[n] == '/') return rt;
-			}
 		} else if (rt->match == HW_ROUTE_GLOB) {
+			if (!path_nul) {
+				memcpy(path_buf, path, path_len);
+				path_buf[path_len] = '\0';
+				path = path_buf;
+				path_nul = 1;
+			}
 			if (hw_site_glob_match(rt->pattern, path)) return rt;
 		}
 	}
@@ -1131,11 +1363,39 @@ const char *hw_mime_type(const char *path) {
 	char lower[24];
 	size_t n = 0;
 	while (ext[n] && n < sizeof(lower) - 1) {
-		lower[n] = (char)tolower((unsigned char)ext[n]);
+		lower[n] = (char)ascii_lower((unsigned char)ext[n]);
 		n++;
 	}
 	if (ext[n] != '\0' || n == 0) return "application/octet-stream";
 	lower[n] = '\0';
+
+	// Fast dispatch for high-frequency web asset extensions before binary searching the full table.
+	switch (n) {
+	case 2:
+		if (lower[0] == 'j' && lower[1] == 's') return "application/javascript; charset=utf-8";
+		break;
+	case 3:
+		if (memcmp(lower, "css", 3) == 0) return "text/css; charset=utf-8";
+		if (memcmp(lower, "png", 3) == 0) return "image/png";
+		if (memcmp(lower, "svg", 3) == 0) return "image/svg+xml";
+		if (memcmp(lower, "jpg", 3) == 0) return "image/jpeg";
+		if (memcmp(lower, "mjs", 3) == 0) return "application/javascript; charset=utf-8";
+		if (memcmp(lower, "ico", 3) == 0) return "image/x-icon";
+		if (memcmp(lower, "mp4", 3) == 0) return "video/mp4";
+		if (memcmp(lower, "txt", 3) == 0) return "text/plain; charset=utf-8";
+		break;
+	case 4:
+		if (memcmp(lower, "html", 4) == 0) return "text/html; charset=utf-8";
+		if (memcmp(lower, "json", 4) == 0) return "application/json; charset=utf-8";
+		if (memcmp(lower, "wasm", 4) == 0) return "application/wasm";
+		if (memcmp(lower, "webp", 4) == 0) return "image/webp";
+		break;
+	case 5:
+		if (memcmp(lower, "woff2", 5) == 0) return "font/woff2";
+		break;
+	default:
+		break;
+	}
 
 	size_t lo = 0, hi = HW_ARRAY_LEN(table);
 	while (lo < hi) {
@@ -1159,7 +1419,7 @@ static int hex_val(char c) {
 }
 
 // Decode percent-encoded URL path (stopping at '?') and reject traversal, NUL or backslashes.
-static int decode_clean_path(const char *target, char *out, size_t cap) {
+static int decode_clean_path(const char *target, char *out, size_t cap, size_t *len_out) {
 	if (!target || target[0] != '/') return -1;
 	size_t o = 0;
 	for (const char *p = target; *p && *p != '?'; p++) {
@@ -1188,6 +1448,7 @@ static int decode_clean_path(const char *target, char *out, size_t cap) {
 		if (!next) break;
 		seg = next + 1;
 	}
+	if (len_out) *len_out = o;
 	return 0;
 }
 
@@ -1257,12 +1518,11 @@ static unsigned parse_accept_enc_mask(const char *ae) {
 		}
 		if (!qzero) {
 			size_t len = (size_t)(end - start);
-			if (len == 4 && strncasecmp(start, "gzip", 4) == 0) {
-				mask |= 1u;
-			} else if (len == 2 && strncasecmp(start, "br", 2) == 0) {
+			if (len == 4) {
+				if (ascii_ieq_n(start, 4, "gzip")) mask |= 1u;
+				else if (ascii_ieq_n(start, 4, "zstd")) mask |= 4u;
+			} else if (len == 2 && ascii_ieq_n(start, 2, "br")) {
 				mask |= 2u;
-			} else if (len == 4 && strncasecmp(start, "zstd", 4) == 0) {
-				mask |= 4u;
 			}
 		}
 	}
@@ -1512,28 +1772,27 @@ static int unity_precompressed_type(const char *path, const char **mime_out, con
 }
 
 static int open_with_precompress(const hw_site *site, int root_fd, const char *root, const char *rel_path,
-                                 const char *accept_encoding, const char *mime_path, const char *cache_ctrl, int status,
+                                 unsigned parsed_enc_mask, const char *mime_path, const char *cache_ctrl, int status,
                                  hw_static_target *out) {
 	// Enforce deny-globs on the resolved path so clean-URL expansion (/secret -> /secret.html or
 	// /admin -> /admin/index.html) cannot bypass deny rules.
-	if (site && path_is_denied(site, rel_path)) return -1;
+	if (site && site->deny_glob_count > 0 && path_is_denied(site, rel_path)) return -1;
 
 	static const struct {
 		const char *ext;
+		size_t ext_len;
 		const char *enc;
 		unsigned bit;
 	} encs[] = {
-	    {".zst", "zstd", 4u},
-	    {".br", "br", 2u},
-	    {".gz", "gzip", 1u},
+	    {".zst", 4, "zstd", 4u},
+	    {".br", 3, "br", 2u},
+	    {".gz", 3, "gzip", 1u},
 	};
 	struct stat st;
 	int fd = -1;
 	const char *chosen_enc = NULL;
 	int already_compressed = path_is_already_compressed(mime_path);
-	unsigned enc_mask = (!already_compressed && accept_encoding && *accept_encoding)
-	                        ? parse_accept_enc_mask(accept_encoding)
-	                        : 0u;
+	unsigned enc_mask = (!already_compressed) ? parsed_enc_mask : 0u;
 
 #if defined(O_NOFOLLOW) && defined(O_DIRECTORY)
 	int own_dirfd = 0;
@@ -1541,11 +1800,13 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 	int dirfd = open_contained_parent(root_fd, root, rel_path, &own_dirfd, &leaf);
 	if (dirfd < 0) return -1;
 	if (enc_mask != 0) {
+		size_t leaf_len = strlen(leaf);
 		char sidecar[NAME_MAX + 1];
 		for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
 			if ((enc_mask & encs[i].bit) == 0) continue;
-			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", leaf, encs[i].ext);
-			if (n <= 0 || (size_t)n >= sizeof(sidecar)) continue;
+			if (leaf_len + encs[i].ext_len >= sizeof(sidecar)) continue;
+			memcpy(sidecar, leaf, leaf_len);
+			memcpy(sidecar + leaf_len, encs[i].ext, encs[i].ext_len + 1);
 			fd = open_leaf_regular(dirfd, sidecar, &st);
 			if (fd >= 0) {
 				chosen_enc = encs[i].enc;
@@ -1557,11 +1818,13 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 	if (own_dirfd) close(dirfd);
 #else
 	if (enc_mask != 0) {
+		size_t rlen = strlen(rel_path);
 		char sidecar[PATH_MAX];
 		for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
 			if ((enc_mask & encs[i].bit) == 0) continue;
-			int n = snprintf(sidecar, sizeof(sidecar), "%s%s", rel_path, encs[i].ext);
-			if (n <= 0 || (size_t)n >= sizeof(sidecar)) continue;
+			if (rlen + encs[i].ext_len >= sizeof(sidecar)) continue;
+			memcpy(sidecar, rel_path, rlen);
+			memcpy(sidecar + rlen, encs[i].ext, encs[i].ext_len + 1);
 			fd = open_contained_file(root_fd, root, sidecar, &st);
 			if (fd >= 0) {
 				chosen_enc = encs[i].enc;
@@ -1577,8 +1840,17 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 	out->fd = fd;
 	out->size = (uint64_t)st.st_size;
 	out->mtime = (int64_t)st.st_mtime;
-	snprintf(out->etag, sizeof(out->etag), "W/\"%llx-%llx\"", (unsigned long long)out->size,
-	         (unsigned long long)out->mtime);
+	{
+		char *ep = out->etag;
+		*ep++ = 'W';
+		*ep++ = '/';
+		*ep++ = '"';
+		ep += u64_to_hex(out->size, ep);
+		*ep++ = '-';
+		ep += u64_to_hex((uint64_t)out->mtime, ep);
+		*ep++ = '"';
+		*ep = '\0';
+	}
 	const char *unity_mime = NULL;
 	const char *unity_enc = NULL;
 	if (!chosen_enc && already_compressed && unity_precompressed_type(mime_path, &unity_mime, &unity_enc)) {
@@ -1591,7 +1863,14 @@ static int open_with_precompress(const hw_site *site, int root_fd, const char *r
 	out->cache_control = cache_ctrl;
 	out->vary_encoding = !already_compressed;
 	if (chosen_enc && root && *root && rel_path && *rel_path) {
-		snprintf(out->plain_path, sizeof(out->plain_path), "%s%s%s", root, rel_path[0] == '/' ? "" : "/", rel_path);
+		size_t rlen = strlen(root);
+		size_t plen = strlen(rel_path);
+		int need_slash = (rel_path[0] != '/');
+		if (rlen + (size_t)need_slash + plen < sizeof(out->plain_path)) {
+			memcpy(out->plain_path, root, rlen);
+			if (need_slash) out->plain_path[rlen++] = '/';
+			memcpy(out->plain_path + rlen, rel_path, plen + 1);
+		}
 	}
 	return 0;
 }
@@ -1603,7 +1882,8 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	out->status = 404;
 
 	char clean[4096];
-	if (decode_clean_path(req_target, clean, sizeof(clean)) != 0) return -1;
+	size_t clean_len = 0;
+	if (decode_clean_path(req_target, clean, sizeof(clean), &clean_len) != 0) return -1;
 
 	if (path_has_hidden_segment(clean)) {
 		out->status = 404;
@@ -1612,7 +1892,7 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	}
 
 	// Enforce deny-glob backstop (e.g. *.map, *.d.ts, *.env*) before touching the filesystem.
-	if (path_is_denied(site, clean)) {
+	if (site->deny_glob_count > 0 && path_is_denied(site, clean)) {
 		out->status = 404;
 		out->fd = -1;
 		return 0;
@@ -1628,37 +1908,41 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	}
 	if (!root || !*root) return 0;
 
+	unsigned enc_mask = (accept_encoding && *accept_encoding) ? parse_accept_enc_mask(accept_encoding) : 0u;
 	char rel[PATH_MAX];
-	int is_dir_req = clean[strlen(clean) - 1] == '/';
+	int is_dir_req = (clean_len > 0 && clean[clean_len - 1] == '/');
 	const char *cache_ctrl = cache_override && *cache_override ? cache_override
 	                         : path_is_immutable(site, clean)  ? "public, max-age=31536000, immutable"
 	                                                           : NULL;
 
 	// 1. Direct file match (or /index.html when path ends in '/').
 	if (is_dir_req) {
-		int n = snprintf(rel, sizeof(rel), "%sindex.html", clean);
-		if (n > 0 && (size_t)n < sizeof(rel)) {
+		if (clean_len + 10 < sizeof(rel)) {
+			memcpy(rel, clean, clean_len);
+			memcpy(rel + clean_len, "index.html", 11);
 			const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-			if (open_with_precompress(site, root_fd, root, rel, accept_encoding, rel, cc, 200, out) == 0) return 0;
+			if (open_with_precompress(site, root_fd, root, rel, enc_mask, rel, cc, 200, out) == 0) return 0;
 		}
 	} else {
 		const char *mime = hw_mime_type(clean);
 		const char *cc = cache_ctrl                           ? cache_ctrl
 		                 : strncmp(mime, "text/html", 9) == 0 ? "public, max-age=0, must-revalidate"
 		                                                      : "public, max-age=3600";
-		if (open_with_precompress(site, root_fd, root, clean, accept_encoding, clean, cc, 200, out) == 0) return 0;
+		if (open_with_precompress(site, root_fd, root, clean, enc_mask, clean, cc, 200, out) == 0) return 0;
 
 		// 2. Clean URL resolution: /foo -> /foo/index.html (all modes), then /foo.html (Astro).
-		int n = snprintf(rel, sizeof(rel), "%s/index.html", clean);
-		if (n > 0 && (size_t)n < sizeof(rel)) {
+		if (clean_len + 11 < sizeof(rel)) {
+			memcpy(rel, clean, clean_len);
+			memcpy(rel + clean_len, "/index.html", 12);
 			const char *dir_cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-			if (open_with_precompress(site, root_fd, root, rel, accept_encoding, rel, dir_cc, 200, out) == 0) return 0;
+			if (open_with_precompress(site, root_fd, root, rel, enc_mask, rel, dir_cc, 200, out) == 0) return 0;
 		}
 		if (site->mode == HW_SITE_ASTRO && !path_has_extension(clean)) {
-			n = snprintf(rel, sizeof(rel), "%s.html", clean);
-			if (n > 0 && (size_t)n < sizeof(rel)) {
+			if (clean_len + 5 < sizeof(rel)) {
+				memcpy(rel, clean, clean_len);
+				memcpy(rel + clean_len, ".html", 6);
 				const char *html_cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-				if (open_with_precompress(site, root_fd, root, rel, accept_encoding, rel, html_cc, 200, out) == 0) {
+				if (open_with_precompress(site, root_fd, root, rel, enc_mask, rel, html_cc, 200, out) == 0) {
 					return 0;
 				}
 			}
@@ -1668,16 +1952,15 @@ int hw_site_resolve_file(const hw_site *site, const char *subroot, const char *r
 	// 3. SPA fallback: non-asset routes fall back to /index.html with 200 OK.
 	if (site->mode == HW_SITE_SPA && !path_has_extension(clean) && strncmp(clean, "/assets/", 8) != 0) {
 		const char *cc = cache_ctrl ? cache_ctrl : "public, max-age=0, must-revalidate";
-		if (open_with_precompress(site, root_fd, root, "/index.html", accept_encoding, "/index.html", cc, 200, out) ==
-		    0) {
+		if (open_with_precompress(site, root_fd, root, "/index.html", enc_mask, "/index.html", cc, 200, out) == 0) {
 			return 0;
 		}
 	}
 
 	// 4. Custom 404 page (e.g. Astro's 404.html) if present under root.
 	if (site->error_404[0]) {
-		if (open_with_precompress(site, root_fd, root, site->error_404, accept_encoding, site->error_404, "no-store",
-		                          404, out) == 0) {
+		if (open_with_precompress(site, root_fd, root, site->error_404, enc_mask, site->error_404, "no-store", 404,
+		                          out) == 0) {
 			return 0;
 		}
 	}
@@ -1732,7 +2015,7 @@ void hw_static_apply_sha256_etag(hw_static_target *target) {
 	hw_sha256_etag_slot *slot = &g_sha256_etag_cache[idx];
 	if (slot->valid && slot->dev == st.st_dev && slot->ino == st.st_ino && slot->size == (uint64_t)st.st_size &&
 	    slot->mtime == (int64_t)st.st_mtime) {
-		snprintf(target->etag, sizeof(target->etag), "%s", slot->etag);
+		memcpy(target->etag, slot->etag, sizeof(target->etag));
 		pthread_mutex_unlock(&g_sha256_etag_mu);
 		if (close_hash_fd) close(hash_fd);
 		return;
@@ -1774,11 +2057,11 @@ void hw_static_apply_sha256_etag(hw_static_target *target) {
 	slot->ino = st.st_ino;
 	slot->size = (uint64_t)st.st_size;
 	slot->mtime = (int64_t)st.st_mtime;
-	snprintf(slot->etag, sizeof(slot->etag), "%s", etag);
+	memcpy(slot->etag, etag, 2 + 2 * HW_SHA256_LEN + 1);
 	slot->valid = 1;
 	pthread_mutex_unlock(&g_sha256_etag_mu);
 
-	snprintf(target->etag, sizeof(target->etag), "%s", etag);
+	memcpy(target->etag, etag, 2 + 2 * HW_SHA256_LEN + 1);
 }
 
 int hw_etag_matches(const char *if_none_match, const char *etag) {
@@ -1848,15 +2131,30 @@ int hw_parse_byte_range(const char *range_hdr, uint64_t total, uint64_t *start, 
 	return 1;
 }
 
-static void append_hdr(char *buf, size_t cap, size_t *off, const char *name, const char *val) {
-	if (!val || !*val || *off >= cap) return;
-	int n = snprintf(buf + *off, cap - *off, "%s: %s\r\n", name, val);
-	if (n > 0 && (size_t)n < cap - *off) {
-		*off += (size_t)n;
-	} else {
-		buf[*off] = '\0';
-	}
+static inline void append_hdr_kv(char *buf, size_t cap, size_t *off, const char *name, size_t nlen, const char *val,
+                                 size_t vlen) {
+	if (vlen == 0) return;
+	size_t need = nlen + 2 + vlen + 2;
+	if (*off + need >= cap) return;
+	char *p = buf + *off;
+	memcpy(p, name, nlen);
+	p += nlen;
+	*p++ = ':';
+	*p++ = ' ';
+	memcpy(p, val, vlen);
+	p += vlen;
+	*p++ = '\r';
+	*p++ = '\n';
+	*p = '\0';
+	*off += need;
 }
+
+static inline void append_hdr_lit(char *buf, size_t cap, size_t *off, const char *name, size_t nlen, const char *val) {
+	if (!val || !val[0]) return;
+	append_hdr_kv(buf, cap, off, name, nlen, val, strlen(val));
+}
+
+#define APPEND_HDR_LIT(buf, cap, off, lit, val) append_hdr_lit((buf), (cap), (off), (lit), sizeof(lit) - 1, (val))
 
 int hw_site_cors_varies(const hw_site *site) {
 	if (!site || !site->cors_origin[0]) return 0;
@@ -1890,27 +2188,52 @@ const char *hw_site_resolve_cors_origin(const hw_site *site, const char *req_ori
 }
 
 static int singleton_sec_hdr_idx(const char *name) {
-	static const char *const names[] = {
-	    "Cross-Origin-Opener-Policy",
-	    "Cross-Origin-Embedder-Policy",
-	    "Cross-Origin-Resource-Policy",
-	    "Strict-Transport-Security",
-	    "Referrer-Policy",
-	    "X-Content-Type-Options",
-	    "Access-Control-Allow-Origin",
-	};
-	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-		if (strcasecmp(name, names[i]) == 0) return (int)i;
+	unsigned char c0 = ascii_lower((unsigned char)name[0]);
+	size_t len = strlen(name);
+	switch (c0) {
+	case 'a':
+		if (len == 27 && ascii_ieq_n(name, 27, "Access-Control-Allow-Origin")) return 6;
+		break;
+	case 'c':
+		if (len == 26 && ascii_ieq_n(name, 26, "Cross-Origin-Opener-Policy")) return 0;
+		if (len == 28 && ascii_ieq_n(name, 28, "Cross-Origin-Embedder-Policy")) return 1;
+		if (len == 28 && ascii_ieq_n(name, 28, "Cross-Origin-Resource-Policy")) return 2;
+		break;
+	case 'r':
+		if (len == 15 && ascii_ieq_n(name, 15, "Referrer-Policy")) return 4;
+		break;
+	case 's':
+		if (len == 25 && ascii_ieq_n(name, 25, "Strict-Transport-Security")) return 3;
+		break;
+	case 'x':
+		if (len == 22 && ascii_ieq_n(name, 22, "X-Content-Type-Options")) return 5;
+		break;
+	default:
+		break;
 	}
 	return -1;
 }
 
 int hw_site_route_has_header(const hw_site_route *route, const char *name) {
-	if (!route || !route->headers || !name || !name[0]) return 0;
+	if (!route || !route->headers || route->header_count <= 0 || !name || !name[0]) return 0;
 	for (int i = 0; i < route->header_count; i++) {
-		if (route->headers[i].value[0] && strcasecmp(route->headers[i].name, name) == 0) return 1;
+		if (route->headers[i].value[0] && ascii_ieq(route->headers[i].name, name)) return 1;
 	}
 	return 0;
+}
+
+static uint32_t fnv1a_32_ci(const char *s, size_t len) {
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < len; i++) {
+		h ^= ascii_lower((unsigned char)s[i]);
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static inline uint64_t bloom_bit(const char *s, size_t len) {
+	uint32_t h = fnv1a_32_ci(s, len);
+	return (1ULL << (h & 63u)) | (1ULL << ((h >> 6) & 63u));
 }
 
 size_t hw_site_format_headers_for_route(const hw_site *site, const hw_site_route *route, const char *req_origin,
@@ -1919,66 +2242,144 @@ size_t hw_site_format_headers_for_route(const hw_site *site, const hw_site_route
 	if (!site || cap == 0) return 0;
 	buf[0] = '\0';
 
+	const int scount = site->header_count;
 	const int rcount = (route && route->headers) ? route->header_count : 0;
+
+	// Fast path when neither site nor route adds custom headers.
+	if (scount == 0 && rcount == 0) {
+		APPEND_HDR_LIT(buf, cap, &off, "Cross-Origin-Opener-Policy", site->coop);
+		APPEND_HDR_LIT(buf, cap, &off, "Cross-Origin-Embedder-Policy", site->coep);
+		APPEND_HDR_LIT(buf, cap, &off, "Cross-Origin-Resource-Policy", site->corp);
+		APPEND_HDR_LIT(buf, cap, &off, "Strict-Transport-Security", site->hsts);
+		APPEND_HDR_LIT(buf, cap, &off, "Content-Security-Policy", site->csp);
+		APPEND_HDR_LIT(buf, cap, &off, "Referrer-Policy", site->referrer_policy);
+		APPEND_HDR_LIT(buf, cap, &off, "X-Frame-Options", site->x_frame_options);
+		APPEND_HDR_LIT(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
+		if (site->cors_origin[0]) {
+			int need_vary = 0;
+			const char *acao = hw_site_resolve_cors_origin(site, req_origin, &need_vary);
+			if (acao) APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Allow-Origin", acao);
+			if (need_vary) APPEND_HDR_LIT(buf, cap, &off, "Vary", "Origin");
+			if (is_preflight) {
+				APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Allow-Methods", site->cors_methods);
+				APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Allow-Headers", site->cors_headers);
+				APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Max-Age", "86400");
+			}
+		}
+		return off;
+	}
 
 	// Deduplicate single-value security/CORS headers (last-wins, case-insensitive) across
 	// site->headers[] followed by route->headers[] so location-level add_header overrides
 	// server-level directives and structured site fields cleanly.
 	int last_idx[7] = {-1, -1, -1, -1, -1, -1, -1};
-	for (int i = 0; i < site->header_count; i++) {
-		if (!site->headers[i].value[0]) continue;
+	int8_t site_si[HW_SITE_MAX_HEADERS];
+	int8_t route_si_buf[32];
+	uint16_t site_nlen[HW_SITE_MAX_HEADERS];
+	uint16_t route_nlen_buf[32];
+	uint8_t route_has_std = 0;
+	uint64_t route_bloom = 0;
+	enum {
+		RH_CSP = 1u << 0,
+		RH_XFO = 1u << 1,
+		RH_ACAM = 1u << 2,
+		RH_ACAH = 1u << 3,
+		RH_ACMA = 1u << 4,
+	};
+	for (int i = 0; i < scount; i++) {
+		if (!site->headers[i].value[0]) {
+			site_si[i] = -2;
+			continue;
+		}
+		size_t nl = strlen(site->headers[i].name);
+		site_nlen[i] = (uint16_t)nl;
 		int si = singleton_sec_hdr_idx(site->headers[i].name);
+		site_si[i] = (int8_t)si;
 		if (si >= 0) last_idx[si] = i;
 	}
 	for (int j = 0; j < rcount; j++) {
-		if (!route->headers[j].value[0]) continue;
-		int si = singleton_sec_hdr_idx(route->headers[j].name);
-		if (si >= 0) last_idx[si] = site->header_count + j;
+		if (!route->headers[j].value[0]) {
+			if (j < 32) route_si_buf[j] = -2;
+			continue;
+		}
+		const char *rn = route->headers[j].name;
+		size_t nl = strlen(rn);
+		if (j < 32) route_nlen_buf[j] = (uint16_t)nl;
+		int si = singleton_sec_hdr_idx(rn);
+		if (j < 32) route_si_buf[j] = (int8_t)si;
+		if (si >= 0) last_idx[si] = scount + j;
+		route_bloom |= bloom_bit(rn, nl);
+		unsigned char c0 = ascii_lower((unsigned char)rn[0]);
+		if (c0 == 'c' && nl == 23 && ascii_ieq_n(rn, 23, "Content-Security-Policy")) {
+			route_has_std |= RH_CSP;
+		} else if (c0 == 'x' && nl == 15 && ascii_ieq_n(rn, 15, "X-Frame-Options")) {
+			route_has_std |= RH_XFO;
+		} else if (c0 == 'a') {
+			if (nl == 28 && ascii_ieq_n(rn, 28, "Access-Control-Allow-Methods")) route_has_std |= RH_ACAM;
+			else if (nl == 28 && ascii_ieq_n(rn, 28, "Access-Control-Allow-Headers")) route_has_std |= RH_ACAH;
+			else if (nl == 22 && ascii_ieq_n(rn, 22, "Access-Control-Max-Age")) route_has_std |= RH_ACMA;
+		}
 	}
 
-	if (last_idx[0] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Opener-Policy", site->coop);
-	if (last_idx[1] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Embedder-Policy", site->coep);
-	if (last_idx[2] < 0) append_hdr(buf, cap, &off, "Cross-Origin-Resource-Policy", site->corp);
-	if (last_idx[3] < 0) append_hdr(buf, cap, &off, "Strict-Transport-Security", site->hsts);
-	if (!hw_site_route_has_header(route, "Content-Security-Policy")) {
-		append_hdr(buf, cap, &off, "Content-Security-Policy", site->csp);
-	}
-	if (last_idx[4] < 0) append_hdr(buf, cap, &off, "Referrer-Policy", site->referrer_policy);
-	if (!hw_site_route_has_header(route, "X-Frame-Options")) {
-		append_hdr(buf, cap, &off, "X-Frame-Options", site->x_frame_options);
-	}
-	if (last_idx[5] < 0) append_hdr(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
+	if (last_idx[0] < 0) APPEND_HDR_LIT(buf, cap, &off, "Cross-Origin-Opener-Policy", site->coop);
+	if (last_idx[1] < 0) APPEND_HDR_LIT(buf, cap, &off, "Cross-Origin-Embedder-Policy", site->coep);
+	if (last_idx[2] < 0) APPEND_HDR_LIT(buf, cap, &off, "Cross-Origin-Resource-Policy", site->corp);
+	if (last_idx[3] < 0) APPEND_HDR_LIT(buf, cap, &off, "Strict-Transport-Security", site->hsts);
+	if (!(route_has_std & RH_CSP)) APPEND_HDR_LIT(buf, cap, &off, "Content-Security-Policy", site->csp);
+	if (last_idx[4] < 0) APPEND_HDR_LIT(buf, cap, &off, "Referrer-Policy", site->referrer_policy);
+	if (!(route_has_std & RH_XFO)) APPEND_HDR_LIT(buf, cap, &off, "X-Frame-Options", site->x_frame_options);
+	if (last_idx[5] < 0) APPEND_HDR_LIT(buf, cap, &off, "X-Content-Type-Options", site->x_content_type_options);
 
 	if (site->cors_origin[0]) {
 		if (last_idx[6] < 0) {
 			int need_vary = 0;
 			const char *acao = hw_site_resolve_cors_origin(site, req_origin, &need_vary);
-			if (acao) append_hdr(buf, cap, &off, "Access-Control-Allow-Origin", acao);
-			if (need_vary) append_hdr(buf, cap, &off, "Vary", "Origin");
+			if (acao) APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Allow-Origin", acao);
+			if (need_vary) APPEND_HDR_LIT(buf, cap, &off, "Vary", "Origin");
 		}
 		if (is_preflight) {
-			if (!hw_site_route_has_header(route, "Access-Control-Allow-Methods")) {
-				append_hdr(buf, cap, &off, "Access-Control-Allow-Methods", site->cors_methods);
+			if (!(route_has_std & RH_ACAM)) {
+				APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Allow-Methods", site->cors_methods);
 			}
-			if (!hw_site_route_has_header(route, "Access-Control-Allow-Headers")) {
-				append_hdr(buf, cap, &off, "Access-Control-Allow-Headers", site->cors_headers);
+			if (!(route_has_std & RH_ACAH)) {
+				APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Allow-Headers", site->cors_headers);
 			}
-			if (!hw_site_route_has_header(route, "Access-Control-Max-Age")) {
-				append_hdr(buf, cap, &off, "Access-Control-Max-Age", "86400");
+			if (!(route_has_std & RH_ACMA)) {
+				APPEND_HDR_LIT(buf, cap, &off, "Access-Control-Max-Age", "86400");
 			}
 		}
 	}
 
-	for (int i = 0; i < site->header_count; i++) {
-		int si = singleton_sec_hdr_idx(site->headers[i].name);
+	for (int i = 0; i < scount; i++) {
+		int si = site_si[i];
+		if (si == -2) continue;
 		if (si >= 0 && last_idx[si] != i) continue;
-		if (rcount > 0 && hw_site_route_has_header(route, site->headers[i].name)) continue;
-		append_hdr(buf, cap, &off, site->headers[i].name, site->headers[i].value);
+		const char *sn = site->headers[i].name;
+		size_t nl = site_nlen[i];
+		if (rcount > 0) {
+			uint64_t b = bloom_bit(sn, nl);
+			if ((route_bloom & b) == b) {
+				int overridden = 0;
+				for (int j = 0; j < rcount; j++) {
+					if ((j < 32 && route_si_buf[j] == -2) || !route->headers[j].value[0]) continue;
+					size_t rnl = (j < 32) ? route_nlen_buf[j] : strlen(route->headers[j].name);
+					if (rnl == nl && ascii_ieq_n(route->headers[j].name, nl, sn)) {
+						overridden = 1;
+						break;
+					}
+				}
+				if (overridden) continue;
+			}
+		}
+		append_hdr_kv(buf, cap, &off, sn, nl, site->headers[i].value, strlen(site->headers[i].value));
 	}
 	for (int j = 0; j < rcount; j++) {
-		int si = singleton_sec_hdr_idx(route->headers[j].name);
-		if (si >= 0 && last_idx[si] != site->header_count + j) continue;
-		append_hdr(buf, cap, &off, route->headers[j].name, route->headers[j].value);
+		int si = (j < 32) ? route_si_buf[j] : (route->headers[j].value[0] ? singleton_sec_hdr_idx(route->headers[j].name) : -2);
+		if (si == -2) continue;
+		if (si >= 0 && last_idx[si] != scount + j) continue;
+		const char *rn = route->headers[j].name;
+		size_t nl = (j < 32) ? route_nlen_buf[j] : strlen(rn);
+		append_hdr_kv(buf, cap, &off, rn, nl, route->headers[j].value, strlen(route->headers[j].value));
 	}
 	return off;
 }
@@ -1989,11 +2390,21 @@ size_t hw_site_format_headers(const hw_site *site, const char *req_origin, int i
 
 static int append_clean(char *out, size_t cap, size_t *off, const char *src, size_t len, int lower) {
 	if (*off + len >= cap) return -1;
-	for (size_t i = 0; i < len; i++) {
-		unsigned char ch = (unsigned char)src[i];
-		if (ch < 0x20 || ch == 0x7f) return -1;
-		out[(*off)++] = lower ? (char)tolower(ch) : (char)ch;
+	char *dst = out + *off;
+	if (lower) {
+		for (size_t i = 0; i < len; i++) {
+			unsigned char ch = (unsigned char)src[i];
+			if (ch < 0x20 || ch == 0x7f) return -1;
+			dst[i] = (char)ascii_lower(ch);
+		}
+	} else {
+		for (size_t i = 0; i < len; i++) {
+			unsigned char ch = (unsigned char)src[i];
+			if (ch < 0x20 || ch == 0x7f) return -1;
+			dst[i] = (char)ch;
+		}
 	}
+	*off += len;
 	out[*off] = '\0';
 	return 0;
 }

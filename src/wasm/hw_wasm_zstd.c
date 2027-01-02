@@ -192,6 +192,11 @@ static int rbit_init(z_rbit *rb, const uint8_t *src, uint32_t len) {
 }
 
 static inline void rbit_refill(z_rbit *rb) {
+	if (rb->in_buf <= 32u && rb->ptr >= 4u) {
+		rb->ptr -= 4u;
+		rb->buf = (rb->buf << 32) | (uint64_t)hw_wasm_le32(rb->src + rb->ptr);
+		rb->in_buf += 32u;
+	}
 	while (rb->in_buf <= 56u && rb->ptr > 0u) {
 		rb->ptr--;
 		rb->buf = (rb->buf << 8) | (uint64_t)rb->src[rb->ptr];
@@ -201,7 +206,7 @@ static inline void rbit_refill(z_rbit *rb) {
 
 static inline uint32_t rbit_read(z_rbit *rb, uint32_t n) {
 	if (n == 0u) return 0u;
-	rbit_refill(rb);
+	if (rb->in_buf < n) rbit_refill(rb);
 	rb->bits_left -= (int64_t)n;
 	if (rb->in_buf >= n) {
 		rb->in_buf -= n;
@@ -212,21 +217,6 @@ static inline uint32_t rbit_read(z_rbit *rb, uint32_t n) {
 	uint32_t mask = rem ? ((1u << rem) - 1u) : 0u;
 	rb->in_buf = 0u;
 	return (uint32_t)(rb->buf & mask) << (n - rem);
-}
-
-static inline uint32_t rbit_peek(z_rbit *rb, uint32_t n) {
-	rbit_refill(rb);
-	if (rb->in_buf >= n) {
-		return (uint32_t)(rb->buf >> (rb->in_buf - n)) & ((1u << n) - 1u);
-	}
-	uint32_t rem = rb->in_buf;
-	uint32_t mask = rem ? ((1u << rem) - 1u) : 0u;
-	return (uint32_t)(rb->buf & mask) << (n - rem);
-}
-
-static inline void rbit_consume(z_rbit *rb, uint32_t n) {
-	rb->bits_left -= (int64_t)n;
-	rb->in_buf = (rb->in_buf >= n) ? (rb->in_buf - n) : 0u;
 }
 
 // ===========================================================================
@@ -257,28 +247,28 @@ static const int8_t Z_OF_DEF[29] = {1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1,
 
 static const uint8_t Z_LL_BITS[20] = {1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 static const uint8_t Z_ML_BITS[21] = {1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+static const uint32_t Z_LL_BASE[20] = {16u,   18u,   20u,   22u,   24u,   28u,   32u,    40u,    48u,    64u,
+                                       128u,  256u,  512u,  1024u, 2048u, 4096u, 8192u,  16384u, 32768u, 65536u};
+static const uint32_t Z_ML_BASE[21] = {35u,   37u,   39u,   41u,   43u,   47u,   51u,    59u,    67u,    83u,    99u,
+                                       131u,  259u,  515u,  1027u, 2051u, 4099u, 8195u,  16387u, 32771u, 65539u};
 
-static void z_ll_info(uint32_t sym, uint32_t *base, uint32_t *bits) {
+static inline void z_ll_info(uint32_t sym, uint32_t *base, uint32_t *bits) {
 	if (sym < 16u) {
 		*base = sym;
 		*bits = 0u;
 		return;
 	}
-	uint32_t b = 16u;
-	for (uint32_t i = 16u; i < sym; i++) b += 1u << Z_LL_BITS[i - 16u];
-	*base = b;
+	*base = Z_LL_BASE[sym - 16u];
 	*bits = Z_LL_BITS[sym - 16u];
 }
 
-static void z_ml_info(uint32_t sym, uint32_t *base, uint32_t *bits) {
+static inline void z_ml_info(uint32_t sym, uint32_t *base, uint32_t *bits) {
 	if (sym < 32u) {
 		*base = sym + 3u;
 		*bits = 0u;
 		return;
 	}
-	uint32_t b = 35u;
-	for (uint32_t i = 32u; i < sym; i++) b += 1u << Z_ML_BITS[i - 32u];
-	*base = b;
+	*base = Z_ML_BASE[sym - 32u];
 	*bits = Z_ML_BITS[sym - 32u];
 }
 
@@ -525,14 +515,42 @@ static int huf_build_table(const uint8_t *src, uint32_t len, fse_ent *hf_tmp, ui
 
 static int huf_decode_1stream(const uint8_t *src, uint32_t len, uint8_t *dst, uint32_t out_n, const uint16_t *tab,
                               uint32_t tlog) {
-	z_rbit rb;
-	if (rbit_init(&rb, src, len) != 0) return -1;
+	if (len == 0u || src[len - 1u] == 0u) return -1;
+	uint8_t last = src[len - 1u];
+	uint32_t hb = 31u - (uint32_t)__builtin_clz((uint32_t)last);
+	uint32_t ptr = len - 1u;
+	uint64_t buf = (uint64_t)(last & ((1u << hb) - 1u));
+	uint32_t in_buf = hb;
+	int64_t bits_left = (int64_t)hb + (int64_t)ptr * 8;
+	uint32_t mask = (1u << tlog) - 1u;
+
 	for (uint32_t i = 0u; i < out_n; i++) {
-		uint16_t ent = tab[rbit_peek(&rb, tlog)];
-		rbit_consume(&rb, ent & 0xFFu);
+		if (in_buf < tlog) {
+			if (in_buf <= 32u && ptr >= 4u) {
+				ptr -= 4u;
+				buf = (buf << 32) | (uint64_t)hw_wasm_le32(src + ptr);
+				in_buf += 32u;
+			}
+			while (in_buf <= 56u && ptr > 0u) {
+				ptr--;
+				buf = (buf << 8) | (uint64_t)src[ptr];
+				in_buf += 8u;
+			}
+		}
+		uint32_t idx;
+		if (in_buf >= tlog) {
+			idx = (uint32_t)(buf >> (in_buf - tlog)) & mask;
+		} else {
+			uint32_t rmask = in_buf ? ((1u << in_buf) - 1u) : 0u;
+			idx = (uint32_t)(buf & rmask) << (tlog - in_buf);
+		}
+		uint16_t ent = tab[idx];
+		uint32_t nb = ent & 0xFFu;
+		bits_left -= (int64_t)nb;
+		in_buf = (in_buf >= nb) ? (in_buf - nb) : 0u;
 		dst[i] = (uint8_t)(ent >> 8);
 	}
-	return rb.bits_left == 0 ? 0 : -1;
+	return bits_left == 0 ? 0 : -1;
 }
 
 // ===========================================================================
@@ -567,6 +585,7 @@ typedef struct {
 	uint64_t win_pos;
 
 	uint8_t *lit_buf;
+	uint32_t lit_cap;
 	fse_ent *ll_mem;
 	fse_ent *ml_mem;
 	fse_ent *of_mem;
@@ -658,6 +677,62 @@ static int z_magic_prefix_ok(const uint8_t *p, uint32_t rem) {
 	return z || k;
 }
 
+static inline void z_win_write(uint8_t *win, uint32_t wcap, uint32_t wmask, uint64_t wp, const uint8_t *src,
+                               uint32_t n) {
+	uint32_t dpos = (uint32_t)wp & wmask;
+	uint32_t room = wcap - dpos;
+	if (n <= room) {
+		__builtin_memcpy(win + dpos, src, n);
+	} else {
+		__builtin_memcpy(win + dpos, src, room);
+		__builtin_memcpy(win, src + room, n - room);
+	}
+}
+
+static inline void z_win_read(const uint8_t *win, uint32_t wcap, uint32_t wmask, uint64_t rp, uint8_t *dst,
+                              uint32_t n) {
+	uint32_t spos = (uint32_t)rp & wmask;
+	uint32_t room = wcap - spos;
+	if (n <= room) {
+		__builtin_memcpy(dst, win + spos, n);
+	} else {
+		__builtin_memcpy(dst, win + spos, room);
+		__builtin_memcpy(dst + room, win, n - room);
+	}
+}
+
+static inline void z_win_copy_match(uint8_t *win, uint32_t wcap, uint32_t wmask, uint64_t wp, uint32_t offset,
+                                    uint32_t ml) {
+	uint32_t dpos = (uint32_t)wp & wmask;
+	uint32_t spos = (uint32_t)(wp - offset) & wmask;
+	if (ml <= wcap - dpos) {
+		if (offset == 1u) {
+			__builtin_memset(win + dpos, win[spos], ml);
+			return;
+		}
+		if (ml <= wcap - spos && ((spos < dpos ? (dpos - spos) : (spos - dpos)) >= ml)) {
+			__builtin_memcpy(win + dpos, win + spos, ml);
+			return;
+		}
+		if (offset <= dpos && offset >= 8u) {
+			uint8_t *dp = win + dpos;
+			const uint8_t *sp = win + spos;
+			uint32_t rem_m = ml;
+			while (rem_m >= 8u) {
+				__builtin_memcpy(dp, sp, 8u);
+				dp += 8u;
+				sp += 8u;
+				rem_m -= 8u;
+			}
+			for (uint32_t k = 0u; k < rem_m; k++) dp[k] = sp[k];
+			return;
+		}
+	}
+	for (uint32_t k = 0u; k < ml; k++) {
+		win[(uint32_t)(wp + k) & wmask] = win[(uint32_t)(wp + k - offset) & wmask];
+	}
+}
+
 static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t blk_len, uint32_t *out_len) {
 	if (blk_len < 1u) return -1;
 	const uint8_t *p = blk;
@@ -683,7 +758,7 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 			hsz = 3u;
 			regen = ((uint32_t)lhdr >> 4) | ((uint32_t)p[1] << 4) | ((uint32_t)p[2] << 12);
 		}
-		if (regen > ZSTD_BLK_MAX || regen > s->blk_max) return -1;
+		if (regen > ZSTD_BLK_MAX || regen > s->blk_max || regen > s->lit_cap) return -1;
 		p += hsz;
 		rem -= hsz;
 		if (ltype == 0u) {
@@ -720,7 +795,7 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 			regen = (uint32_t)((v >> 4) & 0x3FFFFu);
 			comp = (uint32_t)((v >> 22) & 0x3FFFFu);
 		}
-		if (regen == 0u || regen > ZSTD_BLK_MAX || regen > s->blk_max) return -1;
+		if (regen == 0u || regen > ZSTD_BLK_MAX || regen > s->blk_max || regen > s->lit_cap) return -1;
 		p += hsz;
 		rem -= hsz;
 		if (rem < comp) return -1;
@@ -811,15 +886,23 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 
 		z_rbit rb;
 		if (rbit_init(&rb, p, rem) != 0) return -1;
-		uint32_t ll_st = s->ll_tbl.rle ? 0u : rbit_read(&rb, s->ll_tbl.alog);
-		uint32_t of_st = s->of_tbl.rle ? 0u : rbit_read(&rb, s->of_tbl.alog);
-		uint32_t ml_st = s->ml_tbl.rle ? 0u : rbit_read(&rb, s->ml_tbl.alog);
+		const fse_ent *ll_tab = s->ll_tbl.tab;
+		const fse_ent *of_tab = s->of_tbl.tab;
+		const fse_ent *ml_tab = s->ml_tbl.tab;
+		uint32_t ll_rle = s->ll_tbl.rle, ll_rsym = s->ll_tbl.rle_sym, ll_mask = (1u << s->ll_tbl.alog);
+		uint32_t of_rle = s->of_tbl.rle, of_rsym = s->of_tbl.rle_sym, of_mask = (1u << s->of_tbl.alog);
+		uint32_t ml_rle = s->ml_tbl.rle, ml_rsym = s->ml_tbl.rle_sym, ml_mask = (1u << s->ml_tbl.alog);
+		uint32_t fwin = s->frame_win, bmax = s->blk_max;
+		uint32_t rep0 = s->rep[0], rep1 = s->rep[1], rep2 = s->rep[2];
+		uint32_t ll_st = ll_rle ? 0u : rbit_read(&rb, s->ll_tbl.alog);
+		uint32_t of_st = of_rle ? 0u : rbit_read(&rb, s->of_tbl.alog);
+		uint32_t ml_st = ml_rle ? 0u : rbit_read(&rb, s->ml_tbl.alog);
 		if (rb.bits_left < 0) return -1;
 
 		for (uint32_t i = 0u; i < nseq; i++) {
-			uint32_t ll_sym = s->ll_tbl.rle ? s->ll_tbl.rle_sym : s->ll_tbl.tab[ll_st].sym;
-			uint32_t of_sym = s->of_tbl.rle ? s->of_tbl.rle_sym : s->of_tbl.tab[of_st].sym;
-			uint32_t ml_sym = s->ml_tbl.rle ? s->ml_tbl.rle_sym : s->ml_tbl.tab[ml_st].sym;
+			uint32_t ll_sym = ll_rle ? ll_rsym : ll_tab[ll_st].sym;
+			uint32_t of_sym = of_rle ? of_rsym : of_tab[of_st].sym;
+			uint32_t ml_sym = ml_rle ? ml_rsym : ml_tab[ml_st].sym;
 			if (ll_sym > ZSTD_LL_MAX_SYM || of_sym > ZSTD_OF_MAX_SYM || ml_sym > ZSTD_ML_MAX_SYM) return -1;
 
 			uint32_t ll_base, ll_nb, ml_base, ml_nb;
@@ -833,69 +916,77 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 
 			uint32_t offset;
 			if (off_val > 3ULL) {
-				if (off_val - 3ULL > (uint64_t)s->frame_win) return -1;
+				if (off_val - 3ULL > (uint64_t)fwin) return -1;
 				offset = (uint32_t)(off_val - 3ULL);
-				s->rep[2] = s->rep[1];
-				s->rep[1] = s->rep[0];
-				s->rep[0] = offset;
+				rep2 = rep1;
+				rep1 = rep0;
+				rep0 = offset;
 			} else {
 				uint32_t ridx = (uint32_t)off_val - 1u;
 				if (ll == 0u) ridx++;
 				if (ridx == 0u) {
-					offset = s->rep[0];
+					offset = rep0;
 				} else if (ridx == 1u) {
-					offset = s->rep[1];
-					s->rep[1] = s->rep[0];
-					s->rep[0] = offset;
+					offset = rep1;
+					rep1 = rep0;
+					rep0 = offset;
 				} else if (ridx == 2u) {
-					offset = s->rep[2];
-					s->rep[2] = s->rep[1];
-					s->rep[1] = s->rep[0];
-					s->rep[0] = offset;
+					offset = rep2;
+					rep2 = rep1;
+					rep1 = rep0;
+					rep0 = offset;
 				} else {
-					offset = s->rep[0] - 1u;
+					offset = rep0 - 1u;
 					if (offset == 0u) return -1;
-					s->rep[2] = s->rep[1];
-					s->rep[1] = s->rep[0];
-					s->rep[0] = offset;
+					rep2 = rep1;
+					rep1 = rep0;
+					rep0 = offset;
 				}
 			}
 
 			if (ll > regen - lpos) return -1;
-			if (produced + ll > s->blk_max || ml > s->blk_max - produced - ll) return -1;
-			for (uint32_t k = 0u; k < ll; k++) s->win[(wp++) & wmask] = lits[lpos++];
-			produced += ll;
-
-			if (offset == 0u || offset > s->frame_win || (uint64_t)offset > s->frame_out + produced) return -1;
-			for (uint32_t k = 0u; k < ml; k++) {
-				uint8_t b = s->win[(wp - offset) & wmask];
-				s->win[(wp++) & wmask] = b;
+			if (produced + ll > bmax || ml > bmax - produced - ll) return -1;
+			if (ll > 0u) {
+				z_win_write(s->win, s->win_cap, wmask, wp, lits + lpos, ll);
+				wp += ll;
+				lpos += ll;
+				produced += ll;
 			}
+
+			if (offset == 0u || offset > fwin || (uint64_t)offset > s->frame_out + produced) return -1;
+			z_win_copy_match(s->win, s->win_cap, wmask, wp, offset, ml);
+			wp += ml;
 			produced += ml;
 
 			if (i + 1u < nseq) {
-				if (!s->ll_tbl.rle) {
-					ll_st = (uint32_t)s->ll_tbl.tab[ll_st].base + rbit_read(&rb, s->ll_tbl.tab[ll_st].nbits);
-					if (ll_st >= (1u << s->ll_tbl.alog)) return -1;
+				if (!ll_rle) {
+					ll_st = (uint32_t)ll_tab[ll_st].base + rbit_read(&rb, ll_tab[ll_st].nbits);
+					if (ll_st >= ll_mask) return -1;
 				}
-				if (!s->ml_tbl.rle) {
-					ml_st = (uint32_t)s->ml_tbl.tab[ml_st].base + rbit_read(&rb, s->ml_tbl.tab[ml_st].nbits);
-					if (ml_st >= (1u << s->ml_tbl.alog)) return -1;
+				if (!ml_rle) {
+					ml_st = (uint32_t)ml_tab[ml_st].base + rbit_read(&rb, ml_tab[ml_st].nbits);
+					if (ml_st >= ml_mask) return -1;
 				}
-				if (!s->of_tbl.rle) {
-					of_st = (uint32_t)s->of_tbl.tab[of_st].base + rbit_read(&rb, s->of_tbl.tab[of_st].nbits);
-					if (of_st >= (1u << s->of_tbl.alog)) return -1;
+				if (!of_rle) {
+					of_st = (uint32_t)of_tab[of_st].base + rbit_read(&rb, of_tab[of_st].nbits);
+					if (of_st >= of_mask) return -1;
 				}
 				if (rb.bits_left < 0) return -1;
 			}
 		}
+		s->rep[0] = rep0;
+		s->rep[1] = rep1;
+		s->rep[2] = rep2;
 		if (rb.bits_left != 0) return -1;
 	}
 
 	uint32_t lrem = regen - lpos;
 	if (lrem > s->blk_max - produced) return -1;
-	for (uint32_t k = 0u; k < lrem; k++) s->win[(wp++) & wmask] = lits[lpos++];
-	produced += lrem;
+	if (lrem > 0u) {
+		z_win_write(s->win, s->win_cap, wmask, wp, lits + lpos, lrem);
+		wp += lrem;
+		produced += lrem;
+	}
 
 	s->win_pos = wp;
 	*out_len = produced;
@@ -925,6 +1016,7 @@ static hw_zstd_stream *z_alloc_slot(void) {
 	s->win_cap = ZSTD_WIN_MIN;
 	s->win_mask = ZSTD_WIN_MIN - 1u;
 	s->lit_buf = (uint8_t *)(uintptr_t)wasm_alloc((int32_t)ZSTD_BLK_MAX);
+	s->lit_cap = ZSTD_BLK_MAX;
 	s->ll_mem = (fse_ent *)(uintptr_t)wasm_alloc((int32_t)((1u << ZSTD_LL_MAX_LOG) * sizeof(fse_ent)));
 	s->ml_mem = (fse_ent *)(uintptr_t)wasm_alloc((int32_t)((1u << ZSTD_ML_MAX_LOG) * sizeof(fse_ent)));
 	s->of_mem = (fse_ent *)(uintptr_t)wasm_alloc((int32_t)((1u << ZSTD_OF_MAX_LOG) * sizeof(fse_ent)));
@@ -1120,11 +1212,10 @@ int32_t hw_zstd_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap) {
 			uint32_t take = s->blk_rem;
 			if (take > rem) take = rem;
 			if (take > dst_cap - out) take = dst_cap - out;
-			for (uint32_t i = 0u; i < take; i++) {
-				uint8_t b = in[i];
-				s->win[(s->win_pos++) & s->win_mask] = b;
-				dst[out++] = b;
-			}
+			z_win_write(s->win, s->win_cap, s->win_mask, s->win_pos, in, take);
+			__builtin_memcpy(dst + out, in, take);
+			s->win_pos += take;
+			out += take;
 			if (s->has_cksum) xxh64_update(&s->xxh, in, take);
 			s->frame_out += take;
 			s->in_pos += take;
@@ -1142,7 +1233,14 @@ int32_t hw_zstd_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap) {
 				z_after_block(s);
 				continue;
 			}
-			for (uint32_t i = 0u; i < s->blk_size; i++) s->win[(s->win_pos + i) & s->win_mask] = val;
+			uint32_t dpos = (uint32_t)s->win_pos & s->win_mask;
+			uint32_t room = s->win_cap - dpos;
+			if (s->blk_size <= room) {
+				__builtin_memset(s->win + dpos, val, s->blk_size);
+			} else {
+				__builtin_memset(s->win + dpos, val, room);
+				__builtin_memset(s->win, val, s->blk_size - room);
+			}
 			s->drain_pos = s->win_pos;
 			s->win_pos += s->blk_size;
 			s->drain_rem = s->blk_size;
@@ -1176,9 +1274,7 @@ int32_t hw_zstd_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap) {
 			if (out >= dst_cap) break;
 			uint32_t take = s->drain_rem;
 			if (take > dst_cap - out) take = dst_cap - out;
-			for (uint32_t i = 0u; i < take; i++) {
-				dst[out + i] = s->win[(s->drain_pos + i) & s->win_mask];
-			}
+			z_win_read(s->win, s->win_cap, s->win_mask, s->drain_pos, dst + out, take);
 			if (s->has_cksum) xxh64_update(&s->xxh, dst + out, take);
 			out += take;
 			s->drain_pos += take;
@@ -1210,6 +1306,74 @@ void hw_zstd_stream_free(uint32_t id) {
 // ===========================================================================
 // 5. One-shot capped helper (<= 65536 B, zero trailing bytes)
 // ===========================================================================
+
+// Zero-heap direct decoder for a single-segment, checksum-free Zstd frame (used for Brotli dict unpack).
+int hw_wasm_zstd_decompress_direct(const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap,
+                                   uint32_t *out_len) {
+	if (!src || !dst || !out_len || src_len < 7u) return HW_ZSTD_ERR_LEN;
+	if (hw_wasm_le32(src) != ZSTD_MAGIC) return HW_ZSTD_ERR;
+	uint8_t fhd = src[4];
+	// Require single-segment, no checksum, no dict_id, no reserved bits.
+	if ((fhd & 0x3Fu) != 0x20u) return HW_ZSTD_ERR;
+	uint32_t fcs_flag = (fhd >> 6) & 3u;
+	uint32_t fcs_sz = fcs_flag ? (1u << fcs_flag) : 1u;
+	uint32_t off = 5u;
+	if (off + fcs_sz > src_len) return HW_ZSTD_ERR_LEN;
+	uint64_t fcs = 0ULL;
+	for (uint32_t i = 0u; i < fcs_sz; i++) fcs |= (uint64_t)src[off + i] << (i * 8u);
+	if (fcs_flag == 1u) fcs += 256ULL;
+	off += fcs_sz;
+	if (fcs > (uint64_t)dst_cap) return HW_ZSTD_ERR_CAP;
+
+	uint8_t lit_buf[2048];
+	fse_ent ll_mem[1u << ZSTD_LL_MAX_LOG];
+	fse_ent ml_mem[1u << ZSTD_ML_MAX_LOG];
+	fse_ent of_mem[1u << ZSTD_OF_MAX_LOG];
+	fse_ent hf_mem[1u << ZSTD_HF_MAX_LOG];
+	uint16_t huf_tab[1u << ZSTD_HUF_MAX_BITS];
+
+	hw_zstd_stream s;
+	__builtin_memset(&s, 0, sizeof(s));
+	s.win = dst;
+	s.win_cap = dst_cap;
+	s.win_mask = 0xFFFFFFFFu;
+	s.lit_buf = lit_buf;
+	s.lit_cap = (uint32_t)sizeof(lit_buf);
+	s.ll_mem = ll_mem;
+	s.ml_mem = ml_mem;
+	s.of_mem = of_mem;
+	s.hf_mem = hf_mem;
+	s.huf_tab = huf_tab;
+	s.ll_tbl.tab = ll_mem;
+	s.ml_tbl.tab = ml_mem;
+	s.of_tbl.tab = of_mem;
+	s.rep[0] = 1u;
+	s.rep[1] = 4u;
+	s.rep[2] = 8u;
+	s.frame_win = (uint32_t)fcs;
+	s.blk_max = (uint32_t)sizeof(lit_buf);
+
+	for (;;) {
+		if (off + 3u > src_len) return HW_ZSTD_ERR;
+		uint32_t bh = z_le24(src + off);
+		off += 3u;
+		uint32_t last = bh & 1u;
+		uint32_t btype = (bh >> 1) & 3u;
+		uint32_t bsz = bh >> 3;
+		if (btype != 2u || off + bsz > src_len) return HW_ZSTD_ERR;
+		uint64_t rem_out = fcs - s.frame_out;
+		s.blk_max = (rem_out < (uint64_t)ZSTD_BLK_MAX) ? (uint32_t)rem_out : ZSTD_BLK_MAX;
+		uint32_t produced = 0u;
+		if (z_decode_comp_block(&s, src + off, bsz, &produced) != 0) return HW_ZSTD_ERR;
+		off += bsz;
+		s.frame_out += produced;
+		if (s.frame_out > fcs) return HW_ZSTD_ERR;
+		if (last) break;
+	}
+	if (off != src_len || s.frame_out != fcs) return HW_ZSTD_ERR;
+	*out_len = (uint32_t)s.frame_out;
+	return HW_ZSTD_OK;
+}
 
 int hw_zstd_decompress(const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap, uint32_t *out_len) {
 	if (!src || !out_len || src_len == 0u) return HW_ZSTD_ERR_LEN;

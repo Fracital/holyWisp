@@ -281,6 +281,8 @@ int hw_wasm_p384_ecdh_raw(const uint8_t d[48], const uint8_t peer[97], uint8_t o
 int hw_wasm_chacha20_raw(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], const uint8_t *in,
                          uint32_t len, uint8_t *out);
 void hw_wasm_sha256_raw(const uint8_t *in, uint32_t len, uint8_t out[32]);
+void hw_wasm_sha256_compress(uint32_t h[8], const uint8_t block[64]);
+void hw_wasm_sha512_compress(uint64_t h[8], const uint8_t block[128]);
 void hw_wasm_hmac_sha256_raw(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t out[32]);
 void hw_wasm_sha384_raw(const uint8_t *in, uint32_t len, uint8_t out[48]);
 void hw_wasm_hmac_sha384_raw(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t out[48]);

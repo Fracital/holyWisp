@@ -27,8 +27,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define LOOP_MAX_EVENTS 512
-#define LOOP_POOL_MAX   256
+#define LOOP_MAX_EVENTS     512
+#define LOOP_POOL_MAX       256
+#define LOOP_TIMER_POOL_MAX 1024
 
 typedef struct fd_watch {
 	hw_io_cb cb;
@@ -40,14 +41,20 @@ typedef struct fd_watch {
 } fd_watch;
 
 struct hw_timer {
-	uint64_t when;   // microseconds of hw_now_us
 	uint64_t repeat; // microseconds, or for a millisecond timer milliseconds
 	int ms;          // a millisecond timer: due on a tick of hw_now_ms
-	size_t index;    // position in the heap
+	size_t index;    // position in the 4-ary heap
 	hw_timer_cb cb;
 	void *ud;
 	struct hw_timer *pool_next; // freelist link while in loop->timer_pool
 };
+
+// Inline deadline in the 4-ary min-heap so comparisons stay contiguous in one 64 B cache line
+// (4 children per line) with zero hw_timer pointer chases.
+typedef struct timer_entry {
+	uint64_t when; // microseconds of hw_now_us
+	hw_timer *timer;
+} timer_entry;
 
 typedef struct task {
 	hw_task_cb cb;
@@ -62,7 +69,7 @@ struct hw_loop {
 	fd_watch *fds;
 	int fd_cap;
 
-	hw_timer **timers; // heap
+	timer_entry *timers; // 4-ary min-heap
 	size_t ntimers;
 	size_t timer_cap;
 	hw_timer *timer_pool;
@@ -84,9 +91,11 @@ struct hw_loop {
 	int was_busy; // the previous iteration delivered events
 	uint64_t iterations;
 	uint64_t now_us; // cached monotonic timestamp refreshed after each poller wait
-	hw_poll_event defer_events[LOOP_MAX_EVENTS];
+	hw_poll_event *defer_events;
+	hw_poll_event *deferred;
+	hw_poll_event defer_buf_a[LOOP_MAX_EVENTS];
+	hw_poll_event defer_buf_b[LOOP_MAX_EVENTS];
 	hw_poll_event events[LOOP_MAX_EVENTS];
-	hw_poll_event deferred[LOOP_MAX_EVENTS];
 	int ndefer;
 
 	_Atomic int stop;
@@ -139,6 +148,8 @@ hw_loop *hw_loop_new(void) {
 	if (loop->poller < 0 || hw_poller_wake_open(wakefds) != 0) goto fail;
 	loop->wake_rd = wakefds[0];
 	loop->wake_wr = wakefds[1];
+	loop->defer_events = loop->defer_buf_a;
+	loop->deferred = loop->defer_buf_b;
 	pthread_mutex_init(&loop->task_lock, NULL);
 	if (hw_loop_add_fd(loop, loop->wake_rd, HW_EV_READ, wake_cb, NULL) != 0) {
 		pthread_mutex_destroy(&loop->task_lock);
@@ -156,7 +167,7 @@ fail:
 
 void hw_loop_free(hw_loop *loop) {
 	if (!loop) return;
-	for (size_t i = 0; i < loop->ntimers; i++) free(loop->timers[i]);
+	for (size_t i = 0; i < loop->ntimers; i++) free(loop->timers[i].timer);
 	free(loop->timers);
 	while (loop->timer_pool) {
 		hw_timer *tp = loop->timer_pool;
@@ -293,51 +304,70 @@ void hw_loop_defer_fd(hw_loop *loop, int fd, unsigned events) {
 
 // ---------------------------------------------------------------------------------- timers
 
-static void heap_sift_up(hw_loop *loop, size_t i, hw_timer *t) {
-	hw_timer **timers = loop->timers;
-	uint64_t when = t->when;
+static void heap_sift_up(hw_loop *loop, size_t i, uint64_t when, hw_timer *t) {
+	timer_entry *timers = loop->timers;
 	while (i > 0) {
-		size_t parent = (i - 1) >> 1;
-		hw_timer *pt = timers[parent];
-		if (pt->when <= when) break;
-		timers[i] = pt;
-		pt->index = i;
+		size_t parent = (i - 1) >> 2;
+		if (timers[parent].when <= when) break;
+		timers[i] = timers[parent];
+		timers[i].timer->index = i;
 		i = parent;
 	}
-	timers[i] = t;
+	timers[i].when = when;
+	timers[i].timer = t;
 	t->index = i;
 }
 
-static void heap_sift_down(hw_loop *loop, size_t i, hw_timer *t) {
-	hw_timer **timers = loop->timers;
+static void heap_sift_down(hw_loop *loop, size_t i, uint64_t when, hw_timer *t) {
+	timer_entry *timers = loop->timers;
 	size_t n = loop->ntimers;
-	uint64_t when = t->when;
-	size_t half = n >> 1;
-	while (i < half) {
-		size_t l = (i << 1) + 1;
-		hw_timer *child = timers[l];
-		size_t r = l + 1;
-		if (r < n && timers[r]->when < child->when) {
-			l = r;
-			child = timers[r];
+	for (;;) {
+		size_t c = (i << 2) + 1;
+		if (c >= n) break;
+		size_t best = c;
+		uint64_t best_when = timers[c].when;
+		if (HW_LIKELY(c + 3 < n)) {
+			uint64_t w1 = timers[c + 1].when;
+			uint64_t w2 = timers[c + 2].when;
+			uint64_t w3 = timers[c + 3].when;
+			if (w1 < best_when) {
+				best = c + 1;
+				best_when = w1;
+			}
+			if (w2 < best_when) {
+				best = c + 2;
+				best_when = w2;
+			}
+			if (w3 < best_when) {
+				best = c + 3;
+				best_when = w3;
+			}
+		} else {
+			for (size_t j = c + 1; j < n; j++) {
+				if (timers[j].when < best_when) {
+					best = j;
+					best_when = timers[j].when;
+				}
+			}
 		}
-		if (when <= child->when) break;
-		timers[i] = child;
-		child->index = i;
-		i = l;
+		if (when <= best_when) break;
+		timers[i] = timers[best];
+		timers[i].timer->index = i;
+		i = best;
 	}
-	timers[i] = t;
+	timers[i].when = when;
+	timers[i].timer = t;
 	t->index = i;
 }
 
 static void heap_remove(hw_loop *loop, size_t i) {
 	size_t last = --loop->ntimers;
 	if (i == last) return;
-	hw_timer *t = loop->timers[last];
-	if (i > 0 && t->when < loop->timers[(i - 1) >> 1]->when) {
-		heap_sift_up(loop, i, t);
+	timer_entry e = loop->timers[last];
+	if (i > 0 && e.when < loop->timers[(i - 1) >> 2].when) {
+		heap_sift_up(loop, i, e.when, e.timer);
 	} else {
-		heap_sift_down(loop, i, t);
+		heap_sift_down(loop, i, e.when, e.timer);
 	}
 }
 
@@ -352,7 +382,7 @@ static hw_timer *timer_alloc(hw_loop *loop) {
 }
 
 static void timer_recycle(hw_loop *loop, hw_timer *t) {
-	if (loop->timer_pool_n < LOOP_POOL_MAX) {
+	if (loop->timer_pool_n < LOOP_TIMER_POOL_MAX) {
 		t->pool_next = loop->timer_pool;
 		loop->timer_pool = t;
 		loop->timer_pool_n++;
@@ -364,21 +394,19 @@ static void timer_recycle(hw_loop *loop, hw_timer *t) {
 static hw_timer *timer_add(hw_loop *loop, uint64_t when, uint64_t repeat, int ms, hw_timer_cb cb, void *ud) {
 	if (loop->ntimers == loop->timer_cap) {
 		size_t cap = loop->timer_cap ? loop->timer_cap * 2 : 32;
-		hw_timer **p = realloc(loop->timers, cap * sizeof(*p));
+		timer_entry *p = realloc(loop->timers, cap * sizeof(*p));
 		if (!p) return NULL;
 		loop->timers = p;
 		loop->timer_cap = cap;
 	}
 	hw_timer *t = timer_alloc(loop);
 	if (!t) return NULL;
-	t->when = when;
 	t->repeat = repeat;
 	t->ms = ms;
 	t->cb = cb;
 	t->ud = ud;
-	t->index = loop->ntimers;
 	t->pool_next = NULL;
-	heap_sift_up(loop, loop->ntimers++, t);
+	heap_sift_up(loop, loop->ntimers++, when, t);
 	return t;
 }
 
@@ -402,16 +430,16 @@ void hw_loop_cancel_timer(hw_loop *loop, hw_timer *t) {
 }
 
 static int timers_run(hw_loop *loop) {
-	if (loop->ntimers == 0 || loop->timers[0]->when > loop->now_us) return 0;
+	if (loop->ntimers == 0 || loop->timers[0].when > loop->now_us) return 0;
 	int ran = 0;
 	uint64_t now = loop->now_us;
-	while (loop->ntimers > 0 && loop->timers[0]->when <= now) {
-		hw_timer *t = loop->timers[0];
+	while (loop->ntimers > 0 && loop->timers[0].when <= now) {
+		hw_timer *t = loop->timers[0].timer;
 		hw_timer_cb cb = t->cb;
 		void *ud = t->ud;
 		if (t->repeat) {
-			t->when = t->ms ? (now / 1000 + t->repeat) * 1000 : now + t->repeat;
-			heap_sift_down(loop, 0, t);
+			uint64_t next_when = t->ms ? (now / 1000 + t->repeat) * 1000 : now + t->repeat;
+			heap_sift_down(loop, 0, next_when, t);
 		} else {
 			heap_remove(loop, 0);
 			timer_recycle(loop, t);
@@ -425,7 +453,7 @@ static int timers_run(hw_loop *loop) {
 // Microseconds until the first timer is due, 0 when one is, -1 for none.
 static int64_t timers_next_us(const hw_loop *loop) {
 	if (loop->ntimers == 0) return -1;
-	uint64_t when = loop->timers[0]->when;
+	uint64_t when = loop->timers[0].when;
 	uint64_t now = (loop->was_busy && when > loop->now_us + 2000) ? loop->now_us : hw_now_us();
 	if (when <= now) return 0;
 	uint64_t d = when - now;
@@ -497,12 +525,19 @@ static int tasks_run(hw_loop *loop) {
 	}
 	if (done_head) {
 		pthread_mutex_lock(&loop->task_lock);
-		while (done_head && loop->task_pool_n < LOOP_POOL_MAX) {
-			task *n = done_head->next;
-			done_head->next = loop->task_pool;
+		if (loop->task_pool_n + done_n <= LOOP_POOL_MAX) {
+			done_tail->next = loop->task_pool;
 			loop->task_pool = done_head;
-			loop->task_pool_n++;
-			done_head = n;
+			loop->task_pool_n += done_n;
+			done_head = NULL;
+		} else {
+			while (done_head && loop->task_pool_n < LOOP_POOL_MAX) {
+				task *n = done_head->next;
+				done_head->next = loop->task_pool;
+				loop->task_pool = done_head;
+				loop->task_pool_n++;
+				done_head = n;
+			}
 		}
 		pthread_mutex_unlock(&loop->task_lock);
 		while (done_head) {
@@ -573,15 +608,18 @@ int hw_loop_run_once(hw_loop *loop, int timeout_ms) {
 	loop->was_busy = n > 0 || nd > 0;
 	if (n > 0 || nd > 0 || loop->ntimers > 0) loop->now_us = hw_now_us();
 	atomic_store_explicit(&loop->in_dispatch, 1, memory_order_relaxed);
-	hw_poll_event *deferred = loop->deferred;
 	if (nd > 0) {
-		memcpy(deferred, loop->defer_events, (size_t)nd * sizeof(*deferred));
+		// Ping-pong swap avoids copying up to LOOP_MAX_EVENTS entries per pass.
+		hw_poll_event *tmp = loop->deferred;
+		loop->deferred = loop->defer_events;
+		loop->defer_events = tmp;
 		loop->ndefer = 0;
 		for (int i = 0; i < nd; i++) {
-			int fd = deferred[i].fd;
+			int fd = loop->deferred[i].fd;
 			if (fd >= 0 && fd < loop->fd_cap) loop->fds[fd].defer_idx = 0; // may defer again in this pass
 		}
 	}
+	hw_poll_event *deferred = loop->deferred;
 	for (int i = 0; i < n; i++) {
 		int fd = events[i].fd;
 		if (HW_UNLIKELY(fd < 0 || fd >= loop->fd_cap)) continue;

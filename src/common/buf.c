@@ -13,9 +13,9 @@
 #define BUF_SLAB_MAX_SHIFT 19
 #define BUF_SLAB_CLASSES   (BUF_SLAB_MAX_SHIFT - BUF_SLAB_MIN_SHIFT + 1)
 
-// Per-thread power-of-2 freelist limits (256 B .. 512 KiB). Bounded to ~2.18 MiB worst-case per
+// Per-thread power-of-2 freelist limits (256 B .. 512 KiB). Bounded to ~2.81 MiB worst-case per
 // thread when all classes saturate simultaneously; eliminates malloc/free on steady-state relay
-// even when connections shrink drained rbuf/wbuf/pri/out buffers to 0 bytes immediately.
+// (incl. 32 KiB rproxy chunks and 64 KiB stream/ws buffers) even when drained buffers shrink to 0.
 static const uint8_t BUF_SLAB_LIMITS[BUF_SLAB_CLASSES] = {
     16, // 256 B
     16, // 512 B
@@ -24,8 +24,8 @@ static const uint8_t BUF_SLAB_LIMITS[BUF_SLAB_CLASSES] = {
     16, // 4 KiB
     8,  // 8 KiB
     16, // 16 KiB
-    4,  // 32 KiB
-    4,  // 64 KiB
+    12, // 32 KiB
+    8,  // 64 KiB
     4,  // 128 KiB
     2,  // 256 KiB
     1   // 512 KiB
@@ -79,13 +79,13 @@ static inline size_t buf_pow2_ceil(size_t n) {
 }
 
 static inline int buf_slab_class(size_t cap) {
-	if (cap < BUF_MIN_CAP || cap > ((size_t)1 << BUF_SLAB_MAX_SHIFT)) return -1;
-	if ((cap & (cap - 1)) != 0) return -1;
-	return __builtin_ctzll((unsigned long long)cap) - BUF_SLAB_MIN_SHIFT;
+	// Single unsigned range check rejects < BUF_MIN_CAP (incl. 0 via wraparound) and > 512 KiB;
+	// power-of-2 check rejects arbitrary non-slab sizes (e.g. non-pow2 keep in hw_buf_shrink).
+	if (cap - BUF_MIN_CAP > ((size_t)1 << BUF_SLAB_MAX_SHIFT) - BUF_MIN_CAP || (cap & (cap - 1)) != 0) return -1;
+	return (int)((unsigned)__builtin_ctzll((unsigned long long)cap) - BUF_SLAB_MIN_SHIFT);
 }
 
-static uint8_t *buf_block_alloc(size_t cap) {
-	int cls = buf_slab_class(cap);
+static inline uint8_t *buf_block_alloc_cls(size_t cap, int cls) {
 	if (cls >= 0 && g_buf_tls.head[cls]) {
 		buf_slab_node *n = g_buf_tls.head[cls];
 		g_buf_tls.head[cls] = n->next;
@@ -95,9 +95,12 @@ static uint8_t *buf_block_alloc(size_t cap) {
 	return malloc(cap);
 }
 
-static void buf_block_free(uint8_t *p, size_t cap) {
+static uint8_t *buf_block_alloc(size_t cap) {
+	return buf_block_alloc_cls(cap, buf_slab_class(cap));
+}
+
+static inline void buf_block_free_cls(uint8_t *p, int cls) {
 	if (!p) return;
-	int cls = buf_slab_class(cap);
 	if (cls >= 0 && g_buf_tls.registered != 2 && g_buf_tls.count[cls] < BUF_SLAB_LIMITS[cls]) {
 		if (g_buf_tls.registered == 0) {
 			pthread_once(&g_buf_tls_once, buf_tls_key_init);
@@ -111,6 +114,10 @@ static void buf_block_free(uint8_t *p, size_t cap) {
 		return;
 	}
 	free(p);
+}
+
+static void buf_block_free(uint8_t *p, size_t cap) {
+	buf_block_free_cls(p, buf_slab_class(cap));
 }
 
 void hw_buf_init(hw_buf *b) {
@@ -136,13 +143,19 @@ void hw_buf_clear(hw_buf *b) {
 int hw_buf_reserve(hw_buf *b, size_t extra) {
 	if (b->cap - b->len >= extra) return 0;
 	size_t used = b->len - b->off;
-	if (b->off > 0 && (used <= b->off || used <= 4096)) {
+	int dead_quarter = b->off > 0 && b->off >= b->cap / 4;
+	if (b->off > 0 && (used <= b->off || used <= 4096 || (dead_quarter && extra <= b->cap && used <= b->cap - extra))) {
 		memmove(b->data, b->data + b->off, used);
 		b->len = used;
 		b->off = 0;
 		if (b->cap - b->len >= extra) return 0;
 	}
-	size_t need = b->len + extra;
+	size_t base = dead_quarter ? used : b->len;
+	if (extra > SIZE_MAX - base) {
+		errno = ENOMEM;
+		return -1;
+	}
+	size_t need = base + extra;
 	size_t cap = b->cap ? b->cap : BUF_MIN_CAP;
 	if (cap < need) {
 		cap = buf_pow2_ceil(need);
@@ -154,19 +167,10 @@ int hw_buf_reserve(hw_buf *b, size_t extra) {
 		if (p && b->data) buf_block_free(b->data, b->cap);
 	} else {
 		int cls = buf_slab_class(cap);
-		if (cls >= 0 && g_buf_tls.head[cls]) {
-			// Reuse a cached slab instead of realloc so both slabs stay in the freelist and
-			// live bytes compact to offset 0 in the same pass.
-			p = buf_block_alloc(cap);
-			if (p) {
-				memcpy(p, b->data + b->off, used);
-				buf_block_free(b->data, b->cap);
-				b->off = 0;
-				b->len = used;
-			}
-		} else if (b->off > 0 && (b->off >= b->cap / 4 || b->off > 4096)) {
-			// Avoid realloc copying a large dead prefix of already-consumed bytes.
-			p = buf_block_alloc(cap);
+		if ((cls >= 0 && g_buf_tls.head[cls]) || dead_quarter) {
+			// Reuse a cached slab or avoid realloc copying a >=25% dead prefix; live bytes
+			// compact to offset 0 in the same pass without inflating cap for consumed bytes.
+			p = buf_block_alloc_cls(cap, cls);
 			if (p) {
 				memcpy(p, b->data + b->off, used);
 				buf_block_free(b->data, b->cap);

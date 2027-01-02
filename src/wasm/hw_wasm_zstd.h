@@ -31,6 +31,10 @@ int hw_zstd_decompress(const uint8_t *src, uint32_t src_len, uint8_t *dst, uint3
 // Internal pool reset invoked by hw_wasm_tls_reset_pool() when wasm_reset() rewinds the bump heap.
 void hw_wasm_zstd_reset_pool(void);
 
+// Internal zero-heap direct decoder for single-segment checksum-free frames (e.g. Brotli static dict).
+int hw_wasm_zstd_decompress_direct(const uint8_t *src, uint32_t src_len, uint8_t *dst, uint32_t dst_cap,
+                                   uint32_t *out_len);
+
 // Exported WASM API (0 host imports).
 int32_t hw_inflate_zstd(uint32_t src_ptr, uint32_t src_len, uint32_t dst_ptr, uint32_t dst_cap);
 uint32_t hw_zstd_stream_new(void);

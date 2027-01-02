@@ -23,30 +23,87 @@
 
 // ---- Helpers ---------------------------------------------------------------------------------
 
-static int has_crlf(const char *s) {
-	if (!s) return 0;
-	for (; *s; s++) {
-		if (*s == '\r' || *s == '\n') return 1;
-	}
-	return 0;
+static inline unsigned char ascii_lower(unsigned char c) {
+	return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
 }
 
 static int ci_eq(const char *a, const char *b) {
 	while (*a && *b) {
-		if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+		if (ascii_lower((unsigned char)*a) != ascii_lower((unsigned char)*b)) return 0;
 		a++;
 		b++;
 	}
 	return *a == '\0' && *b == '\0';
 }
 
-static int ci_eq_n(const char *a, size_t a_len, const char *b) {
-	size_t b_len = strlen(b);
+static int ci_eq_n(const char *a, size_t a_len, const char *b, size_t b_len) {
 	if (a_len != b_len) return 0;
 	for (size_t i = 0; i < a_len; i++) {
-		if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 0;
+		if (ascii_lower((unsigned char)a[i]) != ascii_lower((unsigned char)b[i])) return 0;
 	}
 	return 1;
+}
+
+static inline size_t u64_to_dec(uint64_t v, char *out) {
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	for (size_t i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+	return n;
+}
+
+static inline int hdr_val_crlf_clean(const char *v, size_t len) {
+	for (size_t i = 0; i < len; i++) {
+		unsigned char ch = (unsigned char)v[i];
+		if (ch == '\r' || ch == '\n' || ch == '\0') return 0;
+	}
+	return 1;
+}
+
+static inline int append_bytes(uint8_t *out, size_t cap, size_t *pos, const void *src, size_t len) {
+	if (cap - *pos < len) return -1;
+	if (len > 0) memcpy(out + *pos, src, len);
+	*pos += len;
+	return 0;
+}
+
+static inline int append_hdr_lit(uint8_t *out, size_t cap, size_t *pos, const char *name, size_t nlen, const char *val,
+                                 size_t vlen) {
+	if (!hdr_val_crlf_clean(val, vlen)) return -1;
+	if (cap - *pos < nlen + 2 + vlen + 2) return -1;
+	uint8_t *p = out + *pos;
+	memcpy(p, name, nlen);
+	p += nlen;
+	*p++ = ':';
+	*p++ = ' ';
+	if (vlen > 0) memcpy(p, val, vlen);
+	p += vlen;
+	*p++ = '\r';
+	*p++ = '\n';
+	*pos = (size_t)(p - out);
+	return 0;
+}
+
+static inline int append_status_line(uint8_t *out, size_t cap, size_t *pos, int status, const char *reason,
+                                     size_t rlen) {
+	// "HTTP/1.1 " (9) + 3 digits + ' ' (1) + reason + "\r\n" (2)
+	if (cap - *pos < 15 + rlen) return -1;
+	uint8_t *p = out + *pos;
+	memcpy(p, "HTTP/1.1 ", 9);
+	p += 9;
+	*p++ = (uint8_t)('0' + (status / 100));
+	*p++ = (uint8_t)('0' + ((status / 10) % 10));
+	*p++ = (uint8_t)('0' + (status % 10));
+	*p++ = ' ';
+	memcpy(p, reason, rlen);
+	p += rlen;
+	*p++ = '\r';
+	*p++ = '\n';
+	*pos = (size_t)(p - out);
+	return 0;
 }
 
 static int parse_valid_port(const char *port, size_t plen) {
@@ -85,122 +142,180 @@ static int is_valid_acme_token(const char *s, size_t len) {
 // Returns 0 on success, -1 on empty/invalid/too-long host.
 static int normalize_host_header(const char *host, char *out, size_t cap) {
 	if (!host || !*host || !out || cap == 0) return -1;
-	if (has_crlf(host)) return -1;
 
 	while (*host == ' ' || *host == '\t') host++;
-	size_t len = strlen(host);
-	while (len > 0 && (host[len - 1] == ' ' || host[len - 1] == '\t')) len--;
-	if (len == 0) return -1;
+	if (*host == '\0') return -1;
 
-	// Strip optional :port (preserving bracketed IPv6 literal).
-	if (host[0] == '[') {
-		const char *rb = memchr(host, ']', len);
-		if (!rb || rb == host + 1) return -1;
-		size_t blen = (size_t)(rb - host) + 1;
-		if (blen < len) {
-			if (host[blen] != ':' || !parse_valid_port(host + blen + 1, len - blen - 1)) return -1;
-		}
-		if (blen >= cap) return -1;
-		out[0] = '[';
-		for (size_t i = 1; i + 1 < blen; i++) {
+	// Fast single-pass scan for non-IPv6 hosts: validate characters, lowercase, and locate ':'
+	// while also checking for CR/LF anywhere in the input string.
+	if (host[0] != '[') {
+		size_t out_len = 0;
+		size_t i = 0;
+		for (;;) {
 			unsigned char ch = (unsigned char)host[i];
-			if (!isxdigit(ch) && ch != ':' && ch != '.') return -1;
-			out[i] = (char)tolower(ch);
+			if (ch == '\0') break;
+			if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.') {
+				if (ch == '.' && i > 0 && host[i - 1] == '.') return -1;
+				if (i + 1 >= cap) return -1;
+				out[i] = (char)ch;
+				i++;
+				continue;
+			}
+			if (ch >= 'A' && ch <= 'Z') {
+				if (i + 1 >= cap) return -1;
+				out[i] = (char)(ch + ('a' - 'A'));
+				i++;
+				continue;
+			}
+			if (ch == ':') {
+				out_len = i;
+				// Validate optional :port and trailing whitespace (rejecting CR/LF and garbage).
+				const char *ps = host + i + 1;
+				const char *pe = ps;
+				while (*pe >= '0' && *pe <= '9') pe++;
+				if (!parse_valid_port(ps, (size_t)(pe - ps))) return -1;
+				while (*pe == ' ' || *pe == '\t') pe++;
+				if (*pe != '\0') return -1;
+				goto trim_dots;
+			}
+			if (ch == ' ' || ch == '\t') {
+				out_len = i;
+				const char *pe = host + i;
+				while (*pe == ' ' || *pe == '\t') pe++;
+				if (*pe != '\0') return -1;
+				goto trim_dots;
+			}
+			return -1;
 		}
-		out[blen - 1] = ']';
-		out[blen] = '\0';
+		out_len = i;
+	trim_dots:
+		while (out_len > 0 && out[out_len - 1] == '.') out_len--;
+		if (out_len == 0 || out_len >= cap) return -1;
+		if (out[0] == '.' || out[0] == '-' || out[out_len - 1] == '-') return -1;
+		out[out_len] = '\0';
 		return 0;
 	}
 
-	const char *colon = memchr(host, ':', len);
-	if (colon) {
-		if (!parse_valid_port(colon + 1, len - (size_t)(colon - host) - 1)) return -1;
-		len = (size_t)(colon - host);
+	// Bracketed IPv6 literal path.
+	size_t len = 0;
+	for (const char *p = host; *p; p++) {
+		if (*p == '\r' || *p == '\n') return -1;
+		len++;
 	}
-
-	while (len > 0 && host[len - 1] == '.') len--;
-	if (len == 0 || len >= cap) return -1;
-	if (host[0] == '.' || host[0] == '-' || host[len - 1] == '-') return -1;
-
-	for (size_t i = 0; i < len; i++) {
+	while (len > 0 && (host[len - 1] == ' ' || host[len - 1] == '\t')) len--;
+	const char *rb = memchr(host, ']', len);
+	if (!rb || rb == host + 1) return -1;
+	size_t blen = (size_t)(rb - host) + 1;
+	if (blen < len) {
+		if (host[blen] != ':' || !parse_valid_port(host + blen + 1, len - blen - 1)) return -1;
+	}
+	if (blen >= cap) return -1;
+	out[0] = '[';
+	for (size_t i = 1; i + 1 < blen; i++) {
 		unsigned char ch = (unsigned char)host[i];
-		if (ch == '.') {
-			if (i + 1 < len && host[i + 1] == '.') return -1;
-			out[i] = '.';
-		} else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') {
-			out[i] = (char)tolower(ch);
-		} else {
-			return -1;
-		}
+		if (!isxdigit(ch) && ch != ':' && ch != '.') return -1;
+		out[i] = (char)ascii_lower(ch);
 	}
-	out[len] = '\0';
+	out[blen - 1] = ']';
+	out[blen] = '\0';
 	return 0;
 }
 
-static const char *http_reason_phrase(int status) {
+static const char *http_reason_phrase(int status, size_t *len_out) {
+	const char *s = "OK";
+	size_t l = 2;
 	switch (status) {
 	case 200:
-		return "OK";
+		s = "OK";
+		l = 2;
+		break;
 	case 201:
-		return "Created";
+		s = "Created";
+		l = 7;
+		break;
 	case 204:
-		return "No Content";
+		s = "No Content";
+		l = 10;
+		break;
 	case 206:
-		return "Partial Content";
+		s = "Partial Content";
+		l = 15;
+		break;
 	case 301:
-		return "Moved Permanently";
+		s = "Moved Permanently";
+		l = 17;
+		break;
 	case 302:
-		return "Found";
+		s = "Found";
+		l = 5;
+		break;
 	case 304:
-		return "Not Modified";
+		s = "Not Modified";
+		l = 12;
+		break;
 	case 307:
-		return "Temporary Redirect";
+		s = "Temporary Redirect";
+		l = 18;
+		break;
 	case 308:
-		return "Permanent Redirect";
+		s = "Permanent Redirect";
+		l = 18;
+		break;
 	case 400:
-		return "Bad Request";
+		s = "Bad Request";
+		l = 11;
+		break;
 	case 401:
-		return "Unauthorized";
+		s = "Unauthorized";
+		l = 12;
+		break;
 	case 403:
-		return "Forbidden";
+		s = "Forbidden";
+		l = 9;
+		break;
 	case 404:
-		return "Not Found";
+		s = "Not Found";
+		l = 9;
+		break;
 	case 405:
-		return "Method Not Allowed";
+		s = "Method Not Allowed";
+		l = 18;
+		break;
 	case 413:
-		return "Content Too Large";
+		s = "Content Too Large";
+		l = 17;
+		break;
 	case 416:
-		return "Range Not Satisfiable";
+		s = "Range Not Satisfiable";
+		l = 21;
+		break;
 	case 429:
-		return "Too Many Requests";
+		s = "Too Many Requests";
+		l = 17;
+		break;
 	case 500:
-		return "Internal Server Error";
+		s = "Internal Server Error";
+		l = 21;
+		break;
 	case 502:
-		return "Bad Gateway";
+		s = "Bad Gateway";
+		l = 11;
+		break;
 	case 503:
-		return "Service Unavailable";
+		s = "Service Unavailable";
+		l = 19;
+		break;
 	case 504:
-		return "Gateway Timeout";
+		s = "Gateway Timeout";
+		l = 15;
+		break;
 	default:
-		return "OK";
+		s = "OK";
+		l = 2;
+		break;
 	}
-}
-
-static const char *hdr_list_find(const hw_hdr_list *hl, const char *name) {
-	for (size_t i = 0; i < hl->count; i++) {
-		if (ci_eq(hl->items[i].name, name)) return hl->items[i].value;
-	}
-	return NULL;
-}
-
-static void hdr_list_remove(hw_hdr_list *hl, const char *name) {
-	size_t w = 0;
-	for (size_t i = 0; i < hl->count; i++) {
-		if (ci_eq(hl->items[i].name, name)) continue;
-		if (w != i) hl->items[w] = hl->items[i];
-		w++;
-	}
-	hl->count = w;
+	if (len_out) *len_out = l;
+	return s;
 }
 
 static int vary_is_cacheable(const char *vary) {
@@ -215,7 +330,7 @@ static int vary_is_cacheable(const char *vary) {
 		while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
 		size_t len = (size_t)(end - start);
 		if (len == 0) continue;
-		if (!ci_eq_n(start, len, "Accept-Encoding") && !ci_eq_n(start, len, "Origin")) return 0;
+		if (!ci_eq_n(start, len, "Accept-Encoding", 15) && !ci_eq_n(start, len, "Origin", 6)) return 0;
 	}
 	return 1;
 }
@@ -280,25 +395,25 @@ static void parse_cache_control(const char *cc, cc_directives *out) {
 			}
 		}
 
-		if (ci_eq_n(tok_start, tok_len, "no-store")) {
+		if (tok_len == 8 && ci_eq_n(tok_start, 8, "no-store", 8)) {
 			out->no_store = 1;
-		} else if (ci_eq_n(tok_start, tok_len, "private")) {
+		} else if (tok_len == 7 && ci_eq_n(tok_start, 7, "private", 7)) {
 			out->is_private = 1;
-		} else if (ci_eq_n(tok_start, tok_len, "no-cache")) {
+		} else if (tok_len == 8 && ci_eq_n(tok_start, 8, "no-cache", 8)) {
 			out->no_cache = 1;
-		} else if (ci_eq_n(tok_start, tok_len, "max-age") && val_start) {
+		} else if (tok_len == 7 && ci_eq_n(tok_start, 7, "max-age", 7) && val_start) {
 			uint64_t secs = 0;
 			if (parse_u64_digits(val_start, val_len, &secs) == 0) {
 				out->has_max_age = 1;
 				out->max_age_s = secs;
 			}
-		} else if (ci_eq_n(tok_start, tok_len, "s-maxage") && val_start) {
+		} else if (tok_len == 8 && ci_eq_n(tok_start, 8, "s-maxage", 8) && val_start) {
 			uint64_t secs = 0;
 			if (parse_u64_digits(val_start, val_len, &secs) == 0) {
 				out->has_s_maxage = 1;
 				out->s_maxage_s = secs;
 			}
-		} else if (ci_eq_n(tok_start, tok_len, "stale-while-revalidate") && val_start) {
+		} else if (tok_len == 22 && ci_eq_n(tok_start, 22, "stale-while-revalidate", 22) && val_start) {
 			uint64_t secs = 0;
 			if (parse_u64_digits(val_start, val_len, &secs) == 0) out->swr_s = secs;
 		}
@@ -349,7 +464,7 @@ static int parse_raw_headers(const char *raw_headers, hw_hdr_list *hl) {
 		val[val_len] = '\0';
 
 		// Skip hop-by-hop Transfer-Encoding when assembling a complete fixed-length response.
-		if (ci_eq(name, "Transfer-Encoding")) continue;
+		if (name_len == 17 && ci_eq_n(name, 17, "Transfer-Encoding", 17)) continue;
 
 		if (hw_hdr_list_add(hl, name, val) != 0) return -1;
 	}
@@ -415,15 +530,62 @@ int hw_edge_dispatcher_add_acme_forward(hw_edge_dispatcher *disp, const char *ho
 	return 0;
 }
 
-const hw_edge_acme_forward *hw_edge_lookup_acme_forward(const hw_edge_dispatcher *disp, const char *host) {
-	if (!disp || !host || !*host) return NULL;
-	char norm[128];
-	if (normalize_host_header(host, norm, sizeof(norm)) != 0) return NULL;
-
+static const hw_edge_acme_forward *lookup_acme_forward_norm(const hw_edge_dispatcher *disp, const char *norm) {
 	for (size_t i = 0; i < disp->acme_forward_count; i++) {
 		if (strcmp(disp->acme_forwards[i].host, norm) == 0) return &disp->acme_forwards[i];
 	}
 	return NULL;
+}
+
+const hw_edge_acme_forward *hw_edge_lookup_acme_forward(const hw_edge_dispatcher *disp, const char *host) {
+	if (!disp || !host || !*host) return NULL;
+	char norm[128];
+	if (normalize_host_header(host, norm, sizeof(norm)) != 0) return NULL;
+	return lookup_acme_forward_norm(disp, norm);
+}
+
+static int format_http80_redirect(const char *prefix, size_t plen, const char *host, size_t hlen, const char *uri,
+                                  size_t ulen, char *out_buf, size_t out_cap, size_t *out_len) {
+	static const char suffix[] = "\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+	const size_t slen = sizeof(suffix) - 1;
+	size_t total = plen + hlen + ulen + slen;
+	if (total + 1 > out_cap) return -1;
+	char *p = out_buf;
+	memcpy(p, prefix, plen);
+	p += plen;
+	if (hlen > 0) {
+		memcpy(p, host, hlen);
+		p += hlen;
+	}
+	memcpy(p, uri, ulen);
+	p += ulen;
+	memcpy(p, suffix, slen + 1);
+	if (out_len) *out_len = total;
+	return 1;
+}
+
+static int format_http80_acme_ok(const char *key_auth, size_t body_len, char *out_buf, size_t out_cap,
+                                 size_t *out_len) {
+	static const char prefix[] =
+	    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Content-Type-Options: nosniff\r\nContent-Length: ";
+	static const char mid[] = "\r\nConnection: close\r\n\r\n";
+	char cl[24];
+	size_t cl_len = u64_to_dec(body_len, cl);
+	const size_t plen = sizeof(prefix) - 1;
+	const size_t mlen = sizeof(mid) - 1;
+	size_t total = plen + cl_len + mlen + body_len;
+	if (total + 1 > out_cap) return -1;
+	char *p = out_buf;
+	memcpy(p, prefix, plen);
+	p += plen;
+	memcpy(p, cl, cl_len);
+	p += cl_len;
+	memcpy(p, mid, mlen);
+	p += mlen;
+	memcpy(p, key_auth, body_len);
+	p[body_len] = '\0';
+	if (out_len) *out_len = total;
+	return 1;
 }
 
 int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char *path, const char *req_uri,
@@ -432,7 +594,8 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 	if (out_len) *out_len = 0;
 
 	const char *uri = (req_uri && *req_uri) ? req_uri : "/";
-	if (!is_valid_http80_uri(uri) || (path && *path && !is_valid_http80_uri(path))) return -1;
+	if (!is_valid_http80_uri(uri)) return -1;
+	if (path && *path && path != uri && !is_valid_http80_uri(path)) return -1;
 
 	char norm_host[256];
 	int has_host = 0;
@@ -462,19 +625,7 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 				rc = hw_acme_client_challenge_get(disp->acme, token, key_auth, sizeof(key_auth));
 			}
 			if (rc == 1) {
-				size_t body_len = strlen(key_auth);
-				int n = snprintf(out_buf, out_cap,
-				                 "HTTP/1.1 200 OK\r\n"
-				                 "Content-Type: text/plain\r\n"
-				                 "X-Content-Type-Options: nosniff\r\n"
-				                 "Content-Length: %zu\r\n"
-				                 "Connection: close\r\n"
-				                 "\r\n"
-				                 "%s",
-				                 body_len, key_auth);
-				if (n < 0 || (size_t)n >= out_cap) return -1;
-				if (out_len) *out_len = (size_t)n;
-				return 1;
+				return format_http80_acme_ok(key_auth, strlen(key_auth), out_buf, out_cap, out_len);
 			}
 		}
 
@@ -498,18 +649,7 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 							size_t rlen = (size_t)rr;
 							while (rlen > 0 && (key_auth[rlen - 1] == '\r' || key_auth[rlen - 1] == '\n')) rlen--;
 							key_auth[rlen] = '\0';
-							int n = snprintf(out_buf, out_cap,
-							                 "HTTP/1.1 200 OK\r\n"
-							                 "Content-Type: text/plain\r\n"
-							                 "X-Content-Type-Options: nosniff\r\n"
-							                 "Content-Length: %zu\r\n"
-							                 "Connection: close\r\n"
-							                 "\r\n"
-							                 "%s",
-							                 rlen, key_auth);
-							if (n < 0 || (size_t)n >= out_cap) return -1;
-							if (out_len) *out_len = (size_t)n;
-							return 1;
+							return format_http80_acme_ok(key_auth, rlen, out_buf, out_cap, out_len);
 						}
 					} else {
 						close(fd);
@@ -519,7 +659,7 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 		}
 
 		// Not found locally: if host is configured for ACME forwarding, let caller proxy it.
-		if (disp && has_host && hw_edge_lookup_acme_forward(disp, norm_host) != NULL) return 0;
+		if (disp && has_host && lookup_acme_forward_norm(disp, norm_host) != NULL) return 0;
 
 		static const char not_found[] = "HTTP/1.1 404 Not Found\r\n"
 		                                "Content-Type: text/plain\r\n"
@@ -537,33 +677,18 @@ int hw_edge_handle_http80(hw_edge_dispatcher *disp, const char *host, const char
 
 	if (!has_host) return -1;
 
+	size_t ulen = strlen(uri);
+	size_t hlen = strlen(norm_host);
+
 	// 2. Proxmox host UI redirect (divide.eli.gift -> :8006).
-	if (strcmp(norm_host, "divide.eli.gift") == 0) {
-		int n = snprintf(out_buf, out_cap,
-		                 "HTTP/1.1 301 Moved Permanently\r\n"
-		                 "Location: https://divide.eli.gift:8006%s\r\n"
-		                 "X-Content-Type-Options: nosniff\r\n"
-		                 "Content-Length: 0\r\n"
-		                 "Connection: close\r\n"
-		                 "\r\n",
-		                 uri);
-		if (n < 0 || (size_t)n >= out_cap) return -1;
-		if (out_len) *out_len = (size_t)n;
-		return 1;
+	if (hlen == 15 && memcmp(norm_host, "divide.eli.gift", 15) == 0) {
+		static const char p_div[] = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://divide.eli.gift:8006";
+		return format_http80_redirect(p_div, sizeof(p_div) - 1, NULL, 0, uri, ulen, out_buf, out_cap, out_len);
 	}
 
 	// 3. Default HTTP -> HTTPS permanent redirect.
-	int n = snprintf(out_buf, out_cap,
-	                 "HTTP/1.1 301 Moved Permanently\r\n"
-	                 "Location: https://%s%s\r\n"
-	                 "X-Content-Type-Options: nosniff\r\n"
-	                 "Content-Length: 0\r\n"
-	                 "Connection: close\r\n"
-	                 "\r\n",
-	                 norm_host, uri);
-	if (n < 0 || (size_t)n >= out_cap) return -1;
-	if (out_len) *out_len = (size_t)n;
-	return 1;
+	static const char p_def[] = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://";
+	return format_http80_redirect(p_def, sizeof(p_def) - 1, norm_host, hlen, uri, ulen, out_buf, out_cap, out_len);
 }
 
 int hw_edge_resolve_byod(hw_edge_dispatcher *disp, const char *host, char *out_site, size_t out_site_cap) {
@@ -582,7 +707,12 @@ int hw_edge_resolve_byod(hw_edge_dispatcher *disp, const char *host, char *out_s
 int hw_edge_resolve_route(hw_edge_dispatcher *disp, const char *host, uint16_t port, const char *req_target,
                           hw_edge_route_result *out) {
 	if (!disp || !out) return -1;
-	memset(out, 0, sizeof(*out));
+	out->nginx_server = NULL;
+	out->nginx_location = NULL;
+	out->site = NULL;
+	out->site_route = NULL;
+	out->is_byod = 0;
+	out->byod_site[0] = '\0';
 
 	const char *target = (req_target && *req_target) ? req_target : "/";
 
@@ -597,7 +727,7 @@ int hw_edge_resolve_route(hw_edge_dispatcher *disp, const char *host, uint16_t p
 	if (disp->sites) {
 		retained_sites = disp->sites;
 		if (disp->owns_sites_ref) {
-			atomic_fetch_add(&retained_sites->refs, 1);
+			atomic_fetch_add_explicit(&retained_sites->refs, 1, memory_order_relaxed);
 			retained_owned = 1;
 		}
 	}
@@ -627,15 +757,57 @@ int hw_edge_prepare_response(hw_edge_dispatcher *disp, const hw_cdn_key *cache_k
 	hw_hdr_list_init(&hl);
 	if (parse_raw_headers(raw_headers, &hl) != 0) return -1;
 
-	char cl_val[32];
-	snprintf(cl_val, sizeof(cl_val), "%zu", body_len);
+	char cl_val[24];
+	size_t cl_len = u64_to_dec(body_len, cl_val);
+	cl_val[cl_len] = '\0';
 	if (hw_hdr_list_add(&hl, "Content-Length", cl_val) != 0) return -1;
 
 	// Store cacheable 200 responses into hw_cdn_cache when configured.
 	if (disp && disp->cdn && cache_key && cache_key->host && cache_key->path && status == 200) {
-		const char *cc_hdr = hdr_list_find(&hl, "Cache-Control");
-		const char *set_cookie = hdr_list_find(&hl, "Set-Cookie");
-		const char *vary_hdr = hdr_list_find(&hl, "Vary");
+		const char *cc_hdr = NULL;
+		const char *set_cookie = NULL;
+		const char *vary_hdr = NULL;
+		const char *content_type = NULL;
+		const char *content_encoding = NULL;
+		const char *etag = NULL;
+		const char *lm_hdr = NULL;
+		const char *surrogate_key = NULL;
+		const char *cache_tag = NULL;
+		const char *x_tags = NULL;
+		const char *x_cache = NULL;
+
+		for (size_t i = 0; i < hl.count; i++) {
+			const char *nm = hl.items[i].name;
+			const char *vl = hl.items[i].value;
+			unsigned char c0 = ascii_lower((unsigned char)nm[0]);
+			switch (c0) {
+			case 'c':
+				if (ci_eq(nm, "Cache-Control")) cc_hdr = vl;
+				else if (ci_eq(nm, "Content-Type")) content_type = vl;
+				else if (ci_eq(nm, "Content-Encoding")) content_encoding = vl;
+				else if (ci_eq(nm, "Cache-Tag")) cache_tag = vl;
+				break;
+			case 'e':
+				if (ci_eq(nm, "ETag")) etag = vl;
+				break;
+			case 'l':
+				if (ci_eq(nm, "Last-Modified")) lm_hdr = vl;
+				break;
+			case 's':
+				if (ci_eq(nm, "Set-Cookie")) set_cookie = vl;
+				else if (ci_eq(nm, "Surrogate-Key")) surrogate_key = vl;
+				break;
+			case 'v':
+				if (ci_eq(nm, "Vary")) vary_hdr = vl;
+				break;
+			case 'x':
+				if (ci_eq(nm, "X-Tags")) x_tags = vl;
+				else if (ci_eq(nm, "X-Cache")) x_cache = vl;
+				break;
+			default:
+				break;
+			}
+		}
 
 		cc_directives cc;
 		parse_cache_control(cc_hdr, &cc);
@@ -662,47 +834,53 @@ int hw_edge_prepare_response(hw_edge_dispatcher *disp, const hw_cdn_key *cache_k
 			opts.body = body;
 			opts.body_len = body_len;
 			opts.status = status;
-			opts.content_type = hdr_list_find(&hl, "Content-Type");
-			opts.content_encoding = hdr_list_find(&hl, "Content-Encoding");
-			if (!opts.content_encoding) opts.content_encoding = cache_key->encoding;
-			opts.etag = hdr_list_find(&hl, "ETag");
-
-			const char *lm_hdr = hdr_list_find(&hl, "Last-Modified");
+			opts.content_type = content_type;
+			opts.content_encoding = content_encoding ? content_encoding : cache_key->encoding;
+			opts.etag = etag;
 			if (lm_hdr) {
 				int64_t lm_sec = 0;
 				if (hw_http_parse_date(lm_hdr, &lm_sec) == 0) opts.last_modified = lm_sec;
 			}
-
 			opts.cache_control = cc_hdr;
-			opts.vary = hdr_list_find(&hl, "Vary");
-			opts.tags_hdr = hdr_list_find(&hl, "Surrogate-Key");
-			if (!opts.tags_hdr) opts.tags_hdr = hdr_list_find(&hl, "Cache-Tag");
-			if (!opts.tags_hdr) opts.tags_hdr = hdr_list_find(&hl, "X-Tags");
+			opts.vary = vary_hdr;
+			opts.tags_hdr = surrogate_key ? surrogate_key : (cache_tag ? cache_tag : x_tags);
 			opts.ttl_ms = ttl_ms;
 			opts.swr_ms = cc.swr_s * 1000ULL;
 
 			(void)hw_cdn_cache_put(disp->cdn, cache_key, &opts);
 		}
 
-		if (!hdr_list_find(&hl, "X-Cache")) {
+		if (!x_cache) {
 			if (hw_hdr_list_add(&hl, "X-Cache", "MISS") != 0) return -1;
 		}
 	}
 
-	// Strip internal cache-tagging headers before sending to clients.
-	hdr_list_remove(&hl, "Surrogate-Key");
-	hdr_list_remove(&hl, "Cache-Tag");
-	hdr_list_remove(&hl, "X-Tags");
+	// Strip internal cache-tagging headers before sending to clients in one pass.
+	{
+		size_t w = 0;
+		for (size_t i = 0; i < hl.count; i++) {
+			const char *nm = hl.items[i].name;
+			unsigned char c0 = ascii_lower((unsigned char)nm[0]);
+			if ((c0 == 's' && ci_eq(nm, "Surrogate-Key")) || (c0 == 'c' && ci_eq(nm, "Cache-Tag")) ||
+			    (c0 == 'x' && ci_eq(nm, "X-Tags"))) {
+				continue;
+			}
+			if (w != i) hl.items[w] = hl.items[i];
+			w++;
+		}
+		hl.count = w;
+	}
 
-	int head_n = snprintf((char *)out_buf, out_cap, "HTTP/1.1 %d %s\r\n", status, http_reason_phrase(status));
-	if (head_n < 0 || (size_t)head_n >= out_cap) return -1;
-	size_t pos = (size_t)head_n;
+	size_t rlen = 0;
+	const char *reason = http_reason_phrase(status, &rlen);
+	size_t pos = 0;
+	if (append_status_line(out_buf, out_cap, &pos, status, reason, rlen) != 0) return -1;
 
 	size_t hdr_len = 0;
 	if (hw_hdr_list_format(&hl, (char *)out_buf + pos, out_cap - pos, &hdr_len) != 0) return -1;
 	pos += hdr_len;
 
-	if (pos + 2 + body_len > out_cap) return -1;
+	if (out_cap - pos < 2 || out_cap - pos - 2 < body_len) return -1;
 	out_buf[pos++] = '\r';
 	out_buf[pos++] = '\n';
 	if (body_len > 0) {
@@ -728,63 +906,62 @@ int hw_edge_lookup_cache(hw_edge_dispatcher *disp, const hw_cdn_key *cache_key, 
 		return 0;
 	}
 
-	hw_hdr_list hl;
-	hw_hdr_list_init(&hl);
+	// Format known, normalized CDN metadata headers directly into out_buf without allocating
+	// a 267 KB hw_hdr_list or running deduplication scans / snprintf.
+	int status = e->status > 0 ? e->status : 200;
+	size_t rlen = 0;
+	const char *reason = http_reason_phrase(status, &rlen);
+	size_t pos = 0;
+	int rc = append_status_line(out_buf, out_cap, &pos, status, reason, rlen);
 
-	int rc = 0;
-	if (e->content_type[0] != '\0') rc |= hw_hdr_list_add(&hl, "Content-Type", e->content_type);
-	if (e->content_encoding[0] != '\0' && strcmp(e->content_encoding, "identity") != 0) {
-		rc |= hw_hdr_list_add(&hl, "Content-Encoding", e->content_encoding);
+	if (rc == 0 && e->content_type[0] != '\0') {
+		rc = append_hdr_lit(out_buf, out_cap, &pos, "Content-Type", 12, e->content_type, strlen(e->content_type));
 	}
-	if (e->etag[0] != '\0') rc |= hw_hdr_list_add(&hl, "ETag", e->etag);
-	if (e->last_modified > 0) {
+	if (rc == 0 && e->content_encoding[0] != '\0' && strcmp(e->content_encoding, "identity") != 0) {
+		rc = append_hdr_lit(out_buf, out_cap, &pos, "Content-Encoding", 16, e->content_encoding,
+		                    strlen(e->content_encoding));
+	}
+	if (rc == 0 && e->etag[0] != '\0') {
+		rc = append_hdr_lit(out_buf, out_cap, &pos, "ETag", 4, e->etag, strlen(e->etag));
+	}
+	if (rc == 0 && e->last_modified > 0) {
 		char lm_buf[32];
 		if (hw_http_format_date(e->last_modified, lm_buf, sizeof(lm_buf)) == 0) {
-			rc |= hw_hdr_list_add(&hl, "Last-Modified", lm_buf);
+			rc = append_hdr_lit(out_buf, out_cap, &pos, "Last-Modified", 13, lm_buf, strlen(lm_buf));
 		}
 	}
-	if (e->cache_control[0] != '\0') rc |= hw_hdr_list_add(&hl, "Cache-Control", e->cache_control);
-	if (e->vary[0] != '\0') rc |= hw_hdr_list_add(&hl, "Vary", e->vary);
-
-	rc |= hw_hdr_list_add(&hl, "X-Cache", "HIT");
-	rc |= hw_hdr_list_add(&hl, "X-Cache-Status", hw_cdn_status_str(st));
-
-	char cl_val[32];
-	snprintf(cl_val, sizeof(cl_val), "%zu", e->body_len);
-	rc |= hw_hdr_list_add(&hl, "Content-Length", cl_val);
-
-	if (rc != 0) {
-		hw_cdn_entry_unref(e);
-		return -1;
+	if (rc == 0 && e->cache_control[0] != '\0') {
+		rc = append_hdr_lit(out_buf, out_cap, &pos, "Cache-Control", 13, e->cache_control, strlen(e->cache_control));
 	}
-
-	int status = e->status > 0 ? e->status : 200;
-	int head_n = snprintf((char *)out_buf, out_cap, "HTTP/1.1 %d %s\r\n", status, http_reason_phrase(status));
-	if (head_n < 0 || (size_t)head_n >= out_cap) {
-		hw_cdn_entry_unref(e);
-		return -1;
+	if (rc == 0 && e->vary[0] != '\0') {
+		rc = append_hdr_lit(out_buf, out_cap, &pos, "Vary", 4, e->vary, strlen(e->vary));
 	}
-	size_t pos = (size_t)head_n;
-
-	size_t hdr_len = 0;
-	if (hw_hdr_list_format(&hl, (char *)out_buf + pos, out_cap - pos, &hdr_len) != 0) {
-		hw_cdn_entry_unref(e);
-		return -1;
+	if (rc == 0) {
+		static const char xcache_line[] = "X-Cache: HIT\r\nX-Cache-Status: HIT\r\nContent-Length: ";
+		rc = append_bytes(out_buf, out_cap, &pos, xcache_line, sizeof(xcache_line) - 1);
 	}
-	pos += hdr_len;
-
-	if (pos + 2 + e->body_len > out_cap) {
-		hw_cdn_entry_unref(e);
-		return -1;
+	if (rc == 0) {
+		char cl_val[24];
+		size_t cl_len = u64_to_dec(e->body_len, cl_val);
+		rc = append_bytes(out_buf, out_cap, &pos, cl_val, cl_len);
 	}
-	out_buf[pos++] = '\r';
-	out_buf[pos++] = '\n';
-	if (e->body_len > 0) {
-		memcpy(out_buf + pos, e->body, e->body_len);
-		pos += e->body_len;
+	if (rc == 0) {
+		if (out_cap - pos < 4 || out_cap - pos - 4 < e->body_len) {
+			rc = -1;
+		} else {
+			out_buf[pos++] = '\r';
+			out_buf[pos++] = '\n';
+			out_buf[pos++] = '\r';
+			out_buf[pos++] = '\n';
+			if (e->body_len > 0) {
+				memcpy(out_buf + pos, e->body, e->body_len);
+				pos += e->body_len;
+			}
+		}
 	}
 
 	hw_cdn_entry_unref(e);
+	if (rc != 0) return -1;
 	if (out_len) *out_len = pos;
 	return 1;
 }

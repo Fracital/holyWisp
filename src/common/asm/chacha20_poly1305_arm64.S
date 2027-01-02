@@ -392,8 +392,8 @@ LSYM(ccx_loop256):
 	b.hs	LSYM(ccx_loop256)
 
 LSYM(ccx_blocks64):
-	cmp	x5, #128
-	b.lo	LSYM(ccx_loop64_check)
+	cmp	x5, #64
+	b.ls	LSYM(ccx_loop64_check)
 
 	CHACHA_V4_BODY
 	TRANSPOSE4X4 v0, v1, v2, v3
@@ -410,18 +410,24 @@ LSYM(ccx_blocks64):
 	stp	q0, q4, [x4, #0]
 	stp	q8, q12, [x4, #32]
 
-	ldp	q26, q27, [x3, #64]
-	ldp	q28, q29, [x3, #96]
+	add	x3, x3, #64
+	add	x4, x4, #64
+	sub	x5, x5, #64
+	cmp	x5, #64
+	b.lo	LSYM(ccx_vtail_b1)
+
+	ldp	q26, q27, [x3, #0]
+	ldp	q28, q29, [x3, #32]
 	eor	v1.16b, v1.16b, v26.16b
 	eor	v5.16b, v5.16b, v27.16b
 	eor	v9.16b, v9.16b, v28.16b
 	eor	v13.16b, v13.16b, v29.16b
-	stp	q1, q5, [x4, #64]
-	stp	q9, q13, [x4, #96]
+	stp	q1, q5, [x4, #0]
+	stp	q9, q13, [x4, #32]
 
-	add	x3, x3, #128
-	add	x4, x4, #128
-	sub	x5, x5, #128
+	add	x3, x3, #64
+	add	x4, x4, #64
+	sub	x5, x5, #64
 	cbz	x5, LSYM(ccx_done)
 	cmp	x5, #64
 	b.lo	LSYM(ccx_vtail_b2)
@@ -441,6 +447,12 @@ LSYM(ccx_blocks64):
 	add	x7, sp, #128
 	stp	q3, q7, [x7, #0]
 	stp	q11, q15, [x7, #32]
+	b	LSYM(ccx_tloop_go)
+
+LSYM(ccx_vtail_b1):
+	add	x7, sp, #128
+	stp	q1, q5, [x7, #0]
+	stp	q9, q13, [x7, #32]
 	b	LSYM(ccx_tloop_go)
 
 LSYM(ccx_vtail_b2):
@@ -483,14 +495,43 @@ LSYM(ccx_tail):
 	stp	q2, q3, [x7, #32]
 LSYM(ccx_tloop_go):
 	mov	x8, #0
+LSYM(ccx_t16):
+	sub	x9, x5, x8
+	cmp	x9, #16
+	b.lo	LSYM(ccx_t8)
+	ldr	q28, [x3, x8]
+	ldr	q29, [x7, x8]
+	eor	v28.16b, v28.16b, v29.16b
+	str	q28, [x4, x8]
+	add	x8, x8, #16
+	b	LSYM(ccx_t16)
+LSYM(ccx_t8):
+	cmp	x9, #8
+	b.lo	LSYM(ccx_t4)
+	ldr	x10, [x3, x8]
+	ldr	x11, [x7, x8]
+	eor	x10, x10, x11
+	str	x10, [x4, x8]
+	add	x8, x8, #8
+	sub	x9, x9, #8
+LSYM(ccx_t4):
+	cmp	x9, #4
+	b.lo	LSYM(ccx_tloop)
+	ldr	w10, [x3, x8]
+	ldr	w11, [x7, x8]
+	eor	w10, w10, w11
+	str	w10, [x4, x8]
+	add	x8, x8, #4
 LSYM(ccx_tloop):
+	cmp	x8, x5
+	b.hs	LSYM(ccx_tzero)
 	ldrb	w9, [x3, x8]
 	ldrb	w10, [x7, x8]
 	eor	w9, w9, w10
 	strb	w9, [x4, x8]
 	add	x8, x8, #1
-	cmp	x8, x5
-	b.lo	LSYM(ccx_tloop)
+	b	LSYM(ccx_tloop)
+LSYM(ccx_tzero):
 	stp	xzr, xzr, [x7, #0]
 	stp	xzr, xzr, [x7, #16]
 	stp	xzr, xzr, [x7, #32]
@@ -909,19 +950,22 @@ FUNC_START SYM(hw_chacha20poly1305_seal_neon_asm), 4
 	fmov	s30, w7
 	add	v24.4s, v24.4s, v30.4s	/* counter = 4 */
 
-	/* Absorb prologue 12 blocks (192B) */
-	mov	x7, #12
-LSYM(cps_pro12):
-	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
-	subs	x7, x7, #1
-	b.ne	LSYM(cps_pro12)
-
+	/* Overlap prologue 12 Poly1305 blocks (192B) with next ChaCha20 pass! */
 	cmp	x5, #256
-	b.lo	LSYM(cps_rem64)
+	b.lo	LSYM(cps_pro12_small)
 
-	/* Prologue 256B encrypt so stitched loop overlaps Poly1305 on previous 256B */
-	CHACHA_V4_BODY
+	CHACHA_V4_INIT
+	mov	w6, #10
+1:
+	CHACHA_VQR4 v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	CHACHA_VQR4 v0, v1, v2, v3, v5, v6, v7, v4, v10, v11, v8, v9, v15, v12, v13, v14, v16, v17, v18, v19
+	subs	w6, w6, #1
+	b.ne	1b
+	CHACHA_V4_FEEDFORWARD
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
 	TRANSPOSE4X4_XOR_STORE v0, v1, v2, v3, q0, q1, q2, q3, x3, x4, 0
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
 	TRANSPOSE4X4_XOR_STORE v4, v5, v6, v7, q4, q5, q6, q7, x3, x4, 16
 	TRANSPOSE4X4_XOR_STORE v8, v9, v10, v11, q8, q9, q10, q11, x3, x4, 32
 	TRANSPOSE4X4_XOR_STORE v12, v13, v14, v15, q12, q13, q14, q15, x3, x4, 48
@@ -971,11 +1015,93 @@ LSYM(cps_stitch256):
 	b.hs	LSYM(cps_stitch256)
 
 LSYM(cps_flush_prev256):
+	cmp	x5, #64
+	b.ls	LSYM(cps_flush_serial)
+	/* Overlap final 16 Poly1305 blocks with vertical 4-block tail encrypt! */
+	CHACHA_V4_INIT
+	mov	w6, #10
+1:
+	CHACHA_VQR4 v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	CHACHA_VQR4 v0, v1, v2, v3, v5, v6, v7, v4, v10, v11, v8, v9, v15, v12, v13, v14, v16, v17, v18, v19
+	subs	w6, w6, #1
+	b.ne	1b
+	CHACHA_V4_FEEDFORWARD
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	TRANSPOSE4X4 v0, v1, v2, v3
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	TRANSPOSE4X4 v4, v5, v6, v7
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	TRANSPOSE4X4 v8, v9, v10, v11
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	TRANSPOSE4X4 v12, v13, v14, v15
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	mov	x26, x4
+	mov	x25, x5
+	b	LSYM(cps_v4_store)
+
+LSYM(cps_flush_serial):
 	mov	x7, #16
 LSYM(cps_fl16):
 	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
 	subs	x7, x7, #1
 	b.ne	LSYM(cps_fl16)
+	b	LSYM(cps_rem64)
+
+LSYM(cps_pro12_small):
+	/* len in [192..447]: overlap 10 of 12 prologue blocks with 1st tail block if rem >= 64 */
+	cmp	x5, #64
+	b.lo	LSYM(cps_pro12_serial)
+	mov	v0.16b, v21.16b
+	mov	v1.16b, v22.16b
+	mov	v2.16b, v23.16b
+	mov	v3.16b, v24.16b
+	mov	w6, #10
+1:
+	CHACHA_HQR1 v0, v1, v2, v3, v4
+	ext	v1.16b, v1.16b, v1.16b, #4
+	ext	v2.16b, v2.16b, v2.16b, #8
+	ext	v3.16b, v3.16b, v3.16b, #12
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	CHACHA_HQR1 v0, v1, v2, v3, v4
+	ext	v1.16b, v1.16b, v1.16b, #12
+	ext	v2.16b, v2.16b, v2.16b, #8
+	ext	v3.16b, v3.16b, v3.16b, #4
+	subs	w6, w6, #1
+	b.ne	1b
+	add	v0.4s, v0.4s, v21.4s
+	add	v1.4s, v1.4s, v22.4s
+	add	v2.4s, v2.4s, v23.4s
+	add	v3.4s, v3.4s, v24.4s
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	ldp	q28, q29, [x3, #0]
+	ldp	q30, q31, [x3, #32]
+	eor	v0.16b, v0.16b, v28.16b
+	eor	v1.16b, v1.16b, v29.16b
+	eor	v2.16b, v2.16b, v30.16b
+	eor	v3.16b, v3.16b, v31.16b
+	stp	q0, q1, [x4, #0]
+	stp	q2, q3, [x4, #32]
+	mov	x26, x4
+	mov	x25, x5
+	mov	w7, #1
+	fmov	s30, w7
+	add	v24.4s, v24.4s, v30.4s
+	add	x3, x3, #64
+	add	x4, x4, #64
+	sub	x5, x5, #64
+	cmp	x5, #64
+	b.lo	LSYM(cps_tail)
+	b	LSYM(cps_loop64)
+
+LSYM(cps_pro12_serial):
+	mov	x7, #12
+LSYM(cps_pro12):
+	POLY_ABSORB_ONE x25, x19, x20, x21, x22, x23, x24, x17, x9, x10, x11, x12, x13, x14, x15, x16
+	subs	x7, x7, #1
+	b.ne	LSYM(cps_pro12)
 	b	LSYM(cps_rem64)
 
 LSYM(cps_small):
@@ -997,8 +1123,8 @@ LSYM(cps_rem64):
 	mov	x26, x4
 	mov	x25, x5
 
-	cmp	x5, #128
-	b.lo	LSYM(cps_loop64_check)
+	cmp	x5, #64
+	b.ls	LSYM(cps_loop64_check)
 
 	CHACHA_V4_BODY
 	TRANSPOSE4X4 v0, v1, v2, v3
@@ -1006,6 +1132,7 @@ LSYM(cps_rem64):
 	TRANSPOSE4X4 v8, v9, v10, v11
 	TRANSPOSE4X4 v12, v13, v14, v15
 
+LSYM(cps_v4_store):
 	ldp	q26, q27, [x3, #0]
 	ldp	q28, q29, [x3, #32]
 	eor	v0.16b, v0.16b, v26.16b
@@ -1015,18 +1142,24 @@ LSYM(cps_rem64):
 	stp	q0, q4, [x4, #0]
 	stp	q8, q12, [x4, #32]
 
-	ldp	q26, q27, [x3, #64]
-	ldp	q28, q29, [x3, #96]
+	add	x3, x3, #64
+	add	x4, x4, #64
+	sub	x5, x5, #64
+	cmp	x5, #64
+	b.lo	LSYM(cps_vtail_b1)
+
+	ldp	q26, q27, [x3, #0]
+	ldp	q28, q29, [x3, #32]
 	eor	v1.16b, v1.16b, v26.16b
 	eor	v5.16b, v5.16b, v27.16b
 	eor	v9.16b, v9.16b, v28.16b
 	eor	v13.16b, v13.16b, v29.16b
-	stp	q1, q5, [x4, #64]
-	stp	q9, q13, [x4, #96]
+	stp	q1, q5, [x4, #0]
+	stp	q9, q13, [x4, #32]
 
-	add	x3, x3, #128
-	add	x4, x4, #128
-	sub	x5, x5, #128
+	add	x3, x3, #64
+	add	x4, x4, #64
+	sub	x5, x5, #64
 	cbz	x5, LSYM(cps_absorb_rem)
 	cmp	x5, #64
 	b.lo	LSYM(cps_vtail_b2)
@@ -1046,6 +1179,12 @@ LSYM(cps_rem64):
 	add	x7, sp, #CP_STK_KS
 	stp	q3, q7, [x7, #0]
 	stp	q11, q15, [x7, #32]
+	b	LSYM(cps_tloop_go)
+
+LSYM(cps_vtail_b1):
+	add	x7, sp, #CP_STK_KS
+	stp	q1, q5, [x7, #0]
+	stp	q9, q13, [x7, #32]
 	b	LSYM(cps_tloop_go)
 
 LSYM(cps_vtail_b2):
@@ -1227,8 +1366,8 @@ LSYM(cpo_loop256):
 	b.hs	LSYM(cpo_loop256)
 
 LSYM(cpo_blocks64):
-	cmp	x5, #128
-	b.lo	LSYM(cpo_loop64_check)
+	cmp	x5, #64
+	b.ls	LSYM(cpo_loop64_check)
 
 	CHACHA_V4_BODY
 	TRANSPOSE4X4 v0, v1, v2, v3
@@ -1245,18 +1384,24 @@ LSYM(cpo_blocks64):
 	stp	q0, q4, [x4, #0]
 	stp	q8, q12, [x4, #32]
 
-	ldp	q26, q27, [x3, #64]
-	ldp	q28, q29, [x3, #96]
+	add	x3, x3, #64
+	add	x4, x4, #64
+	sub	x5, x5, #64
+	cmp	x5, #64
+	b.lo	LSYM(cpo_vtail_b1)
+
+	ldp	q26, q27, [x3, #0]
+	ldp	q28, q29, [x3, #32]
 	eor	v1.16b, v1.16b, v26.16b
 	eor	v5.16b, v5.16b, v27.16b
 	eor	v9.16b, v9.16b, v28.16b
 	eor	v13.16b, v13.16b, v29.16b
-	stp	q1, q5, [x4, #64]
-	stp	q9, q13, [x4, #96]
+	stp	q1, q5, [x4, #0]
+	stp	q9, q13, [x4, #32]
 
-	add	x3, x3, #128
-	add	x4, x4, #128
-	sub	x5, x5, #128
+	add	x3, x3, #64
+	add	x4, x4, #64
+	sub	x5, x5, #64
 	cbz	x5, LSYM(cpo_ok)
 	cmp	x5, #64
 	b.lo	LSYM(cpo_vtail_b2)
@@ -1276,6 +1421,12 @@ LSYM(cpo_blocks64):
 	add	x7, sp, #CP_STK_KS
 	stp	q3, q7, [x7, #0]
 	stp	q11, q15, [x7, #32]
+	b	LSYM(cpo_tloop_go)
+
+LSYM(cpo_vtail_b1):
+	add	x7, sp, #CP_STK_KS
+	stp	q1, q5, [x7, #0]
+	stp	q9, q13, [x7, #32]
 	b	LSYM(cpo_tloop_go)
 
 LSYM(cpo_vtail_b2):
@@ -1315,14 +1466,43 @@ LSYM(cpo_tail):
 	stp	q2, q3, [x7, #32]
 LSYM(cpo_tloop_go):
 	mov	x9, #0
+LSYM(cpo_t16):
+	sub	x10, x5, x9
+	cmp	x10, #16
+	b.lo	LSYM(cpo_t8)
+	ldr	q28, [x3, x9]
+	ldr	q29, [x7, x9]
+	eor	v28.16b, v28.16b, v29.16b
+	str	q28, [x4, x9]
+	add	x9, x9, #16
+	b	LSYM(cpo_t16)
+LSYM(cpo_t8):
+	cmp	x10, #8
+	b.lo	LSYM(cpo_t4)
+	ldr	x11, [x3, x9]
+	ldr	x12, [x7, x9]
+	eor	x11, x11, x12
+	str	x11, [x4, x9]
+	add	x9, x9, #8
+	sub	x10, x10, #8
+LSYM(cpo_t4):
+	cmp	x10, #4
+	b.lo	LSYM(cpo_tloop)
+	ldr	w11, [x3, x9]
+	ldr	w12, [x7, x9]
+	eor	w11, w11, w12
+	str	w11, [x4, x9]
+	add	x9, x9, #4
 LSYM(cpo_tloop):
+	cmp	x9, x5
+	b.hs	LSYM(cpo_tzero)
 	ldrb	w10, [x3, x9]
 	ldrb	w11, [x7, x9]
 	eor	w10, w10, w11
 	strb	w10, [x4, x9]
 	add	x9, x9, #1
-	cmp	x9, x5
-	b.lo	LSYM(cpo_tloop)
+	b	LSYM(cpo_tloop)
+LSYM(cpo_tzero):
 	stp	xzr, xzr, [x7, #0]
 	stp	xzr, xzr, [x7, #16]
 	stp	xzr, xzr, [x7, #32]

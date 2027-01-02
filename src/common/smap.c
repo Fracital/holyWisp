@@ -83,7 +83,32 @@ static uint64_t siphash13(const uint8_t *in, size_t len, uint64_t k0, uint64_t k
 		v[0] ^= m;
 	}
 	uint64_t last = (uint64_t)len << 56;
-	for (size_t i = len; i > whole; i--) last |= (uint64_t)in[i - 1] << (8 * (i - 1 - whole));
+	const uint8_t *tail = in + whole;
+	switch (len & 7) {
+	case 7:
+		last |= (uint64_t)tail[6] << 48;
+		// fall through
+	case 6:
+		last |= (uint64_t)tail[5] << 40;
+		// fall through
+	case 5:
+		last |= (uint64_t)tail[4] << 32;
+		// fall through
+	case 4:
+		last |= (uint64_t)tail[3] << 24;
+		// fall through
+	case 3:
+		last |= (uint64_t)tail[2] << 16;
+		// fall through
+	case 2:
+		last |= (uint64_t)tail[1] << 8;
+		// fall through
+	case 1:
+		last |= (uint64_t)tail[0];
+		break;
+	default:
+		break;
+	}
 	v[3] ^= last;
 	sip_round(v);
 	v[0] ^= last;
@@ -99,10 +124,15 @@ uint64_t hw_hash_bytes(const void *data, size_t len) {
 	return siphash13((const uint8_t *)data, len, g_key[0], g_key[1]);
 }
 
+static inline uint32_t str_hash_len(const char *s, size_t len) {
+	if (!atomic_load_explicit(&g_key_ready, memory_order_acquire)) pthread_once(&g_key_once, key_init);
+	uint64_t h = siphash13((const uint8_t *)s, len, g_key[0], g_key[1]);
+	uint32_t folded = (uint32_t)(h ^ (h >> 32));
+	return folded ? folded : 1u;
+}
+
 uint32_t hw_str_hash(const char *s) {
-	uint64_t h = hw_hash_bytes(s, strlen(s));
-	uint32_t folded = (uint32_t)(h ^ h >> 32);
-	return folded ? folded : 1;
+	return str_hash_len(s, strlen(s));
 }
 
 void hw_smap_init(hw_smap *m) {
@@ -142,39 +172,62 @@ static int rehash(hw_smap *m, size_t new_cap) {
 }
 
 static hw_smap_slot *find(const hw_smap *m, const char *key, uint32_t hash) {
-	if (m->cap == 0) return NULL;
-	size_t idx = hash & (m->cap - 1);
+	if (m->count == 0) return NULL;
+	size_t mask = m->cap - 1;
+	size_t idx = hash & mask;
 	for (;;) {
 		hw_smap_slot *s = &m->slots[idx];
 		if (!s->key) return NULL;
-		if (s->key != HW_SMAP_TOMB && s->hash == hash && strcmp(s->key, key) == 0) return s;
-		idx = (idx + 1) & (m->cap - 1);
+		// Empty slots and tombstones both keep hash == 0, while str_hash_len never returns 0.
+		if (s->hash == hash && strcmp(s->key, key) == 0) return s;
+		idx = (idx + 1) & mask;
 	}
 }
 
 int hw_smap_put(hw_smap *m, const char *key, void *value) {
-	uint32_t hash = hw_str_hash(key);
-	if (find(m, key, hash)) return 1;
-	if (m->cap == 0 && rehash(m, SMAP_MIN_CAP) != 0) return -1;
-	if ((m->used + 1) * 10 > m->cap * 7) {
+	size_t klen = strlen(key);
+	uint32_t hash = str_hash_len(key, klen);
+	hw_smap_slot *dst = NULL;
+
+	if (m->cap > 0) {
+		size_t mask = m->cap - 1;
+		size_t idx = hash & mask;
+		hw_smap_slot *tomb = NULL;
+		for (;;) {
+			hw_smap_slot *s = &m->slots[idx];
+			if (!s->key) {
+				dst = tomb ? tomb : s;
+				break;
+			}
+			if (s->hash == hash && strcmp(s->key, key) == 0) return 1;
+			if (s->key == HW_SMAP_TOMB && !tomb) tomb = s;
+			idx = (idx + 1) & mask;
+		}
+	}
+
+	if (m->cap == 0) {
+		if (rehash(m, SMAP_MIN_CAP) != 0) return -1;
+		dst = NULL;
+	} else if ((m->used + 1) * 10 > m->cap * 7) {
 		size_t new_cap = m->count * 2 > m->cap ? m->cap * 2 : m->cap;
 		if (rehash(m, new_cap) != 0) return -1;
+		dst = NULL;
 	}
-	char *copy = strdup(key);
+
+	char *copy = malloc(klen + 1);
 	if (!copy) {
 		errno = ENOMEM;
 		return -1;
 	}
-	size_t idx = hash & (m->cap - 1);
-	hw_smap_slot *tomb = NULL;
-	for (;;) {
-		hw_smap_slot *s = &m->slots[idx];
-		if (!s->key) break;
-		if (s->key == HW_SMAP_TOMB && !tomb) tomb = s;
-		idx = (idx + 1) & (m->cap - 1);
+	memcpy(copy, key, klen + 1);
+
+	if (!dst) {
+		size_t mask = m->cap - 1;
+		size_t idx = hash & mask;
+		while (m->slots[idx].key) idx = (idx + 1) & mask;
+		dst = &m->slots[idx];
 	}
-	hw_smap_slot *dst = tomb ? tomb : &m->slots[idx];
-	if (!tomb) m->used++;
+	if (!dst->key) m->used++;
 	dst->key = copy;
 	dst->hash = hash;
 	dst->value = value;
@@ -183,18 +236,38 @@ int hw_smap_put(hw_smap *m, const char *key, void *value) {
 }
 
 void *hw_smap_get(const hw_smap *m, const char *key) {
+	if (m->count == 0) return NULL;
 	hw_smap_slot *s = find(m, key, hw_str_hash(key));
 	return s ? s->value : NULL;
 }
 
 void *hw_smap_remove(hw_smap *m, const char *key) {
+	if (m->count == 0) return NULL;
 	hw_smap_slot *s = find(m, key, hw_str_hash(key));
 	if (!s) return NULL;
 	void *v = s->value;
 	free(s->key);
-	s->key = HW_SMAP_TOMB;
+	s->hash = 0;
 	s->value = NULL;
 	m->count--;
+
+	size_t mask = m->cap - 1;
+	size_t idx = (size_t)(s - m->slots);
+	if (m->slots[(idx + 1) & mask].key == NULL) {
+		// Clearing a slot immediately followed by NULL and any contiguous trailing tombstones
+		// never moves live entries, so hw_smap_each remains safe while probe chains stay short.
+		s->key = NULL;
+		m->used--;
+		size_t prev = (idx - 1) & mask;
+		while (prev != idx && m->slots[prev].key == HW_SMAP_TOMB) {
+			m->slots[prev].key = NULL;
+			m->slots[prev].hash = 0;
+			m->used--;
+			prev = (prev - 1) & mask;
+		}
+	} else {
+		s->key = HW_SMAP_TOMB;
+	}
 	return v;
 }
 

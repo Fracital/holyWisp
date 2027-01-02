@@ -42,7 +42,6 @@ typedef struct resolve_key resolve_key;
 struct hw_resolve_req {
 	hw_resolver *resolver;
 	hw_loop *loop;
-	char *host;
 	uint16_t port;
 	hw_resolve_cb cb;
 	void *ud;
@@ -53,6 +52,7 @@ struct hw_resolve_req {
 	struct hw_resolve_req *next;     // the key's queue
 	struct hw_resolve_req *all_prev; // every live request, for hw_resolver_free
 	struct hw_resolve_req *all_next;
+	char host[]; // inline NUL-terminated copy (single malloc/free)
 };
 
 // One caller's share of the pool, under the resolver's lock. It exists while it holds a request
@@ -84,7 +84,6 @@ struct hw_resolver {
 };
 
 static void req_free(hw_resolve_req *req) {
-	free(req->host);
 	free(req);
 }
 
@@ -220,22 +219,25 @@ static int lookup_system(const char *host, hw_dns_result *res) {
 
 // Worker thread: resolve one request, cache aware.
 static void resolve_one(hw_resolver *r, hw_resolve_req *req) {
-	hw_dns_result res;
-	memset(&res, 0, sizeof(res));
+	req->res.count = 0;
+	req->res.ttl_s = 0;
+	req->res.ttl_known = 0;
 	int err = 0;
-	if (!r->cfg.cache || !hw_dns_cache_get(r->cfg.cache, req->host, &res, &err)) {
+	if (!r->cfg.cache || !hw_dns_cache_get(r->cfg.cache, req->host, &req->res, &err)) {
 		if (r->cfg.nservers > 0) {
-			err = hw_dns_query(r->cfg.servers, r->cfg.server_lens, r->cfg.nservers, req->host, r->cfg.timeout_ms, &res);
+			err = hw_dns_query(r->cfg.servers, r->cfg.server_lens, r->cfg.nservers, req->host, r->cfg.timeout_ms,
+			                   &req->res);
 		} else {
-			err = lookup_system(req->host, &res);
+			err = lookup_system(req->host, &req->res);
 		}
-		if (err == 0) hw_dns_order(&res, r->cfg.order);
+		if (err == 0) hw_dns_order(&req->res, r->cfg.order);
 		// Cache after ordering, before the port is set, so one entry serves every port.
-		if (r->cfg.cache && err != EAI_AGAIN && err != EAI_SYSTEM) hw_dns_cache_put(r->cfg.cache, req->host, &res, err);
+		if (r->cfg.cache && err != EAI_AGAIN && err != EAI_SYSTEM) {
+			hw_dns_cache_put(r->cfg.cache, req->host, &req->res, err);
+		}
 	}
-	if (err == 0) hw_dns_set_port(&res, req->port);
+	if (err == 0) hw_dns_set_port(&req->res, req->port);
 	req->gai_err = err;
-	req->res = res;
 }
 
 static void *worker_loop(hw_resolver *r) {
@@ -354,11 +356,9 @@ void hw_resolver_free(hw_resolver *r) {
 
 hw_resolve_req *hw_resolve(hw_resolver *r, hw_loop *loop, const char *host, uint16_t port, const char *key,
                            hw_resolve_cb cb, void *ud) {
-	hw_resolve_req *req = calloc(1, sizeof(*req));
-	if (!req) return NULL;
-	req->host = strdup(host);
-	if (!req->host) {
-		free(req);
+	size_t hlen = strlen(host);
+	hw_resolve_req *req = malloc(sizeof(*req) + hlen + 1);
+	if (!req) {
 		errno = ENOMEM;
 		return NULL;
 	}
@@ -367,6 +367,16 @@ hw_resolve_req *hw_resolve(hw_resolver *r, hw_loop *loop, const char *host, uint
 	req->port = port;
 	req->cb = cb;
 	req->ud = ud;
+	atomic_init(&req->cancelled, 0);
+	req->gai_err = 0;
+	req->res.count = 0;
+	req->res.ttl_s = 0;
+	req->res.ttl_known = 0;
+	req->key = NULL;
+	req->next = NULL;
+	req->all_prev = NULL;
+	req->all_next = NULL;
+	memcpy(req->host, host, hlen + 1);
 	// A name the cache knows needs no thread: it is answered from here, through the loop like
 	// every other answer, so it never waits behind the slow lookups of somebody else, and it is
 	// not counted against the caller's share.

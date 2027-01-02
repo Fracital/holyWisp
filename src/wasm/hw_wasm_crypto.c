@@ -1567,6 +1567,10 @@ static void sha256_compress(uint32_t h[8], const uint8_t block[64]) {
 	h[7] += hh;
 }
 
+void hw_wasm_sha256_compress(uint32_t h[8], const uint8_t block[64]) {
+	sha256_compress(h, block);
+}
+
 static void sha256_init(sha256_ctx *s) {
 	s->h[0] = 0x6a09e667u;
 	s->h[1] = 0xbb67ae85u;
@@ -1801,6 +1805,10 @@ static void sha512_compress(uint64_t h[8], const uint8_t block[128]) {
 	h[5] += f;
 	h[6] += g;
 	h[7] += hh;
+}
+
+void hw_wasm_sha512_compress(uint64_t h[8], const uint8_t block[128]) {
+	sha512_compress(h, block);
 }
 
 #ifdef __clang__

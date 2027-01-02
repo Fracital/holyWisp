@@ -151,9 +151,14 @@ static int poller_epoll_wait(int poller, struct epoll_event *events, int max, in
 		if (n >= 0 || (errno != ENOSYS && errno != EPERM)) return n;
 		atomic_store_explicit(&g_pwait2_off, 1, memory_order_relaxed);
 	}
-	int ms = timeout_us < 0 ? -1 : (int)((timeout_us + 999) / 1000);
+	int ms = timeout_us < 0 ? -1 : (timeout_us == 0 ? 0 : (int)((timeout_us + 999) / 1000));
 #ifdef HW_RAW_SYSCALL
+#if defined(__x86_64__) && defined(SYS_epoll_wait)
+	// Skip the kernel sigmask check on x86_64 when no signal mask is passed.
+	return ep_ret(ep_raw4(SYS_epoll_wait, poller, (long)events, max, ms));
+#else
 	return ep_ret(ep_raw6(SYS_epoll_pwait, poller, (long)events, max, ms, 0, 8));
+#endif
 #else
 	return epoll_wait(poller, events, max, ms);
 #endif
@@ -162,19 +167,17 @@ static int poller_epoll_wait(int poller, struct epoll_event *events, int max, in
 int hw_poller_wait(int poller, hw_poll_event *out, int max, int64_t timeout_us) {
 	struct epoll_event events[EPOLL_BATCH];
 	int n = poller_epoll_wait(poller, events, max < EPOLL_BATCH ? max : EPOLL_BATCH, timeout_us);
-	if (n == 0) return 0;
-	if (n > 0) {
-		for (int i = 0; i < n; i++) {
-			// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign) -- filled by epoll_pwait2/epoll_wait syscall
-			uint32_t e = events[i].events;
-			uint64_t u = events[i].data.u64;
-			// Branchless bit-pack: EPOLLIN(0)->READ(0), EPOLLOUT(2)->WRITE(1), EPOLLERR(3)->ERROR(2),
-			// EPOLLHUP(4)->HUP(3), EPOLLRDHUP(13)->READ|RDHUP.
-			unsigned ev = (e & 1u) | ((e & 0x1cu) >> 1) | (((e >> 13) & 1u) * (HW_EV_READ | HW_EV_RDHUP));
-			out[i].fd = (int)(u >> 32);
-			out[i].gen = (uint32_t)u;
-			out[i].events = ev;
-		}
+	if (n <= 0) return n;
+	for (int i = 0; i < n; i++) {
+		// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign) -- filled by epoll_pwait2/epoll_wait syscall
+		uint32_t e = events[i].events;
+		uint64_t u = events[i].data.u64;
+		// Branchless bit-pack: EPOLLIN(0)->READ(0), EPOLLOUT(2)->WRITE(1), EPOLLERR(3)->ERROR(2),
+		// EPOLLHUP(4)->HUP(3), EPOLLRDHUP(13)->READ|RDHUP.
+		unsigned ev = (e & 1u) | ((e & 0x1cu) >> 1) | (((e >> 13) & 1u) * (HW_EV_READ | HW_EV_RDHUP));
+		out[i].fd = (int)(u >> 32);
+		out[i].gen = (uint32_t)u;
+		out[i].events = ev;
 	}
 	return n;
 }
