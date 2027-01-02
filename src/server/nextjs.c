@@ -90,20 +90,82 @@ int hw_js_response_set_body(hw_js_response *resp, const void *data, size_t len) 
 	return 0;
 }
 
+static inline uint32_t nj_fnv1a(const char *s, size_t len) {
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint8_t)s[i];
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static const uint8_t NJ_WS[256] = {
+    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1,
+};
+
+static const uint8_t NJ_LOWER[256] = {
+    0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14,  15,  16,  17,  18,  19,  20,  21,
+    22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,
+    44,  45,  46,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  'a',
+    'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w',
+    'x', 'y', 'z', 91,  92,  93,  94,  95,  96,  97,  98,  99,  100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131,
+    132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153,
+    154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+    176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
+    198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219,
+    220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241,
+    242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255};
+
+// 1 for printable ASCII safe for script-embedded JSON (0x20..0x7e excluding '"', '\\', '<', '>', '&').
+static const uint8_t NJ_JSON_SAFE[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};
+
+// 1 for bytes that need no HTML escaping (all except '\0', '&', '<', '>', '"').
+static const uint8_t NJ_HTML_NEEDS_ESC[256] = {
+    ['\0'] = 1, ['&'] = 1, ['<'] = 1, ['>'] = 1, ['"'] = 1,
+};
+
+// 1 for path bytes that are invalid or require special handling in decode_clean_next_path.
+static const uint8_t NJ_PATH_SPECIAL[256] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ['%'] = 2, ['.'] = 2, ['/'] = 2, ['?'] = 2, ['\\'] = 1, [0x7f] = 1,
+};
+
+static const int8_t NJ_HEX[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+
 int hw_js_response_add_header(hw_js_response *resp, const char *name, const char *value) {
 	if (!resp || !name || !*name || !value) return -1;
 	if (resp->extra_header_count >= HW_JS_MAX_HEADERS) return -1;
-	for (const char *p = name; *p; p++) {
-		unsigned char c = (unsigned char)*p;
-		if (c <= ' ' || c >= 0x7f || c == ':' || c == '\r' || c == '\n') return -1;
+	size_t nlen = 0;
+	for (const unsigned char *p = (const unsigned char *)name; *p; p++, nlen++) {
+		unsigned char c = *p;
+		if (c <= ' ' || c >= 0x7f || c == ':') return -1;
 	}
-	for (const char *p = value; *p; p++) {
-		unsigned char c = (unsigned char)*p;
-		if (c == '\r' || c == '\n' || c < 0x20 || c == 0x7f) return -1;
+	size_t vlen = 0;
+	for (const unsigned char *p = (const unsigned char *)value; *p; p++, vlen++) {
+		unsigned char c = *p;
+		if (c < 0x20 || c == 0x7f) return -1;
 	}
 	hw_js_hdr *h = &resp->extra_headers[resp->extra_header_count++];
-	snprintf(h->name, sizeof(h->name), "%s", name);
-	snprintf(h->value, sizeof(h->value), "%s", value);
+	if (nlen >= sizeof(h->name)) nlen = sizeof(h->name) - 1;
+	if (vlen >= sizeof(h->value)) vlen = sizeof(h->value) - 1;
+	memcpy(h->name, name, nlen);
+	h->name[nlen] = '\0';
+	if (vlen > 0) memcpy(h->value, value, vlen);
+	h->value[vlen] = '\0';
 	return 0;
 }
 
@@ -117,32 +179,53 @@ typedef struct builtin_js_ctx {
 
 static size_t json_esc_str(const char *src, char *dst, size_t cap) {
 	if (!dst || cap == 0) return 0;
-	size_t o = 0;
-	if (!src) {
+	if (!src || !*src) {
 		dst[0] = '\0';
 		return 0;
 	}
-	for (const char *p = src; *p && o + 2 < cap; p++) {
-		unsigned char c = (unsigned char)*p;
+	size_t o = 0;
+	size_t limit = cap - 1;
+	const unsigned char *p = (const unsigned char *)src;
+	while (*p && o < limit) {
+		const unsigned char *run = p;
+		while (*p && NJ_JSON_SAFE[*p]) p++;
+		size_t rlen = (size_t)(p - run);
+		if (rlen > 0) {
+			if (rlen > limit - o) rlen = limit - o;
+			memcpy(dst + o, run, rlen);
+			o += rlen;
+			if (o >= limit) break;
+		}
+		if (!*p) break;
+		unsigned char c = *p++;
 		if (c == '"' || c == '\\') {
+			if (o + 2 > limit) break;
 			dst[o++] = '\\';
 			dst[o++] = (char)c;
 		} else if (c == '\n') {
+			if (o + 2 > limit) break;
 			dst[o++] = '\\';
 			dst[o++] = 'n';
 		} else if (c == '\r') {
+			if (o + 2 > limit) break;
 			dst[o++] = '\\';
 			dst[o++] = 'r';
 		} else if (c == '\t') {
+			if (o + 2 > limit) break;
 			dst[o++] = '\\';
 			dst[o++] = 't';
-		} else if (c == '<' || c == '>' || c == '&') {
-			// Script-safe JSON escaping prevents </script> XSS breakout inside __NEXT_DATA__.
-			if (o + 6 >= cap) break;
-			snprintf(dst + o, cap - o, "\\u00%02x", (unsigned)c);
+		} else if (c == '<') {
+			if (o + 6 > limit) break;
+			memcpy(dst + o, "\\u003c", 6);
 			o += 6;
-		} else if (c >= 0x20 && c < 0x7f) {
-			dst[o++] = (char)c;
+		} else if (c == '>') {
+			if (o + 6 > limit) break;
+			memcpy(dst + o, "\\u003e", 6);
+			o += 6;
+		} else if (c == '&') {
+			if (o + 6 > limit) break;
+			memcpy(dst + o, "\\u0026", 6);
+			o += 6;
 		}
 	}
 	dst[o] = '\0';
@@ -151,35 +234,44 @@ static size_t json_esc_str(const char *src, char *dst, size_t cap) {
 
 static size_t html_esc_str(const char *src, char *dst, size_t cap) {
 	if (!dst || cap == 0) return 0;
-	size_t o = 0;
-	if (!src) {
+	if (!src || !*src) {
 		dst[0] = '\0';
 		return 0;
 	}
-	for (const char *p = src; *p && o + 6 < cap; p++) {
+	size_t o = 0;
+	size_t limit = cap - 1;
+	const unsigned char *p = (const unsigned char *)src;
+	while (*p && o < limit) {
+		const unsigned char *run = p;
+		while (!NJ_HTML_NEEDS_ESC[*p]) p++;
+		size_t rlen = (size_t)(p - run);
+		if (rlen > 0) {
+			if (rlen > limit - o) rlen = limit - o;
+			memcpy(dst + o, run, rlen);
+			o += rlen;
+			if (o >= limit) break;
+		}
+		if (!*p) break;
+		unsigned char c = *p++;
 		const char *rep = NULL;
-		switch (*p) {
-		case '&':
+		size_t rl = 0;
+		if (c == '&') {
 			rep = "&amp;";
-			break;
-		case '<':
+			rl = 5;
+		} else if (c == '<') {
 			rep = "&lt;";
-			break;
-		case '>':
+			rl = 4;
+		} else if (c == '>') {
 			rep = "&gt;";
-			break;
-		case '"':
+			rl = 4;
+		} else if (c == '"') {
 			rep = "&quot;";
-			break;
-		default:
-			break;
+			rl = 6;
 		}
 		if (rep) {
-			size_t rl = strlen(rep);
+			if (o + rl > limit) break;
 			memcpy(dst + o, rep, rl);
 			o += rl;
-		} else {
-			dst[o++] = *p;
 		}
 	}
 	dst[o] = '\0';
@@ -188,30 +280,38 @@ static size_t html_esc_str(const char *src, char *dst, size_t cap) {
 
 static char *read_file_alloc(const char *path, size_t max_bytes, size_t *len_out) {
 	if (len_out) *len_out = 0;
-	FILE *f = fopen(path, "rb");
-	if (!f) return NULL;
-	if (fseek(f, 0, SEEK_END) != 0) {
-		fclose(f);
+	int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+	flags |= O_CLOEXEC;
+#endif
+	int fd = open(path, flags);
+	if (fd < 0) return NULL;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (size_t)st.st_size > max_bytes) {
+		close(fd);
 		return NULL;
 	}
-	long sz = ftell(f);
-	if (sz < 0 || (size_t)sz > max_bytes) {
-		fclose(f);
-		return NULL;
-	}
-	if (fseek(f, 0, SEEK_SET) != 0) {
-		fclose(f);
-		return NULL;
-	}
-	char *buf = malloc((size_t)sz + 1);
+	size_t sz = (size_t)st.st_size;
+	char *buf = malloc(sz + 1);
 	if (!buf) {
-		fclose(f);
+		close(fd);
 		return NULL;
 	}
-	size_t rd = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
-	fclose(f);
-	buf[rd] = '\0';
-	if (len_out) *len_out = rd;
+	size_t off = 0;
+	while (off < sz) {
+		ssize_t n = read(fd, buf + off, sz - off);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			free(buf);
+			close(fd);
+			return NULL;
+		}
+		if (n == 0) break;
+		off += (size_t)n;
+	}
+	close(fd);
+	buf[off] = '\0';
+	if (len_out) *len_out = off;
 	return buf;
 }
 
@@ -222,8 +322,41 @@ static int render_template_with_params(const char *tmpl, size_t tmpl_len, const 
 	char *out = malloc(cap);
 	if (!out) return -1;
 	size_t o = 0;
-	for (size_t i = 0; i < tmpl_len;) {
-		if (i + 4 < tmpl_len && tmpl[i] == '{' && tmpl[i + 1] == '{') {
+	size_t i = 0;
+	while (i < tmpl_len) {
+		const char *brace = memchr(tmpl + i, '{', tmpl_len - i);
+		if (!brace) {
+			size_t rem = tmpl_len - i;
+			if (o + rem + 1 > cap) {
+				cap = o + rem + 1;
+				char *nb = realloc(out, cap);
+				if (!nb) {
+					free(out);
+					return -1;
+				}
+				out = nb;
+			}
+			memcpy(out + o, tmpl + i, rem);
+			o += rem;
+			break;
+		}
+		size_t bi = (size_t)(brace - tmpl);
+		if (bi > i) {
+			size_t span = bi - i;
+			if (o + span + 1 > cap) {
+				cap = (o + span + 1) * 2;
+				char *nb = realloc(out, cap);
+				if (!nb) {
+					free(out);
+					return -1;
+				}
+				out = nb;
+			}
+			memcpy(out + o, tmpl + i, span);
+			o += span;
+			i = bi;
+		}
+		if (i + 4 < tmpl_len && tmpl[i + 1] == '{') {
 			size_t j = i + 2;
 			while (j + 1 < tmpl_len && !(tmpl[j] == '}' && tmpl[j + 1] == '}')) j++;
 			if (j + 1 < tmpl_len) {
@@ -793,12 +926,20 @@ int hw_nextjs_match_pattern(const char *pattern, const char *path, hw_nextjs_mat
 
 // ---- Snapshot & route table structures -------------------------------------------------------
 
+#define HW_NEXTJS_ROUTE_HT_CAP    1024 // power-of-2 >= 2 * HW_NEXTJS_MAX_ROUTES
+#define HW_NEXTJS_REDIRECT_HT_CAP 128  // power-of-2 >= 2 * HW_NEXTJS_MAX_REDIRECTS
+
 typedef struct nextjs_route {
 	char pattern[256];    // e.g. "/blog/[slug]" or "/api/hello"
 	char module_rel[256]; // relative path under .next/server/ (e.g. "app/blog/[slug]/page.js")
-	int is_api;           // 1 for API routes (/api/* or App Router .../route)
-	int is_app_router;    // 1 for App Router, 0 for Pages Router
-	int is_prerendered;   // 1 if listed in prerender-manifest.json
+	size_t pattern_len;
+	uint32_t first_seg_hash; // FNV-1a hash of literal first segment (when !first_seg_dyn && pattern_len > 1)
+	uint16_t first_seg_len;
+	uint8_t is_dynamic;    // 1 if pattern contains '['
+	uint8_t first_seg_dyn; // 1 if first segment starts with '['
+	int is_api;            // 1 for API routes (/api/* or App Router .../route)
+	int is_app_router;     // 1 for App Router, 0 for Pages Router
+	int is_prerendered;    // 1 if listed in prerender-manifest.json
 } nextjs_route;
 
 #define HW_NEXTJS_MAX_REDIRECTS 64
@@ -806,7 +947,8 @@ typedef struct nextjs_route {
 typedef struct nextjs_redirect {
 	char source[256];      // exact static source path (e.g. "/old-blog")
 	char destination[512]; // redirect Location target
-	int status_code;       // 301, 302, 307, or 308
+	size_t source_len;
+	int status_code; // 301, 302, 307, or 308
 } nextjs_redirect;
 
 typedef struct hw_nextjs_snapshot {
@@ -819,6 +961,12 @@ typedef struct hw_nextjs_snapshot {
 	int has_not_found_app; // cached stat() of .next/server/app/_not-found.html
 	int has_not_found_pages;
 	int has_not_found_export;
+	int static_dirfd; // cached O_DIRECTORY fd (or -1) to skip root open/close per request
+	int server_dirfd;
+	int public_dirfd;
+	int next_dirfd;
+	int app_dirfd;
+	int pages_dirfd;
 	char site_root[PATH_MAX];
 	char next_dir[PATH_MAX];
 	char server_dir[PATH_MAX];
@@ -826,10 +974,18 @@ typedef struct hw_nextjs_snapshot {
 	char public_dir[PATH_MAX];
 	char build_id[64];
 	char base_path[128];
+	size_t build_id_len;
+	size_t base_path_len;
 	nextjs_route routes[HW_NEXTJS_MAX_ROUTES];
 	int route_count;
+	int16_t exact_ht_slots[HW_NEXTJS_ROUTE_HT_CAP];
+	uint32_t exact_ht_hashes[HW_NEXTJS_ROUTE_HT_CAP];
+	uint16_t dyn_indices[HW_NEXTJS_MAX_ROUTES];
+	int dyn_count;
 	nextjs_redirect redirects[HW_NEXTJS_MAX_REDIRECTS];
 	int redirect_count;
+	int16_t redirect_ht_slots[HW_NEXTJS_REDIRECT_HT_CAP];
+	uint32_t redirect_ht_hashes[HW_NEXTJS_REDIRECT_HT_CAP];
 } hw_nextjs_snapshot;
 
 struct hw_nextjs_app {
@@ -851,6 +1007,12 @@ struct hw_nextjs_app {
 static void snapshot_unref(hw_nextjs_snapshot *snap) {
 	if (!snap) return;
 	if (atomic_fetch_sub(&snap->refs, 1) == 1) {
+		if (snap->static_dirfd >= 0) close(snap->static_dirfd);
+		if (snap->server_dirfd >= 0) close(snap->server_dirfd);
+		if (snap->public_dirfd >= 0) close(snap->public_dirfd);
+		if (snap->next_dirfd >= 0) close(snap->next_dirfd);
+		if (snap->app_dirfd >= 0) close(snap->app_dirfd);
+		if (snap->pages_dirfd >= 0) close(snap->pages_dirfd);
 		free(snap);
 	}
 }
@@ -890,10 +1052,137 @@ static void add_route(hw_nextjs_snapshot *snap, const char *pattern, const char 
 	r->is_prerendered = is_prerendered;
 }
 
+static void finalize_snapshot_indexes(hw_nextjs_snapshot *snap) {
+	snap->build_id_len = strlen(snap->build_id);
+	snap->base_path_len = strlen(snap->base_path);
+	memset(snap->exact_ht_slots, 0xff, sizeof(snap->exact_ht_slots));
+	memset(snap->redirect_ht_slots, 0xff, sizeof(snap->redirect_ht_slots));
+	snap->dyn_count = 0;
+
+	const uint32_t rmask = HW_NEXTJS_ROUTE_HT_CAP - 1;
+	for (int i = 0; i < snap->route_count; i++) {
+		nextjs_route *r = &snap->routes[i];
+		size_t plen = strlen(r->pattern);
+		r->pattern_len = plen;
+		// Check if any segment is dynamic (starts with '[').
+		const char *p = r->pattern;
+		while (*p == '/') p++;
+		int dyn = 0;
+		int seg_idx = 0;
+		while (*p) {
+			const char *slash = strchr(p, '/');
+			size_t slen = slash ? (size_t)(slash - p) : strlen(p);
+			if (slen > 2 && p[0] == '[' && p[slen - 1] == ']') {
+				dyn = 1;
+				if (seg_idx == 0) r->first_seg_dyn = 1;
+			} else if (seg_idx == 0 && slen > 0) {
+				r->first_seg_hash = nj_fnv1a(p, slen);
+				r->first_seg_len = (uint16_t)slen;
+			}
+			seg_idx++;
+			if (!slash) break;
+			p = slash + 1;
+			while (*p == '/') p++;
+		}
+		r->is_dynamic = (uint8_t)dyn;
+		if (dyn) {
+			snap->dyn_indices[snap->dyn_count++] = (uint16_t)i;
+		} else {
+			size_t key_len = plen;
+			while (key_len > 1 && r->pattern[key_len - 1] == '/') key_len--;
+			uint32_t h = nj_fnv1a(r->pattern, key_len);
+			uint32_t idx = h & rmask;
+			while (snap->exact_ht_slots[idx] >= 0) idx = (idx + 1) & rmask;
+			snap->exact_ht_slots[idx] = (int16_t)i;
+			snap->exact_ht_hashes[idx] = h;
+		}
+	}
+
+	const uint32_t rdmask = HW_NEXTJS_REDIRECT_HT_CAP - 1;
+	for (int i = 0; i < snap->redirect_count; i++) {
+		nextjs_redirect *rd = &snap->redirects[i];
+		rd->source_len = strlen(rd->source);
+		uint32_t h = nj_fnv1a(rd->source, rd->source_len);
+		uint32_t idx = h & rdmask;
+		while (snap->redirect_ht_slots[idx] >= 0) idx = (idx + 1) & rdmask;
+		snap->redirect_ht_slots[idx] = (int16_t)i;
+		snap->redirect_ht_hashes[idx] = h;
+	}
+}
+
+static int lookup_redirect_idx(const hw_nextjs_snapshot *snap, const char *clean, size_t clen) {
+	if (snap->redirect_count == 0) return -1;
+	uint32_t h = nj_fnv1a(clean, clen);
+	const uint32_t mask = HW_NEXTJS_REDIRECT_HT_CAP - 1;
+	uint32_t idx = h & mask;
+	for (;;) {
+		int16_t slot = snap->redirect_ht_slots[idx];
+		if (slot < 0) return -1;
+		if (snap->redirect_ht_hashes[idx] == h) {
+			const nextjs_redirect *rd = &snap->redirects[slot];
+			if (rd->source_len == clen && memcmp(rd->source, clean, clen) == 0) return slot;
+		}
+		idx = (idx + 1) & mask;
+	}
+}
+
+static int match_best_route(const hw_nextjs_snapshot *snap, const char *clean, size_t clen,
+                            hw_nextjs_match *best_out) {
+	// 1. O(1) exact static route lookup (priority 3 always wins).
+	size_t key_len = clen;
+	while (key_len > 1 && clean[key_len - 1] == '/') key_len--;
+	uint32_t h = nj_fnv1a(clean, key_len);
+	const uint32_t mask = HW_NEXTJS_ROUTE_HT_CAP - 1;
+	uint32_t idx = h & mask;
+	for (;;) {
+		int16_t slot = snap->exact_ht_slots[idx];
+		if (slot < 0) break;
+		if (snap->exact_ht_hashes[idx] == h) {
+			const nextjs_route *r = &snap->routes[slot];
+			size_t rlen = r->pattern_len;
+			while (rlen > 1 && r->pattern[rlen - 1] == '/') rlen--;
+			if (rlen == key_len && memcmp(r->pattern, clean, key_len) == 0) {
+				best_out->param_count = 0;
+				best_out->priority = 3;
+				return slot;
+			}
+		}
+		idx = (idx + 1) & mask;
+	}
+
+	// 2. Dynamic routes only (pre-filtered by literal first segment hash).
+	if (snap->dyn_count == 0) return -1;
+	const char *p = clean;
+	while (*p == '/') p++;
+	const char *slash = strchr(p, '/');
+	size_t fseg_len = slash ? (size_t)(slash - p) : (size_t)((clean + clen) - p);
+	uint32_t fseg_hash = fseg_len > 0 ? nj_fnv1a(p, fseg_len) : 0;
+
+	int best_idx = -1;
+	best_out->param_count = 0;
+	best_out->priority = -1;
+	for (int d = 0; d < snap->dyn_count; d++) {
+		int i = snap->dyn_indices[d];
+		const nextjs_route *r = &snap->routes[i];
+		if (!r->first_seg_dyn && r->first_seg_len > 0) {
+			if (fseg_len != r->first_seg_len || fseg_hash != r->first_seg_hash) continue;
+		}
+		hw_nextjs_match m;
+		if (hw_nextjs_match_pattern(r->pattern, clean, &m)) {
+			if (m.priority > best_out->priority) {
+				*best_out = m;
+				best_idx = i;
+				if (best_out->priority == 3) break;
+			}
+		}
+	}
+	return best_idx;
+}
+
 // ---- Minimal JSON helpers for Next.js manifests ----------------------------------------------
 
-static const char *skip_ws(const char *p) {
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+static inline const char *skip_ws(const char *p) {
+	while (NJ_WS[(uint8_t)*p]) p++;
 	return p;
 }
 
@@ -903,35 +1192,45 @@ static const char *parse_json_str(const char *p, char *out, size_t cap) {
 	if (!p || *p != '"') return NULL;
 	p++;
 	size_t o = 0;
+	size_t limit = cap > 0 ? cap - 1 : 0;
 	while (*p && *p != '"') {
-		char ch = *p++;
-		if (ch == '\\' && *p) {
-			char esc = *p++;
-			switch (esc) {
-			case '"':
-				ch = '"';
-				break;
-			case '\\':
-				ch = '\\';
-				break;
-			case '/':
-				ch = '/';
-				break;
-			case 'n':
-				ch = '\n';
-				break;
-			case 'r':
-				ch = '\r';
-				break;
-			case 't':
-				ch = '\t';
-				break;
-			default:
-				ch = esc;
-				break;
-			}
+		const char *run = p;
+		while (*p && *p != '"' && *p != '\\') p++;
+		size_t rlen = (size_t)(p - run);
+		if (out && rlen > 0 && o < limit) {
+			size_t cp = rlen <= limit - o ? rlen : limit - o;
+			memcpy(out + o, run, cp);
+			o += cp;
 		}
-		if (out && o + 1 < cap) out[o++] = ch;
+		if (*p != '\\') break;
+		p++;
+		if (!*p) return NULL;
+		char esc = *p++;
+		char ch;
+		switch (esc) {
+		case '"':
+			ch = '"';
+			break;
+		case '\\':
+			ch = '\\';
+			break;
+		case '/':
+			ch = '/';
+			break;
+		case 'n':
+			ch = '\n';
+			break;
+		case 'r':
+			ch = '\r';
+			break;
+		case 't':
+			ch = '\t';
+			break;
+		default:
+			ch = esc;
+			break;
+		}
+		if (out && o < limit) out[o++] = ch;
 	}
 	if (*p != '"') return NULL;
 	if (out && cap > 0) out[o] = '\0';
@@ -1164,6 +1463,19 @@ static void parse_app_path_routes_manifest(hw_nextjs_snapshot *snap) {
 	free(json);
 }
 
+static int nj_open_dirfd(const char *path) {
+#if defined(O_NOFOLLOW) && defined(O_DIRECTORY)
+	int flags = O_RDONLY | O_DIRECTORY;
+#ifdef O_CLOEXEC
+	flags |= O_CLOEXEC;
+#endif
+	return open(path, flags);
+#else
+	(void)path;
+	return -1;
+#endif
+}
+
 static hw_nextjs_snapshot *load_snapshot(const char *site_root, uint64_t generation, char *err, size_t err_cap) {
 	char next_dir[PATH_MAX];
 	if (!hw_nextjs_detect_dir(site_root, next_dir, sizeof(next_dir))) {
@@ -1178,8 +1490,15 @@ static hw_nextjs_snapshot *load_snapshot(const char *site_root, uint64_t generat
 	}
 	atomic_init(&snap->refs, 1);
 	snap->generation = generation;
+	snap->static_dirfd = -1;
+	snap->server_dirfd = -1;
+	snap->public_dirfd = -1;
+	snap->next_dirfd = -1;
+	snap->app_dirfd = -1;
+	snap->pages_dirfd = -1;
 	snprintf(snap->site_root, sizeof(snap->site_root), "%s", site_root);
 	snprintf(snap->next_dir, sizeof(snap->next_dir), "%s", next_dir);
+	snap->next_dirfd = nj_open_dirfd(snap->next_dir);
 
 	// Detect static export layout (`<next_dir>/_next/static`) vs standard `.next` layout.
 	char export_probe[PATH_MAX];
@@ -1189,26 +1508,39 @@ static hw_nextjs_snapshot *load_snapshot(const char *site_root, uint64_t generat
 		snprintf(snap->server_dir, sizeof(snap->server_dir), "%s", next_dir);
 		snprintf(snap->public_dir, sizeof(snap->public_dir), "%s", next_dir);
 		snap->has_public_dir = 1;
+		snap->static_dirfd = nj_open_dirfd(snap->static_dir);
+		snap->server_dirfd = nj_open_dirfd(snap->server_dir);
+		snap->public_dirfd = nj_open_dirfd(snap->public_dir);
 		char nf[PATH_MAX];
 		if (snprintf(nf, sizeof(nf), "%s/404.html", next_dir) > 0 && nj_file_exists(nf)) {
 			snap->has_not_found_export = 1;
 		}
 		snprintf(snap->build_id, sizeof(snap->build_id), "export");
+		finalize_snapshot_indexes(snap);
 		return snap;
 	}
 
 	if (snprintf(snap->server_dir, sizeof(snap->server_dir), "%s/server", next_dir) >= (int)sizeof(snap->server_dir) ||
 	    snprintf(snap->static_dir, sizeof(snap->static_dir), "%s/static", next_dir) >= (int)sizeof(snap->static_dir) ||
 	    snprintf(snap->public_dir, sizeof(snap->public_dir), "%s/public", site_root) >= (int)sizeof(snap->public_dir)) {
-		free(snap);
+		snapshot_unref(snap);
 		if (err && err_cap) snprintf(err, err_cap, "Next.js path too long");
 		return NULL;
 	}
-	snap->has_public_dir = nj_dir_exists(snap->public_dir);
+	snap->static_dirfd = nj_open_dirfd(snap->static_dir);
+	snap->server_dirfd = nj_open_dirfd(snap->server_dir);
+	snap->public_dirfd = nj_open_dirfd(snap->public_dir);
+	snap->has_public_dir = (snap->public_dirfd >= 0) ? 1 : nj_dir_exists(snap->public_dir);
 	{
 		char nf[PATH_MAX];
-		if (snprintf(nf, sizeof(nf), "%s/app", snap->server_dir) > 0 && nj_dir_exists(nf)) snap->has_app_dir = 1;
-		if (snprintf(nf, sizeof(nf), "%s/pages", snap->server_dir) > 0 && nj_dir_exists(nf)) snap->has_pages_dir = 1;
+		if (snprintf(nf, sizeof(nf), "%s/app", snap->server_dir) > 0) {
+			snap->app_dirfd = nj_open_dirfd(nf);
+			snap->has_app_dir = (snap->app_dirfd >= 0) ? 1 : nj_dir_exists(nf);
+		}
+		if (snprintf(nf, sizeof(nf), "%s/pages", snap->server_dir) > 0) {
+			snap->pages_dirfd = nj_open_dirfd(nf);
+			snap->has_pages_dir = (snap->pages_dirfd >= 0) ? 1 : nj_dir_exists(nf);
+		}
 		if (snap->has_app_dir && snprintf(nf, sizeof(nf), "%s/app/_not-found.html", snap->server_dir) > 0 &&
 		    nj_file_exists(nf)) {
 			snap->has_not_found_app = 1;
@@ -1240,6 +1572,7 @@ static hw_nextjs_snapshot *load_snapshot(const char *site_root, uint64_t generat
 	parse_app_path_routes_manifest(snap);
 	parse_routes_manifest(snap);
 	parse_prerender_manifest(snap);
+	finalize_snapshot_indexes(snap);
 
 	return snap;
 }
@@ -1248,47 +1581,63 @@ static hw_nextjs_snapshot *load_snapshot(const char *site_root, uint64_t generat
 // Part 3: Containment-safe file opening and HTTP request dispatch
 // ==============================================================================================
 
-static int hex_nibble_nj(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
-
 // Decode percent-encoded URL path (stopping at '?') and reject traversal, NUL, or backslashes.
-static int decode_clean_next_path(const char *target, char *out, size_t cap) {
+static int decode_clean_next_path(const char *target, char *out, size_t cap, size_t *len_out) {
 	if (!target || target[0] != '/') return -1;
 	size_t o = 0;
-	for (const char *p = target; *p && *p != '?'; p++) {
-		char ch = *p;
-		if (ch == '%') {
-			int hi = p[1] ? hex_nibble_nj(p[1]) : -1;
-			int lo = hi >= 0 && p[2] ? hex_nibble_nj(p[2]) : -1;
-			if (hi < 0 || lo < 0) return -1;
-			ch = (char)((hi << 4) | lo);
-			p += 2;
+	int saw_dot = 0;
+	int prev_slash = 0;
+	const unsigned char *p = (const unsigned char *)target;
+	while (*p && *p != '?') {
+		unsigned char ch = *p++;
+		uint8_t sp = NJ_PATH_SPECIAL[ch];
+		if (sp == 0) {
+			if (o + 1 >= cap) return -1;
+			out[o++] = (char)ch;
+			prev_slash = 0;
+			continue;
 		}
-		if (ch == '\0' || ch == '\\' || (unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return -1;
-		if (ch == '/' && o > 0 && out[o - 1] == '/') continue;
+		if (sp == 1) return -1;
+		if (ch == '%') {
+			int hi = *p ? NJ_HEX[*p] : -1;
+			int lo = hi >= 0 && p[1] ? NJ_HEX[p[1]] : -1;
+			if (hi < 0 || lo < 0) return -1;
+			unsigned char dec = (unsigned char)((hi << 4) | lo);
+			p += 2;
+			if (dec == '\0' || dec == '\\' || dec < 0x20 || dec == 0x7f) return -1;
+			ch = dec;
+		}
+		if (ch == '.') saw_dot = 1;
+		if (ch == '/') {
+			if (prev_slash) continue;
+			prev_slash = 1;
+		} else {
+			prev_slash = 0;
+		}
 		if (o + 1 >= cap) return -1;
-		out[o++] = ch;
+		out[o++] = (char)ch;
 	}
 	out[o] = '\0';
-	const char *seg = out;
-	while (*seg) {
-		if (*seg == '/') seg++;
-		const char *next = strchr(seg, '/');
-		size_t slen = next ? (size_t)(next - seg) : strlen(seg);
-		if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.')) return -1;
-		// Block hidden dotfiles (.env, .git, .DS_Store, etc.) except /.well-known/.
-		if (slen > 0 && seg[0] == '.' && !(slen == 11 && memcmp(seg, ".well-known", 11) == 0)) return -1;
-		if (!next) break;
-		seg = next + 1;
+	if (saw_dot) {
+		const char *seg = out;
+		while (*seg) {
+			if (*seg == '/') seg++;
+			const char *next = strchr(seg, '/');
+			size_t slen = next ? (size_t)(next - seg) : (size_t)((out + o) - seg);
+			if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.')) return -1;
+			// Block hidden dotfiles (.env, .git, .DS_Store, etc.) except /.well-known/.
+			if (slen > 0 && seg[0] == '.' && !(slen == 11 && memcmp(seg, ".well-known", 11) == 0)) return -1;
+			if (!next) break;
+			seg = next + 1;
+		}
 	}
+	if (len_out) *len_out = o;
 	return 0;
 }
 
-static int open_contained_next_file(const char *root, const char *rel_path, struct stat *st_out) {
+static int open_contained_next_file(int cached_dirfd, const char *root, const char *rel_path, struct stat *st_out,
+                                    int *dir_missing_out) {
+	if (dir_missing_out) *dir_missing_out = 0;
 	const char *p = rel_path;
 	while (*p == '/') p++;
 	if (!*p) return -1;
@@ -1298,33 +1647,28 @@ static int open_contained_next_file(const char *root, const char *rel_path, stru
 #ifdef O_CLOEXEC
 	dir_flags |= O_CLOEXEC;
 #endif
-	int dirfd = open(root, dir_flags);
-	if (dirfd < 0) return -1;
+	int owns_dirfd = 0;
+	int dirfd = cached_dirfd;
+	if (dirfd < 0) {
+		dirfd = open(root, dir_flags);
+		if (dirfd < 0) {
+			if (dir_missing_out && errno == ENOENT) *dir_missing_out = 1;
+			return -1;
+		}
+		owns_dirfd = 1;
+	}
 
 	int fd = -1;
 	char comp[NAME_MAX + 1];
 	while (*p) {
 		const char *slash = strchr(p, '/');
-		size_t clen = slash ? (size_t)(slash - p) : strlen(p);
-		if (clen == 0 || clen >= sizeof(comp) || (clen == 1 && p[0] == '.') ||
-		    (clen == 2 && p[0] == '.' && p[1] == '.')) {
-			close(dirfd);
-			return -1;
-		}
-		memcpy(comp, p, clen);
-		comp[clen] = '\0';
-
-		if (slash) {
-			int next = openat(dirfd, comp, dir_flags | O_NOFOLLOW);
-			close(dirfd);
-			if (next < 0) return -1;
-			dirfd = next;
-			p = slash + 1;
-			if (!*p) {
-				close(dirfd);
+		if (!slash) {
+			size_t clen = strlen(p);
+			if (clen == 0 || clen >= sizeof(comp) || (clen == 1 && p[0] == '.') ||
+			    (clen == 2 && p[0] == '.' && p[1] == '.')) {
+				if (owns_dirfd) close(dirfd);
 				return -1;
 			}
-		} else {
 			int file_flags = O_RDONLY | O_NOFOLLOW;
 #ifdef O_NONBLOCK
 			file_flags |= O_NONBLOCK;
@@ -1332,15 +1676,38 @@ static int open_contained_next_file(const char *root, const char *rel_path, stru
 #ifdef O_CLOEXEC
 			file_flags |= O_CLOEXEC;
 #endif
-			fd = openat(dirfd, comp, file_flags);
-			close(dirfd);
+			fd = openat(dirfd, p, file_flags);
+			if (owns_dirfd) close(dirfd);
 			dirfd = -1;
+			owns_dirfd = 0;
 			break;
 		}
+		size_t clen = (size_t)(slash - p);
+		if (clen == 0 || clen >= sizeof(comp) || (clen == 1 && p[0] == '.') ||
+		    (clen == 2 && p[0] == '.' && p[1] == '.')) {
+			if (owns_dirfd) close(dirfd);
+			return -1;
+		}
+		memcpy(comp, p, clen);
+		comp[clen] = '\0';
+		int next = openat(dirfd, comp, dir_flags | O_NOFOLLOW);
+		if (owns_dirfd) close(dirfd);
+		if (next < 0) {
+			if (dir_missing_out && errno == ENOENT) *dir_missing_out = 1;
+			return -1;
+		}
+		dirfd = next;
+		owns_dirfd = 1;
+		p = slash + 1;
+		if (!*p) {
+			close(dirfd);
+			return -1;
+		}
 	}
-	if (dirfd >= 0) close(dirfd);
+	if (owns_dirfd && dirfd >= 0) close(dirfd);
 	if (fd < 0) return -1;
 #else
+	(void)cached_dirfd;
 	char candidate[PATH_MAX];
 	int cn = snprintf(candidate, sizeof(candidate), "%s/%s", root, p);
 	if (cn <= 0 || (size_t)cn >= sizeof(candidate)) return -1;
@@ -1360,10 +1727,36 @@ static int open_contained_next_file(const char *root, const char *rel_path, stru
 	return fd;
 }
 
-// Strict Accept-Encoding token matcher (respects ;q=0; Safari-safe: zstd only when explicitly listed).
-static int nj_accepts_encoding(const char *hdr, const char *tok) {
-	if (!hdr || !*hdr || !tok || !*tok) return 0;
-	size_t tlen = strlen(tok);
+// Skip sidecar probes for extensions that are already compressed (avoids 3 wasted openat walks).
+static int nj_already_compressed(const char *path) {
+	const char *dot = strrchr(path, '.');
+	if (!dot) return 0;
+	dot++;
+	size_t len = strlen(dot);
+	char lc[6];
+	if (len < 2 || len > 5) return 0;
+	for (size_t i = 0; i < len; i++) lc[i] = (char)NJ_LOWER[(uint8_t)dot[i]];
+	switch (len) {
+	case 2:
+		return lc[0] == 'g' && lc[1] == 'z' ? 1 : (lc[0] == 'b' && lc[1] == 'r');
+	case 3:
+		return memcmp(lc, "png", 3) == 0 || memcmp(lc, "jpg", 3) == 0 || memcmp(lc, "gif", 3) == 0 ||
+		       memcmp(lc, "m4a", 3) == 0 || memcmp(lc, "mp3", 3) == 0 || memcmp(lc, "mp4", 3) == 0 ||
+		       memcmp(lc, "ogg", 3) == 0 || memcmp(lc, "zst", 3) == 0 || memcmp(lc, "zip", 3) == 0;
+	case 4:
+		return memcmp(lc, "jpeg", 4) == 0 || memcmp(lc, "webp", 4) == 0 || memcmp(lc, "avif", 4) == 0 ||
+		       memcmp(lc, "woff", 4) == 0 || memcmp(lc, "webm", 4) == 0;
+	case 5:
+		return memcmp(lc, "woff2", 5) == 0;
+	default:
+		return 0;
+	}
+}
+
+// Single-pass Accept-Encoding parser (respects ;q=0; Safari-safe: zstd only when explicitly listed).
+static unsigned nj_parse_enc_mask(const char *hdr) {
+	if (!hdr || !*hdr) return 0;
+	unsigned m = 0;
 	const char *p = hdr;
 	while (*p) {
 		while (*p == ' ' || *p == '\t' || *p == ',') p++;
@@ -1372,6 +1765,7 @@ static int nj_accepts_encoding(const char *hdr, const char *tok) {
 		while (*p && *p != ',' && *p != ';') p++;
 		const char *end = p;
 		while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+		size_t tlen = (size_t)(end - start);
 		int rejected = 0;
 		if (*p == ';') {
 			const char *q = strstr(p, "q=");
@@ -1394,39 +1788,47 @@ static int nj_accepts_encoding(const char *hdr, const char *tok) {
 			}
 			p = comma ? comma + 1 : p + strlen(p);
 		}
-		if (!rejected && (size_t)(end - start) == tlen && strncasecmp(start, tok, tlen) == 0) return 1;
+		if (!rejected) {
+			if (tlen == 4) {
+				unsigned char c0 = NJ_LOWER[(uint8_t)start[0]];
+				if (c0 == 'z' && NJ_LOWER[(uint8_t)start[1]] == 's' && NJ_LOWER[(uint8_t)start[2]] == 't' &&
+				    NJ_LOWER[(uint8_t)start[3]] == 'd') {
+					m |= 1u;
+				} else if (c0 == 'g' && NJ_LOWER[(uint8_t)start[1]] == 'z' && NJ_LOWER[(uint8_t)start[2]] == 'i' &&
+				           NJ_LOWER[(uint8_t)start[3]] == 'p') {
+					m |= 4u;
+				}
+			} else if (tlen == 2 && NJ_LOWER[(uint8_t)start[0]] == 'b' && NJ_LOWER[(uint8_t)start[1]] == 'r') {
+				m |= 2u;
+			}
+		}
 	}
-	return 0;
-}
-
-// Skip sidecar probes for extensions that are already compressed (avoids 3 wasted openat walks).
-static int nj_already_compressed(const char *path) {
-	const char *dot = strrchr(path, '.');
-	if (!dot) return 0;
-	dot++;
-	return strcasecmp(dot, "png") == 0 || strcasecmp(dot, "jpg") == 0 || strcasecmp(dot, "jpeg") == 0 ||
-	       strcasecmp(dot, "webp") == 0 || strcasecmp(dot, "avif") == 0 || strcasecmp(dot, "gif") == 0 ||
-	       strcasecmp(dot, "woff2") == 0 || strcasecmp(dot, "woff") == 0 || strcasecmp(dot, "m4a") == 0 ||
-	       strcasecmp(dot, "mp3") == 0 || strcasecmp(dot, "mp4") == 0 || strcasecmp(dot, "webm") == 0 ||
-	       strcasecmp(dot, "ogg") == 0 || strcasecmp(dot, "gz") == 0 || strcasecmp(dot, "br") == 0 ||
-	       strcasecmp(dot, "zst") == 0 || strcasecmp(dot, "zip") == 0;
-}
-
-static unsigned nj_parse_enc_mask(const char *accept_encoding) {
-	if (!accept_encoding || !*accept_encoding) return 0;
-	unsigned m = 0;
-	if (nj_accepts_encoding(accept_encoding, "zstd")) m |= 1u;
-	if (nj_accepts_encoding(accept_encoding, "br")) m |= 2u;
-	if (nj_accepts_encoding(accept_encoding, "gzip")) m |= 4u;
 	return m;
 }
 
-static int fill_static_target(const char *root, const char *rel_path, unsigned enc_mask,
+static size_t nj_fmt_hex_u64(uint64_t v, char *out) {
+	static const char hex[] = "0123456789abcdef";
+	char tmp[16];
+	size_t n = 0;
+	if (v == 0) {
+		out[0] = '0';
+		return 1;
+	}
+	while (v > 0) {
+		tmp[n++] = hex[v & 0xfu];
+		v >>= 4;
+	}
+	for (size_t i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+	return n;
+}
+
+static int fill_static_target(int cached_dirfd, const char *root, const char *rel_path, unsigned enc_mask,
                               const char *content_type_override, const char *cache_ctrl, int status,
                               hw_static_target *out) {
 	struct stat st;
 	int fd = -1;
 	const char *chosen_enc = NULL;
+	int dir_missing = 0;
 
 	// Negotiate precompressed sidecars (.zst -> .br -> .gz -> raw) for compressible assets only.
 	if (enc_mask && !nj_already_compressed(rel_path)) {
@@ -1434,31 +1836,41 @@ static int fill_static_target(const char *root, const char *rel_path, unsigned e
 			unsigned bit;
 			const char *tok;
 			const char *ext;
-		} encs[] = {{1u, "zstd", ".zst"}, {2u, "br", ".br"}, {4u, "gzip", ".gz"}};
+			size_t ext_len;
+		} encs[] = {{1u, "zstd", ".zst", 4}, {2u, "br", ".br", 3}, {4u, "gzip", ".gz", 3}};
 		char enc_rel[PATH_MAX];
-		for (size_t i = 0; i < sizeof(encs) / sizeof(encs[0]); i++) {
-			if (!(enc_mask & encs[i].bit)) continue;
-			int en = snprintf(enc_rel, sizeof(enc_rel), "%s%s", rel_path, encs[i].ext);
-			if (en > 0 && (size_t)en < sizeof(enc_rel)) {
-				fd = open_contained_next_file(root, enc_rel, &st);
+		size_t rlen = strlen(rel_path);
+		if (rlen + 5 < sizeof(enc_rel)) {
+			memcpy(enc_rel, rel_path, rlen);
+			for (size_t i = 0; i < sizeof(encs) / sizeof(encs[0]); i++) {
+				if (!(enc_mask & encs[i].bit)) continue;
+				memcpy(enc_rel + rlen, encs[i].ext, encs[i].ext_len + 1);
+				fd = open_contained_next_file(cached_dirfd, root, enc_rel, &st, &dir_missing);
 				if (fd >= 0) {
 					chosen_enc = encs[i].tok;
 					break;
 				}
+				if (dir_missing) return -1;
 			}
 		}
 	}
 	if (fd < 0) {
-		fd = open_contained_next_file(root, rel_path, &st);
+		fd = open_contained_next_file(cached_dirfd, root, rel_path, &st, NULL);
 		if (fd < 0) return -1;
 	}
-	memset(out, 0, sizeof(*out));
 	out->status = status;
 	out->fd = fd;
 	out->size = (uint64_t)st.st_size;
 	out->mtime = (int64_t)st.st_mtime;
-	snprintf(out->etag, sizeof(out->etag), "W/\"%llx-%llx\"", (unsigned long long)out->size,
-	         (unsigned long long)out->mtime);
+	size_t eo = 0;
+	out->etag[eo++] = 'W';
+	out->etag[eo++] = '/';
+	out->etag[eo++] = '"';
+	eo += nj_fmt_hex_u64(out->size, out->etag + eo);
+	out->etag[eo++] = '-';
+	eo += nj_fmt_hex_u64((uint64_t)out->mtime, out->etag + eo);
+	out->etag[eo++] = '"';
+	out->etag[eo] = '\0';
 	out->content_type = content_type_override ? content_type_override : hw_mime_type(rel_path);
 	out->content_encoding = chosen_enc;
 	out->cache_control = cache_ctrl;
@@ -1503,62 +1915,70 @@ static int try_prerendered_file(const hw_nextjs_snapshot *snap, const char *clea
 	if (snap->is_static_export) {
 		if (want_rsc) {
 			if (snprintf(rel, sizeof(rel), "%s.txt", trimmed) > 0 &&
-			    fill_static_target(snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8", cc, 200, out) ==
-			        0) {
+			    fill_static_target(snap->server_dirfd, snap->server_dir, rel, enc_mask,
+			                       "text/x-component; charset=utf-8", cc, 200, out) == 0) {
 				return 0;
 			}
 		}
 		if (snprintf(rel, sizeof(rel), "%s.html", trimmed) > 0 &&
-		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+		    fill_static_target(snap->server_dirfd, snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200,
+		                       out) == 0) {
 			return 0;
 		}
 		if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "%s/index.html", trimmed) > 0 &&
-		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+		    fill_static_target(snap->server_dirfd, snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200,
+		                       out) == 0) {
 			return 0;
 		}
 		return -1;
 	}
 
 	if (snap->has_app_dir) {
+		const char *app_sub = (trimmed[0] == '/') ? trimmed + 1 : trimmed;
 		if (want_rsc) {
 			// App Router RSC payload: .next/server/app/<path>.rsc
-			if (snprintf(rel, sizeof(rel), "app%s.rsc", trimmed) > 0 &&
-			    fill_static_target(snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8", cc, 200, out) ==
-			        0) {
+			if (snprintf(rel, sizeof(rel), "%s.rsc", app_sub) > 0 &&
+			    fill_static_target(snap->app_dirfd, snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8",
+			                       cc, 200, out) == 0) {
 				return 0;
 			}
-			if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "app%s/index.rsc", trimmed) > 0 &&
-			    fill_static_target(snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8", cc, 200, out) ==
-			        0) {
+			if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "%s/index.rsc", app_sub) > 0 &&
+			    fill_static_target(snap->app_dirfd, snap->server_dir, rel, enc_mask, "text/x-component; charset=utf-8",
+			                       cc, 200, out) == 0) {
 				return 0;
 			}
 		}
-		if (snprintf(rel, sizeof(rel), "app%s.html", trimmed) > 0 &&
-		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+		if (snprintf(rel, sizeof(rel), "%s.html", app_sub) > 0 &&
+		    fill_static_target(snap->app_dirfd, snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200,
+		                       out) == 0) {
 			return 0;
 		}
 		if (strcmp(trimmed, "/index") != 0) {
-			if (snprintf(rel, sizeof(rel), "app%s/index.html", trimmed) > 0 &&
-			    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+			if (snprintf(rel, sizeof(rel), "%s/index.html", app_sub) > 0 &&
+			    fill_static_target(snap->app_dirfd, snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc,
+			                       200, out) == 0) {
 				return 0;
 			}
 			// Next.js 15 App Router static metadata/route files (.next/server/app/<name>.body):
 			// favicon.ico, icon.png, apple-icon.png, robots.txt, sitemap.xml, opengraph-image.png, etc.
-			if (!want_rsc && snprintf(rel, sizeof(rel), "app%s.body", trimmed) > 0 &&
-			    fill_static_target(snap->server_dir, rel, enc_mask, hw_mime_type(trimmed), "public, max-age=86400", 200,
-			                       out) == 0) {
+			if (!want_rsc && snprintf(rel, sizeof(rel), "%s.body", app_sub) > 0 &&
+			    fill_static_target(snap->app_dirfd, snap->server_dir, rel, enc_mask, hw_mime_type(trimmed),
+			                       "public, max-age=86400", 200, out) == 0) {
 				return 0;
 			}
 		}
 	}
 
 	if (snap->has_pages_dir) {
-		if (snprintf(rel, sizeof(rel), "pages%s.html", trimmed) > 0 &&
-		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+		const char *pg_sub = (trimmed[0] == '/') ? trimmed + 1 : trimmed;
+		if (snprintf(rel, sizeof(rel), "%s.html", pg_sub) > 0 &&
+		    fill_static_target(snap->pages_dirfd, snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200,
+		                       out) == 0) {
 			return 0;
 		}
-		if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "pages%s/index.html", trimmed) > 0 &&
-		    fill_static_target(snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200, out) == 0) {
+		if (strcmp(trimmed, "/index") != 0 && snprintf(rel, sizeof(rel), "%s/index.html", pg_sub) > 0 &&
+		    fill_static_target(snap->pages_dirfd, snap->server_dir, rel, enc_mask, "text/html; charset=utf-8", cc, 200,
+		                       out) == 0) {
 			return 0;
 		}
 	}
@@ -1827,7 +2247,8 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 	static_out->status = 404;
 
 	char clean_raw[512];
-	if (decode_clean_next_path(req->path, clean_raw, sizeof(clean_raw)) != 0) {
+	size_t clean_len = 0;
+	if (decode_clean_next_path(req->path, clean_raw, sizeof(clean_raw), &clean_len) != 0) {
 		return HW_NEXTJS_BAD_PATH;
 	}
 
@@ -1836,12 +2257,14 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 
 	// Strip configured Next.js basePath (e.g. "/docs") if present.
 	const char *clean = clean_raw;
-	if (snap->base_path[0]) {
-		size_t bplen = strlen(snap->base_path);
-		if (strcmp(clean_raw, snap->base_path) == 0) {
+	if (snap->base_path_len > 0) {
+		size_t bplen = snap->base_path_len;
+		if (clean_len == bplen && memcmp(clean_raw, snap->base_path, bplen) == 0) {
 			clean = "/";
-		} else if (strncmp(clean_raw, snap->base_path, bplen) == 0 && clean_raw[bplen] == '/') {
+			clean_len = 1;
+		} else if (clean_len > bplen && memcmp(clean_raw, snap->base_path, bplen) == 0 && clean_raw[bplen] == '/') {
 			clean = clean_raw + bplen;
+			clean_len -= bplen;
 		} else {
 			snapshot_unref(snap);
 			return HW_NEXTJS_NOT_FOUND;
@@ -1852,18 +2275,17 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 	int want_rsc = is_rsc_request(req);
 	unsigned enc_mask = nj_parse_enc_mask(accept_encoding);
 
-	// 0. Static redirects from routes-manifest.json.
+	// 0. Static redirects from routes-manifest.json (O(1) hash lookup).
 	if (is_get_or_head && snap->redirect_count > 0) {
-		for (int i = 0; i < snap->redirect_count; i++) {
-			if (strcmp(snap->redirects[i].source, clean) == 0) {
-				hw_js_response_init(resp_out);
-				resp_out->status = snap->redirects[i].status_code;
-				snprintf(resp_out->content_type, sizeof(resp_out->content_type), "text/plain; charset=utf-8");
-				snprintf(resp_out->cache_control, sizeof(resp_out->cache_control), "no-store");
-				(void)hw_js_response_add_header(resp_out, "Location", snap->redirects[i].destination);
-				snapshot_unref(snap);
-				return HW_NEXTJS_DYNAMIC;
-			}
+		int ridx = lookup_redirect_idx(snap, clean, clean_len);
+		if (ridx >= 0) {
+			hw_js_response_init(resp_out);
+			resp_out->status = snap->redirects[ridx].status_code;
+			memcpy(resp_out->content_type, "text/plain; charset=utf-8", 26);
+			memcpy(resp_out->cache_control, "no-store", 9);
+			(void)hw_js_response_add_header(resp_out, "Location", snap->redirects[ridx].destination);
+			snapshot_unref(snap);
+			return HW_NEXTJS_DYNAMIC;
 		}
 	}
 
@@ -1874,8 +2296,8 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 			snapshot_unref(snap);
 			return HW_NEXTJS_NOT_FOUND;
 		}
-		if (fill_static_target(snap->static_dir, rel, enc_mask, NULL, "public, max-age=31536000, immutable", 200,
-		                       static_out) == 0) {
+		if (fill_static_target(snap->static_dirfd, snap->static_dir, rel, enc_mask, NULL,
+		                       "public, max-age=31536000, immutable", 200, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
@@ -1897,31 +2319,31 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 			char decoded_once[512];
 			size_t o = 0;
 			int ok = 1;
-			for (const char *p = raw_url; *p; p++) {
-				char ch = *p;
+			for (const unsigned char *p = (const unsigned char *)raw_url; *p; p++) {
+				unsigned char ch = *p;
 				if (ch == '%') {
-					int hi = p[1] ? hex_nibble_nj(p[1]) : -1;
-					int lo = hi >= 0 && p[2] ? hex_nibble_nj(p[2]) : -1;
+					int hi = p[1] ? NJ_HEX[p[1]] : -1;
+					int lo = hi >= 0 && p[2] ? NJ_HEX[p[2]] : -1;
 					if (hi < 0 || lo < 0) {
 						ok = 0;
 						break;
 					}
-					ch = (char)((hi << 4) | lo);
+					ch = (unsigned char)((hi << 4) | lo);
 					p += 2;
 				}
 				if (ch == '\0' || o + 1 >= sizeof(decoded_once)) {
 					ok = 0;
 					break;
 				}
-				decoded_once[o++] = ch;
+				decoded_once[o++] = (char)ch;
 			}
 			decoded_once[o] = '\0';
 			// Reject protocol-relative "//..." and external "http(s)://..." URLs to prevent SSRF.
 			if (ok && decoded_once[0] == '/' && decoded_once[1] != '/' &&
-			    decode_clean_next_path(decoded_once, clean_img, sizeof(clean_img)) == 0 &&
+			    decode_clean_next_path(decoded_once, clean_img, sizeof(clean_img), NULL) == 0 &&
 			    strcmp(clean_img, "/") != 0) {
-				if (fill_static_target(snap->public_dir, clean_img, enc_mask, NULL, "public, max-age=86400", 200,
-				                       static_out) == 0) {
+				if (fill_static_target(snap->public_dirfd, snap->public_dir, clean_img, enc_mask, NULL,
+				                       "public, max-age=86400", 200, static_out) == 0) {
 					snapshot_unref(snap);
 					return HW_NEXTJS_STATIC;
 				}
@@ -1934,7 +2356,7 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 	// 2. `/_next/data/<BUILD_ID>/*.json` -> Pages Router data endpoint.
 	if (!snap->is_static_export && strncmp(clean, "/_next/data/", 12) == 0) {
 		const char *after = clean + 12;
-		size_t bid_len = strlen(snap->build_id);
+		size_t bid_len = snap->build_id_len;
 		if (bid_len == 0 || strncmp(after, snap->build_id, bid_len) != 0 || after[bid_len] != '/') {
 			// Mismatched BUILD_ID: return 404 so the Next.js client triggers a full navigation reload.
 			snapshot_unref(snap);
@@ -1947,20 +2369,22 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 			return HW_NEXTJS_NOT_FOUND;
 		}
 		char cand[PATH_MAX];
-		if (snap->has_pages_dir && snprintf(cand, sizeof(cand), "pages/%s", data_rel) > 0 &&
-		    fill_static_target(snap->server_dir, cand, enc_mask, "application/json; charset=utf-8",
-		                       "public, max-age=0, must-revalidate", 200, static_out) == 0) {
+		if (snap->has_pages_dir &&
+		    fill_static_target(snap->pages_dirfd, snap->server_dir, data_rel, enc_mask,
+		                       "application/json; charset=utf-8", "public, max-age=0, must-revalidate", 200,
+		                       static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
-		if (snap->has_app_dir && snprintf(cand, sizeof(cand), "app/%s", data_rel) > 0 &&
-		    fill_static_target(snap->server_dir, cand, enc_mask, "application/json; charset=utf-8",
-		                       "public, max-age=0, must-revalidate", 200, static_out) == 0) {
+		if (snap->has_app_dir &&
+		    fill_static_target(snap->app_dirfd, snap->server_dir, data_rel, enc_mask,
+		                       "application/json; charset=utf-8", "public, max-age=0, must-revalidate", 200,
+		                       static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
 		if (snprintf(cand, sizeof(cand), "data/%s/%s", snap->build_id, data_rel) > 0 &&
-		    fill_static_target(snap->next_dir, cand, enc_mask, "application/json; charset=utf-8",
+		    fill_static_target(snap->next_dirfd, snap->next_dir, cand, enc_mask, "application/json; charset=utf-8",
 		                       "public, max-age=0, must-revalidate", 200, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
@@ -1968,27 +2392,20 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 		// Dynamic data route fallback: strip `.json` and match against Next.js routes.
 		char route_path[512];
 		size_t rlen = dlen - 5;
+		size_t route_len;
 		if (rlen == 5 && memcmp(data_rel, "index", 5) == 0) {
-			snprintf(route_path, sizeof(route_path), "/");
+			route_path[0] = '/';
+			route_path[1] = '\0';
+			route_len = 1;
 		} else {
 			if (rlen + 2 >= sizeof(route_path)) rlen = sizeof(route_path) - 2;
 			route_path[0] = '/';
 			memcpy(route_path + 1, data_rel, rlen);
 			route_path[rlen + 1] = '\0';
+			route_len = rlen + 1;
 		}
-		int best_idx = -1;
 		hw_nextjs_match best_match;
-		memset(&best_match, 0, sizeof(best_match));
-		best_match.priority = -1;
-		for (int i = 0; i < snap->route_count; i++) {
-			hw_nextjs_match m;
-			if (hw_nextjs_match_pattern(snap->routes[i].pattern, route_path, &m)) {
-				if (m.priority > best_match.priority) {
-					best_match = m;
-					best_idx = i;
-				}
-			}
-		}
+		int best_idx = match_best_route(snap, route_path, route_len, &best_match);
 		if (best_idx >= 0 && app->rt && app->rt->exec_api) {
 			hw_js_kv kvs[HW_JS_MAX_PARAMS];
 			for (size_t k = 0; k < best_match.param_count; k++) {
@@ -2014,7 +2431,8 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 
 	// 3. Static files under `<site_root>/public/*` (or `<export_dir>/*` for static exports).
 	if (is_get_or_head && strcmp(clean, "/") != 0 && snap->has_public_dir) {
-		if (fill_static_target(snap->public_dir, clean, enc_mask, NULL, "public, max-age=3600", 200, static_out) == 0) {
+		if (fill_static_target(snap->public_dirfd, snap->public_dir, clean, enc_mask, NULL, "public, max-age=3600", 200,
+		                       static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
@@ -2026,21 +2444,9 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 		return HW_NEXTJS_STATIC;
 	}
 
-	// 5. Match against loaded Next.js static + dynamic route table (highest priority wins; early exit on exact).
-	int best_idx = -1;
+	// 5. Match against loaded Next.js static (O(1) hash) + dynamic route table.
 	hw_nextjs_match best_match;
-	best_match.param_count = 0;
-	best_match.priority = -1;
-	for (int i = 0; i < snap->route_count; i++) {
-		hw_nextjs_match m;
-		if (hw_nextjs_match_pattern(snap->routes[i].pattern, clean, &m)) {
-			if (m.priority > best_match.priority) {
-				best_match = m;
-				best_idx = i;
-				if (best_match.priority == 3) break;
-			}
-		}
-	}
+	int best_idx = match_best_route(snap, clean, clean_len, &best_match);
 
 	if (best_idx >= 0 && app->rt) {
 		const nextjs_route *rt_entry = &snap->routes[best_idx];
@@ -2074,20 +2480,20 @@ int hw_nextjs_handle_http(hw_nextjs_app *app, const hw_js_request *req, const ch
 	// 6. Custom Next.js 404 page if present in `.next/server/app/_not-found.html`, `pages/404.html`, or `out/404.html`.
 	if (is_get_or_head) {
 		if (snap->has_not_found_export &&
-		    fill_static_target(snap->server_dir, "404.html", enc_mask, "text/html; charset=utf-8", "no-store", 404,
-		                       static_out) == 0) {
-			snapshot_unref(snap);
-			return HW_NEXTJS_STATIC;
-		}
-		if (snap->has_not_found_app &&
-		    fill_static_target(snap->server_dir, "app/_not-found.html", enc_mask, "text/html; charset=utf-8",
+		    fill_static_target(snap->server_dirfd, snap->server_dir, "404.html", enc_mask, "text/html; charset=utf-8",
 		                       "no-store", 404, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}
+		if (snap->has_not_found_app &&
+		    fill_static_target(snap->app_dirfd, snap->server_dir, "_not-found.html", enc_mask,
+		                       "text/html; charset=utf-8", "no-store", 404, static_out) == 0) {
+			snapshot_unref(snap);
+			return HW_NEXTJS_STATIC;
+		}
 		if (snap->has_not_found_pages &&
-		    fill_static_target(snap->server_dir, "pages/404.html", enc_mask, "text/html; charset=utf-8", "no-store",
-		                       404, static_out) == 0) {
+		    fill_static_target(snap->pages_dirfd, snap->server_dir, "404.html", enc_mask, "text/html; charset=utf-8",
+		                       "no-store", 404, static_out) == 0) {
 			snapshot_unref(snap);
 			return HW_NEXTJS_STATIC;
 		}

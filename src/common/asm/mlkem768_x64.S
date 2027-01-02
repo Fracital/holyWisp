@@ -852,6 +852,15 @@ hw_keccak_f1600_x4_avx2_asm:
 	vpsubw		\u, \out, \out
 .endm
 
+/* zmm_out = fqmul(zmm_a, zmm_b) with precomputed bq = lo16(b * qinv).
+ * Saves 1 vpmullw and cuts critical-path latency by ~5 cycles (zmm31 = q). */
+.macro FQMUL_K_AVX512 out, a, b, bq, t, u
+	vpmullw		\bq, \a, \t
+	vpmulhw		\b, \a, \out
+	vpmulhw		%zmm31, \t, \u
+	vpsubw		\u, \out, \out
+.endm
+
 /* zmm_a = barrett_reduce(zmm_a). Assumes zmm29 = 20159, zmm28 = 512, zmm31 = 3329. */
 .macro BARRETT_AVX512 a, t
 	vpmulhw		%zmm29, \a, \t
@@ -861,11 +870,25 @@ hw_keccak_f1600_x4_avx2_asm:
 	vpsubw		\t, \a, \a
 .endm
 
+/* Cooley-Tukey butterfly on full 32-lane zmm registers (precomputed zq). */
+.macro CT_BFLY_K_ZMM a, b, z, zq, t, u, v
+	FQMUL_K_AVX512	\t, \b, \z, \zq, \u, \v
+	vpsubw		\t, \a, \b
+	vpaddw		\t, \a, \a
+.endm
+
 /* Cooley-Tukey butterfly on full 32-lane zmm registers. */
 .macro CT_BFLY_ZMM a, b, z, t, u, v
 	FQMUL_AVX512	\t, \b, \z, \u, \v
 	vpsubw		\t, \a, \b
 	vpaddw		\t, \a, \a
+.endm
+
+/* Gentleman-Sande butterfly without Barrett (precomputed zq). */
+.macro GS_BFLY_NB_K_ZMM a, b, z, zq, t, u, v
+	vpsubw		\a, \b, \v
+	vpaddw		\b, \a, \a
+	FQMUL_K_AVX512	\b, \v, \z, \zq, \t, \u
 .endm
 
 /* Gentleman-Sande butterfly on full 32-lane zmm registers. */
@@ -880,14 +903,14 @@ hw_keccak_f1600_x4_avx2_asm:
  * void hw_mlkem768_ntt_avx512_asm(int16_t r[256], const int16_t zetas[128]);
  *
  * Full 256-coeff polynomial fits in zmm0..zmm7 (8 x 32 int16 = 512 B).
- * All 7 NTT layers run completely in registers with 1 load + 1 store per zmm.
+ * All 7 NTT layers run completely in registers with precomputed zeta*qinv.
  */
 .p2align 4
 .globl hw_mlkem768_ntt_avx512_asm
 .type hw_mlkem768_ntt_avx512_asm, @function
 hw_mlkem768_ntt_avx512_asm:
 	vpbroadcastw	.Lmlkem_q(%rip), %zmm31
-	vpbroadcastw	.Lmlkem_qinv(%rip), %zmm30
+	leaq		.Lmlkem_zetas_qinv(%rip), %rdx
 
 	vmovdqu16	(0*64)(%rdi), %zmm0
 	vmovdqu16	(1*64)(%rdi), %zmm1
@@ -900,28 +923,35 @@ hw_mlkem768_ntt_avx512_asm:
 
 	/* Layer 1: len = 128, k = 1 */
 	vpbroadcastw	2(%rsi), %zmm16
-	CT_BFLY_ZMM	%zmm0, %zmm4, %zmm16, %zmm8,  %zmm9,  %zmm10
-	CT_BFLY_ZMM	%zmm1, %zmm5, %zmm16, %zmm11, %zmm12, %zmm13
-	CT_BFLY_ZMM	%zmm2, %zmm6, %zmm16, %zmm8,  %zmm9,  %zmm10
-	CT_BFLY_ZMM	%zmm3, %zmm7, %zmm16, %zmm11, %zmm12, %zmm13
+	vpbroadcastw	2(%rdx), %zmm20
+	CT_BFLY_K_ZMM	%zmm0, %zmm4, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	CT_BFLY_K_ZMM	%zmm1, %zmm5, %zmm16, %zmm20, %zmm11, %zmm12, %zmm13
+	CT_BFLY_K_ZMM	%zmm2, %zmm6, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	CT_BFLY_K_ZMM	%zmm3, %zmm7, %zmm16, %zmm20, %zmm11, %zmm12, %zmm13
 
 	/* Layer 2: len = 64, k = 2, 3 */
 	vpbroadcastw	4(%rsi), %zmm16
 	vpbroadcastw	6(%rsi), %zmm17
-	CT_BFLY_ZMM	%zmm0, %zmm2, %zmm16, %zmm8,  %zmm9,  %zmm10
-	CT_BFLY_ZMM	%zmm1, %zmm3, %zmm16, %zmm11, %zmm12, %zmm13
-	CT_BFLY_ZMM	%zmm4, %zmm6, %zmm17, %zmm8,  %zmm9,  %zmm10
-	CT_BFLY_ZMM	%zmm5, %zmm7, %zmm17, %zmm11, %zmm12, %zmm13
+	vpbroadcastw	4(%rdx), %zmm20
+	vpbroadcastw	6(%rdx), %zmm21
+	CT_BFLY_K_ZMM	%zmm0, %zmm2, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	CT_BFLY_K_ZMM	%zmm1, %zmm3, %zmm16, %zmm20, %zmm11, %zmm12, %zmm13
+	CT_BFLY_K_ZMM	%zmm4, %zmm6, %zmm17, %zmm21, %zmm8,  %zmm9,  %zmm10
+	CT_BFLY_K_ZMM	%zmm5, %zmm7, %zmm17, %zmm21, %zmm11, %zmm12, %zmm13
 
 	/* Layer 3: len = 32, k = 4..7 */
 	vpbroadcastw	8(%rsi),  %zmm16
 	vpbroadcastw	10(%rsi), %zmm17
 	vpbroadcastw	12(%rsi), %zmm18
 	vpbroadcastw	14(%rsi), %zmm19
-	CT_BFLY_ZMM	%zmm0, %zmm1, %zmm16, %zmm8,  %zmm9,  %zmm10
-	CT_BFLY_ZMM	%zmm2, %zmm3, %zmm17, %zmm11, %zmm12, %zmm13
-	CT_BFLY_ZMM	%zmm4, %zmm5, %zmm18, %zmm8,  %zmm9,  %zmm10
-	CT_BFLY_ZMM	%zmm6, %zmm7, %zmm19, %zmm11, %zmm12, %zmm13
+	vpbroadcastw	8(%rdx),  %zmm20
+	vpbroadcastw	10(%rdx), %zmm21
+	vpbroadcastw	12(%rdx), %zmm22
+	vpbroadcastw	14(%rdx), %zmm23
+	CT_BFLY_K_ZMM	%zmm0, %zmm1, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	CT_BFLY_K_ZMM	%zmm2, %zmm3, %zmm17, %zmm21, %zmm11, %zmm12, %zmm13
+	CT_BFLY_K_ZMM	%zmm4, %zmm5, %zmm18, %zmm22, %zmm8,  %zmm9,  %zmm10
+	CT_BFLY_K_ZMM	%zmm6, %zmm7, %zmm19, %zmm23, %zmm11, %zmm12, %zmm13
 
 	/* Preload masks for in-zmm layers 4, 5, 6, 7. */
 	movl		$0x0000FFFF, %eax
@@ -936,26 +966,18 @@ hw_mlkem768_ntt_avx512_asm:
 	movl		$0x33333333, %eax
 	kmovd		%eax, %k7			/* l7 lo */
 
-	/* Process pairs of zmm regs across layers 4, 5, 6, 7 for ILP.
-	 * zmm24 = zetas[32..63] (for l6), zmm25 = zetas[64..95], zmm26 = zetas[96..127] (for l7). */
-	vmovdqu16	64(%rsi),  %zmm24
-	vmovdqu16	128(%rsi), %zmm25
-	vmovdqu16	192(%rsi), %zmm26
-	vmovdqa64	.Lntt512_idx_l6(%rip), %zmm28
-	vmovdqa64	.Lntt512_idx_l7(%rip), %zmm29
-	vpbroadcastw	.Lmlkem_4w(%rip), %zmm22
-	vpbroadcastw	.Lmlkem_8w(%rip), %zmm23
-
 	/* --- Layer 4 (len = 16) on all 8 ZMMs (k = 8..15) --- */
 	.macro NTT_L4_PAIR za, zb, ia, ib
 		vpbroadcastw	((8 + \ia) * 2)(%rsi), %zmm16
 		vpbroadcastw	((8 + \ib) * 2)(%rsi), %zmm17
+		vpbroadcastw	((8 + \ia) * 2)(%rdx), %zmm18
+		vpbroadcastw	((8 + \ib) * 2)(%rdx), %zmm19
 		vshufi64x2	$0x44, \za, \za, %zmm8
 		vshufi64x2	$0xEE, \za, \za, %zmm9
 		vshufi64x2	$0x44, \zb, \zb, %zmm11
 		vshufi64x2	$0xEE, \zb, \zb, %zmm12
-		FQMUL_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm19
-		FQMUL_AVX512	%zmm13, %zmm12, %zmm17, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm13, %zmm12, %zmm17, %zmm19, %zmm22, %zmm23
 		vpaddw		%zmm10, %zmm8,  \za{%k1}
 		vpsubw		%zmm10, %zmm8,  \za{%k2}
 		vpaddw		%zmm13, %zmm11, \zb{%k1}
@@ -972,12 +994,16 @@ hw_mlkem768_ntt_avx512_asm:
 		vpbroadcastw	((16 + 2 * \ia + 1) * 2)(%rsi), %zmm16{%k2}
 		vpbroadcastw	((16 + 2 * \ib) * 2)(%rsi), %zmm17
 		vpbroadcastw	((16 + 2 * \ib + 1) * 2)(%rsi), %zmm17{%k2}
+		vpbroadcastw	((16 + 2 * \ia) * 2)(%rdx), %zmm18
+		vpbroadcastw	((16 + 2 * \ia + 1) * 2)(%rdx), %zmm18{%k2}
+		vpbroadcastw	((16 + 2 * \ib) * 2)(%rdx), %zmm19
+		vpbroadcastw	((16 + 2 * \ib + 1) * 2)(%rdx), %zmm19{%k2}
 		vshufi64x2	$0xA0, \za, \za, %zmm8
 		vshufi64x2	$0xF5, \za, \za, %zmm9
 		vshufi64x2	$0xA0, \zb, \zb, %zmm11
 		vshufi64x2	$0xF5, \zb, \zb, %zmm12
-		FQMUL_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm19
-		FQMUL_AVX512	%zmm13, %zmm12, %zmm17, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm13, %zmm12, %zmm17, %zmm19, %zmm22, %zmm23
 		vpaddw		%zmm10, %zmm8,  \za{%k3}
 		vpsubw		%zmm10, %zmm8,  \za{%k4}
 		vpaddw		%zmm13, %zmm11, \zb{%k3}
@@ -989,10 +1015,16 @@ hw_mlkem768_ntt_avx512_asm:
 	NTT_L5_PAIR %zmm6, %zmm7, 6, 7
 
 	/* --- Layer 6 (len = 4) on all 8 ZMMs (k = 32..63) --- */
+	vmovdqu16	64(%rsi),  %zmm24
+	vmovdqu16	64(%rdx),  %zmm27
+	vmovdqa64	.Lntt512_idx_l6(%rip), %zmm28
+	vpbroadcastw	.Lmlkem_4w(%rip), %zmm22
 	.macro NTT_L6_PAIR za, zb, do_last
 		vpermw		%zmm24, %zmm28, %zmm16
+		vpermw		%zmm27, %zmm28, %zmm18
 		vpaddw		%zmm22, %zmm28, %zmm28
 		vpermw		%zmm24, %zmm28, %zmm17
+		vpermw		%zmm27, %zmm28, %zmm19
 		.if !\do_last
 			vpaddw	%zmm22, %zmm28, %zmm28
 		.endif
@@ -1000,8 +1032,8 @@ hw_mlkem768_ntt_avx512_asm:
 		vpshufd		$0xEE, \za, %zmm9
 		vpshufd		$0x44, \zb, %zmm11
 		vpshufd		$0xEE, \zb, %zmm12
-		FQMUL_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm19
-		FQMUL_AVX512	%zmm13, %zmm12, %zmm17, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm13, %zmm12, %zmm17, %zmm19, %zmm23, %zmm29
 		vpaddw		%zmm10, %zmm8,  \za{%k5}
 		vpsubw		%zmm10, %zmm8,  \za{%k6}
 		vpaddw		%zmm13, %zmm11, \zb{%k5}
@@ -1013,11 +1045,19 @@ hw_mlkem768_ntt_avx512_asm:
 	NTT_L6_PAIR %zmm6, %zmm7, 1
 
 	/* --- Layer 7 (len = 2) on all 8 ZMMs (k = 64..127) --- */
+	vmovdqu16	128(%rsi), %zmm25
+	vmovdqu16	192(%rsi), %zmm26
+	vmovdqu16	128(%rdx), %zmm27
+	vmovdqu16	192(%rdx), %zmm28
+	vmovdqa64	.Lntt512_idx_l7(%rip), %zmm29
+	vpbroadcastw	.Lmlkem_8w(%rip), %zmm23
 	knotd		%k7, %k6			/* k7 = 0x33333333, k6 = 0xCCCCCCCC */
-	.macro NTT_L7_PAIR za, zb, src_z, reset_idx
-		vpermw		\src_z, %zmm29, %zmm16
+	.macro NTT_L7_PAIR za, zb, src_z, src_zq, reset_idx
+		vpermw		\src_z,  %zmm29, %zmm16
+		vpermw		\src_zq, %zmm29, %zmm18
 		vpaddw		%zmm23, %zmm29, %zmm29
-		vpermw		\src_z, %zmm29, %zmm17
+		vpermw		\src_z,  %zmm29, %zmm17
+		vpermw		\src_zq, %zmm29, %zmm19
 		.if \reset_idx == 1
 			vmovdqa64 .Lntt512_idx_l7(%rip), %zmm29
 		.elseif \reset_idx == 0
@@ -1027,17 +1067,17 @@ hw_mlkem768_ntt_avx512_asm:
 		vpshufd		$0xF5, \za, %zmm9
 		vpshufd		$0xA0, \zb, %zmm11
 		vpshufd		$0xF5, \zb, %zmm12
-		FQMUL_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm19
-		FQMUL_AVX512	%zmm13, %zmm12, %zmm17, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm10, %zmm9,  %zmm16, %zmm18, %zmm20, %zmm21
+		FQMUL_K_AVX512	%zmm13, %zmm12, %zmm17, %zmm19, %zmm22, %zmm24
 		vpaddw		%zmm10, %zmm8,  \za{%k7}
 		vpsubw		%zmm10, %zmm8,  \za{%k6}
 		vpaddw		%zmm13, %zmm11, \zb{%k7}
 		vpsubw		%zmm13, %zmm11, \zb{%k6}
 	.endm
-	NTT_L7_PAIR %zmm0, %zmm1, %zmm25, 0
-	NTT_L7_PAIR %zmm2, %zmm3, %zmm25, 1
-	NTT_L7_PAIR %zmm4, %zmm5, %zmm26, 0
-	NTT_L7_PAIR %zmm6, %zmm7, %zmm26, 2
+	NTT_L7_PAIR %zmm0, %zmm1, %zmm25, %zmm27, 0
+	NTT_L7_PAIR %zmm2, %zmm3, %zmm25, %zmm27, 1
+	NTT_L7_PAIR %zmm4, %zmm5, %zmm26, %zmm28, 0
+	NTT_L7_PAIR %zmm6, %zmm7, %zmm26, %zmm28, 2
 
 	vmovdqu16	%zmm0, (0*64)(%rdi)
 	vmovdqu16	%zmm1, (1*64)(%rdi)
@@ -1059,16 +1099,18 @@ hw_mlkem768_ntt_avx512_asm:
 /*
  * void hw_mlkem768_invntt_avx512_asm(int16_t r[256], const int16_t zetas[128]);
  *
- * Full 256-coeff polynomial fits in zmm0..zmm7. All 7 layers + scaling by f=1441 in registers.
+ * Full 256-coeff polynomial fits in zmm0..zmm7. Lazy Barrett (only once after layer 5,
+ * proven overflow-free for |x| <= 3329 because max|fqmul(any, |z|<=1664)| = 2490 < 0.75q
+ * and 8*q = 26632 < 32767) + precomputed zeta*qinv on all 7 layers and final f = 1441.
  */
 .p2align 4
 .globl hw_mlkem768_invntt_avx512_asm
 .type hw_mlkem768_invntt_avx512_asm, @function
 hw_mlkem768_invntt_avx512_asm:
 	vpbroadcastw	.Lmlkem_q(%rip), %zmm31
-	vpbroadcastw	.Lmlkem_qinv(%rip), %zmm30
 	vpbroadcastw	.Lmlkem_barrett(%rip), %zmm29
 	vpbroadcastw	.Lmlkem_512(%rip), %zmm28
+	leaq		.Lmlkem_zetas_qinv(%rip), %rdx
 
 	vmovdqu16	(0*64)(%rdi), %zmm0
 	vmovdqu16	(1*64)(%rdi), %zmm1
@@ -1091,28 +1133,28 @@ hw_mlkem768_invntt_avx512_asm:
 	movl		$0x33333333, %eax
 	kmovd		%eax, %k7
 
-	/* --- Layer 7 (len = 2): k = 127 down to 64 --- */
+	/* --- Layer 7 (len = 2): k = 127 down to 64 (no Barrett) --- */
 	vmovdqu16	192(%rsi), %zmm25		/* zetas[96..127] */
 	vmovdqu16	128(%rsi), %zmm26		/* zetas[64..95] */
-	vmovdqa64	.Linv512_idx_l7(%rip), %zmm24	/* [31x4, 30x4, 29x4, 28x4, 27x4, 26x4, 25x4, 24x4] */
+	vmovdqu16	192(%rdx), %zmm27		/* zq[96..127] */
+	vmovdqu16	128(%rdx), %zmm30		/* zq[64..95] */
+	vmovdqa64	.Linv512_idx_l7(%rip), %zmm24
 	vpbroadcastw	.Lmlkem_8w(%rip), %zmm23
 
-	/* In GS_IN_ZMM: k_lo = lo mask, k_hi = hi mask */
-	.macro GS_IN_ZMM z, zeta, lo, hi, sum, diff, t, u, v, klo, khi
-		vpaddw		\hi, \lo, \sum
-		BARRETT_AVX512	\sum, \t
+	.macro GS_NB_IN_ZMM z, zeta, zetaq, lo, hi, diff, t, u, v, klo, khi
+		vpaddw		\hi, \lo, \z{\klo}
 		vpsubw		\lo, \hi, \diff
-		FQMUL_AVX512	\u, \diff, \zeta, \t, \v
-		vmovdqu16	\sum, \z{\klo}
-		vmovdqu16	\u,   \z{\khi}
+		FQMUL_K_AVX512	\u, \diff, \zeta, \zetaq, \t, \v
+		vmovdqu16	\u, \z{\khi}
 	.endm
 
-	/* Run Layer 7 using k7 (0x33333333) and k6 (0xCCCCCCCC temporarily) */
 	knotd		%k7, %k6
-	.macro INV_L7_PAIR za, zb, src_z, reset_idx
-		vpermw		\src_z, %zmm24, %zmm16
+	.macro INV_L7_PAIR za, zb, src_z, src_zq, reset_idx
+		vpermw		\src_z,  %zmm24, %zmm16
+		vpermw		\src_zq, %zmm24, %zmm18
 		vpsubw		%zmm23, %zmm24, %zmm24
-		vpermw		\src_z, %zmm24, %zmm17
+		vpermw		\src_z,  %zmm24, %zmm17
+		vpermw		\src_zq, %zmm24, %zmm19
 		.if \reset_idx == 1
 			vmovdqa64 .Linv512_idx_l7(%rip), %zmm24
 		.elseif \reset_idx == 0
@@ -1122,23 +1164,26 @@ hw_mlkem768_invntt_avx512_asm:
 		vpshufd		$0xF5, \za, %zmm9
 		vpshufd		$0xA0, \zb, %zmm11
 		vpshufd		$0xF5, \zb, %zmm12
-		GS_IN_ZMM	\za, %zmm16, %zmm8,  %zmm9,  %zmm10, %zmm18, %zmm19, %zmm20, %zmm21, %k7, %k6
-		GS_IN_ZMM	\zb, %zmm17, %zmm11, %zmm12, %zmm13, %zmm18, %zmm19, %zmm20, %zmm21, %k7, %k6
+		GS_NB_IN_ZMM	\za, %zmm16, %zmm18, %zmm8,  %zmm9,  %zmm10, %zmm14, %zmm20, %zmm21, %k7, %k6
+		GS_NB_IN_ZMM	\zb, %zmm17, %zmm19, %zmm11, %zmm12, %zmm13, %zmm15, %zmm22, %zmm21, %k7, %k6
 	.endm
-	INV_L7_PAIR %zmm0, %zmm1, %zmm25, 0
-	INV_L7_PAIR %zmm2, %zmm3, %zmm25, 1
-	INV_L7_PAIR %zmm4, %zmm5, %zmm26, 0
-	INV_L7_PAIR %zmm6, %zmm7, %zmm26, 2
+	INV_L7_PAIR %zmm0, %zmm1, %zmm25, %zmm27, 0
+	INV_L7_PAIR %zmm2, %zmm3, %zmm25, %zmm27, 1
+	INV_L7_PAIR %zmm4, %zmm5, %zmm26, %zmm30, 0
+	INV_L7_PAIR %zmm6, %zmm7, %zmm26, %zmm30, 2
 
-	/* --- Layer 6 (len = 4): k = 63 down to 32 --- */
-	knotd		%k5, %k6			/* restore k6 = 0xF0F0F0F0 */
-	vmovdqu16	64(%rsi), %zmm25		/* zetas[32..63] */
-	vmovdqa64	.Linv512_idx_l6(%rip), %zmm24	/* [31x8, 30x8, 29x8, 28x8] */
+	/* --- Layer 6 (len = 4): k = 63 down to 32 (no Barrett) --- */
+	knotd		%k5, %k6
+	vmovdqu16	64(%rsi), %zmm25
+	vmovdqu16	64(%rdx), %zmm27
+	vmovdqa64	.Linv512_idx_l6(%rip), %zmm24
 	vpbroadcastw	.Lmlkem_4w(%rip), %zmm23
 	.macro INV_L6_PAIR za, zb, do_last
 		vpermw		%zmm25, %zmm24, %zmm16
+		vpermw		%zmm27, %zmm24, %zmm18
 		vpsubw		%zmm23, %zmm24, %zmm24
 		vpermw		%zmm25, %zmm24, %zmm17
+		vpermw		%zmm27, %zmm24, %zmm19
 		.if !\do_last
 			vpsubw	%zmm23, %zmm24, %zmm24
 		.endif
@@ -1146,83 +1191,107 @@ hw_mlkem768_invntt_avx512_asm:
 		vpshufd		$0xEE, \za, %zmm9
 		vpshufd		$0x44, \zb, %zmm11
 		vpshufd		$0xEE, \zb, %zmm12
-		GS_IN_ZMM	\za, %zmm16, %zmm8,  %zmm9,  %zmm10, %zmm18, %zmm19, %zmm20, %zmm21, %k5, %k6
-		GS_IN_ZMM	\zb, %zmm17, %zmm11, %zmm12, %zmm13, %zmm18, %zmm19, %zmm20, %zmm21, %k5, %k6
+		GS_NB_IN_ZMM	\za, %zmm16, %zmm18, %zmm8,  %zmm9,  %zmm10, %zmm14, %zmm20, %zmm21, %k5, %k6
+		GS_NB_IN_ZMM	\zb, %zmm17, %zmm19, %zmm11, %zmm12, %zmm13, %zmm15, %zmm22, %zmm21, %k5, %k6
 	.endm
 	INV_L6_PAIR %zmm0, %zmm1, 0
 	INV_L6_PAIR %zmm2, %zmm3, 0
 	INV_L6_PAIR %zmm4, %zmm5, 0
 	INV_L6_PAIR %zmm6, %zmm7, 1
 
-	/* --- Layer 5 (len = 8): k = 31 down to 16 --- */
+	/* --- Layer 5 (len = 8): k = 31 down to 16 (no Barrett) --- */
 	.macro INV_L5_PAIR za, zb, ia, ib
 		vpbroadcastw	((31 - 2 * \ia) * 2)(%rsi), %zmm16
 		vpbroadcastw	((31 - 2 * \ia - 1) * 2)(%rsi), %zmm16{%k2}
 		vpbroadcastw	((31 - 2 * \ib) * 2)(%rsi), %zmm17
 		vpbroadcastw	((31 - 2 * \ib - 1) * 2)(%rsi), %zmm17{%k2}
+		vpbroadcastw	((31 - 2 * \ia) * 2)(%rdx), %zmm18
+		vpbroadcastw	((31 - 2 * \ia - 1) * 2)(%rdx), %zmm18{%k2}
+		vpbroadcastw	((31 - 2 * \ib) * 2)(%rdx), %zmm19
+		vpbroadcastw	((31 - 2 * \ib - 1) * 2)(%rdx), %zmm19{%k2}
 		vshufi64x2	$0xA0, \za, \za, %zmm8
 		vshufi64x2	$0xF5, \za, \za, %zmm9
 		vshufi64x2	$0xA0, \zb, \zb, %zmm11
 		vshufi64x2	$0xF5, \zb, \zb, %zmm12
-		GS_IN_ZMM	\za, %zmm16, %zmm8,  %zmm9,  %zmm10, %zmm18, %zmm19, %zmm20, %zmm21, %k3, %k4
-		GS_IN_ZMM	\zb, %zmm17, %zmm11, %zmm12, %zmm13, %zmm18, %zmm19, %zmm20, %zmm21, %k3, %k4
+		GS_NB_IN_ZMM	\za, %zmm16, %zmm18, %zmm8,  %zmm9,  %zmm10, %zmm14, %zmm20, %zmm21, %k3, %k4
+		GS_NB_IN_ZMM	\zb, %zmm17, %zmm19, %zmm11, %zmm12, %zmm13, %zmm15, %zmm22, %zmm21, %k3, %k4
 	.endm
 	INV_L5_PAIR %zmm0, %zmm1, 0, 1
 	INV_L5_PAIR %zmm2, %zmm3, 2, 3
 	INV_L5_PAIR %zmm4, %zmm5, 4, 5
 	INV_L5_PAIR %zmm6, %zmm7, 6, 7
 
-	/* --- Layer 4 (len = 16): k = 15 down to 8 --- */
+	/* Single Barrett pass after layer 5: brings all 256 coeffs back into [-1664, 1664]. */
+	BARRETT_AVX512	%zmm0, %zmm8
+	BARRETT_AVX512	%zmm1, %zmm9
+	BARRETT_AVX512	%zmm2, %zmm10
+	BARRETT_AVX512	%zmm3, %zmm11
+	BARRETT_AVX512	%zmm4, %zmm12
+	BARRETT_AVX512	%zmm5, %zmm13
+	BARRETT_AVX512	%zmm6, %zmm14
+	BARRETT_AVX512	%zmm7, %zmm15
+
+	/* --- Layer 4 (len = 16): k = 15 down to 8 (no Barrett) --- */
 	.macro INV_L4_PAIR za, zb, ia, ib
 		vpbroadcastw	((15 - \ia) * 2)(%rsi), %zmm16
 		vpbroadcastw	((15 - \ib) * 2)(%rsi), %zmm17
+		vpbroadcastw	((15 - \ia) * 2)(%rdx), %zmm18
+		vpbroadcastw	((15 - \ib) * 2)(%rdx), %zmm19
 		vshufi64x2	$0x44, \za, \za, %zmm8
 		vshufi64x2	$0xEE, \za, \za, %zmm9
 		vshufi64x2	$0x44, \zb, \zb, %zmm11
 		vshufi64x2	$0xEE, \zb, \zb, %zmm12
-		GS_IN_ZMM	\za, %zmm16, %zmm8,  %zmm9,  %zmm10, %zmm18, %zmm19, %zmm20, %zmm21, %k1, %k2
-		GS_IN_ZMM	\zb, %zmm17, %zmm11, %zmm12, %zmm13, %zmm18, %zmm19, %zmm20, %zmm21, %k1, %k2
+		GS_NB_IN_ZMM	\za, %zmm16, %zmm18, %zmm8,  %zmm9,  %zmm10, %zmm14, %zmm20, %zmm21, %k1, %k2
+		GS_NB_IN_ZMM	\zb, %zmm17, %zmm19, %zmm11, %zmm12, %zmm13, %zmm15, %zmm22, %zmm21, %k1, %k2
 	.endm
 	INV_L4_PAIR %zmm0, %zmm1, 0, 1
 	INV_L4_PAIR %zmm2, %zmm3, 2, 3
 	INV_L4_PAIR %zmm4, %zmm5, 4, 5
 	INV_L4_PAIR %zmm6, %zmm7, 6, 7
 
-	/* --- Layer 3 (len = 32): k = 7, 6, 5, 4 --- */
+	/* --- Layer 3 (len = 32): k = 7, 6, 5, 4 (no Barrett) --- */
 	vpbroadcastw	14(%rsi), %zmm16
 	vpbroadcastw	12(%rsi), %zmm17
 	vpbroadcastw	10(%rsi), %zmm18
 	vpbroadcastw	8(%rsi),  %zmm19
-	GS_BFLY_ZMM	%zmm0, %zmm1, %zmm16, %zmm8,  %zmm9,  %zmm10
-	GS_BFLY_ZMM	%zmm2, %zmm3, %zmm17, %zmm11, %zmm12, %zmm13
-	GS_BFLY_ZMM	%zmm4, %zmm5, %zmm18, %zmm8,  %zmm9,  %zmm10
-	GS_BFLY_ZMM	%zmm6, %zmm7, %zmm19, %zmm11, %zmm12, %zmm13
+	vpbroadcastw	14(%rdx), %zmm20
+	vpbroadcastw	12(%rdx), %zmm21
+	vpbroadcastw	10(%rdx), %zmm22
+	vpbroadcastw	8(%rdx),  %zmm23
+	GS_BFLY_NB_K_ZMM	%zmm0, %zmm1, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	GS_BFLY_NB_K_ZMM	%zmm2, %zmm3, %zmm17, %zmm21, %zmm11, %zmm12, %zmm13
+	GS_BFLY_NB_K_ZMM	%zmm4, %zmm5, %zmm18, %zmm22, %zmm8,  %zmm9,  %zmm10
+	GS_BFLY_NB_K_ZMM	%zmm6, %zmm7, %zmm19, %zmm23, %zmm11, %zmm12, %zmm13
 
-	/* --- Layer 2 (len = 64): k = 3, 2 --- */
+	/* --- Layer 2 (len = 64): k = 3, 2 (no Barrett) --- */
 	vpbroadcastw	6(%rsi), %zmm16
 	vpbroadcastw	4(%rsi), %zmm17
-	GS_BFLY_ZMM	%zmm0, %zmm2, %zmm16, %zmm8,  %zmm9,  %zmm10
-	GS_BFLY_ZMM	%zmm1, %zmm3, %zmm16, %zmm11, %zmm12, %zmm13
-	GS_BFLY_ZMM	%zmm4, %zmm6, %zmm17, %zmm8,  %zmm9,  %zmm10
-	GS_BFLY_ZMM	%zmm5, %zmm7, %zmm17, %zmm11, %zmm12, %zmm13
+	vpbroadcastw	6(%rdx), %zmm20
+	vpbroadcastw	4(%rdx), %zmm21
+	GS_BFLY_NB_K_ZMM	%zmm0, %zmm2, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	GS_BFLY_NB_K_ZMM	%zmm1, %zmm3, %zmm16, %zmm20, %zmm11, %zmm12, %zmm13
+	GS_BFLY_NB_K_ZMM	%zmm4, %zmm6, %zmm17, %zmm21, %zmm8,  %zmm9,  %zmm10
+	GS_BFLY_NB_K_ZMM	%zmm5, %zmm7, %zmm17, %zmm21, %zmm11, %zmm12, %zmm13
 
-	/* --- Layer 1 (len = 128): k = 1 --- */
+	/* --- Layer 1 (len = 128): k = 1 (no Barrett) --- */
 	vpbroadcastw	2(%rsi), %zmm16
-	GS_BFLY_ZMM	%zmm0, %zmm4, %zmm16, %zmm8,  %zmm9,  %zmm10
-	GS_BFLY_ZMM	%zmm1, %zmm5, %zmm16, %zmm11, %zmm12, %zmm13
-	GS_BFLY_ZMM	%zmm2, %zmm6, %zmm16, %zmm8,  %zmm9,  %zmm10
-	GS_BFLY_ZMM	%zmm3, %zmm7, %zmm16, %zmm11, %zmm12, %zmm13
+	vpbroadcastw	2(%rdx), %zmm20
+	GS_BFLY_NB_K_ZMM	%zmm0, %zmm4, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	GS_BFLY_NB_K_ZMM	%zmm1, %zmm5, %zmm16, %zmm20, %zmm11, %zmm12, %zmm13
+	GS_BFLY_NB_K_ZMM	%zmm2, %zmm6, %zmm16, %zmm20, %zmm8,  %zmm9,  %zmm10
+	GS_BFLY_NB_K_ZMM	%zmm3, %zmm7, %zmm16, %zmm20, %zmm11, %zmm12, %zmm13
 
-	/* --- Scale all 256 coefficients by f = 1441 --- */
+	/* --- Scale all 256 coefficients by f = 1441 (f_qinv = -10079) --- */
 	vpbroadcastw	.Lmlkem_f(%rip), %zmm16
-	FQMUL_AVX512	%zmm0, %zmm0, %zmm16, %zmm8,  %zmm9
-	FQMUL_AVX512	%zmm1, %zmm1, %zmm16, %zmm10, %zmm11
-	FQMUL_AVX512	%zmm2, %zmm2, %zmm16, %zmm12, %zmm13
-	FQMUL_AVX512	%zmm3, %zmm3, %zmm16, %zmm14, %zmm15
-	FQMUL_AVX512	%zmm4, %zmm4, %zmm16, %zmm8,  %zmm9
-	FQMUL_AVX512	%zmm5, %zmm5, %zmm16, %zmm10, %zmm11
-	FQMUL_AVX512	%zmm6, %zmm6, %zmm16, %zmm12, %zmm13
-	FQMUL_AVX512	%zmm7, %zmm7, %zmm16, %zmm14, %zmm15
+	vpbroadcastw	.Lmlkem_f_qinv(%rip), %zmm17
+	FQMUL_K_AVX512	%zmm0, %zmm0, %zmm16, %zmm17, %zmm8,  %zmm9
+	FQMUL_K_AVX512	%zmm1, %zmm1, %zmm16, %zmm17, %zmm10, %zmm11
+	FQMUL_K_AVX512	%zmm2, %zmm2, %zmm16, %zmm17, %zmm12, %zmm13
+	FQMUL_K_AVX512	%zmm3, %zmm3, %zmm16, %zmm17, %zmm14, %zmm15
+	FQMUL_K_AVX512	%zmm4, %zmm4, %zmm16, %zmm17, %zmm8,  %zmm9
+	FQMUL_K_AVX512	%zmm5, %zmm5, %zmm16, %zmm17, %zmm10, %zmm11
+	FQMUL_K_AVX512	%zmm6, %zmm6, %zmm16, %zmm17, %zmm12, %zmm13
+	FQMUL_K_AVX512	%zmm7, %zmm7, %zmm16, %zmm17, %zmm14, %zmm15
 
 	vmovdqu16	%zmm0, (0*64)(%rdi)
 	vmovdqu16	%zmm1, (1*64)(%rdi)
@@ -1233,7 +1302,7 @@ hw_mlkem768_invntt_avx512_asm:
 	vmovdqu16	%zmm6, (6*64)(%rdi)
 	vmovdqu16	%zmm7, (7*64)(%rdi)
 
-	.purgem GS_IN_ZMM
+	.purgem GS_NB_IN_ZMM
 	.purgem INV_L7_PAIR
 	.purgem INV_L6_PAIR
 	.purgem INV_L5_PAIR
@@ -1246,24 +1315,31 @@ hw_mlkem768_invntt_avx512_asm:
  * void hw_mlkem768_basemul_acc_avx512_asm(int16_t r[256], const int16_t a[3*256],
  *                                         const int16_t b[3*256], const int16_t zetas[128]);
  *
- * Processes 32 coefficients (8 pairs of (z, -z)) per iteration, 8 iterations total.
+ * Uses delayed 32-bit vpmaddwd accumulation across all 3 polyvec lanes, then a single
+ * 32-bit Montgomery reduction per output polynomial pair (saves 2/3 of all reductions!).
+ * Processes 32 coefficients per iteration (8 iterations total).
  */
-.macro BASEMUL_ZMM_STEP aoff, boff, acc, first
+.macro MRED32_ZMM dst, t
+	vpmulld		%zmm27, \dst, \t
+	vpslld		$16, \t, \t
+	vpsrad		$16, \t, \t
+	vpmulld		%zmm26, \t, \t
+	vpsubd		\t, \dst, \dst
+	vpsrad		$16, \dst, \dst
+.endm
+
+.macro BASEMUL_ACC_32_STEP aoff, boff, acc00, acc11, accodd
 	vmovdqu16	\aoff(%rsi, %rax), %zmm0
 	vmovdqu16	\boff(%rdx, %rax), %zmm1
-	vpshufb		%zmm25, %zmm0, %zmm2		/* dup even */
-	vpshufb		%zmm24, %zmm0, %zmm3		/* dup odd */
-	vpshufb		%zmm23, %zmm1, %zmm4		/* swap pairs */
-	FQMUL_AVX512	%zmm5, %zmm2, %zmm1, %zmm6, %zmm7
-	FQMUL_AVX512	%zmm8, %zmm3, %zmm4, %zmm6, %zmm7
-	FQMUL_AVX512	%zmm9, %zmm8, %zmm16, %zmm6, %zmm7
-	vmovdqu16	%zmm9, %zmm8{%k1}		/* even words = fqmul(t1, z), odd = t1 */
-	vpaddw		%zmm5, %zmm8, %zmm8
-	.if \first
-		vmovdqa64	%zmm8, \acc
-	.else
-		vpaddw		%zmm8, \acc, \acc
-	.endif
+	vpshufb		%zmm23, %zmm1, %zmm2		/* swap (b0, b1) -> (b1, b0) */
+	vpandd		%zmm25, %zmm0, %zmm3		/* even words of a, odd = 0 */
+	vpandd		%zmm24, %zmm0, %zmm4		/* odd words of a, even = 0 */
+	vpmaddwd	%zmm2, %zmm0, %zmm5		/* a0*b1 + a1*b0 */
+	vpmaddwd	%zmm1, %zmm3, %zmm6		/* a0*b0 */
+	vpmaddwd	%zmm1, %zmm4, %zmm7		/* a1*b1 */
+	vpaddd		%zmm5, \accodd, \accodd
+	vpaddd		%zmm6, \acc00, \acc00
+	vpaddd		%zmm7, \acc11, \acc11
 .endm
 
 .p2align 4
@@ -1271,50 +1347,93 @@ hw_mlkem768_invntt_avx512_asm:
 .type hw_mlkem768_basemul_acc_avx512_asm, @function
 hw_mlkem768_basemul_acc_avx512_asm:
 	vpbroadcastw	.Lmlkem_q(%rip), %zmm31
-	vpbroadcastw	.Lmlkem_qinv(%rip), %zmm30
 	vpbroadcastw	.Lmlkem_barrett(%rip), %zmm29
 	vpbroadcastw	.Lmlkem_512(%rip), %zmm28
-	vmovdqa64	.Lbm512_dup_even(%rip), %zmm25
-	vmovdqa64	.Lbm512_dup_odd(%rip), %zmm24
+	vpbroadcastd	.Lmlkem_qinv_d(%rip), %zmm27
+	vpbroadcastd	.Lmlkem_q_d(%rip), %zmm26
+	vpbroadcastd	.Lmlkem_lo16_mask(%rip), %zmm25
+	vpbroadcastd	.Lmlkem_hi16_mask(%rip), %zmm24
 	vmovdqa64	.Lbm512_swap(%rip), %zmm23
-	vmovdqa64	.Lbm512_zidx(%rip), %zmm22
+	vmovdqa64	.Lbm512_zidx_d(%rip), %zmm22
 	vmovdqu16	128(%rcx), %zmm21		/* zetas[64..95] */
 	vmovdqu16	192(%rcx), %zmm20		/* zetas[96..127] */
-	vpbroadcastw	.Lmlkem_8w(%rip), %zmm19
-	movl		$0x55555555, %eax
-	kmovd		%eax, %k1
-	movl		$0xCCCCCCCC, %eax		/* negate positions 2,3 mod 4 */
+	leaq		.Lmlkem_zetas_qinv(%rip), %r8
+	vmovdqu16	128(%r8), %zmm19		/* zq[64..95] */
+	vmovdqu16	192(%r8), %zmm18		/* zq[96..127] */
+	vpbroadcastw	.Lmlkem_8w(%rip), %zmm17
+	movl		$0x44444444, %eax		/* negate low words of odd pairs (word 2 mod 4) */
 	kmovd		%eax, %k2
-	vpxorq		%zmm18, %zmm18, %zmm18
+	vpxorq		%zmm16, %zmm16, %zmm16
 
 	xorl		%eax, %eax
 .Lbm512_loop_lo:
-	vpermw		%zmm21, %zmm22, %zmm16
-	vpsubw		%zmm16, %zmm18, %zmm16{%k2}
-	vpaddw		%zmm19, %zmm22, %zmm22
-	BASEMUL_ZMM_STEP	0,    0,    %zmm11, 1
-	BASEMUL_ZMM_STEP	512,  512,  %zmm11, 0
-	BASEMUL_ZMM_STEP	1024, 1024, %zmm11, 0
-	BARRETT_AVX512		%zmm11, %zmm2
-	vmovdqu16		%zmm11, (%rdi, %rax)
+	/* Compute zeta vector [z0, -z0, z1, -z1, ...] in low 16 bits of each dword */
+	vpermw		%zmm21, %zmm22, %zmm14
+	vpermw		%zmm19, %zmm22, %zmm15
+	vpsubw		%zmm14, %zmm16, %zmm14{%k2}
+	vpsubw		%zmm15, %zmm16, %zmm15{%k2}
+	vpaddw		%zmm17, %zmm22, %zmm22
+
+	vmovdqu16	0(%rsi, %rax), %zmm0
+	vmovdqu16	0(%rdx, %rax), %zmm1
+	vpshufb		%zmm23, %zmm1, %zmm2
+	vpandd		%zmm25, %zmm0, %zmm3
+	vpandd		%zmm24, %zmm0, %zmm4
+	vpmaddwd	%zmm2, %zmm0, %zmm10		/* sodd */
+	vpmaddwd	%zmm1, %zmm3, %zmm8		/* s00 */
+	vpmaddwd	%zmm1, %zmm4, %zmm9		/* s11 */
+	BASEMUL_ACC_32_STEP	512,  512,  %zmm8, %zmm9, %zmm10
+	BASEMUL_ACC_32_STEP	1024, 1024, %zmm8, %zmm9, %zmm10
+
+	MRED32_ZMM	%zmm8,  %zmm11
+	MRED32_ZMM	%zmm9,  %zmm12
+	MRED32_ZMM	%zmm10, %zmm13
+	FQMUL_K_AVX512	%zmm9, %zmm9, %zmm14, %zmm15, %zmm11, %zmm12
+	vpaddw		%zmm8, %zmm9, %zmm8
+	vpslld		$16, %zmm10, %zmm10
+	vpandd		%zmm25, %zmm8, %zmm8
+	vpord		%zmm10, %zmm8, %zmm8
+	BARRETT_AVX512	%zmm8, %zmm2
+	vmovdqu16	%zmm8, (%rdi, %rax)
 	addq		$64, %rax
 	cmpq		$256, %rax
 	jb		.Lbm512_loop_lo
 
-	vmovdqa64	.Lbm512_zidx(%rip), %zmm22
+	vmovdqa64	.Lbm512_zidx_d(%rip), %zmm22
 .Lbm512_loop_hi:
-	vpermw		%zmm20, %zmm22, %zmm16
-	vpsubw		%zmm16, %zmm18, %zmm16{%k2}
-	vpaddw		%zmm19, %zmm22, %zmm22
-	BASEMUL_ZMM_STEP	0,    0,    %zmm11, 1
-	BASEMUL_ZMM_STEP	512,  512,  %zmm11, 0
-	BASEMUL_ZMM_STEP	1024, 1024, %zmm11, 0
-	BARRETT_AVX512		%zmm11, %zmm2
-	vmovdqu16		%zmm11, (%rdi, %rax)
+	vpermw		%zmm20, %zmm22, %zmm14
+	vpermw		%zmm18, %zmm22, %zmm15
+	vpsubw		%zmm14, %zmm16, %zmm14{%k2}
+	vpsubw		%zmm15, %zmm16, %zmm15{%k2}
+	vpaddw		%zmm17, %zmm22, %zmm22
+
+	vmovdqu16	0(%rsi, %rax), %zmm0
+	vmovdqu16	0(%rdx, %rax), %zmm1
+	vpshufb		%zmm23, %zmm1, %zmm2
+	vpandd		%zmm25, %zmm0, %zmm3
+	vpandd		%zmm24, %zmm0, %zmm4
+	vpmaddwd	%zmm2, %zmm0, %zmm10
+	vpmaddwd	%zmm1, %zmm3, %zmm8
+	vpmaddwd	%zmm1, %zmm4, %zmm9
+	BASEMUL_ACC_32_STEP	512,  512,  %zmm8, %zmm9, %zmm10
+	BASEMUL_ACC_32_STEP	1024, 1024, %zmm8, %zmm9, %zmm10
+
+	MRED32_ZMM	%zmm8,  %zmm11
+	MRED32_ZMM	%zmm9,  %zmm12
+	MRED32_ZMM	%zmm10, %zmm13
+	FQMUL_K_AVX512	%zmm9, %zmm9, %zmm14, %zmm15, %zmm11, %zmm12
+	vpaddw		%zmm8, %zmm9, %zmm8
+	vpslld		$16, %zmm10, %zmm10
+	vpandd		%zmm25, %zmm8, %zmm8
+	vpord		%zmm10, %zmm8, %zmm8
+	BARRETT_AVX512	%zmm8, %zmm2
+	vmovdqu16	%zmm8, (%rdi, %rax)
 	addq		$64, %rax
 	cmpq		$512, %rax
 	jb		.Lbm512_loop_hi
 
+	.purgem MRED32_ZMM
+	.purgem BASEMUL_ACC_32_STEP
 	vzeroupper
 	ret
 .size hw_mlkem768_basemul_acc_avx512_asm, .-hw_mlkem768_basemul_acc_avx512_asm
@@ -1368,8 +1487,8 @@ hw_mlkem768_poly_reduce_avx512_asm:
 .type hw_mlkem768_poly_tomont_avx512_asm, @function
 hw_mlkem768_poly_tomont_avx512_asm:
 	vpbroadcastw	.Lmlkem_q(%rip), %zmm31
-	vpbroadcastw	.Lmlkem_qinv(%rip), %zmm30
 	vpbroadcastw	.Lmlkem_mont_f(%rip), %zmm16
+	vpbroadcastw	.Lmlkem_mont_f_qinv(%rip), %zmm17
 
 	vmovdqu16	(0*64)(%rdi), %zmm0
 	vmovdqu16	(1*64)(%rdi), %zmm1
@@ -1380,14 +1499,14 @@ hw_mlkem768_poly_tomont_avx512_asm:
 	vmovdqu16	(6*64)(%rdi), %zmm6
 	vmovdqu16	(7*64)(%rdi), %zmm7
 
-	FQMUL_AVX512	%zmm0, %zmm0, %zmm16, %zmm8,  %zmm9
-	FQMUL_AVX512	%zmm1, %zmm1, %zmm16, %zmm10, %zmm11
-	FQMUL_AVX512	%zmm2, %zmm2, %zmm16, %zmm12, %zmm13
-	FQMUL_AVX512	%zmm3, %zmm3, %zmm16, %zmm14, %zmm15
-	FQMUL_AVX512	%zmm4, %zmm4, %zmm16, %zmm8,  %zmm9
-	FQMUL_AVX512	%zmm5, %zmm5, %zmm16, %zmm10, %zmm11
-	FQMUL_AVX512	%zmm6, %zmm6, %zmm16, %zmm12, %zmm13
-	FQMUL_AVX512	%zmm7, %zmm7, %zmm16, %zmm14, %zmm15
+	FQMUL_K_AVX512	%zmm0, %zmm0, %zmm16, %zmm17, %zmm8,  %zmm9
+	FQMUL_K_AVX512	%zmm1, %zmm1, %zmm16, %zmm17, %zmm10, %zmm11
+	FQMUL_K_AVX512	%zmm2, %zmm2, %zmm16, %zmm17, %zmm12, %zmm13
+	FQMUL_K_AVX512	%zmm3, %zmm3, %zmm16, %zmm17, %zmm14, %zmm15
+	FQMUL_K_AVX512	%zmm4, %zmm4, %zmm16, %zmm17, %zmm8,  %zmm9
+	FQMUL_K_AVX512	%zmm5, %zmm5, %zmm16, %zmm17, %zmm10, %zmm11
+	FQMUL_K_AVX512	%zmm6, %zmm6, %zmm16, %zmm17, %zmm12, %zmm13
+	FQMUL_K_AVX512	%zmm7, %zmm7, %zmm16, %zmm17, %zmm14, %zmm15
 
 	vmovdqu16	%zmm0, (0*64)(%rdi)
 	vmovdqu16	%zmm1, (1*64)(%rdi)
@@ -1401,13 +1520,10 @@ hw_mlkem768_poly_tomont_avx512_asm:
 	ret
 .size hw_mlkem768_poly_tomont_avx512_asm, .-hw_mlkem768_poly_tomont_avx512_asm
 
-/* Helper: canonicalize 32 int16 coefficients in zmm a to [0, q-1]. */
+/* Helper: canonicalize 32 int16 coefficients in zmm a to [0, q-1].
+ * BARRETT_AVX512 always outputs [-1664, 1664] for every int16_t, so one caddq suffices. */
 .macro CSUBQ_AVX512 a, t
 	BARRETT_AVX512	\a, \t
-	vpsraw		$15, \a, \t
-	vpandq		%zmm31, \t, \t
-	vpaddw		\t, \a, \a
-	vpsubw		%zmm31, \a, \a
 	vpsraw		$15, \a, \t
 	vpandq		%zmm31, \t, \t
 	vpaddw		\t, \a, \a
@@ -1473,17 +1589,25 @@ hw_mlkem768_poly_compress4_avx512_asm:
 	xorl		%ecx, %ecx
 .Lc4_512_loop:
 	vmovdqu16	(%rsi, %rax), %zmm0
+	vmovdqu16	64(%rsi, %rax), %zmm2
 	CSUBQ_AVX512	%zmm0, %zmm1
+	CSUBQ_AVX512	%zmm2, %zmm3
 	vpsllw		$4, %zmm0, %zmm0
+	vpsllw		$4, %zmm2, %zmm2
 	vpaddw		%zmm27, %zmm0, %zmm0
+	vpaddw		%zmm27, %zmm2, %zmm2
 	vpmulhuw	%zmm26, %zmm0, %zmm0
+	vpmulhuw	%zmm26, %zmm2, %zmm2
 	vpsrlw		$4, %zmm0, %zmm0
+	vpsrlw		$4, %zmm2, %zmm2
 	vpandq		%zmm25, %zmm0, %zmm0
-	/* Pack pairs (c0, c1) -> c0 | (c1 << 4) in low byte of each dword, then pack to 16 bytes */
-	vpmaddwd	%zmm24, %zmm0, %zmm0		/* 16 dwords, each low byte is a packed byte */
-	vpmovdb		%zmm0, (%rdi, %rcx)		/* stores 16 bytes directly! */
-	addq		$64, %rax
-	addq		$16, %rcx
+	vpandq		%zmm25, %zmm2, %zmm2
+	vpmaddwd	%zmm24, %zmm0, %zmm0
+	vpmaddwd	%zmm24, %zmm2, %zmm2
+	vpmovdb		%zmm0, (%rdi, %rcx)
+	vpmovdb		%zmm2, 16(%rdi, %rcx)
+	addq		$128, %rax
+	addq		$32, %rcx
 	cmpq		$512, %rax
 	jb		.Lc4_512_loop
 	vzeroupper
@@ -2042,6 +2166,18 @@ hw_keccak_f1600_x8_avx512_asm:
 .Lbm512_zidx:
 	.short 0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3
 	.short 4,4,4,4, 5,5,5,5, 6,6,6,6, 7,7,7,7
+.Lbm512_zidx_d:
+	.short 0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3
+	.short 4,4,4,4, 5,5,5,5, 6,6,6,6, 7,7,7,7
+.Lmlkem_zetas_qinv:
+	.short -20,31498,14745,787,13525,-12402,28191,-16694,-20907,27758,-3799,-15690,10690,1358,-11202,31164
+	.short -5827,17363,-26360,-29057,5571,-1102,21438,-26242,-28073,24313,-10532,8800,18426,8859,26675,-16163
+	.short -5689,-6516,1496,30967,-23565,20179,20710,25080,-12796,26616,16064,-12442,9134,-650,-25986,27837
+	.short 19883,-28250,-15887,-8898,-28309,9075,-30199,18249,13426,14017,-29156,-12757,16832,4311,-24155,-17915
+	.short -335,11182,-11477,13387,-32227,-14233,20494,-21655,-27738,13131,945,-4587,-14883,23092,6182,5493
+	.short 32010,-32502,10631,30317,29175,-18741,-28762,12639,-18486,20100,17560,18525,-14430,19529,-5276,-12619
+	.short -31183,20297,25435,2146,-7382,15355,24391,-32384,-20927,-6280,10946,-14903,24214,-11044,16989,14469
+	.short 10335,-21498,-7934,-20198,-22502,23210,10906,-17442,31636,-23860,28644,-20257,23998,7756,-17422,23132
 .Ltb512_pack12:
 	.short 1,4096,1,4096,1,4096,1,4096, 1,4096,1,4096,1,4096,1,4096
 	.short 1,4096,1,4096,1,4096,1,4096, 1,4096,1,4096,1,4096,1,4096
@@ -2068,8 +2204,14 @@ hw_keccak_f1600_x8_avx512_asm:
 .Lmlkem_c10_mul:	.long 161271
 .Lmlkem_c10_add:	.long 261911
 .Lmlkem_1023:		.long 1023
+.Lmlkem_qinv_d:		.long -3327
+.Lmlkem_q_d:		.long 3329
+.Lmlkem_lo16_mask:	.long 0x0000FFFF
+.Lmlkem_hi16_mask:	.long 0xFFFF0000
 .Lmlkem_pack4:		.short 1, 16
 .p2align 1
+.Lmlkem_f_qinv:		.short -10079
+.Lmlkem_mont_f_qinv:	.short 20553
 .Lmlkem_4w:		.short 4
 .Lmlkem_8w:		.short 8
 .Lmlkem_1664:		.short 1664
@@ -2102,12 +2244,17 @@ hw_mlkem768_poly_tobytes_avx512_vbmi_asm:
 	xorl		%ecx, %ecx
 .Ltb512v_loop:
 	vmovdqu16	(%rsi, %rax), %zmm0
+	vmovdqu16	64(%rsi, %rax), %zmm2
 	CSUBQ_AVX512	%zmm0, %zmm1
+	CSUBQ_AVX512	%zmm2, %zmm3
 	vpmaddwd	%zmm27, %zmm0, %zmm0
+	vpmaddwd	%zmm27, %zmm2, %zmm2
 	vpermb		%zmm0, %zmm26, %zmm0
+	vpermb		%zmm2, %zmm26, %zmm2
 	vmovdqu8	%zmm0, (%rdi, %rcx){%k7}
-	addq		$64, %rax
-	addq		$48, %rcx
+	vmovdqu8	%zmm2, 48(%rdi, %rcx){%k7}
+	addq		$128, %rax
+	addq		$96, %rcx
 	cmpq		$512, %rax
 	jb		.Ltb512v_loop
 	vzeroupper
@@ -2157,11 +2304,11 @@ hw_mlkem768_poly_frombytes_check_avx512_vbmi_asm:
 
 /*
  * void hw_mlkem768_polyvec_compress10_avx512_vbmi_asm(uint8_t r[960], const int16_t a[3*256]);
- * Exact 16-bit Compress_10(x) for all x in [0, 3328]:
- *   hi = vpmulhuw(x, 20159)
- *   rem = (int16_t)((x << 10) - hi * 3329)   // always in [-17, 3325]
+ * Exact signed 16-bit Compress_10(x) for BARRETT_AVX512 output x in [-1664, 1664]:
+ *   hi = vpmulhw(x, 20159)
+ *   rem = (int16_t)((x << 10) - hi * 3329)
  *   t = (hi + (rem > 1664)) & 0x3ff
- * Zero 32-bit multiplies, packed to 40 B with vpermb + masked store.
+ * Eliminates caddq/csubq completely; unrolled 2x (64 coeffs -> 80 B per iter).
  */
 .p2align 4
 .globl hw_mlkem768_polyvec_compress10_avx512_vbmi_asm
@@ -2182,23 +2329,39 @@ hw_mlkem768_polyvec_compress10_avx512_vbmi_asm:
 	xorl		%ecx, %ecx
 .Lc10_512v_loop:
 	vmovdqu16	(%rsi, %rax), %zmm0
-	CSUBQ_AVX512	%zmm0, %zmm1
-	vpmulhuw	%zmm29, %zmm0, %zmm1		/* hi = floor(x * 20159 / 65536) */
-	vpsllw		$10, %zmm0, %zmm0		/* (x << 10) mod 2^16 */
-	vpmullw		%zmm31, %zmm1, %zmm2		/* (hi * 3329) mod 2^16 */
-	vpsubw		%zmm2, %zmm0, %zmm0		/* rem in [-17, 3325] */
-	vpcmpgtw	%zmm27, %zmm0, %k1		/* rem > 1664 */
-	vpaddw		%zmm26, %zmm1, %zmm1{%k1}	/* hi += (rem > 1664) */
-	vpandq		%zmm25, %zmm1, %zmm0		/* 32 x u16 in [0, 1023] */
-	vpmaddwd	%zmm24, %zmm0, %zmm0		/* 16 dwords, each 20 bits: c0 | (c1 << 10) */
-	vpsrlq		$32, %zmm0, %zmm1		/* odd 20-bit pairs in low 32 bits of each qword */
-	vpandq		%zmm22, %zmm0, %zmm0		/* even 20-bit pairs */
+	vmovdqu16	64(%rsi, %rax), %zmm4
+	BARRETT_AVX512	%zmm0, %zmm1
+	BARRETT_AVX512	%zmm4, %zmm5
+	vpmulhw		%zmm29, %zmm0, %zmm1		/* hi0 */
+	vpmulhw		%zmm29, %zmm4, %zmm5		/* hi1 */
+	vpsllw		$10, %zmm0, %zmm0
+	vpsllw		$10, %zmm4, %zmm4
+	vpmullw		%zmm31, %zmm1, %zmm2
+	vpmullw		%zmm31, %zmm5, %zmm6
+	vpsubw		%zmm2, %zmm0, %zmm0
+	vpsubw		%zmm6, %zmm4, %zmm4
+	vpcmpgtw	%zmm27, %zmm0, %k1
+	vpcmpgtw	%zmm27, %zmm4, %k2
+	vpaddw		%zmm26, %zmm1, %zmm1{%k1}
+	vpaddw		%zmm26, %zmm5, %zmm5{%k2}
+	vpandq		%zmm25, %zmm1, %zmm0
+	vpandq		%zmm25, %zmm5, %zmm4
+	vpmaddwd	%zmm24, %zmm0, %zmm0
+	vpmaddwd	%zmm24, %zmm4, %zmm4
+	vpsrlq		$32, %zmm0, %zmm1
+	vpsrlq		$32, %zmm4, %zmm5
+	vpandq		%zmm22, %zmm0, %zmm0
+	vpandq		%zmm22, %zmm4, %zmm4
 	vpsllq		$20, %zmm1, %zmm1
-	vporq		%zmm1, %zmm0, %zmm0		/* 8 qwords, each low 5 bytes = 4 x 10-bit */
+	vpsllq		$20, %zmm5, %zmm5
+	vporq		%zmm1, %zmm0, %zmm0
+	vporq		%zmm5, %zmm4, %zmm4
 	vpermb		%zmm0, %zmm23, %zmm0
+	vpermb		%zmm4, %zmm23, %zmm4
 	vmovdqu8	%zmm0, (%rdi, %rcx){%k7}
-	addq		$64, %rax
-	addq		$40, %rcx
+	vmovdqu8	%zmm4, 40(%rdi, %rcx){%k7}
+	addq		$128, %rax
+	addq		$80, %rcx
 	cmpq		$1536, %rax
 	jb		.Lc10_512v_loop
 	vzeroupper
@@ -2273,7 +2436,9 @@ hw_mlkem768_poly_decompress4_avx512_asm:
 
 /*
  * void hw_mlkem768_poly_tomsg_avx512_asm(uint8_t msg[32], const int16_t a[256]);
- * Exact: bit = 1 iff 833 <= csubq(x) <= 2496  <=>  (uint16_t)(csubq(x) - 833) <= 1663.
+ * Exact: for BARRETT_AVX512 output x in [-1664, 1664],
+ *   833 <= csubq(x) <= 2496  <=>  |x| >= 833.
+ * Eliminates caddq/csubq completely; unrolled 2x.
  */
 .p2align 4
 .globl hw_mlkem768_poly_tomsg_avx512_asm
@@ -2283,17 +2448,21 @@ hw_mlkem768_poly_tomsg_avx512_asm:
 	vpbroadcastw	.Lmlkem_barrett(%rip), %zmm29
 	vpbroadcastw	.Lmlkem_512(%rip), %zmm28
 	vpbroadcastw	.Lmlkem_833(%rip), %zmm27
-	vpbroadcastw	.Lmlkem_1663(%rip), %zmm26
 	xorl		%eax, %eax
 	xorl		%ecx, %ecx
 .Ltm_msg_loop:
 	vmovdqu16	(%rsi, %rax), %zmm0
-	CSUBQ_AVX512	%zmm0, %zmm1
-	vpsubw		%zmm27, %zmm0, %zmm0
-	vpcmpuw		$2, %zmm26, %zmm0, %k1		/* (u16)(x - 833) <= 1663 */
+	vmovdqu16	64(%rsi, %rax), %zmm2
+	BARRETT_AVX512	%zmm0, %zmm1
+	BARRETT_AVX512	%zmm2, %zmm3
+	vpabsw		%zmm0, %zmm0
+	vpabsw		%zmm2, %zmm2
+	vpcmpuw		$5, %zmm27, %zmm0, %k1		/* |x| >= 833 */
+	vpcmpuw		$5, %zmm27, %zmm2, %k2
 	kmovd		%k1, (%rdi, %rcx)
-	addq		$64, %rax
-	addq		$4, %rcx
+	kmovd		%k2, 4(%rdi, %rcx)
+	addq		$128, %rax
+	addq		$8, %rcx
 	cmpq		$512, %rax
 	jb		.Ltm_msg_loop
 	vzeroupper

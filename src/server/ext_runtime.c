@@ -21,8 +21,136 @@
 
 #define HW_EXT_MAX_ALARMS_PER_EXT   64
 #define HW_EXT_MAX_ALARM_FIRES_STEP 1024
+#define HW_EXT_RW_STRIPES           32u
+#define HW_EXT_DNR_IDX_MIN_STATIC   16u
+#define HW_EXT_DNR_IDX_MIN_MUTABLE  32u
+#define HW_EXT_DNR_LIT_MAX          31u
 
-// ---- Minimal self-contained C11 JSON AST parser (zero third-party deps) -----------------------
+static const unsigned char EXT_LOWER[256] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+    0x40, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+    0x60, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
+    0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+    0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+    0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
+    0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
+    0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf,
+    0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
+    0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef,
+    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+
+static const unsigned char EXT_WS[256] = {
+    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1,
+};
+
+static const int8_t EXT_HEX[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  -1, -1, -1, -1, -1, -1,
+    -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
+static inline uint64_t ext_fnv1a(const void *data, size_t len) {
+	const unsigned char *p = data;
+	uint64_t h = 14695981039346656037ULL;
+	for (size_t i = 0; i < len; i++) {
+		h ^= p[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static inline uint64_t dnr_hash_rev(const char *s, size_t len) {
+	uint64_t h = 14695981039346656037ULL;
+	for (size_t i = len; i > 0; i--) {
+		h ^= (unsigned char)s[i - 1];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static void copy_str(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src || !src[0]) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t len = strlen(src);
+	if (len >= cap) len = cap - 1u;
+	memcpy(dst, src, len);
+	dst[len] = '\0';
+}
+
+// ---- Minimal self-contained C11 arena JSON parser (zero third-party deps) -----------------------
+
+typedef struct jchunk {
+	struct jchunk *next;
+	size_t used;
+	size_t cap;
+	uint8_t data[];
+} jchunk;
+
+typedef struct jarena {
+	jchunk *head;
+	size_t default_cap;
+} jarena;
+
+static void jarena_init(jarena *a, size_t hint_len) {
+	a->head = NULL;
+	size_t dc = hint_len > 65536u ? 65536u : (hint_len > 4096u ? hint_len : 4096u);
+	a->default_cap = dc;
+}
+
+static void jarena_free(jarena *a) {
+	jchunk *c = a->head;
+	while (c) {
+		jchunk *next = c->next;
+		free(c);
+		c = next;
+	}
+	a->head = NULL;
+}
+
+static void *jarena_alloc(jarena *a, size_t size, size_t align) {
+	jchunk *c = a->head;
+	if (c) {
+		size_t mask = align - 1u;
+		size_t off = (c->used + mask) & ~mask;
+		if (off + size <= c->cap) {
+			c->used = off + size;
+			return c->data + off;
+		}
+	}
+	size_t cap = a->default_cap;
+	if (size + align > cap) cap = size + align;
+	jchunk *nc = malloc(sizeof(*nc) + cap);
+	if (!nc) return NULL;
+	nc->next = a->head;
+	nc->cap = cap;
+	size_t mask = align - 1u;
+	size_t off = (0u + mask) & ~mask;
+	nc->used = off + size;
+	a->head = nc;
+	return nc->data + off;
+}
 
 enum jtype {
 	J_NULL = 0,
@@ -51,21 +179,15 @@ struct jval {
 	size_t pair_count;
 };
 
-static void jval_free(jval *v) {
-	if (!v) return;
-	if (v->type == J_STR)
-		free(v->sval);
-	else if (v->type == J_ARR) {
-		for (size_t i = 0; i < v->count; i++) jval_free(v->items[i]);
-		free(v->items);
-	} else if (v->type == J_OBJ) {
-		for (size_t i = 0; i < v->pair_count; i++) {
-			free(v->pairs[i].key);
-			jval_free(v->pairs[i].val);
-		}
-		free(v->pairs);
-	}
-	free(v);
+typedef struct jdoc {
+	jarena arena;
+	jval *root;
+} jdoc;
+
+static void jdoc_free(jdoc *d) {
+	if (!d) return;
+	jarena_free(&d->arena);
+	d->root = NULL;
 }
 
 typedef struct jparser {
@@ -73,33 +195,68 @@ typedef struct jparser {
 	size_t len;
 	size_t pos;
 	int depth;
+	jarena *arena;
 } jparser;
 
-static void jskip_ws(jparser *p) {
-	while (p->pos < p->len) {
-		char c = p->s[p->pos];
-		if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
-			p->pos++;
-		else
-			break;
-	}
+static inline void jskip_ws(jparser *p) {
+	const char *s = p->s;
+	size_t pos = p->pos;
+	size_t len = p->len;
+	while (pos < len && EXT_WS[(unsigned char)s[pos]]) pos++;
+	p->pos = pos;
 }
 
 static char *jparse_string_raw(jparser *p) {
 	if (p->pos >= p->len || p->s[p->pos] != '"') return NULL;
-	p->pos++;
-	size_t cap = 32, len = 0;
-	char *buf = malloc(cap);
-	if (!buf) return NULL;
-	while (p->pos < p->len) {
-		char c = p->s[p->pos++];
+	const char *s = p->s;
+	size_t len = p->len;
+	size_t start = ++p->pos;
+
+	// Fast path: scan for closing quote without escapes and copy directly into arena.
+	size_t scan = start;
+	while (scan < len) {
+		unsigned char c = (unsigned char)s[scan];
 		if (c == '"') {
-			buf[len] = '\0';
-			return buf;
+			size_t slen = scan - start;
+			char *out = jarena_alloc(p->arena, slen + 1u, 1u);
+			if (!out) return NULL;
+			if (slen > 0) memcpy(out, s + start, slen);
+			out[slen] = '\0';
+			p->pos = scan + 1u;
+			return out;
+		}
+		if (c == '\\') break;
+		scan++;
+	}
+	if (scan >= len) return NULL;
+
+	// Escaped string path: decode into stack buffer first, growing on heap only if > 255 bytes.
+	char stack_buf[256];
+	char *buf = stack_buf;
+	size_t cap = sizeof(stack_buf);
+	size_t out_len = scan - start;
+	if (out_len + 2u > cap) {
+		cap = out_len * 2u + 32u;
+		buf = malloc(cap);
+		if (!buf) return NULL;
+	}
+	if (out_len > 0) memcpy(buf, s + start, out_len);
+	p->pos = scan;
+
+	while (p->pos < len) {
+		char c = s[p->pos++];
+		if (c == '"') {
+			char *out = jarena_alloc(p->arena, out_len + 1u, 1u);
+			if (out) {
+				memcpy(out, buf, out_len);
+				out[out_len] = '\0';
+			}
+			if (buf != stack_buf) free(buf);
+			return out;
 		}
 		if (c == '\\') {
-			if (p->pos >= p->len) break;
-			char e = p->s[p->pos++];
+			if (p->pos >= len) break;
+			char e = s[p->pos++];
 			switch (e) {
 			case '"':
 				c = '"';
@@ -126,16 +283,21 @@ static char *jparse_string_raw(jparser *p) {
 				c = '\t';
 				break;
 			case 'u': {
-				if (p->pos + 4 > p->len) {
-					free(buf);
+				if (p->pos + 4 > len) {
+					if (buf != stack_buf) free(buf);
 					return NULL;
 				}
-				char hex[5];
-				memcpy(hex, p->s + p->pos, 4);
-				hex[4] = '\0';
+				int h0 = EXT_HEX[(unsigned char)s[p->pos]];
+				int h1 = EXT_HEX[(unsigned char)s[p->pos + 1]];
+				int h2 = EXT_HEX[(unsigned char)s[p->pos + 2]];
+				int h3 = EXT_HEX[(unsigned char)s[p->pos + 3]];
 				p->pos += 4;
-				unsigned long cp = strtoul(hex, NULL, 16);
-				c = (cp < 0x80) ? (char)cp : '?';
+				if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) {
+					c = '\0';
+				} else {
+					unsigned cp = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+					c = (cp < 0x80u) ? (char)cp : '?';
+				}
 				break;
 			}
 			default:
@@ -143,54 +305,74 @@ static char *jparse_string_raw(jparser *p) {
 				break;
 			}
 		}
-		if (len + 2 > cap) {
-			size_t ncap = cap * 2;
-			char *nb = realloc(buf, ncap);
+		if (out_len + 2u > cap) {
+			size_t ncap = cap * 2u;
+			char *nb = malloc(ncap);
 			if (!nb) {
-				free(buf);
+				if (buf != stack_buf) free(buf);
 				return NULL;
 			}
+			memcpy(nb, buf, out_len);
+			if (buf != stack_buf) free(buf);
 			buf = nb;
 			cap = ncap;
 		}
-		buf[len++] = c;
+		buf[out_len++] = c;
 	}
-	free(buf);
+	if (buf != stack_buf) free(buf);
 	return NULL;
+}
+
+static inline jval *jalloc_val(jarena *a, enum jtype type) {
+	jval *v = jarena_alloc(a, sizeof(*v), _Alignof(jval));
+	if (!v) return NULL;
+	v->type = type;
+	v->bval = 0;
+	v->nval = 0.0;
+	v->sval = NULL;
+	v->items = NULL;
+	v->count = 0;
+	v->pairs = NULL;
+	v->pair_count = 0;
+	return v;
 }
 
 static jval *jparse_value(jparser *p);
 
 static jval *jparse_array(jparser *p) {
 	p->pos++; // skip '['
-	jval *v = calloc(1, sizeof(*v));
+	jval *v = jalloc_val(p->arena, J_ARR);
 	if (!v) return NULL;
-	v->type = J_ARR;
-	size_t cap = 0;
 	jskip_ws(p);
 	if (p->pos < p->len && p->s[p->pos] == ']') {
 		p->pos++;
 		return v;
 	}
+
+	jval *stack_items[16];
+	jval **tmp = stack_items;
+	size_t cap = 16;
+	size_t count = 0;
 	for (;;) {
 		jskip_ws(p);
 		jval *item = jparse_value(p);
 		if (!item) {
-			jval_free(v);
+			if (tmp != stack_items) free(tmp);
 			return NULL;
 		}
-		if (v->count == cap) {
-			size_t ncap = cap ? cap * 2 : 4;
-			jval **ni = realloc(v->items, ncap * sizeof(*ni));
+		if (count == cap) {
+			size_t ncap = cap * 2u;
+			jval **ni = malloc(ncap * sizeof(*ni));
 			if (!ni) {
-				jval_free(item);
-				jval_free(v);
+				if (tmp != stack_items) free(tmp);
 				return NULL;
 			}
-			v->items = ni;
+			memcpy(ni, tmp, count * sizeof(*ni));
+			if (tmp != stack_items) free(tmp);
+			tmp = ni;
 			cap = ncap;
 		}
-		v->items[v->count++] = item;
+		tmp[count++] = item;
 		jskip_ws(p);
 		if (p->pos < p->len && p->s[p->pos] == ',') {
 			p->pos++;
@@ -198,60 +380,70 @@ static jval *jparse_array(jparser *p) {
 		}
 		if (p->pos < p->len && p->s[p->pos] == ']') {
 			p->pos++;
+			jval **arena_items = jarena_alloc(p->arena, count * sizeof(*arena_items), _Alignof(jval *));
+			if (!arena_items) {
+				if (tmp != stack_items) free(tmp);
+				return NULL;
+			}
+			memcpy(arena_items, tmp, count * sizeof(*arena_items));
+			if (tmp != stack_items) free(tmp);
+			v->items = arena_items;
+			v->count = count;
 			return v;
 		}
-		jval_free(v);
+		if (tmp != stack_items) free(tmp);
 		return NULL;
 	}
 }
 
 static jval *jparse_object(jparser *p) {
 	p->pos++; // skip '{'
-	jval *v = calloc(1, sizeof(*v));
+	jval *v = jalloc_val(p->arena, J_OBJ);
 	if (!v) return NULL;
-	v->type = J_OBJ;
-	size_t cap = 0;
 	jskip_ws(p);
 	if (p->pos < p->len && p->s[p->pos] == '}') {
 		p->pos++;
 		return v;
 	}
+
+	jpair stack_pairs[16];
+	jpair *tmp = stack_pairs;
+	size_t cap = 16;
+	size_t count = 0;
 	for (;;) {
 		jskip_ws(p);
 		char *key = jparse_string_raw(p);
 		if (!key) {
-			jval_free(v);
+			if (tmp != stack_pairs) free(tmp);
 			return NULL;
 		}
 		jskip_ws(p);
 		if (p->pos >= p->len || p->s[p->pos] != ':') {
-			free(key);
-			jval_free(v);
+			if (tmp != stack_pairs) free(tmp);
 			return NULL;
 		}
 		p->pos++;
 		jskip_ws(p);
 		jval *val = jparse_value(p);
 		if (!val) {
-			free(key);
-			jval_free(v);
+			if (tmp != stack_pairs) free(tmp);
 			return NULL;
 		}
-		if (v->pair_count == cap) {
-			size_t ncap = cap ? cap * 2 : 4;
-			jpair *np = realloc(v->pairs, ncap * sizeof(*np));
+		if (count == cap) {
+			size_t ncap = cap * 2u;
+			jpair *np = malloc(ncap * sizeof(*np));
 			if (!np) {
-				free(key);
-				jval_free(val);
-				jval_free(v);
+				if (tmp != stack_pairs) free(tmp);
 				return NULL;
 			}
-			v->pairs = np;
+			memcpy(np, tmp, count * sizeof(*np));
+			if (tmp != stack_pairs) free(tmp);
+			tmp = np;
 			cap = ncap;
 		}
-		v->pairs[v->pair_count].key = key;
-		v->pairs[v->pair_count].val = val;
-		v->pair_count++;
+		tmp[count].key = key;
+		tmp[count].val = val;
+		count++;
 		jskip_ws(p);
 		if (p->pos < p->len && p->s[p->pos] == ',') {
 			p->pos++;
@@ -259,9 +451,18 @@ static jval *jparse_object(jparser *p) {
 		}
 		if (p->pos < p->len && p->s[p->pos] == '}') {
 			p->pos++;
+			jpair *arena_pairs = jarena_alloc(p->arena, count * sizeof(*arena_pairs), _Alignof(jpair));
+			if (!arena_pairs) {
+				if (tmp != stack_pairs) free(tmp);
+				return NULL;
+			}
+			memcpy(arena_pairs, tmp, count * sizeof(*arena_pairs));
+			if (tmp != stack_pairs) free(tmp);
+			v->pairs = arena_pairs;
+			v->pair_count = count;
 			return v;
 		}
-		jval_free(v);
+		if (tmp != stack_pairs) free(tmp);
 		return NULL;
 	}
 }
@@ -285,57 +486,73 @@ static jval *jparse_value(jparser *p) {
 	else if (c == '"') {
 		char *str = jparse_string_raw(p);
 		if (str) {
-			v = calloc(1, sizeof(*v));
-			if (v) {
-				v->type = J_STR;
-				v->sval = str;
-			} else
-				free(str);
+			v = jalloc_val(p->arena, J_STR);
+			if (v) v->sval = str;
 		}
 	} else if (c == 't' && p->pos + 4 <= p->len && memcmp(p->s + p->pos, "true", 4) == 0) {
 		p->pos += 4;
-		v = calloc(1, sizeof(*v));
-		if (v) {
-			v->type = J_BOOL;
-			v->bval = 1;
-		}
+		v = jalloc_val(p->arena, J_BOOL);
+		if (v) v->bval = 1;
 	} else if (c == 'f' && p->pos + 5 <= p->len && memcmp(p->s + p->pos, "false", 5) == 0) {
 		p->pos += 5;
-		v = calloc(1, sizeof(*v));
-		if (v) {
-			v->type = J_BOOL;
-			v->bval = 0;
-		}
+		v = jalloc_val(p->arena, J_BOOL);
+		if (v) v->bval = 0;
 	} else if (c == 'n' && p->pos + 4 <= p->len && memcmp(p->s + p->pos, "null", 4) == 0) {
 		p->pos += 4;
-		v = calloc(1, sizeof(*v));
-		if (v) v->type = J_NULL;
-	} else if (c == '-' || isdigit((unsigned char)c)) {
+		v = jalloc_val(p->arena, J_NULL);
+	} else if ((unsigned char)(c - '0') <= 9u) {
+		// Fast path for non-negative JSON integers (covers DNR ids, priorities, manifest_version).
+		size_t q = p->pos;
+		uint64_t uval = 0;
+		size_t digits = 0;
+		while (q < p->len && (unsigned char)(p->s[q] - '0') <= 9u && digits < 15u) {
+			uval = uval * 10u + (uint64_t)(unsigned char)(p->s[q] - '0');
+			q++;
+			digits++;
+		}
+		if (digits > 0 && (q >= p->len || (p->s[q] != '.' && p->s[q] != 'e' && p->s[q] != 'E' &&
+		                                    (unsigned char)(p->s[q] - '0') > 9u))) {
+			p->pos = q;
+			v = jalloc_val(p->arena, J_NUM);
+			if (v) v->nval = (double)uval;
+		} else {
+			char *end = NULL;
+			double d = strtod(p->s + p->pos, &end);
+			if (end && end > p->s + p->pos) {
+				p->pos = (size_t)(end - p->s);
+				v = jalloc_val(p->arena, J_NUM);
+				if (v) v->nval = d;
+			}
+		}
+	} else if (c == '-') {
 		char *end = NULL;
 		double d = strtod(p->s + p->pos, &end);
 		if (end && end > p->s + p->pos) {
 			p->pos = (size_t)(end - p->s);
-			v = calloc(1, sizeof(*v));
-			if (v) {
-				v->type = J_NUM;
-				v->nval = d;
-			}
+			v = jalloc_val(p->arena, J_NUM);
+			if (v) v->nval = d;
 		}
 	}
 	p->depth--;
 	return v;
 }
 
-static jval *jparse(const char *src, size_t len) {
-	jparser p = {.s = src, .len = len, .pos = 0, .depth = 0};
-	jval *v = jparse_value(&p);
-	return v;
+static int jparse_doc(const char *src, size_t len, jdoc *out) {
+	jarena_init(&out->arena, len * 4u);
+	jparser p = {.s = src, .len = len, .pos = 0, .depth = 0, .arena = &out->arena};
+	out->root = jparse_value(&p);
+	if (!out->root) {
+		jarena_free(&out->arena);
+		return -1;
+	}
+	return 0;
 }
 
 static const jval *jobj_get(const jval *obj, const char *key) {
 	if (!obj || obj->type != J_OBJ || !key) return NULL;
+	char k0 = key[0];
 	for (size_t i = 0; i < obj->pair_count; i++) {
-		if (strcmp(obj->pairs[i].key, key) == 0) return obj->pairs[i].val;
+		if (obj->pairs[i].key[0] == k0 && strcmp(obj->pairs[i].key, key) == 0) return obj->pairs[i].val;
 	}
 	return NULL;
 }
@@ -344,9 +561,492 @@ static const char *jstr(const jval *v) {
 	return (v && v->type == J_STR) ? v->sval : NULL;
 }
 
+// ---- Fast host extraction (returns host length inline) ----------------------------------------
+
+static int ext_extract_host_len(const char *url, char *out, size_t cap, size_t *len_out) {
+	if (!url || !out || cap == 0) return -1;
+	const char *sep = NULL;
+	if (EXT_LOWER[(unsigned char)url[0]] == 'h' && EXT_LOWER[(unsigned char)url[1]] == 't' &&
+	    EXT_LOWER[(unsigned char)url[2]] == 't' && EXT_LOWER[(unsigned char)url[3]] == 'p') {
+		if (url[4] == ':' && url[5] == '/' && url[6] == '/')
+			sep = url + 4;
+		else if (EXT_LOWER[(unsigned char)url[4]] == 's' && url[5] == ':' && url[6] == '/' && url[7] == '/')
+			sep = url + 5;
+	}
+	if (!sep) {
+		sep = strstr(url, "://");
+		if (!sep) return -1;
+	}
+	const char *p = sep + 3;
+	const char *scan = p;
+	const char *colon = NULL;
+	for (;;) {
+		unsigned char c = (unsigned char)*scan;
+		if (c == '\0' || c == '/' || c == '?' || c == '#') break;
+		if (c == '@') {
+			p = scan + 1;
+			colon = NULL;
+		} else if (c == ':' && !colon) {
+			colon = scan;
+		}
+		scan++;
+	}
+	if (p == scan) return -1;
+	const char *end = scan;
+	if (*p == '[') {
+		const char *rb = memchr(p, ']', (size_t)(end - p));
+		if (!rb) return -1;
+		end = rb + 1;
+	} else if (colon && colon >= p) {
+		end = colon;
+	}
+	size_t hlen = (size_t)(end - p);
+	while (hlen > 0 && p[hlen - 1] == '.') hlen--;
+	if (hlen == 0 || hlen + 1u > cap) return -1;
+	for (size_t i = 0; i < hlen; i++) {
+		out[i] = (char)EXT_LOWER[(unsigned char)p[i]];
+	}
+	out[hlen] = '\0';
+	*len_out = hlen;
+	return 0;
+}
+
+// ---- Per-bucket DNR hash index (domain suffix hash + required literal prefilter) --------------
+
+typedef struct dnr_hash_slot {
+	uint64_t hash;
+	const char *key;
+	uint32_t head; // 1-based index into entries[]
+	uint16_t key_len;
+	uint8_t used;
+} dnr_hash_slot;
+
+typedef struct dnr_idx_entry {
+	uint32_t rule_idx;
+	uint32_t next; // 1-based index into entries[]
+	uint8_t is_pure_fast;
+} dnr_idx_entry;
+
+typedef struct dnr_other_entry {
+	uint32_t rule_idx;
+	uint8_t lit_len;
+	char lit[HW_EXT_DNR_LIT_MAX + 1];
+} dnr_other_entry;
+
+typedef struct dnr_index {
+	dnr_hash_slot *slots;
+	size_t slot_mask;
+	dnr_idx_entry *entries;
+	size_t entry_count;
+	dnr_other_entry *others;
+	size_t other_count;
+	char *dom_pool;
+	size_t rule_count;
+} dnr_index;
+
+static void dnr_index_free(dnr_index *idx) {
+	if (!idx) return;
+	free(idx->slots);
+	free(idx->entries);
+	free(idx->others);
+	free(idx->dom_pool);
+	free(idx);
+}
+
+static inline int is_domain_ch(unsigned char ch) {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-';
+}
+
+// Strictly match `^https?://([a-zA-Z0-9-]+\.)*<domain>(/|$)` (and equivalent anchored forms)
+// so matching can hash-index regex domain rules and run regexec() only on candidate hits.
+static int extract_regex_domain(const char *re, char out[HW_EXT_MAX_DOMAIN_LEN], size_t *len_out) {
+	if (!re || re[0] != '^') return 0;
+	const char *p = re + 1;
+	if (EXT_LOWER[(unsigned char)p[0]] != 'h' || EXT_LOWER[(unsigned char)p[1]] != 't' ||
+	    EXT_LOWER[(unsigned char)p[2]] != 't' || EXT_LOWER[(unsigned char)p[3]] != 'p') {
+		return 0;
+	}
+	p += 4;
+	if (EXT_LOWER[(unsigned char)*p] == 's') p++;
+	if (*p == '?') p++;
+	if (p[0] != ':' || p[1] != '/' || p[2] != '/') return 0;
+	p += 3;
+
+	// Require exact optional subdomain prefix `([a-z0-9-]+\.)*` (or with A-Z).
+	static const char sub1[] = "([a-z0-9-]+\\.)*";
+	static const char sub2[] = "([a-zA-Z0-9-]+\\.)*";
+	static const char sub3[] = "([A-Za-z0-9-]+\\.)*";
+	if (memcmp(p, sub1, sizeof(sub1) - 1u) == 0)
+		p += sizeof(sub1) - 1u;
+	else if (memcmp(p, sub2, sizeof(sub2) - 1u) == 0)
+		p += sizeof(sub2) - 1u;
+	else if (memcmp(p, sub3, sizeof(sub3) - 1u) == 0)
+		p += sizeof(sub3) - 1u;
+	else
+		return 0;
+
+	size_t len = 0;
+	unsigned char prev = 0;
+	while (*p) {
+		if (*p == '\\' && p[1] == '.') {
+			if (len == 0 || prev == '.' || len + 1u >= HW_EXT_MAX_DOMAIN_LEN) return 0;
+			out[len++] = '.';
+			prev = '.';
+			p += 2;
+		} else if (is_domain_ch((unsigned char)*p)) {
+			if (len + 1u >= HW_EXT_MAX_DOMAIN_LEN) return 0;
+			out[len++] = (char)EXT_LOWER[(unsigned char)*p];
+			prev = (unsigned char)*p;
+			p++;
+		} else {
+			break;
+		}
+	}
+	if (len == 0 || prev == '.') return 0;
+	if (strcmp(p, "(/|$)") != 0 && strcmp(p, "($|/)") != 0 && strcmp(p, "([^A-Za-z0-9_.%-]|$)") != 0 &&
+	    strcmp(p, "$") != 0) {
+		return 0;
+	}
+	out[len] = '\0';
+	*len_out = len;
+	return 1;
+}
+
+// Extract the longest guaranteed literal substring (len >= 3, lowercased) from a regex without
+// top-level alternation. Zero false negatives: if absent in URL, regexec() cannot match.
+static uint8_t extract_regex_literal(const char *re, char out[HW_EXT_DNR_LIT_MAX + 1]) {
+	if (!re || !*re) return 0;
+	int pdepth = 0;
+	int in_class = 0;
+	char cur[HW_EXT_DNR_LIT_MAX + 1];
+	size_t cur_len = 0;
+	char best[HW_EXT_DNR_LIT_MAX + 1];
+	size_t best_len = 0;
+
+	for (const char *p = re; *p; p++) {
+		char c = *p;
+		if (in_class) {
+			if (c == '\\' && p[1])
+				p++;
+			else if (c == ']')
+				in_class = 0;
+			continue;
+		}
+		if (c == '\\' && p[1]) {
+			char n = p[1];
+			p++;
+			if (pdepth == 0) {
+				int is_lit = (n == '.' || n == '/' || n == ':' || n == '?' || n == '&' || n == '=' || n == '_' ||
+				              n == '-' || n == '+' || n == '*' || n == '^' || n == '$' || n == '(' || n == ')' ||
+				              n == '[' || n == ']' || n == '|');
+				if (is_lit) {
+					char next = p[1];
+					if (next == '*' || next == '?' || (next == '{' && p[2] == '0')) {
+						if (cur_len > best_len) {
+							memcpy(best, cur, cur_len);
+							best_len = cur_len;
+						}
+						cur_len = 0;
+					} else if (cur_len < HW_EXT_DNR_LIT_MAX) {
+						cur[cur_len++] = (char)EXT_LOWER[(unsigned char)n];
+					}
+					continue;
+				}
+				if (cur_len > best_len) {
+					memcpy(best, cur, cur_len);
+					best_len = cur_len;
+				}
+				cur_len = 0;
+			}
+			continue;
+		}
+		if (c == '[') {
+			in_class = 1;
+			if (pdepth == 0) {
+				if (cur_len > best_len) {
+					memcpy(best, cur, cur_len);
+					best_len = cur_len;
+				}
+				cur_len = 0;
+			}
+			continue;
+		}
+		if (c == '(') {
+			if (pdepth == 0) {
+				if (cur_len > best_len) {
+					memcpy(best, cur, cur_len);
+					best_len = cur_len;
+				}
+				cur_len = 0;
+			}
+			pdepth++;
+			continue;
+		}
+		if (c == ')') {
+			if (pdepth > 0) pdepth--;
+			continue;
+		}
+		if (pdepth > 0) continue;
+		if (c == '|') return 0; // Top-level alternation: bail out to avoid false negatives.
+		if (c == '.' || c == '^' || c == '$' || c == '*' || c == '+' || c == '?' || c == '{' || c == '}') {
+			if (cur_len > best_len) {
+				memcpy(best, cur, cur_len);
+				best_len = cur_len;
+			}
+			cur_len = 0;
+			continue;
+		}
+		char next = p[1];
+		if (next == '*' || next == '?' || (next == '{' && p[2] == '0')) {
+			if (cur_len > best_len) {
+				memcpy(best, cur, cur_len);
+				best_len = cur_len;
+			}
+			cur_len = 0;
+			continue;
+		}
+		if (cur_len < HW_EXT_DNR_LIT_MAX) cur[cur_len++] = (char)EXT_LOWER[(unsigned char)c];
+	}
+	if (cur_len > best_len) {
+		memcpy(best, cur, cur_len);
+		best_len = cur_len;
+	}
+	if (best_len < 3u) return 0;
+	memcpy(out, best, best_len);
+	out[best_len] = '\0';
+	return (uint8_t)best_len;
+}
+
+static inline int url_icontains(const char *url, const char *lit_low, size_t lit_len) {
+	unsigned char f_lo = (unsigned char)lit_low[0];
+	unsigned char f_hi = (f_lo >= 'a' && f_lo <= 'z') ? (unsigned char)(f_lo - ('a' - 'A')) : f_lo;
+	for (const char *p = url; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (c != f_lo && c != f_hi) continue;
+		size_t j = 1;
+		while (j < lit_len && p[j] && EXT_LOWER[(unsigned char)p[j]] == (unsigned char)lit_low[j]) j++;
+		if (j == lit_len) return 1;
+	}
+	return 0;
+}
+
+static inline int rule_is_pure_fast(const hw_ext_compiled_rule *cr) {
+	const hw_ext_dnr_rule *r = &cr->spec;
+	return cr->has_fast_domain && !cr->has_regex_re && r->request_domain_count == 0 &&
+	       r->excluded_request_domain_count == 0 && r->initiator_domain_count == 0 &&
+	       r->excluded_initiator_domain_count == 0;
+}
+
+static dnr_index *dnr_index_build(const hw_ext_compiled_rule *rules, size_t count, size_t min_count) {
+	if (!rules || count < min_count) return NULL;
+
+	dnr_index *idx = calloc(1, sizeof(*idx));
+	if (!idx) return NULL;
+	idx->rule_count = count;
+
+	// First pass: count indexed domain entries, other entries, and regex-domain pool bytes.
+	size_t dom_count = 0;
+	size_t other_count = 0;
+	size_t pool_need = 0;
+	char tmp_dom[HW_EXT_MAX_DOMAIN_LEN];
+	size_t tmp_len = 0;
+
+	for (size_t i = 0; i < count; i++) {
+		const hw_ext_compiled_rule *cr = &rules[i];
+		if (cr->has_fast_domain) {
+			dom_count++;
+		} else if (!cr->has_url_re && cr->has_regex_re &&
+		           extract_regex_domain(cr->spec.regex_filter, tmp_dom, &tmp_len)) {
+			dom_count++;
+			pool_need += tmp_len + 1u;
+		} else {
+			other_count++;
+		}
+	}
+
+	if (dom_count > 0) {
+		size_t slot_cap = 16u;
+		while (slot_cap < dom_count * 2u) slot_cap *= 2u;
+		idx->slots = calloc(slot_cap, sizeof(*idx->slots));
+		idx->entries = malloc(dom_count * sizeof(*idx->entries));
+		if (pool_need > 0) idx->dom_pool = malloc(pool_need);
+		if (!idx->slots || !idx->entries || (pool_need > 0 && !idx->dom_pool)) {
+			dnr_index_free(idx);
+			return NULL;
+		}
+		idx->slot_mask = slot_cap - 1u;
+	}
+	if (other_count > 0) {
+		idx->others = malloc(other_count * sizeof(*idx->others));
+		if (!idx->others) {
+			dnr_index_free(idx);
+			return NULL;
+		}
+	}
+
+	// Build others in ascending rule_idx order.
+	size_t oi = 0;
+	for (size_t i = 0; i < count; i++) {
+		const hw_ext_compiled_rule *cr = &rules[i];
+		if (cr->has_fast_domain) continue;
+		if (!cr->has_url_re && cr->has_regex_re && extract_regex_domain(cr->spec.regex_filter, tmp_dom, &tmp_len)) {
+			continue;
+		}
+		idx->others[oi].rule_idx = (uint32_t)i;
+		idx->others[oi].lit_len = 0;
+		idx->others[oi].lit[0] = '\0';
+		if (!cr->has_url_re && cr->has_regex_re) {
+			idx->others[oi].lit_len = extract_regex_literal(cr->spec.regex_filter, idx->others[oi].lit);
+		}
+		oi++;
+	}
+	idx->other_count = oi;
+
+	// Insert domain rules in DESCENDING rule_idx order so each slot's chain is ASCENDING.
+	size_t ei = 0;
+	size_t pool_off = 0;
+	for (size_t i = count; i-- > 0;) {
+		const hw_ext_compiled_rule *cr = &rules[i];
+		const char *key = NULL;
+		size_t klen = 0;
+		uint8_t pure = 0;
+		if (cr->has_fast_domain) {
+			key = cr->fast_domain;
+			klen = cr->fast_domain_len;
+			pure = (uint8_t)rule_is_pure_fast(cr);
+		} else if (!cr->has_url_re && cr->has_regex_re &&
+		           extract_regex_domain(cr->spec.regex_filter, tmp_dom, &tmp_len)) {
+			memcpy(idx->dom_pool + pool_off, tmp_dom, tmp_len + 1u);
+			key = idx->dom_pool + pool_off;
+			klen = tmp_len;
+			pool_off += tmp_len + 1u;
+		} else {
+			continue;
+		}
+
+		uint64_t h = dnr_hash_rev(key, klen);
+		size_t pos = (size_t)h & idx->slot_mask;
+		for (;;) {
+			dnr_hash_slot *s = &idx->slots[pos];
+			if (!s->used) {
+				s->used = 1;
+				s->hash = h;
+				s->key = key;
+				s->key_len = (uint16_t)klen;
+				s->head = 0;
+				break;
+			}
+			if (s->hash == h && s->key_len == klen && memcmp(s->key, key, klen) == 0) break;
+			pos = (pos + 1u) & idx->slot_mask;
+		}
+		idx->entries[ei].rule_idx = (uint32_t)i;
+		idx->entries[ei].next = idx->slots[pos].head;
+		idx->entries[ei].is_pure_fast = pure;
+		idx->slots[pos].head = (uint32_t)(ei + 1u);
+		ei++;
+	}
+	idx->entry_count = ei;
+	return idx;
+}
+
+static inline void dnr_probe_slot(const dnr_index *idx, const hw_ext_compiled_rule *rules, const char *sub, size_t slen,
+                                  uint64_t h, const char *url, const char *host, const char *initiator_host,
+                                  uint32_t method_mask, uint32_t resource_type, size_t *best_idx) {
+	size_t pos = (size_t)h & idx->slot_mask;
+	for (;;) {
+		const dnr_hash_slot *s = &idx->slots[pos];
+		if (!s->used) return;
+		if (s->hash == h && s->key_len == slen && memcmp(s->key, sub, slen) == 0) {
+			uint32_t cur = s->head;
+			while (cur != 0) {
+				const dnr_idx_entry *e = &idx->entries[cur - 1u];
+				if (e->rule_idx >= *best_idx) return; // Chain is sorted ascending by rule_idx.
+				const hw_ext_compiled_rule *cr = &rules[e->rule_idx];
+				int hit;
+				if (e->is_pure_fast) {
+					const hw_ext_dnr_rule *r = &cr->spec;
+					hit = (r->resource_types_mask == 0 || (resource_type & r->resource_types_mask) != 0) &&
+					      (r->excluded_resource_types_mask == 0 ||
+					       (resource_type & r->excluded_resource_types_mask) == 0) &&
+					      (r->request_methods_mask == 0 || (method_mask & r->request_methods_mask) != 0);
+				} else {
+					hit = hw_ext_dnr_rule_matches_ex(cr, url, host, initiator_host, method_mask, resource_type);
+				}
+				if (hit) {
+					*best_idx = e->rule_idx;
+					return;
+				}
+				cur = e->next;
+			}
+			return;
+		}
+		pos = (pos + 1u) & idx->slot_mask;
+	}
+}
+
+static const hw_ext_dnr_rule *eval_dnr_bucket(const hw_ext_compiled_rule *rules, size_t count, const dnr_index *idx,
+                                              const char *url, const char *host, size_t host_len,
+                                              const char *initiator_host, uint32_t method_mask, uint32_t resource_type,
+                                              const hw_ext_dnr_rule *ceil_spec) {
+	if (count == 0) return NULL;
+	if (!idx) {
+		for (size_t i = 0; i < count; i++) {
+			const hw_ext_dnr_rule *cand = &rules[i].spec;
+			if (ceil_spec && hw_ext_dnr_rule_cmp(cand, ceil_spec) >= 0) break;
+			if (hw_ext_dnr_rule_matches_ex(&rules[i], url, host, initiator_host, method_mask, resource_type)) {
+				return cand;
+			}
+		}
+		return NULL;
+	}
+
+	size_t best_idx = count;
+	// If a higher-precedence winner already exists from an earlier bucket, clamp search ceiling.
+	if (ceil_spec && hw_ext_dnr_rule_cmp(&rules[0].spec, ceil_spec) >= 0) return NULL;
+
+	// Probe all suffix labels of lowercased host in a single backward hash pass.
+	if (idx->slots && host_len > 0) {
+		uint64_t h = 14695981039346656037ULL;
+		for (size_t i = host_len; i > 0; i--) {
+			unsigned char c = (unsigned char)host[i - 1u];
+			if (c == '.') {
+				dnr_probe_slot(idx, rules, host + i, host_len - i, h, url, host, initiator_host, method_mask,
+				               resource_type, &best_idx);
+			}
+			h ^= c;
+			h *= 1099511628211ULL;
+		}
+		dnr_probe_slot(idx, rules, host, host_len, h, url, host, initiator_host, method_mask, resource_type,
+		               &best_idx);
+	}
+
+	// Scan non-domain rules strictly ahead of current best_idx.
+	for (size_t i = 0; i < idx->other_count; i++) {
+		const dnr_other_entry *oe = &idx->others[i];
+		if (oe->rule_idx >= best_idx) break;
+		const hw_ext_dnr_rule *cand = &rules[oe->rule_idx].spec;
+		if (ceil_spec && hw_ext_dnr_rule_cmp(cand, ceil_spec) >= 0) break;
+		if (oe->lit_len > 0 && !url_icontains(url, oe->lit, oe->lit_len)) continue;
+		if (hw_ext_dnr_rule_matches_ex(&rules[oe->rule_idx], url, host, initiator_host, method_mask, resource_type)) {
+			best_idx = oe->rule_idx;
+			break;
+		}
+	}
+
+	if (best_idx < count) {
+		const hw_ext_dnr_rule *cand = &rules[best_idx].spec;
+		if (ceil_spec && hw_ext_dnr_rule_cmp(cand, ceil_spec) >= 0) return NULL;
+		return cand;
+	}
+	return NULL;
+}
+
 // ---- Storage / alarm / extension structs ------------------------------------------------------
 
 typedef struct kv_entry {
+	uint64_t hash;
+	size_t klen;
+	size_t vlen;
 	char key[HW_EXT_MAX_STORAGE_KEY];
 	char *val;
 } kv_entry;
@@ -368,30 +1068,34 @@ static void storage_bag_free(storage_bag *b) {
 static int storage_bag_set_prev(storage_bag *b, const char *key, const char *val, char **old_out, int *changed_out) {
 	if (old_out) *old_out = NULL;
 	if (changed_out) *changed_out = 0;
-	if (!key || !*key || strlen(key) >= HW_EXT_MAX_STORAGE_KEY || !val) return -1;
+	if (!key || !*key || !val) return -1;
+	size_t klen = strlen(key);
+	if (klen >= HW_EXT_MAX_STORAGE_KEY) return -1;
 	size_t vlen = strlen(val);
+	uint64_t h = ext_fnv1a(key, klen);
 	for (size_t i = 0; i < b->count; i++) {
-		if (strcmp(b->entries[i].key, key) == 0) {
-			if (strcmp(b->entries[i].val, val) == 0) {
+		if (b->entries[i].hash == h && b->entries[i].klen == klen && memcmp(b->entries[i].key, key, klen) == 0) {
+			if (b->entries[i].vlen == vlen && memcmp(b->entries[i].val, val, vlen) == 0) {
 				return 0;
 			}
-			char *copy = malloc(vlen + 1);
+			char *copy = malloc(vlen + 1u);
 			if (!copy) return -1;
-			memcpy(copy, val, vlen + 1);
+			memcpy(copy, val, vlen + 1u);
 			if (old_out)
 				*old_out = b->entries[i].val;
 			else
 				free(b->entries[i].val);
 			b->entries[i].val = copy;
+			b->entries[i].vlen = vlen;
 			if (changed_out) *changed_out = 1;
 			return 0;
 		}
 	}
-	char *copy = malloc(vlen + 1);
+	char *copy = malloc(vlen + 1u);
 	if (!copy) return -1;
-	memcpy(copy, val, vlen + 1);
+	memcpy(copy, val, vlen + 1u);
 	if (b->count == b->cap) {
-		size_t ncap = b->cap ? b->cap * 2 : 8;
+		size_t ncap = b->cap ? b->cap * 2u : 8u;
 		kv_entry *ne = realloc(b->entries, ncap * sizeof(*ne));
 		if (!ne) {
 			free(copy);
@@ -400,7 +1104,10 @@ static int storage_bag_set_prev(storage_bag *b, const char *key, const char *val
 		b->entries = ne;
 		b->cap = ncap;
 	}
-	snprintf(b->entries[b->count].key, sizeof(b->entries[0].key), "%s", key);
+	b->entries[b->count].hash = h;
+	b->entries[b->count].klen = klen;
+	b->entries[b->count].vlen = vlen;
+	memcpy(b->entries[b->count].key, key, klen + 1u);
 	b->entries[b->count].val = copy;
 	b->count++;
 	if (changed_out) *changed_out = 1;
@@ -409,11 +1116,13 @@ static int storage_bag_set_prev(storage_bag *b, const char *key, const char *val
 
 static int storage_bag_get(const storage_bag *b, const char *key, char *out, size_t cap) {
 	if (!key || !out || cap == 0) return -1;
+	size_t klen = strlen(key);
+	uint64_t h = ext_fnv1a(key, klen);
 	for (size_t i = 0; i < b->count; i++) {
-		if (strcmp(b->entries[i].key, key) == 0) {
-			size_t len = strlen(b->entries[i].val);
-			if (len + 1 > cap) return -1;
-			memcpy(out, b->entries[i].val, len + 1);
+		if (b->entries[i].hash == h && b->entries[i].klen == klen && memcmp(b->entries[i].key, key, klen) == 0) {
+			size_t len = b->entries[i].vlen;
+			if (len + 1u > cap) return -1;
+			memcpy(out, b->entries[i].val, len + 1u);
 			return 1;
 		}
 	}
@@ -423,8 +1132,10 @@ static int storage_bag_get(const storage_bag *b, const char *key, char *out, siz
 static int storage_bag_remove_prev(storage_bag *b, const char *key, char **old_out) {
 	if (old_out) *old_out = NULL;
 	if (!key) return -1;
+	size_t klen = strlen(key);
+	uint64_t h = ext_fnv1a(key, klen);
 	for (size_t i = 0; i < b->count; i++) {
-		if (strcmp(b->entries[i].key, key) == 0) {
+		if (b->entries[i].hash == h && b->entries[i].klen == klen && memcmp(b->entries[i].key, key, klen) == 0) {
 			if (old_out)
 				*old_out = b->entries[i].val;
 			else
@@ -438,15 +1149,20 @@ static int storage_bag_remove_prev(storage_bag *b, const char *key, char **old_o
 
 typedef struct hw_ext_entry {
 	hw_ext_manifest manifest;
+	size_t id_len;
+	size_t name_len;
 	hw_ext_compiled_rule *static_rules;
 	size_t static_count;
 	size_t static_cap;
+	dnr_index *static_idx;
 	hw_ext_compiled_rule *dynamic_rules;
 	size_t dynamic_count;
 	size_t dynamic_cap;
+	dnr_index *dynamic_idx;
 	hw_ext_compiled_rule *session_rules;
 	size_t session_count;
 	size_t session_cap;
+	dnr_index *session_idx;
 	storage_bag storage[4]; // local, sync, session, managed
 	hw_ext_alarm alarms[HW_EXT_MAX_ALARMS_PER_EXT];
 	size_t alarm_count;
@@ -456,8 +1172,13 @@ typedef struct hw_ext_entry {
 	int uninstalled;
 } hw_ext_entry;
 
+// Cache-line-padded striped rwlocks eliminate reader cache-line bouncing on multi-core lookups.
+typedef struct ext_rw_stripe {
+	_Alignas(64) pthread_rwlock_t lock;
+} ext_rw_stripe;
+
 struct hw_ext_registry {
-	pthread_rwlock_t rwlock;
+	ext_rw_stripe stripes[HW_EXT_RW_STRIPES];
 	hw_ext_entry *exts[HW_EXT_MAX_EXTENSIONS];
 	size_t count;
 	hw_ext_js_backend js;
@@ -470,17 +1191,40 @@ struct hw_ext_registry {
 	void *storage_ud;
 };
 
+static _Atomic unsigned g_ext_stripe_gen = 0;
+static _Thread_local unsigned t_ext_stripe_idx = HW_EXT_RW_STRIPES;
+
+static inline unsigned ext_stripe_id(void) {
+	unsigned s = t_ext_stripe_idx;
+	if (s >= HW_EXT_RW_STRIPES) {
+		s = atomic_fetch_add_explicit(&g_ext_stripe_gen, 1u, memory_order_relaxed) & (HW_EXT_RW_STRIPES - 1u);
+		t_ext_stripe_idx = s;
+	}
+	return s;
+}
+
+static inline void ext_rdlock(const hw_ext_registry *reg) {
+	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->stripes[ext_stripe_id()].lock);
+}
+
+static inline void ext_rdunlock(const hw_ext_registry *reg) {
+	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->stripes[ext_stripe_id()].lock);
+}
+
+static inline void ext_wrlock(hw_ext_registry *reg) {
+	for (unsigned i = 0; i < HW_EXT_RW_STRIPES; i++) {
+		pthread_rwlock_wrlock(&reg->stripes[i].lock);
+	}
+}
+
+static inline void ext_wrunlock(hw_ext_registry *reg) {
+	for (unsigned i = HW_EXT_RW_STRIPES; i-- > 0;) {
+		pthread_rwlock_unlock(&reg->stripes[i].lock);
+	}
+}
+
 static pthread_mutex_t g_ext_reg_mu = PTHREAD_MUTEX_INITIALIZER;
 static hw_ext_registry *g_ext_reg = NULL;
-
-static void copy_str(char *dst, size_t cap, const char *src) {
-	if (!dst || cap == 0) return;
-	if (!src) {
-		dst[0] = '\0';
-		return;
-	}
-	snprintf(dst, cap, "%s", src);
-}
 
 static int read_file_all(const char *path, uint8_t **out, size_t *len_out) {
 	FILE *fp = fopen(path, "rb");
@@ -537,6 +1281,9 @@ static void ext_entry_free(hw_ext_entry *e, const hw_ext_js_backend *js, int has
 		js->destroy_ext(e->js_ctx, js->backend_ud);
 		e->js_ctx = NULL;
 	}
+	dnr_index_free(e->static_idx);
+	dnr_index_free(e->dynamic_idx);
+	dnr_index_free(e->session_idx);
 	for (size_t i = 0; i < e->static_count; i++) hw_ext_dnr_free_compiled_rule(&e->static_rules[i]);
 	free(e->static_rules);
 	for (size_t i = 0; i < e->dynamic_count; i++) hw_ext_dnr_free_compiled_rule(&e->dynamic_rules[i]);
@@ -554,23 +1301,38 @@ static void ext_entry_release(hw_ext_entry *e, const hw_ext_js_backend *js, int 
 	}
 }
 
-static hw_ext_entry *find_entry_locked(const hw_ext_registry *reg, const char *ext_id) {
-	if (!ext_id) return NULL;
+static inline hw_ext_entry *find_entry_locked(const hw_ext_registry *reg, const char *ext_id) {
+	if (!ext_id || reg->count == 0) return NULL;
+	char c0 = ext_id[0];
+	if (reg->count == 1) {
+		hw_ext_entry *e = reg->exts[0];
+		return (e->manifest.id[0] == c0 && strcmp(e->manifest.id, ext_id) == 0) ? e : NULL;
+	}
 	for (size_t i = 0; i < reg->count; i++) {
-		if (strcmp(reg->exts[i]->manifest.id, ext_id) == 0) return reg->exts[i];
+		hw_ext_entry *e = reg->exts[i];
+		if (e->manifest.id[0] == c0 && strcmp(e->manifest.id, ext_id) == 0) return e;
 	}
 	return NULL;
 }
 
 static enum hw_ext_dnr_action_type parse_action_type(const char *s) {
 	if (!s) return HW_EXT_DNR_NONE;
-	if (strcmp(s, "allow") == 0) return HW_EXT_DNR_ALLOW;
-	if (strcmp(s, "allowAllRequests") == 0) return HW_EXT_DNR_ALLOW_ALL_REQUESTS;
-	if (strcmp(s, "block") == 0) return HW_EXT_DNR_BLOCK;
-	if (strcmp(s, "upgradeScheme") == 0) return HW_EXT_DNR_UPGRADE_SCHEME;
-	if (strcmp(s, "redirect") == 0) return HW_EXT_DNR_REDIRECT;
-	if (strcmp(s, "modifyHeaders") == 0) return HW_EXT_DNR_MODIFY_HEADERS;
-	return HW_EXT_DNR_NONE;
+	switch (s[0]) {
+	case 'a':
+		if (strcmp(s, "allow") == 0) return HW_EXT_DNR_ALLOW;
+		if (strcmp(s, "allowAllRequests") == 0) return HW_EXT_DNR_ALLOW_ALL_REQUESTS;
+		return HW_EXT_DNR_NONE;
+	case 'b':
+		return strcmp(s, "block") == 0 ? HW_EXT_DNR_BLOCK : HW_EXT_DNR_NONE;
+	case 'u':
+		return strcmp(s, "upgradeScheme") == 0 ? HW_EXT_DNR_UPGRADE_SCHEME : HW_EXT_DNR_NONE;
+	case 'r':
+		return strcmp(s, "redirect") == 0 ? HW_EXT_DNR_REDIRECT : HW_EXT_DNR_NONE;
+	case 'm':
+		return strcmp(s, "modifyHeaders") == 0 ? HW_EXT_DNR_MODIFY_HEADERS : HW_EXT_DNR_NONE;
+	default:
+		return HW_EXT_DNR_NONE;
+	}
 }
 
 static int compiled_rule_qsort_cmp(const void *pa, const void *pb) {
@@ -587,7 +1349,7 @@ static int push_compiled_rule(hw_ext_compiled_rule **arr, size_t *count, size_t 
 	hw_ext_compiled_rule cr;
 	if (hw_ext_dnr_compile_rule(spec, &cr, err, err_cap) != 0) return -1;
 	if (*count == *cap) {
-		size_t ncap = *cap ? (*cap * 2) : 16;
+		size_t ncap = *cap ? (*cap * 2u) : 16u;
 		hw_ext_compiled_rule *na = realloc(*arr, ncap * sizeof(*na));
 		if (!na) {
 			hw_ext_dnr_free_compiled_rule(&cr);
@@ -604,7 +1366,7 @@ static int push_compiled_rule(hw_ext_compiled_rule **arr, size_t *count, size_t 
 static int insert_compiled_rule_sorted(hw_ext_compiled_rule **arr, size_t *count, size_t *cap,
                                        const hw_ext_compiled_rule *cr, char *err, size_t err_cap) {
 	if (*count == *cap) {
-		size_t ncap = *cap ? (*cap * 2) : 16;
+		size_t ncap = *cap ? (*cap * 2u) : 16u;
 		hw_ext_compiled_rule *na = realloc(*arr, ncap * sizeof(*na));
 		if (!na) {
 			if (err && err_cap) snprintf(err, err_cap, "out of memory");
@@ -615,15 +1377,15 @@ static int insert_compiled_rule_sorted(hw_ext_compiled_rule **arr, size_t *count
 	}
 	size_t lo = 0, hi = *count;
 	while (lo < hi) {
-		size_t mid = lo + (hi - lo) / 2;
+		size_t mid = lo + (hi - lo) / 2u;
 		// Place after equal-precedence rules so same-priority appends avoid shifting.
 		if (hw_ext_dnr_rule_cmp(&(*arr)[mid].spec, &cr->spec) <= 0)
-			lo = mid + 1;
+			lo = mid + 1u;
 		else
 			hi = mid;
 	}
 	if (lo < *count) {
-		memmove(&(*arr)[lo + 1], &(*arr)[lo], (*count - lo) * sizeof(**arr));
+		memmove(&(*arr)[lo + 1u], &(*arr)[lo], (*count - lo) * sizeof(**arr));
 	}
 	(*arr)[lo] = *cr;
 	(*count)++;
@@ -634,14 +1396,19 @@ static int remove_compiled_rule_sorted(hw_ext_compiled_rule *arr, size_t *count,
 	for (size_t i = 0; i < *count; i++) {
 		if (arr[i].spec.id == rule_id) {
 			hw_ext_dnr_free_compiled_rule(&arr[i]);
-			if (i + 1 < *count) {
-				memmove(&arr[i], &arr[i + 1], (*count - i - 1) * sizeof(*arr));
+			if (i + 1u < *count) {
+				memmove(&arr[i], &arr[i + 1u], (*count - i - 1u) * sizeof(*arr));
 			}
 			(*count)--;
 			return 0;
 		}
 	}
 	return -1;
+}
+
+static void rebuild_mutable_index(dnr_index **idx_slot, const hw_ext_compiled_rule *rules, size_t count) {
+	dnr_index_free(*idx_slot);
+	*idx_slot = dnr_index_build(rules, count, HW_EXT_DNR_IDX_MIN_MUTABLE);
 }
 
 static int load_dnr_ruleset_file(hw_ext_entry *e, const char *rel_path, char *err, size_t err_cap) {
@@ -656,14 +1423,16 @@ static int load_dnr_ruleset_file(hw_ext_entry *e, const char *rel_path, char *er
 		if (err && err_cap) snprintf(err, err_cap, "failed reading DNR rule file: %s", rel_path);
 		return -1;
 	}
-	jval *root = jparse((const char *)raw, raw_len);
+	jdoc doc;
+	int prc = jparse_doc((const char *)raw, raw_len, &doc);
 	free(raw);
-	if (!root || root->type != J_ARR) {
-		jval_free(root);
+	if (prc != 0 || !doc.root || doc.root->type != J_ARR) {
+		if (prc == 0) jdoc_free(&doc);
 		if (err && err_cap) snprintf(err, err_cap, "DNR rule file must be a JSON array: %s", rel_path);
 		return -1;
 	}
 
+	const jval *root = doc.root;
 	for (size_t i = 0; i < root->count; i++) {
 		const jval *rj = root->items[i];
 		if (!rj || rj->type != J_OBJ) continue;
@@ -748,11 +1517,11 @@ static int load_dnr_ruleset_file(hw_ext_entry *e, const char *rel_path, char *er
 		}
 
 		if (push_compiled_rule(&e->static_rules, &e->static_count, &e->static_cap, &spec, err, err_cap) != 0) {
-			jval_free(root);
+			jdoc_free(&doc);
 			return -1;
 		}
 	}
-	jval_free(root);
+	jdoc_free(&doc);
 	return 0;
 }
 
@@ -846,9 +1615,12 @@ static int ext_derive_id_from_manifest(const jval *root, char id_out[HW_EXT_ID_L
 hw_ext_registry *hw_ext_registry_new(void) {
 	hw_ext_registry *reg = calloc(1, sizeof(*reg));
 	if (!reg) return NULL;
-	if (pthread_rwlock_init(&reg->rwlock, NULL) != 0) {
-		free(reg);
-		return NULL;
+	for (unsigned i = 0; i < HW_EXT_RW_STRIPES; i++) {
+		if (pthread_rwlock_init(&reg->stripes[i].lock, NULL) != 0) {
+			while (i-- > 0) pthread_rwlock_destroy(&reg->stripes[i].lock);
+			free(reg);
+			return NULL;
+		}
 	}
 	return reg;
 }
@@ -859,7 +1631,7 @@ void hw_ext_registry_free(hw_ext_registry *reg) {
 	size_t n = 0;
 	hw_ext_js_backend js_snap;
 	int has_js = 0;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	n = reg->count;
 	js_snap = reg->js;
 	has_js = reg->has_js;
@@ -869,11 +1641,13 @@ void hw_ext_registry_free(hw_ext_registry *reg) {
 		reg->exts[i] = NULL;
 	}
 	reg->count = 0;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 	for (size_t i = 0; i < n; i++) {
 		ext_entry_release(entries[i], &js_snap, has_js);
 	}
-	pthread_rwlock_destroy(&reg->rwlock);
+	for (unsigned i = 0; i < HW_EXT_RW_STRIPES; i++) {
+		pthread_rwlock_destroy(&reg->stripes[i].lock);
+	}
 	free(reg);
 }
 
@@ -930,7 +1704,7 @@ void hw_ext_global_registry_shutdown(void) {
 
 void hw_ext_registry_set_js_backend(hw_ext_registry *reg, const hw_ext_js_backend *backend) {
 	if (!reg) return;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	if (backend) {
 		reg->js = *backend;
 		reg->has_js = 1;
@@ -938,31 +1712,31 @@ void hw_ext_registry_set_js_backend(hw_ext_registry *reg, const hw_ext_js_backen
 		memset(&reg->js, 0, sizeof(reg->js));
 		reg->has_js = 0;
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 }
 
 void hw_ext_registry_set_webrequest_hook(hw_ext_registry *reg, hw_ext_webrequest_hook hook, void *ud) {
 	if (!reg) return;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	reg->wr_hook = hook;
 	reg->wr_ud = ud;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 }
 
 void hw_ext_registry_set_alarm_cb(hw_ext_registry *reg, hw_ext_alarm_cb cb, void *ud) {
 	if (!reg) return;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	reg->alarm_cb = cb;
 	reg->alarm_ud = ud;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 }
 
 void hw_ext_storage_set_on_changed_cb(hw_ext_registry *reg, hw_ext_storage_on_changed_cb cb, void *ud) {
 	if (!reg) return;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	reg->storage_cb = cb;
 	reg->storage_ud = ud;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 }
 
 static int is_ident_char(unsigned char c) {
@@ -976,7 +1750,9 @@ static int is_attr_name_char(unsigned char c) {
 static int extract_src_attr(const char *attrs, size_t attrs_len, const char **val_out, size_t *len_out) {
 	size_t i = 0;
 	while (i + 4 <= attrs_len) {
-		if ((i == 0 || !is_attr_name_char((unsigned char)attrs[i - 1])) && strncasecmp(attrs + i, "src", 3) == 0 &&
+		if ((i == 0 || !is_attr_name_char((unsigned char)attrs[i - 1])) &&
+		    EXT_LOWER[(unsigned char)attrs[i]] == 's' && EXT_LOWER[(unsigned char)attrs[i + 1]] == 'r' &&
+		    EXT_LOWER[(unsigned char)attrs[i + 2]] == 'c' &&
 		    (attrs[i + 3] == '=' || isspace((unsigned char)attrs[i + 3]))) {
 			size_t j = i + 3;
 			while (j < attrs_len && isspace((unsigned char)attrs[j])) j++;
@@ -1017,24 +1793,27 @@ static char *dup_slice(const char *s, size_t len) {
 size_t hw_ext_extract_page_scripts(const char *html, hw_ext_page_script *out, size_t cap) {
 	if (!html) return 0;
 	const char *p = html;
+	size_t html_len = strlen(html);
+	const char *html_end = html + html_len;
 	size_t found = 0;
-	while (*p) {
-		const char *lt = strchr(p, '<');
+	while (p < html_end) {
+		const char *lt = memchr(p, '<', (size_t)(html_end - p));
 		if (!lt) break;
-		if (strncmp(lt, "<!--", 4) == 0) {
+		if ((size_t)(html_end - lt) >= 4 && memcmp(lt, "<!--", 4) == 0) {
 			const char *cend = strstr(lt + 4, "-->");
 			if (!cend) break;
 			p = cend + 3;
 			continue;
 		}
-		if (strncasecmp(lt + 1, "script", 6) != 0 || is_ident_char((unsigned char)lt[7])) {
+		if ((size_t)(html_end - lt) < 8 || strncasecmp(lt + 1, "script", 6) != 0 ||
+		    is_ident_char((unsigned char)lt[7])) {
 			p = lt + 1;
 			continue;
 		}
 		const char *attrs = lt + 7;
 		const char *gt = attrs;
 		char quote = '\0';
-		while (*gt) {
+		while (gt < html_end) {
 			if (quote) {
 				if (*gt == quote) quote = '\0';
 			} else if (*gt == '"' || *gt == '\'') {
@@ -1044,19 +1823,19 @@ size_t hw_ext_extract_page_scripts(const char *html, hw_ext_page_script *out, si
 			}
 			gt++;
 		}
-		if (*gt != '>') break;
+		if (gt >= html_end) break;
 
 		size_t attrs_len = (size_t)(gt - attrs);
 		const char *body = gt + 1;
 		const char *close_lt = NULL;
 		const char *scan = body;
-		while (*scan) {
-			const char *cand = strchr(scan, '<');
+		while (scan < html_end) {
+			const char *cand = memchr(scan, '<', (size_t)(html_end - scan));
 			if (!cand) break;
-			if (cand[1] == '/' && strncasecmp(cand + 2, "script", 6) == 0) {
+			if ((size_t)(html_end - cand) >= 9 && cand[1] == '/' && strncasecmp(cand + 2, "script", 6) == 0) {
 				const char *end = cand + 8;
-				while (isspace((unsigned char)*end)) end++;
-				if (*end == '>') {
+				while (end < html_end && isspace((unsigned char)*end)) end++;
+				if (end < html_end && *end == '>') {
 					close_lt = cand;
 					p = end + 1;
 					break;
@@ -1071,15 +1850,9 @@ size_t hw_ext_extract_page_scripts(const char *html, hw_ext_page_script *out, si
 		if (extract_src_attr(attrs, attrs_len, &src, &src_len)) {
 			if (out && found < cap) {
 				char *val = dup_slice(src, src_len);
-				if (val) {
-					out[found].is_inline = 0;
-					out[found].value = val;
-					out[found].len = src_len;
-				} else {
-					out[found].is_inline = 0;
-					out[found].value = NULL;
-					out[found].len = 0;
-				}
+				out[found].is_inline = 0;
+				out[found].value = val;
+				out[found].len = val ? src_len : 0;
 			}
 			found++;
 		} else {
@@ -1094,15 +1867,9 @@ size_t hw_ext_extract_page_scripts(const char *html, hw_ext_page_script *out, si
 			if (non_ws) {
 				if (out && found < cap) {
 					char *val = dup_slice(body, body_len);
-					if (val) {
-						out[found].is_inline = 1;
-						out[found].value = val;
-						out[found].len = body_len;
-					} else {
-						out[found].is_inline = 1;
-						out[found].value = NULL;
-						out[found].len = 0;
-					}
+					out[found].is_inline = 1;
+					out[found].value = val;
+					out[found].len = val ? body_len : 0;
 				}
 				found++;
 			}
@@ -1143,27 +1910,29 @@ int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const 
 		if (err && err_cap) snprintf(err, err_cap, "cannot read manifest.json in %s", dir_path);
 		return -1;
 	}
-	jval *root = jparse((const char *)raw, raw_len);
+	jdoc doc;
+	int prc = jparse_doc((const char *)raw, raw_len, &doc);
 	free(raw);
-	if (!root || root->type != J_OBJ) {
-		jval_free(root);
+	if (prc != 0 || !doc.root || doc.root->type != J_OBJ) {
+		if (prc == 0) jdoc_free(&doc);
 		if (err && err_cap) snprintf(err, err_cap, "manifest.json is not a valid JSON object");
 		return -1;
 	}
 
+	const jval *root = doc.root;
 	const jval *mv = jobj_get(root, "manifest_version");
 	int mver = (mv && mv->type == J_NUM) ? (int)mv->nval : 0;
 	const char *name = jstr(jobj_get(root, "name"));
 	const char *ver = jstr(jobj_get(root, "version"));
 	if ((mver != HW_EXT_MV2 && mver != HW_EXT_MV3) || !name || !*name || !ver || !*ver) {
-		jval_free(root);
+		jdoc_free(&doc);
 		if (err && err_cap) snprintf(err, err_cap, "manifest.json requires manifest_version (2|3), name, and version");
 		return -1;
 	}
 
 	hw_ext_entry *e = calloc(1, sizeof(*e));
 	if (!e) {
-		jval_free(root);
+		jdoc_free(&doc);
 		if (err && err_cap) snprintf(err, err_cap, "out of memory");
 		return -1;
 	}
@@ -1177,6 +1946,8 @@ int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const 
 	else if (ext_derive_id_from_manifest(root, e->manifest.id) != 0) {
 		hw_ext_derive_id(dir_path, strlen(dir_path), e->manifest.id);
 	}
+	e->id_len = strlen(e->manifest.id);
+	e->name_len = strlen(e->manifest.name);
 
 	const jval *bg = jobj_get(root, "background");
 	if (bg && bg->type == J_OBJ) {
@@ -1253,7 +2024,7 @@ int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const 
 				if (!rpath || !*rpath) continue;
 				copy_str(e->manifest.dnr_rule_files[e->manifest.dnr_rule_file_count++], HW_EXT_MAX_PATH, rpath);
 				if (load_dnr_ruleset_file(e, rpath, err, err_cap) != 0) {
-					jval_free(root);
+					jdoc_free(&doc);
 					ext_entry_free(e, NULL, 0);
 					return -1;
 				}
@@ -1263,35 +2034,38 @@ int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const 
 	if (e->static_count > 1) {
 		qsort(e->static_rules, e->static_count, sizeof(*e->static_rules), compiled_rule_qsort_cmp);
 	}
-	jval_free(root);
+	e->static_idx = dnr_index_build(e->static_rules, e->static_count, HW_EXT_DNR_IDX_MIN_STATIC);
+	jdoc_free(&doc);
 
 	hw_ext_js_backend js_snap;
 	memset(&js_snap, 0, sizeof(js_snap));
 	int run_init = 0;
 	hw_ext_manifest manifest_copy;
 
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	if (reg->count >= HW_EXT_MAX_EXTENSIONS) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		ext_entry_free(e, NULL, 0);
 		if (err && err_cap) snprintf(err, err_cap, "extension registry full");
 		return -1;
 	}
 	if (find_entry_locked(reg, e->manifest.id)) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		ext_entry_free(e, NULL, 0);
 		if (err && err_cap) snprintf(err, err_cap, "extension already installed");
 		return -1;
 	}
 	reg->exts[reg->count++] = e;
-	if (id_out) copy_str(id_out, HW_EXT_ID_LEN + 1, e->manifest.id);
+	if (id_out) {
+		memcpy(id_out, e->manifest.id, e->id_len + 1u);
+	}
 	if (reg->has_js && reg->js.init_ext) {
 		js_snap = reg->js;
 		manifest_copy = e->manifest;
 		atomic_fetch_add_explicit(&e->refcount, 1, memory_order_relaxed);
 		run_init = 1;
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 
 	// Seed storage before invoking JS startup so cold-start storage.get() calls observe policy.
 	if (seeds && seed_count > 0) {
@@ -1309,13 +2083,13 @@ int hw_ext_install_dir_seeded(hw_ext_registry *reg, const char *dir_path, const 
 	if (run_init) {
 		void *ctx = js_snap.init_ext(reg, &manifest_copy, js_snap.backend_ud, err, err_cap);
 		void *orphan_ctx = NULL;
-		pthread_rwlock_wrlock(&reg->rwlock);
+		ext_wrlock(reg);
 		if (!e->uninstalled) {
 			e->js_ctx = ctx;
 		} else {
 			orphan_ctx = ctx;
 		}
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		if (orphan_ctx && js_snap.destroy_ext) {
 			js_snap.destroy_ext(orphan_ctx, js_snap.backend_ud);
 		}
@@ -1334,7 +2108,7 @@ int hw_ext_uninstall(hw_ext_registry *reg, const char *ext_id) {
 	hw_ext_entry *target = NULL;
 	hw_ext_js_backend js_snap;
 	int has_js = 0;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	for (size_t i = 0; i < reg->count; i++) {
 		if (strcmp(reg->exts[i]->manifest.id, ext_id) == 0) {
 			target = reg->exts[i];
@@ -1346,7 +2120,7 @@ int hw_ext_uninstall(hw_ext_registry *reg, const char *ext_id) {
 			break;
 		}
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 	if (!target) return -1;
 	ext_entry_release(target, &js_snap, has_js);
 	return 0;
@@ -1354,8 +2128,8 @@ int hw_ext_uninstall(hw_ext_registry *reg, const char *ext_id) {
 
 static void fill_info(const hw_ext_entry *e, hw_ext_info *out) {
 	memset(out, 0, sizeof(*out));
-	copy_str(out->id, sizeof(out->id), e->manifest.id);
-	copy_str(out->name, sizeof(out->name), e->manifest.name);
+	memcpy(out->id, e->manifest.id, e->id_len + 1u);
+	memcpy(out->name, e->manifest.name, e->name_len + 1u);
 	copy_str(out->version, sizeof(out->version), e->manifest.version);
 	copy_str(out->root_dir, sizeof(out->root_dir), e->manifest.root_dir);
 	out->manifest_version = e->manifest.manifest_version;
@@ -1370,31 +2144,31 @@ static void fill_info(const hw_ext_entry *e, hw_ext_info *out) {
 
 size_t hw_ext_list(const hw_ext_registry *reg, hw_ext_info *out, size_t cap) {
 	if (!reg) return 0;
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	size_t n = reg->count;
 	if (out && cap > 0) {
 		size_t lim = n < cap ? n : cap;
 		for (size_t i = 0; i < lim; i++) fill_info(reg->exts[i], &out[i]);
 	}
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	return n;
 }
 
 int hw_ext_get_info(const hw_ext_registry *reg, const char *ext_id, hw_ext_info *out) {
 	if (!reg || !ext_id || !out) return -1;
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (e) fill_info(e, out);
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	return e ? 0 : -1;
 }
 
 int hw_ext_get_manifest(const hw_ext_registry *reg, const char *ext_id, hw_ext_manifest *out) {
 	if (!reg || !ext_id || !out) return -1;
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (e) *out = e->manifest;
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	return e ? 0 : -1;
 }
 
@@ -1402,10 +2176,10 @@ int hw_ext_read_resource(const hw_ext_registry *reg, const char *ext_id, const c
                          size_t *len_out) {
 	if (!reg || !ext_id || !rel_path || !data_out || !len_out) return -1;
 	char full[HW_EXT_MAX_PATH * 2];
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	int ok = e && safe_join_path(e->manifest.root_dir, rel_path, full, sizeof(full)) == 0;
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	if (!ok) return -1;
 	return read_file_all(full, data_out, len_out);
 }
@@ -1420,16 +2194,16 @@ static int add_scoped_rule(hw_ext_registry *reg, const char *ext_id, const hw_ex
 	hw_ext_compiled_rule cr;
 	if (hw_ext_dnr_compile_rule(&copy, &cr, err, err_cap) != 0) return -1;
 
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		hw_ext_dnr_free_compiled_rule(&cr);
 		if (err && err_cap) snprintf(err, err_cap, "unknown extension");
 		return -1;
 	}
 	if (e->dynamic_count + e->session_count >= HW_EXT_DNR_MAX_DYNAMIC_AND_SESSION) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		hw_ext_dnr_free_compiled_rule(&cr);
 		if (err && err_cap) {
 			snprintf(err, err_cap, "dynamic and session rule limit (%d) reached", HW_EXT_DNR_MAX_DYNAMIC_AND_SESSION);
@@ -1437,18 +2211,22 @@ static int add_scoped_rule(hw_ext_registry *reg, const char *ext_id, const hw_ex
 		return -1;
 	}
 	hw_ext_compiled_rule **arr = is_session ? &e->session_rules : &e->dynamic_rules;
+	dnr_index **idx_slot = is_session ? &e->session_idx : &e->dynamic_idx;
 	size_t *cnt = is_session ? &e->session_count : &e->dynamic_count;
 	size_t *cap = is_session ? &e->session_cap : &e->dynamic_cap;
 	for (size_t i = 0; i < *cnt; i++) {
 		if ((*arr)[i].spec.id == rule->id) {
-			pthread_rwlock_unlock(&reg->rwlock);
+			ext_wrunlock(reg);
 			hw_ext_dnr_free_compiled_rule(&cr);
 			if (err && err_cap) snprintf(err, err_cap, "rule id %d already exists", rule->id);
 			return -1;
 		}
 	}
 	int rc = insert_compiled_rule_sorted(arr, cnt, cap, &cr, err, err_cap);
-	pthread_rwlock_unlock(&reg->rwlock);
+	if (rc == 0 && *cnt >= HW_EXT_DNR_IDX_MIN_MUTABLE) {
+		rebuild_mutable_index(idx_slot, *arr, *cnt);
+	}
+	ext_wrunlock(reg);
 	if (rc != 0) hw_ext_dnr_free_compiled_rule(&cr);
 	return rc;
 }
@@ -1460,24 +2238,32 @@ int hw_ext_dnr_add_dynamic_rule(hw_ext_registry *reg, const char *ext_id, const 
 
 int hw_ext_dnr_remove_dynamic_rule(hw_ext_registry *reg, const char *ext_id, int32_t rule_id) {
 	if (!reg || !ext_id) return -1;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	int rc = e ? remove_compiled_rule_sorted(e->dynamic_rules, &e->dynamic_count, rule_id) : -1;
-	pthread_rwlock_unlock(&reg->rwlock);
+	int rc = -1;
+	if (e) {
+		rc = remove_compiled_rule_sorted(e->dynamic_rules, &e->dynamic_count, rule_id);
+		if (rc == 0 && (e->dynamic_idx || e->dynamic_count >= HW_EXT_DNR_IDX_MIN_MUTABLE)) {
+			rebuild_mutable_index(&e->dynamic_idx, e->dynamic_rules, e->dynamic_count);
+		}
+	}
+	ext_wrunlock(reg);
 	return rc;
 }
 
 int hw_ext_dnr_clear_dynamic_rules(hw_ext_registry *reg, const char *ext_id) {
 	if (!reg || !ext_id) return -1;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return -1;
 	}
+	dnr_index_free(e->dynamic_idx);
+	e->dynamic_idx = NULL;
 	for (size_t i = 0; i < e->dynamic_count; i++) hw_ext_dnr_free_compiled_rule(&e->dynamic_rules[i]);
 	e->dynamic_count = 0;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 	return 0;
 }
 
@@ -1488,92 +2274,93 @@ int hw_ext_dnr_add_session_rule(hw_ext_registry *reg, const char *ext_id, const 
 
 int hw_ext_dnr_remove_session_rule(hw_ext_registry *reg, const char *ext_id, int32_t rule_id) {
 	if (!reg || !ext_id) return -1;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
-	int rc = e ? remove_compiled_rule_sorted(e->session_rules, &e->session_count, rule_id) : -1;
-	pthread_rwlock_unlock(&reg->rwlock);
+	int rc = -1;
+	if (e) {
+		rc = remove_compiled_rule_sorted(e->session_rules, &e->session_count, rule_id);
+		if (rc == 0 && (e->session_idx || e->session_count >= HW_EXT_DNR_IDX_MIN_MUTABLE)) {
+			rebuild_mutable_index(&e->session_idx, e->session_rules, e->session_count);
+		}
+	}
+	ext_wrunlock(reg);
 	return rc;
 }
 
 int hw_ext_dnr_clear_session_rules(hw_ext_registry *reg, const char *ext_id) {
 	if (!reg || !ext_id) return -1;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return -1;
 	}
+	dnr_index_free(e->session_idx);
+	e->session_idx = NULL;
 	for (size_t i = 0; i < e->session_count; i++) hw_ext_dnr_free_compiled_rule(&e->session_rules[i]);
 	e->session_count = 0;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 	return 0;
 }
 
 size_t hw_ext_dnr_rule_count(const hw_ext_registry *reg, const char *ext_id) {
 	if (!reg || !ext_id) return 0;
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	size_t total = e ? (e->static_count + e->dynamic_count + e->session_count) : 0;
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	return total;
 }
 
 static void extract_initiator_host(const char *initiator, char out[256]) {
+	size_t len = 0;
+	if (ext_extract_host_len(initiator, out, 256, &len) == 0) return;
 	out[0] = '\0';
-	if (!initiator || !*initiator) return;
-	if (hw_ext_extract_host(initiator, out, 256) == 0) return;
 	// Accept a bare hostname (no scheme, path, query, fragment, or whitespace).
 	if (strstr(initiator, "://") != NULL || strpbrk(initiator, "/?# \t\r\n") != NULL) return;
-	size_t len = strlen(initiator);
+	len = strlen(initiator);
 	while (len > 0 && initiator[len - 1] == '.') len--;
 	if (len == 0 || len >= 256) return;
 	for (size_t i = 0; i < len; i++) {
-		out[i] = (char)tolower((unsigned char)initiator[i]);
+		out[i] = (char)EXT_LOWER[(unsigned char)initiator[i]];
 	}
 	out[len] = '\0';
 }
 
-static int eval_dnr_locked(const hw_ext_entry *e, const char *url, const char *host, const char *initiator_host,
-                           uint32_t method_mask, uint32_t resource_type, hw_ext_match_result *out) {
-	memset(out, 0, sizeof(*out));
-	copy_str(out->ext_id, sizeof(out->ext_id), e->manifest.id);
-	copy_str(out->ext_name, sizeof(out->ext_name), e->manifest.name);
-	out->action = HW_EXT_DNR_NONE;
+static int eval_dnr_locked(const hw_ext_entry *e, const char *url, const char *host, size_t host_len,
+                           const char *initiator_host, uint32_t method_mask, uint32_t resource_type,
+                           hw_ext_match_result *out) {
+	memcpy(out->ext_id, e->manifest.id, e->id_len + 1u);
+	memcpy(out->ext_name, e->manifest.name, e->name_len + 1u);
 
-	// Each rule array is pre-sorted by (priority DESC, action_rank ASC), so the first hit
-	// in each bucket wins and later buckets stop once candidates cannot beat `best`.
-	const hw_ext_dnr_rule *best = NULL;
-	for (size_t i = 0; i < e->static_count; i++) {
-		if (hw_ext_dnr_rule_matches_ex(&e->static_rules[i], url, host, initiator_host, method_mask, resource_type)) {
-			best = &e->static_rules[i].spec;
-			break;
-		}
-	}
-	for (size_t i = 0; i < e->dynamic_count; i++) {
-		const hw_ext_dnr_rule *cand = &e->dynamic_rules[i].spec;
-		if (best && hw_ext_dnr_rule_cmp(cand, best) >= 0) break;
-		if (hw_ext_dnr_rule_matches_ex(&e->dynamic_rules[i], url, host, initiator_host, method_mask, resource_type)) {
-			best = cand;
-			break;
-		}
-	}
-	for (size_t i = 0; i < e->session_count; i++) {
-		const hw_ext_dnr_rule *cand = &e->session_rules[i].spec;
-		if (best && hw_ext_dnr_rule_cmp(cand, best) >= 0) break;
-		if (hw_ext_dnr_rule_matches_ex(&e->session_rules[i], url, host, initiator_host, method_mask, resource_type)) {
-			best = cand;
-			break;
-		}
-	}
+	const hw_ext_dnr_rule *best = eval_dnr_bucket(e->static_rules, e->static_count, e->static_idx, url, host, host_len,
+	                                              initiator_host, method_mask, resource_type, NULL);
+	const hw_ext_dnr_rule *dyn = eval_dnr_bucket(e->dynamic_rules, e->dynamic_count, e->dynamic_idx, url, host,
+	                                             host_len, initiator_host, method_mask, resource_type, best);
+	if (dyn) best = dyn;
+	const hw_ext_dnr_rule *ses = eval_dnr_bucket(e->session_rules, e->session_count, e->session_idx, url, host,
+	                                             host_len, initiator_host, method_mask, resource_type, best);
+	if (ses) best = ses;
+
 	if (best) {
 		out->action = best->action;
 		out->matched_rule_id = best->id;
 		out->priority = best->priority;
 		out->is_dynamic = best->is_dynamic;
 		out->is_session = best->is_session;
-		copy_str(out->redirect_url, sizeof(out->redirect_url), best->redirect_url);
+		if (best->redirect_url[0]) {
+			copy_str(out->redirect_url, sizeof(out->redirect_url), best->redirect_url);
+		} else {
+			out->redirect_url[0] = '\0';
+		}
 		return 1;
 	}
+	out->action = HW_EXT_DNR_NONE;
+	out->matched_rule_id = 0;
+	out->priority = 0;
+	out->is_dynamic = 0;
+	out->is_session = 0;
+	out->redirect_url[0] = '\0';
 	return 0;
 }
 
@@ -1590,7 +2377,8 @@ static int apply_hooks_unlocked(const match_hook_snap *hs, const char *url, uint
                                 hw_ext_match_result *out) {
 	if (hs->has_js && hs->js.on_before_request && hs->js_ctx) {
 		enum hw_ext_dnr_action_type js_act = HW_EXT_DNR_NONE;
-		char redir[HW_EXT_MAX_REDIRECT_LEN] = {0};
+		char redir[HW_EXT_MAX_REDIRECT_LEN];
+		redir[0] = '\0';
 		if (hs->js.on_before_request(hs->js_ctx, url, resource_type, &js_act, redir, sizeof(redir),
 		                             hs->js.backend_ud) == 0 &&
 		    (js_act == HW_EXT_DNR_BLOCK || js_act == HW_EXT_DNR_REDIRECT || js_act == HW_EXT_DNR_ALLOW)) {
@@ -1600,7 +2388,8 @@ static int apply_hooks_unlocked(const match_hook_snap *hs, const char *url, uint
 		}
 	}
 	if (hs->wr_hook) {
-		char redir[HW_EXT_MAX_REDIRECT_LEN] = {0};
+		char redir[HW_EXT_MAX_REDIRECT_LEN];
+		redir[0] = '\0';
 		enum hw_ext_dnr_action_type hact = hs->wr_hook(out->ext_id, url, resource_type, redir, sizeof(redir),
 		                                               hs->wr_ud);
 		if (hact == HW_EXT_DNR_BLOCK || hact == HW_EXT_DNR_REDIRECT || hact == HW_EXT_DNR_ALLOW) {
@@ -1615,21 +2404,29 @@ static int apply_hooks_unlocked(const match_hook_snap *hs, const char *url, uint
 int hw_ext_match_url_ex(const hw_ext_registry *reg, const char *ext_id, const char *url, const char *initiator,
                         const char *method, uint32_t resource_type, hw_ext_match_result *out) {
 	if (!reg || !ext_id || !url || !out) return -1;
-	char host[256] = {0};
-	char init_host[256] = {0};
-	(void)hw_ext_extract_host(url, host, sizeof(host));
-	extract_initiator_host(initiator, init_host);
-	uint32_t method_mask = hw_ext_request_method_from_str(method);
+	char host[256];
+	size_t host_len = 0;
+	if (ext_extract_host_len(url, host, sizeof(host), &host_len) != 0) {
+		host[0] = '\0';
+		host_len = 0;
+	}
+	char init_host[256];
+	const char *init_ptr = NULL;
+	if (initiator && *initiator) {
+		extract_initiator_host(initiator, init_host);
+		if (init_host[0]) init_ptr = init_host;
+	}
+	uint32_t method_mask = (method && *method) ? hw_ext_request_method_from_str(method) : 0;
 
 	match_hook_snap hs;
 	int need_hooks = 0;
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+		ext_rdunlock(reg);
 		return -1;
 	}
-	int matched = eval_dnr_locked(e, url, host, init_host[0] ? init_host : NULL, method_mask, resource_type, out);
+	int matched = eval_dnr_locked(e, url, host, host_len, init_ptr, method_mask, resource_type, out);
 	int call_js = reg->has_js && reg->js.on_before_request && e->js_ctx != NULL;
 	int call_wr = reg->wr_hook != NULL;
 	if (call_js || call_wr) {
@@ -1643,7 +2440,7 @@ int hw_ext_match_url_ex(const hw_ext_registry *reg, const char *ext_id, const ch
 		atomic_fetch_add_explicit(&e->refcount, 1, memory_order_relaxed);
 		need_hooks = 1;
 	}
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 
 	if (need_hooks) {
 		matched = apply_hooks_unlocked(&hs, url, resource_type, matched, out);
@@ -1660,23 +2457,28 @@ int hw_ext_match_url(const hw_ext_registry *reg, const char *ext_id, const char 
 size_t hw_ext_match_all(const hw_ext_registry *reg, const char *url, uint32_t resource_type, hw_ext_match_result *out,
                         size_t cap) {
 	if (!reg || !url) return 0;
-	char host[256] = {0};
-	(void)hw_ext_extract_host(url, host, sizeof(host));
+	char host[256];
+	size_t host_len = 0;
+	if (ext_extract_host_len(url, host, sizeof(host), &host_len) != 0) {
+		host[0] = '\0';
+		host_len = 0;
+	}
 
 	match_hook_snap hooks[HW_EXT_MAX_EXTENSIONS];
 	int matched[HW_EXT_MAX_EXTENSIONS];
 	size_t hook_idx[HW_EXT_MAX_EXTENSIONS];
 	size_t hook_count = 0;
 
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	size_t n = reg->count;
 	size_t lim = (out && cap > 0) ? (n < cap ? n : cap) : 0;
+	int reg_call_js = reg->has_js && reg->js.on_before_request != NULL;
+	int reg_call_wr = reg->wr_hook != NULL;
 	for (size_t i = 0; i < lim; i++) {
 		hw_ext_entry *e = reg->exts[i];
-		matched[i] = eval_dnr_locked(e, url, host, NULL, 0, resource_type, &out[i]);
-		int call_js = reg->has_js && reg->js.on_before_request && e->js_ctx != NULL;
-		int call_wr = reg->wr_hook != NULL;
-		if ((call_js || call_wr) && hook_count < HW_EXT_MAX_EXTENSIONS) {
+		matched[i] = eval_dnr_locked(e, url, host, host_len, NULL, 0, resource_type, &out[i]);
+		int call_js = reg_call_js && e->js_ctx != NULL;
+		if ((call_js || reg_call_wr) && hook_count < HW_EXT_MAX_EXTENSIONS) {
 			hooks[hook_count].entry = e;
 			hooks[hook_count].js_ctx = e->js_ctx;
 			hooks[hook_count].js = reg->js;
@@ -1688,7 +2490,7 @@ size_t hw_ext_match_all(const hw_ext_registry *reg, const char *url, uint32_t re
 			hook_count++;
 		}
 	}
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 
 	for (size_t h = 0; h < hook_count; h++) {
 		size_t i = hook_idx[h];
@@ -1705,14 +2507,14 @@ static int storage_set_area(hw_ext_registry *reg, const char *ext_id, enum hw_ex
 	hw_ext_storage_on_changed_cb cb = NULL;
 	void *cb_ud = NULL;
 
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	int rc = e ? storage_bag_set_prev(&e->storage[area], key, value_json, &old_val, &changed) : -1;
 	if (rc == 0 && changed) {
 		cb = reg->storage_cb;
 		cb_ud = reg->storage_ud;
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 
 	if (cb) cb(ext_id, area, key, old_val, value_json, cb_ud);
 	free(old_val);
@@ -1733,21 +2535,22 @@ int hw_ext_storage_seed_managed(hw_ext_registry *reg, const char *ext_id, const 
 int hw_ext_storage_get(const hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area, const char *key,
                        char *out, size_t cap) {
 	if (!reg || !ext_id || (int)area < 0 || (int)area > 3) return -1;
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	int rc = e ? storage_bag_get(&e->storage[area], key, out, cap) : -1;
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	return rc;
 }
 
 static int json_append_escaped_str(char *out, size_t cap, size_t *pos, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (*pos + 1 >= cap) return -1;
 	out[(*pos)++] = '"';
 	for (const unsigned char *p = (const unsigned char *)s; p && *p; p++) {
-		char esc[7];
+		unsigned char c = *p;
 		const char *rep = NULL;
 		size_t rlen = 0;
-		switch (*p) {
+		switch (c) {
 		case '"':
 			rep = "\\\"";
 			rlen = 2;
@@ -1777,10 +2580,15 @@ static int json_append_escaped_str(char *out, size_t cap, size_t *pos, const cha
 			rlen = 2;
 			break;
 		default:
-			if (*p < 0x20) {
-				snprintf(esc, sizeof(esc), "\\u%04x", *p);
-				rep = esc;
-				rlen = 6;
+			if (c < 0x20) {
+				if (*pos + 6 >= cap) return -1;
+				out[(*pos)++] = '\\';
+				out[(*pos)++] = 'u';
+				out[(*pos)++] = '0';
+				out[(*pos)++] = '0';
+				out[(*pos)++] = HEX[(c >> 4) & 0x0fu];
+				out[(*pos)++] = HEX[c & 0x0fu];
+				continue;
 			}
 			break;
 		}
@@ -1790,7 +2598,7 @@ static int json_append_escaped_str(char *out, size_t cap, size_t *pos, const cha
 			*pos += rlen;
 		} else {
 			if (*pos + 1 >= cap) return -1;
-			out[(*pos)++] = (char)*p;
+			out[(*pos)++] = (char)c;
 		}
 	}
 	if (*pos + 1 >= cap) return -1;
@@ -1804,10 +2612,10 @@ int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id, 
 int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id, enum hw_ext_storage_area area,
                                 char *out, size_t cap) {
 	if (!reg || !ext_id || !out || cap < 3 || (int)area < 0 || (int)area > 3) return -1;
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+		ext_rdunlock(reg);
 		return -1;
 	}
 	const storage_bag *bag = &e->storage[area];
@@ -1844,7 +2652,7 @@ int hw_ext_storage_get_all_json(const hw_ext_registry *reg, const char *ext_id, 
 			out[pos] = '\0';
 		}
 	}
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	return rc;
 }
 
@@ -1854,14 +2662,14 @@ int hw_ext_storage_remove(hw_ext_registry *reg, const char *ext_id, enum hw_ext_
 	hw_ext_storage_on_changed_cb cb = NULL;
 	void *cb_ud = NULL;
 
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	int rc = e ? storage_bag_remove_prev(&e->storage[area], key, &old_val) : -1;
 	if (rc == 0 && old_val) {
 		cb = reg->storage_cb;
 		cb_ud = reg->storage_ud;
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 
 	if (cb) cb(ext_id, area, key, old_val, NULL, cb_ud);
 	free(old_val);
@@ -1875,10 +2683,10 @@ int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id, enum hw_ext_s
 	hw_ext_storage_on_changed_cb cb = NULL;
 	void *cb_ud = NULL;
 
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return -1;
 	}
 	if (reg->storage_cb && e->storage[area].count > 0) {
@@ -1892,7 +2700,7 @@ int hw_ext_storage_clear(hw_ext_registry *reg, const char *ext_id, enum hw_ext_s
 	} else {
 		storage_bag_free(&e->storage[area]);
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 
 	if (snap) {
 		for (size_t i = 0; i < snap_count; i++) {
@@ -1908,11 +2716,12 @@ int hw_ext_alarms_create(hw_ext_registry *reg, const char *ext_id, const char *n
                          double period_minutes) {
 	if (!reg || !ext_id) return -1;
 	const char *aname = name ? name : "";
-	if (strlen(aname) >= HW_EXT_MAX_ALARM_NAME) return -1;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	size_t alen = strlen(aname);
+	if (alen >= HW_EXT_MAX_ALARM_NAME) return -1;
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return -1;
 	}
 
@@ -1922,72 +2731,72 @@ int hw_ext_alarms_create(hw_ext_registry *reg, const char *ext_id, const char *n
 		if (strcmp(e->alarms[i].name, aname) == 0) {
 			e->alarms[i].scheduled_time_ms = when;
 			e->alarms[i].period_minutes = period_minutes > 0.0 ? period_minutes : 0.0;
-			pthread_rwlock_unlock(&reg->rwlock);
+			ext_wrunlock(reg);
 			return 0;
 		}
 	}
 	if (e->alarm_count >= HW_EXT_MAX_ALARMS_PER_EXT) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return -1;
 	}
 	hw_ext_alarm *a = &e->alarms[e->alarm_count++];
-	copy_str(a->name, sizeof(a->name), aname);
+	memcpy(a->name, aname, alen + 1u);
 	a->scheduled_time_ms = when;
 	a->period_minutes = period_minutes > 0.0 ? period_minutes : 0.0;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 	return 0;
 }
 
 int hw_ext_alarms_get(const hw_ext_registry *reg, const char *ext_id, const char *name, hw_ext_alarm *out) {
 	if (!reg || !ext_id || !out) return -1;
 	const char *aname = name ? name : "";
-	pthread_rwlock_rdlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdlock(reg);
 	const hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+		ext_rdunlock(reg);
 		return -1;
 	}
 	for (size_t i = 0; i < e->alarm_count; i++) {
 		if (strcmp(e->alarms[i].name, aname) == 0) {
 			*out = e->alarms[i];
-			pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+			ext_rdunlock(reg);
 			return 1;
 		}
 	}
-	pthread_rwlock_unlock(&((hw_ext_registry *)reg)->rwlock);
+	ext_rdunlock(reg);
 	return 0;
 }
 
 int hw_ext_alarms_clear(hw_ext_registry *reg, const char *ext_id, const char *name) {
 	if (!reg || !ext_id) return -1;
 	const char *aname = name ? name : "";
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return -1;
 	}
 	for (size_t i = 0; i < e->alarm_count; i++) {
 		if (strcmp(e->alarms[i].name, aname) == 0) {
 			e->alarms[i] = e->alarms[--e->alarm_count];
-			pthread_rwlock_unlock(&reg->rwlock);
+			ext_wrunlock(reg);
 			return 1;
 		}
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 	return 0;
 }
 
 int hw_ext_alarms_clear_all(hw_ext_registry *reg, const char *ext_id) {
 	if (!reg || !ext_id) return -1;
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return -1;
 	}
 	e->alarm_count = 0;
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 	return 0;
 }
 
@@ -2001,10 +2810,10 @@ size_t hw_ext_alarms_advance_ms(hw_ext_registry *reg, const char *ext_id, uint64
 	int (*js_on_alarm)(void *, const hw_ext_alarm *, void *) = NULL;
 	void *js_ud = NULL;
 
-	pthread_rwlock_wrlock(&reg->rwlock);
+	ext_wrlock(reg);
 	hw_ext_entry *e = find_entry_locked(reg, ext_id);
 	if (!e) {
-		pthread_rwlock_unlock(&reg->rwlock);
+		ext_wrunlock(reg);
 		return 0;
 	}
 	e->virtual_now_ms += delta_ms;
@@ -2038,7 +2847,7 @@ size_t hw_ext_alarms_advance_ms(hw_ext_registry *reg, const char *ext_id, uint64
 			e->alarms[best_idx] = e->alarms[--e->alarm_count];
 		}
 	}
-	pthread_rwlock_unlock(&reg->rwlock);
+	ext_wrunlock(reg);
 
 	for (size_t i = 0; i < fire_count; i++) {
 		if (js_on_alarm) (void)js_on_alarm(js_ctx, &fired[i], js_ud);

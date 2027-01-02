@@ -63,12 +63,67 @@ void hw_dev_hmr_free(hw_dev_hmr *h) {
 	free(h);
 }
 
+static const uint8_t HMR_LOWER[256] = {
+    0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14,  15,  16,  17,  18,  19,  20,  21,
+    22,  23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,
+    44,  45,  46,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  'a',
+    'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w',
+    'x', 'y', 'z', 91,  92,  93,  94,  95,  96,  97,  98,  99,  100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131,
+    132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153,
+    154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+    176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
+    198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219,
+    220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241,
+    242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255};
+
+// 1 for printable ASCII bytes that need no JSON escaping (0x20..0x7e excluding '"' and '\\').
+static const uint8_t HMR_JSON_SAFE[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};
+
+// 1 for ASCII bytes permitted in data-site attribute: [A-Za-z0-9._-].
+static const uint8_t HMR_SITE_SAFE[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0};
+
+static inline void hmr_copy_cstr(char *dst, size_t cap, const char *src, size_t slen) {
+	if (cap == 0) return;
+	if (slen >= cap) slen = cap - 1;
+	if (slen > 0) memcpy(dst, src, slen);
+	dst[slen] = '\0';
+}
+
+static inline size_t hmr_fmt_u64(uint64_t v, char out[24]) {
+	char tmp[24];
+	size_t n = 0;
+	if (v == 0) {
+		out[0] = '0';
+		return 1;
+	}
+	while (v > 0) {
+		tmp[n++] = (char)('0' + (v % 10));
+		v /= 10;
+	}
+	for (size_t i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+	return n;
+}
+
 static uint64_t hmr_publish(hw_dev_hmr *h, const char *site_name, const char *kind, const char *target_path,
                             const char *build_id) {
 	if (!h || !site_name || !*site_name) return 0;
 	const char *k = (kind && *kind) ? kind : "full";
 	const char *tp = target_path ? target_path : "";
 	const char *bid = build_id ? build_id : "";
+	size_t slen = strlen(site_name);
+	size_t klen = strlen(k);
+	size_t tplen = tp[0] ? strlen(tp) : 0;
+	size_t bidlen = bid[0] ? strlen(bid) : 0;
+	char s0 = site_name[0];
 
 	hw_dev_hmr_listener snapshot[HW_DEV_HMR_MAX_LISTENERS];
 	int nlisteners = 0;
@@ -76,7 +131,7 @@ static uint64_t hmr_publish(hw_dev_hmr *h, const char *site_name, const char *ki
 	pthread_mutex_lock(&h->mu);
 	hw_dev_site_rev *slot = NULL;
 	for (int i = 0; i < h->count; i++) {
-		if (strcmp(h->sites[i].site, site_name) == 0) {
+		if (h->sites[i].site[0] == s0 && memcmp(h->sites[i].site, site_name, slen + 1) == 0) {
 			slot = &h->sites[i];
 			break;
 		}
@@ -84,21 +139,19 @@ static uint64_t hmr_publish(hw_dev_hmr *h, const char *site_name, const char *ki
 	if (!slot && h->count < HW_DEV_HMR_MAX_SITES) {
 		slot = &h->sites[h->count++];
 		memset(slot, 0, sizeof(*slot));
-		snprintf(slot->site, sizeof(slot->site), "%s", site_name);
+		hmr_copy_cstr(slot->site, sizeof(slot->site), site_name, slen);
 	}
 	uint64_t gen = 0;
 	if (slot) {
 		gen = ++slot->gen;
-		snprintf(slot->kind, sizeof(slot->kind), "%s", k);
-		snprintf(slot->target_path, sizeof(slot->target_path), "%s", tp);
-		snprintf(slot->build_id, sizeof(slot->build_id), "%s", bid);
+		hmr_copy_cstr(slot->kind, sizeof(slot->kind), k, klen);
+		hmr_copy_cstr(slot->target_path, sizeof(slot->target_path), tp, tplen);
+		hmr_copy_cstr(slot->build_id, sizeof(slot->build_id), bid, bidlen);
 		slot->updated_ms = hw_now_ms();
 	}
 	nlisteners = h->listener_count;
 	if (nlisteners > HW_DEV_HMR_MAX_LISTENERS) nlisteners = HW_DEV_HMR_MAX_LISTENERS;
-	for (int i = 0; i < nlisteners; i++) {
-		snapshot[i] = h->listeners[i];
-	}
+	if (nlisteners > 0) memcpy(snapshot, h->listeners, (size_t)nlisteners * sizeof(snapshot[0]));
 	pthread_cond_broadcast(&h->cv);
 	pthread_mutex_unlock(&h->mu);
 
@@ -154,12 +207,14 @@ void hw_dev_hmr_unsubscribe(hw_dev_hmr *h, hw_hmr_listener_cb cb, void *ud) {
 uint64_t hw_dev_hmr_gen(hw_dev_hmr *h, const char *site_name, char kind_out[16]) {
 	if (kind_out) kind_out[0] = '\0';
 	if (!h || !site_name || !*site_name) return 0;
+	size_t slen = strlen(site_name);
+	char s0 = site_name[0];
 	pthread_mutex_lock(&h->mu);
 	uint64_t gen = 0;
 	for (int i = 0; i < h->count; i++) {
-		if (strcmp(h->sites[i].site, site_name) == 0) {
+		if (h->sites[i].site[0] == s0 && memcmp(h->sites[i].site, site_name, slen + 1) == 0) {
 			gen = h->sites[i].gen;
-			if (kind_out) snprintf(kind_out, 16, "%s", h->sites[i].kind);
+			if (kind_out) hmr_copy_cstr(kind_out, 16, h->sites[i].kind, strlen(h->sites[i].kind));
 			break;
 		}
 	}
@@ -168,18 +223,29 @@ uint64_t hw_dev_hmr_gen(hw_dev_hmr *h, const char *site_name, char kind_out[16])
 }
 
 static size_t json_escape(const char *src, char *dst, size_t cap) {
-	size_t o = 0;
 	if (!dst || cap == 0) return 0;
-	if (!src) {
+	if (!src || !*src) {
 		dst[0] = '\0';
 		return 0;
 	}
-	for (const char *p = src; *p && o + 2 < cap; p++) {
-		unsigned char c = (unsigned char)*p;
+	size_t o = 0;
+	size_t limit = cap - 1;
+	const unsigned char *p = (const unsigned char *)src;
+	while (*p && o < limit) {
+		const unsigned char *run = p;
+		while (*p && HMR_JSON_SAFE[*p]) p++;
+		size_t rlen = (size_t)(p - run);
+		if (rlen > 0) {
+			if (rlen > limit - o) rlen = limit - o;
+			memcpy(dst + o, run, rlen);
+			o += rlen;
+			if (o >= limit) break;
+		}
+		if (!*p) break;
+		unsigned char c = *p++;
 		if (c == '"' || c == '\\') {
+			if (o + 2 > limit) break;
 			dst[o++] = '\\';
-			dst[o++] = (char)c;
-		} else if (c >= 0x20 && c < 0x7f) {
 			dst[o++] = (char)c;
 		}
 	}
@@ -192,29 +258,71 @@ size_t hw_dev_hmr_format_event(hw_dev_hmr *h, const char *site_name, char *buf, 
 	buf[0] = '\0';
 	if (!h || !site_name || !*site_name) return 0;
 
-	hw_dev_site_rev rev;
-	memset(&rev, 0, sizeof(rev));
+	uint64_t gen = 0;
+	char kind_raw[16];
+	char mod_raw[256];
+	char bid_raw[64];
+	kind_raw[0] = '\0';
+	mod_raw[0] = '\0';
+	bid_raw[0] = '\0';
+
+	size_t slen = strlen(site_name);
+	char s0 = site_name[0];
 	pthread_mutex_lock(&h->mu);
 	for (int i = 0; i < h->count; i++) {
-		if (strcmp(h->sites[i].site, site_name) == 0) {
-			rev = h->sites[i];
+		const hw_dev_site_rev *s = &h->sites[i];
+		if (s->site[0] == s0 && memcmp(s->site, site_name, slen + 1) == 0) {
+			gen = s->gen;
+			hmr_copy_cstr(kind_raw, sizeof(kind_raw), s->kind, strlen(s->kind));
+			hmr_copy_cstr(mod_raw, sizeof(mod_raw), s->target_path, s->target_path[0] ? strlen(s->target_path) : 0);
+			hmr_copy_cstr(bid_raw, sizeof(bid_raw), s->build_id, s->build_id[0] ? strlen(s->build_id) : 0);
 			break;
 		}
 	}
 	pthread_mutex_unlock(&h->mu);
 
-	char ekind[32], emod[512], ebid[128];
-	json_escape(rev.kind[0] ? rev.kind : "full", ekind, sizeof(ekind));
-	json_escape(rev.target_path, emod, sizeof(emod));
-	json_escape(rev.build_id, ebid, sizeof(ebid));
+	char ekind[32], emod[512], ebid[128], gbuf[24];
+	size_t klen = json_escape(kind_raw[0] ? kind_raw : "full", ekind, sizeof(ekind));
+	size_t mlen = mod_raw[0] ? json_escape(mod_raw, emod, sizeof(emod)) : 0;
+	size_t blen = bid_raw[0] ? json_escape(bid_raw, ebid, sizeof(ebid)) : 0;
+	size_t glen = hmr_fmt_u64(gen, gbuf);
 
-	int n = snprintf(buf, cap, "data: {\"gen\":%llu,\"kind\":\"%s\",\"module\":\"%s\",\"buildId\":\"%s\"}\n\n",
-	                 (unsigned long long)rev.gen, ekind, emod, ebid);
-	if (n < 0 || (size_t)n >= cap) {
+	static const char p0[] = "data: {\"gen\":";
+	static const char p1[] = ",\"kind\":\"";
+	static const char p2[] = "\",\"module\":\"";
+	static const char p3[] = "\",\"buildId\":\"";
+	static const char p4[] = "\"}\n\n";
+	size_t total = (sizeof(p0) - 1) + glen + (sizeof(p1) - 1) + klen + (sizeof(p2) - 1) + mlen + (sizeof(p3) - 1) +
+	               blen + (sizeof(p4) - 1);
+	if (total + 1 > cap) {
 		buf[0] = '\0';
 		return 0;
 	}
-	return (size_t)n;
+	size_t off = 0;
+	memcpy(buf + off, p0, sizeof(p0) - 1);
+	off += sizeof(p0) - 1;
+	memcpy(buf + off, gbuf, glen);
+	off += glen;
+	memcpy(buf + off, p1, sizeof(p1) - 1);
+	off += sizeof(p1) - 1;
+	memcpy(buf + off, ekind, klen);
+	off += klen;
+	memcpy(buf + off, p2, sizeof(p2) - 1);
+	off += sizeof(p2) - 1;
+	if (mlen > 0) {
+		memcpy(buf + off, emod, mlen);
+		off += mlen;
+	}
+	memcpy(buf + off, p3, sizeof(p3) - 1);
+	off += sizeof(p3) - 1;
+	if (blen > 0) {
+		memcpy(buf + off, ebid, blen);
+		off += blen;
+	}
+	memcpy(buf + off, p4, sizeof(p4) - 1);
+	off += sizeof(p4) - 1;
+	buf[off] = '\0';
+	return off;
 }
 
 const char *hw_dev_hmr_client_js(size_t *len_out) {
@@ -222,15 +330,16 @@ const char *hw_dev_hmr_client_js(size_t *len_out) {
 	return DEV_HMR_JS;
 }
 
-// Case-insensitive search for "</body>" in `html[0..len)`.
+// Case-insensitive reverse search for "</body>" in `html[0..len)`.
 static const uint8_t *find_body_close(const uint8_t *html, size_t len) {
 	if (len < 7) return NULL;
-	for (size_t i = len - 7;; i--) {
-		if (html[i] == '<' && html[i + 1] == '/' && tolower(html[i + 2]) == 'b' && tolower(html[i + 3]) == 'o' &&
-		    tolower(html[i + 4]) == 'd' && tolower(html[i + 5]) == 'y' && html[i + 6] == '>') {
-			return html + i;
+	for (size_t i = len - 1; i >= 6; i--) {
+		while (i >= 6 && html[i] != '>') i--;
+		if (i < 6) break;
+		if (html[i - 6] == '<' && html[i - 5] == '/' && HMR_LOWER[html[i - 4]] == 'b' && HMR_LOWER[html[i - 3]] == 'o' &&
+		    HMR_LOWER[html[i - 2]] == 'd' && HMR_LOWER[html[i - 1]] == 'y') {
+			return html + i - 6;
 		}
-		if (i == 0) break;
 	}
 	return NULL;
 }
@@ -241,27 +350,31 @@ int hw_dev_hmr_inject_html(const uint8_t *html, size_t html_len, const char *sit
 	char safe_site[64];
 	size_t slen = 0;
 	if (site_name) {
-		for (const char *p = site_name; *p && slen + 1 < sizeof(safe_site); p++) {
-			unsigned char ch = (unsigned char)*p;
-			if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.') safe_site[slen++] = (char)ch;
+		for (const unsigned char *p = (const unsigned char *)site_name; *p && slen + 1 < sizeof(safe_site); p++) {
+			if (HMR_SITE_SAFE[*p]) safe_site[slen++] = (char)*p;
 		}
 	}
 	if (slen == 0) {
-		memcpy(safe_site, "default", 8);
-	} else {
-		safe_site[slen] = '\0';
+		memcpy(safe_site, "default", 7);
+		slen = 7;
 	}
 
-	char tag[192];
-	int tlen = snprintf(tag, sizeof(tag), "<script src=\"/__holywisp_hmr.js\" data-site=\"%s\"></script>", safe_site);
-	if (tlen < 0 || (size_t)tlen >= sizeof(tag)) return -1;
-	if (html_len + (size_t)tlen > out_cap) return -1;
+	static const char tag_pre[] = "<script src=\"/__holywisp_hmr.js\" data-site=\"";
+	static const char tag_suf[] = "\"></script>";
+	size_t tlen = (sizeof(tag_pre) - 1) + slen + (sizeof(tag_suf) - 1);
+	if (html_len + tlen > out_cap) return -1;
 
 	const uint8_t *at = find_body_close(html, html_len);
 	size_t prefix = at ? (size_t)(at - html) : html_len;
 	memcpy(out, html, prefix);
-	memcpy(out + prefix, tag, (size_t)tlen);
-	memcpy(out + prefix + (size_t)tlen, html + prefix, html_len - prefix);
-	*out_len = html_len + (size_t)tlen;
+	size_t off = prefix;
+	memcpy(out + off, tag_pre, sizeof(tag_pre) - 1);
+	off += sizeof(tag_pre) - 1;
+	memcpy(out + off, safe_site, slen);
+	off += slen;
+	memcpy(out + off, tag_suf, sizeof(tag_suf) - 1);
+	off += sizeof(tag_suf) - 1;
+	if (html_len > prefix) memcpy(out + off, html + prefix, html_len - prefix);
+	*out_len = html_len + tlen;
 	return 0;
 }

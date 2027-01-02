@@ -720,6 +720,23 @@ static inline void ext_put_hdr(uint8_t *p, uint32_t *off, uint16_t type, uint16_
 	ext_put_u16(p, off, len);
 }
 
+typedef struct {
+	uint8_t *pool;
+	uint32_t pool_len;
+	uint32_t next;
+	uint16_t types[16];
+	uint16_t offs[16];
+	uint16_t lens[16];
+} hw_ch_exts;
+
+static __attribute__((noinline)) void ch_add(hw_ch_exts *e, uint16_t type, const uint8_t *data, uint16_t len) {
+	if (data && len) __builtin_memcpy(e->pool + e->pool_len, data, len);
+	e->types[e->next] = type;
+	e->offs[e->next] = (uint16_t)e->pool_len;
+	e->lens[e->next++] = len;
+	e->pool_len += len;
+}
+
 // Chrome 131+-shaped TLS 1.3 + TLS 1.2 ClientHello (RFC 8446, RFC 8701 GREASE, X25519MLKEM768,
 // compress_certificate, ALPS, extension permutation, padding, and PSK resumption).
 static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include_both_hybrid, int is_hrr_retry) {
@@ -755,45 +772,52 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 
 	// Build individual non-fixed extensions packed inside s->pt_tmp (unused during ClientHello build)
 	// so they can be permuted (Chrome 110+ / 131+) with zero static .bss footprint.
-	uint8_t *pool = s->pt_tmp;
-	uint32_t pool_len = 0;
-	uint16_t ext_types[16];
-	uint16_t ext_offs[16];
-	uint16_t ext_lens[16];
-	uint32_t next = 0;
+	static const uint8_t k_ch_static_data[] = {
+	    0x00,                                           // 0: renegotiation_info (1)
+	    0x01, 0x00,                                     // 1: ec_point_formats (2)
+	    0x01, 0x00, 0x00, 0x00, 0x00,                   // 3: status_request (5)
+	    0x00, 0x12, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01, // 8: signature_algorithms (20)
+	    0x05, 0x03, 0x08, 0x05, 0x05, 0x01, 0x08, 0x06,
+	    0x06, 0x01, 0x08, 0x07,
+	    0x01, 0x01,                                     // 28: psk_key_exchange_modes (2)
+	    0x04, 0x00, 0x02, 0x00, 0x01,                   // 30: compress_certificate (5)
+	    0x00, 0x03, 0x02, 'h',  '2',                    // 35: ALPS h2 (5)
+	};
+	static const struct {
+		uint16_t type;
+		uint8_t off, len;
+	} k_ch_st[] = {
+	    {0x0017u, 0, 0},   // 0: extended_master_secret
+	    {0xff01u, 0, 1},   // 1: renegotiation_info
+	    {0x000bu, 1, 2},   // 2: ec_point_formats
+	    {0x0023u, 0, 0},   // 3: session_ticket
+	    {0x0005u, 3, 5},   // 4: status_request
+	    {0x000du, 8, 20},  // 5: signature_algorithms
+	    {0x0012u, 0, 0},   // 6: signed_certificate_timestamp
+	    {0x002du, 28, 2},  // 7: psk_key_exchange_modes
+	    {0x001bu, 30, 5},  // 8: compress_certificate
+	    {0x44cdu, 35, 5},  // 9: ALPS
+	};
+	hw_ch_exts ce;
+	ce.pool = s->pt_tmp;
+	ce.pool_len = 0;
+	ce.next = 0;
 
-	// Helper: reserve extension slot in pool
 	// 0. SNI (0x0000)
 	if (s->host_len > 0 && s->host_len <= 253u) {
-		uint8_t *d = pool + pool_len;
+		uint8_t *d = ce.pool + ce.pool_len;
 		uint32_t o = 0;
 		ext_put_u16(d, &o, (uint16_t)(s->host_len + 3u));
 		d[o++] = 0x00;
 		ext_put_u16(d, &o, (uint16_t)s->host_len);
 		__builtin_memcpy(d + o, s->host, s->host_len);
 		o += s->host_len;
-		ext_types[next] = 0x0000u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)o;
-		pool_len += o;
+		ch_add(&ce, 0x0000u, NULL, (uint16_t)o);
 	}
-	// 1. extended_master_secret (0x0017)
-	{
-		ext_types[next] = 0x0017u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = 0u;
-	}
-	// 2. renegotiation_info (0xff01)
-	{
-		pool[pool_len] = 0x00u;
-		ext_types[next] = 0xff01u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = 1u;
-		pool_len += 1u;
-	}
+	for (uint32_t i = 0; i < 2u; i++) ch_add(&ce, k_ch_st[i].type, k_ch_static_data + k_ch_st[i].off, k_ch_st[i].len);
 	// 3. supported_groups (0x000a): GREASE, X25519MLKEM768, x25519, secp256r1, secp384r1
 	{
-		uint8_t *d = pool + pool_len;
+		uint8_t *d = ce.pool + ce.pool_len;
 		uint32_t o = 0;
 		ext_put_u16(d, &o, 10u);
 		ext_put_u16(d, &o, g_grp);
@@ -801,31 +825,13 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 		ext_put_u16(d, &o, TLS_GRP_X25519);
 		ext_put_u16(d, &o, TLS_GRP_SECP256R1);
 		ext_put_u16(d, &o, TLS_GRP_SECP384R1);
-		ext_types[next] = 0x000au;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)o;
-		pool_len += o;
+		ch_add(&ce, 0x000au, NULL, (uint16_t)o);
 	}
-	// 4. ec_point_formats (0x000b)
-	{
-		uint8_t *d = pool + pool_len;
-		d[0] = 1u;
-		d[1] = 0u;
-		ext_types[next] = 0x000bu;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = 2u;
-		pool_len += 2u;
-	}
-	// 5. session_ticket (0x0023)
-	{
-		ext_types[next] = 0x0023u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = 0u;
-	}
+	for (uint32_t i = 2u; i < 4u; i++) ch_add(&ce, k_ch_st[i].type, k_ch_static_data + k_ch_st[i].off, k_ch_st[i].len);
 	// 6. ALPN (0x0010)
 	uint32_t alpn_list_len = ((s->alpn_flags & 1u) ? 3u : 0u) + ((s->alpn_flags & 2u) ? 9u : 0u);
 	if (alpn_list_len > 0) {
-		uint8_t *d = pool + pool_len;
+		uint8_t *d = ce.pool + ce.pool_len;
 		uint32_t o = 0;
 		ext_put_u16(d, &o, (uint16_t)alpn_list_len);
 		if (s->alpn_flags & 1u) {
@@ -838,39 +844,12 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 			__builtin_memcpy(d + o, h1, sizeof(h1));
 			o += sizeof(h1);
 		}
-		ext_types[next] = 0x0010u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)o;
-		pool_len += o;
+		ch_add(&ce, 0x0010u, NULL, (uint16_t)o);
 	}
-	// 7. status_request (0x0005, OCSP)
-	{
-		static const uint8_t d[] = {0x01, 0x00, 0x00, 0x00, 0x00};
-		__builtin_memcpy(pool + pool_len, d, sizeof(d));
-		ext_types[next] = 0x0005u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)sizeof(d);
-		pool_len += (uint32_t)sizeof(d);
-	}
-	// 8. signature_algorithms (0x000d)
-	{
-		static const uint8_t d[] = {0x00, 0x12, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01, 0x05, 0x03,
-		                            0x08, 0x05, 0x05, 0x01, 0x08, 0x06, 0x06, 0x01, 0x08, 0x07};
-		__builtin_memcpy(pool + pool_len, d, sizeof(d));
-		ext_types[next] = 0x000du;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)sizeof(d);
-		pool_len += (uint32_t)sizeof(d);
-	}
-	// 9. signed_certificate_timestamp (0x0012)
-	{
-		ext_types[next] = 0x0012u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = 0u;
-	}
+	for (uint32_t i = 4u; i < 7u; i++) ch_add(&ce, k_ch_st[i].type, k_ch_static_data + k_ch_st[i].off, k_ch_st[i].len);
 	// 10. key_share (0x0033): omit GREASE entry on HRR retry so CH2 strictly matches the server's chosen group.
 	{
-		uint8_t *d = pool + pool_len;
+		uint8_t *d = ce.pool + ce.pool_len;
 		uint32_t o = 2u; // placeholder for client_shares length
 		if (!is_hrr_retry) {
 			ext_put_u16(d, &o, g_grp);
@@ -878,7 +857,6 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 			d[o++] = 0x00u;
 		}
 		if (!is_hrr_retry && include_both_hybrid && s->has_mlkem) {
-			// Chrome 131+ sends X25519MLKEM768 (1216 B = ek(1184) || x25519_pub(32)) + X25519 (32 B).
 			ext_put_u16(d, &o, TLS_GRP_X25519MLKEM);
 			ext_put_u16(d, &o, 1216u);
 			__builtin_memcpy(d + o, s->mlkem_ek, 1184u);
@@ -915,52 +893,24 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 		uint32_t list_len = o - 2u;
 		d[0] = (uint8_t)(list_len >> 8);
 		d[1] = (uint8_t)list_len;
-		ext_types[next] = 0x0033u;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)o;
-		pool_len += o;
+		ch_add(&ce, 0x0033u, NULL, (uint16_t)o);
 	}
-	// 11. psk_key_exchange_modes (0x002d): psk_dhe_ke (1)
-	{
-		uint8_t *d = pool + pool_len;
-		d[0] = 1u;
-		d[1] = 1u;
-		ext_types[next] = 0x002du;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = 2u;
-		pool_len += 2u;
-	}
+	ch_add(&ce, k_ch_st[7].type, k_ch_static_data + k_ch_st[7].off, k_ch_st[7].len);
 	// 12. supported_versions (0x002b): GREASE, TLS 1.3 (0x0304), TLS 1.2 (0x0303)
 	{
-		uint8_t *d = pool + pool_len;
+		uint8_t *d = ce.pool + ce.pool_len;
 		d[0] = 6u;
 		uint32_t o = 1u;
 		ext_put_u16(d, &o, g_ver);
 		ext_put_u16(d, &o, 0x0304u);
 		ext_put_u16(d, &o, 0x0303u);
-		ext_types[next] = 0x002bu;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)o;
-		pool_len += o;
+		ch_add(&ce, 0x002bu, NULL, (uint16_t)o);
 	}
-	// 13. compress_certificate (0x001b, RFC 8879): brotli (0x0002), zlib (0x0001)
-	{
-		static const uint8_t d[] = {0x04, 0x00, 0x02, 0x00, 0x01};
-		__builtin_memcpy(pool + pool_len, d, sizeof(d));
-		ext_types[next] = 0x001bu;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)sizeof(d);
-		pool_len += (uint32_t)sizeof(d);
-	}
-	// 14. ALPS (0x44cd, new Chrome 131+ codepoint) when ALPN includes h2
-	if (s->alpn_flags & 1u) {
-		static const uint8_t d[] = {0x00, 0x03, 0x02, 'h', '2'};
-		__builtin_memcpy(pool + pool_len, d, sizeof(d));
-		ext_types[next] = 0x44cdu;
-		ext_offs[next] = (uint16_t)pool_len;
-		ext_lens[next++] = (uint16_t)sizeof(d);
-		pool_len += (uint32_t)sizeof(d);
-	}
+	ch_add(&ce, k_ch_st[8].type, k_ch_static_data + k_ch_st[8].off, k_ch_st[8].len);
+	if (s->alpn_flags & 1u) ch_add(&ce, k_ch_st[9].type, k_ch_static_data + k_ch_st[9].off, k_ch_st[9].len);
+	uint8_t *pool = ce.pool;
+	uint16_t *ext_types = ce.types, *ext_offs = ce.offs, *ext_lens = ce.lens;
+	uint32_t next = ce.next;
 
 	// Fisher-Yates permutation using perm_r (matching Chrome's extension shuffling; GREASE stays first & last,
 	// pre_shared_key (0x0029) MUST stay last per RFC 8446 section 4.2.11).
@@ -1038,11 +988,11 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 	}
 
 	// Cipher suites: GREASE, TLS 1.3 (0x1303, 0x1301, 0x1302), TLS 1.2 (ECDHE + RSA GCM/ChaCha)
-	static const uint16_t suites[] = {
-	    0x1303u, 0x1301u, 0x1302u,
-	    0xc02bu, 0xc02fu, 0xc02cu, 0xc030u, 0xcca8u, 0x009cu, 0x009du,
+	static const uint8_t suites_be[] = {
+	    0x13, 0x03, 0x13, 0x01, 0x13, 0x02, 0xc0, 0x2b, 0xc0, 0x2f,
+	    0xc0, 0x2c, 0xc0, 0x30, 0xcc, 0xa8, 0x00, 0x9c, 0x00, 0x9d,
 	};
-	uint32_t cs_len = (uint32_t)(2u + sizeof(suites));
+	uint32_t cs_len = (uint32_t)(2u + sizeof(suites_be));
 	uint8_t *msg = s->pt_tmp + 4608u;
 	uint32_t body = 2u + 32u + 1u + 32u + 2u + cs_len + 2u + 2u + ext_len;
 	uint32_t pos = 0;
@@ -1059,7 +1009,8 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 	pos += 32u;
 	ext_put_u16(msg, &pos, (uint16_t)cs_len);
 	ext_put_u16(msg, &pos, g_cs);
-	for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) ext_put_u16(msg, &pos, suites[i]);
+	__builtin_memcpy(msg + pos, suites_be, sizeof(suites_be));
+	pos += (uint32_t)sizeof(suites_be);
 	msg[pos++] = 0x01;
 	msg[pos++] = 0x00;
 	ext_put_u16(msg, &pos, (uint16_t)ext_len);

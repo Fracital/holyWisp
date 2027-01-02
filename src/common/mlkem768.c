@@ -1901,7 +1901,7 @@ static void kpke_encrypt(uint8_t ct[HW_MLKEM768_CT_LEN], const uint8_t ek[HW_MLK
 		polyvec_basemul_acc(&u.vec[i], &at[i], &y);
 		poly_invntt_tomont(&u.vec[i]);
 		poly_add(&u.vec[i], &u.vec[i], &e1.vec[i]);
-		poly_reduce(&u.vec[i]);
+		/* polyvec_compress10 begins with barrett_reduce/CSUBQ. */
 	}
 
 	polyvec_basemul_acc(&v, &t, &y);
@@ -1909,7 +1909,7 @@ static void kpke_encrypt(uint8_t ct[HW_MLKEM768_CT_LEN], const uint8_t ek[HW_MLK
 	poly_frommsg(&mu, m);
 	poly_add(&v, &v, &e2);
 	poly_add(&v, &v, &mu);
-	poly_reduce(&v);
+	/* poly_compress4 begins with barrett_reduce/CSUBQ. */
 
 	polyvec_compress10(ct, &u);
 	poly_compress4(ct + 960, &v);

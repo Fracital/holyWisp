@@ -11,109 +11,158 @@
 #include <stdlib.h>
 #include <string.h>
 
-// ---- Growable string buffer ------------------------------------------------------------------
+// ---- Growable string buffer (optional stack-backed inline storage) ---------------------------
 
 typedef struct tsx_sb {
 	char *data;
 	size_t len;
 	size_t cap;
+	int heap;
 	int oom;
 } tsx_sb;
 
+static void sb_init_buf(tsx_sb *sb, char *inline_buf, size_t inline_cap) {
+	sb->data = inline_buf;
+	sb->data[0] = '\0';
+	sb->len = 0;
+	sb->cap = inline_cap;
+	sb->heap = 0;
+	sb->oom = 0;
+}
+
 static void sb_init(tsx_sb *sb, size_t initial_cap) {
 	sb->cap = initial_cap > 64 ? initial_cap : 256;
-	sb->data = calloc(sb->cap, 1);
+	sb->data = malloc(sb->cap);
 	sb->len = 0;
+	sb->heap = 1;
 	sb->oom = (sb->data == NULL);
+	if (sb->data) sb->data[0] = '\0';
 }
 
 static void sb_free(tsx_sb *sb) {
-	free(sb->data);
+	if (sb->heap) free(sb->data);
 	sb->data = NULL;
 	sb->len = 0;
 	sb->cap = 0;
+	sb->heap = 0;
 }
 
 static int sb_reserve(tsx_sb *sb, size_t extra) {
 	if (sb->oom) return -1;
 	if (sb->len + extra + 1 <= sb->cap) return 0;
-	size_t ncap = sb->cap * 2;
+	size_t ncap = sb->cap ? sb->cap * 2 : 256;
 	while (ncap < sb->len + extra + 1) ncap *= 2;
-	char *nb = realloc(sb->data, ncap);
+	char *nb;
+	if (sb->heap) {
+		nb = realloc(sb->data, ncap);
+	} else {
+		nb = malloc(ncap);
+		if (nb && sb->data) memcpy(nb, sb->data, sb->len + 1);
+	}
 	if (!nb) {
 		sb->oom = 1;
 		return -1;
 	}
 	sb->data = nb;
 	sb->cap = ncap;
+	sb->heap = 1;
 	return 0;
 }
 
-static void sb_append(tsx_sb *sb, const char *s, size_t n) {
+static inline void sb_append(tsx_sb *sb, const char *s, size_t n) {
 	if (n == 0 || sb_reserve(sb, n) != 0) return;
 	memcpy(sb->data + sb->len, s, n);
 	sb->len += n;
 	sb->data[sb->len] = '\0';
 }
 
-static void sb_puts(tsx_sb *sb, const char *s) {
+static inline void sb_puts(tsx_sb *sb, const char *s) {
 	sb_append(sb, s, strlen(s));
 }
 
-static void sb_putc(tsx_sb *sb, char c) {
+static inline void sb_putc(tsx_sb *sb, char c) {
 	if (sb_reserve(sb, 1) != 0) return;
 	sb->data[sb->len++] = c;
 	sb->data[sb->len] = '\0';
 }
 
+static const uint8_t TSX_JS_STR_ESC[256] = {
+    ['\\'] = 1, ['"'] = 1, ['\n'] = 1, ['\r'] = 1, ['\t'] = 1,
+};
+
+// Bitmask: 1=ws, 2=ident_start([a-zA-Z_$]), 4=digit([0-9]), 8=upper([A-Z]), 16=jsx_extra('-' or ':')
+static const uint8_t TSX_CHAR_CLS[256] = {
+    [' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1, ['\f'] = 1, ['\v'] = 1,
+    ['$'] = 2, ['_'] = 2,  ['-'] = 16, [':'] = 16,
+    ['0'] = 4, ['1'] = 4,  ['2'] = 4,  ['3'] = 4,  ['4'] = 4,  ['5'] = 4,  ['6'] = 4,  ['7'] = 4,  ['8'] = 4,  ['9'] = 4,
+    ['A'] = 10, ['B'] = 10, ['C'] = 10, ['D'] = 10, ['E'] = 10, ['F'] = 10, ['G'] = 10, ['H'] = 10, ['I'] = 10,
+    ['J'] = 10, ['K'] = 10, ['L'] = 10, ['M'] = 10, ['N'] = 10, ['O'] = 10, ['P'] = 10, ['Q'] = 10, ['R'] = 10,
+    ['S'] = 10, ['T'] = 10, ['U'] = 10, ['V'] = 10, ['W'] = 10, ['X'] = 10, ['Y'] = 10, ['Z'] = 10,
+    ['a'] = 2,  ['b'] = 2,  ['c'] = 2,  ['d'] = 2,  ['e'] = 2,  ['f'] = 2,  ['g'] = 2,  ['h'] = 2,  ['i'] = 2,
+    ['j'] = 2,  ['k'] = 2,  ['l'] = 2,  ['m'] = 2,  ['n'] = 2,  ['o'] = 2,  ['p'] = 2,  ['q'] = 2,  ['r'] = 2,
+    ['s'] = 2,  ['t'] = 2,  ['u'] = 2,  ['v'] = 2,  ['w'] = 2,  ['x'] = 2,  ['y'] = 2,  ['z'] = 2,
+};
+
+static inline uint32_t tsx_fnv1a(const char *s, size_t len) {
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint8_t)s[i];
+		h *= 16777619u;
+	}
+	return h;
+}
+
 static void sb_append_js_str(tsx_sb *sb, const char *s, size_t n) {
 	sb_putc(sb, '"');
-	for (size_t i = 0; i < n; i++) {
-		unsigned char c = (unsigned char)s[i];
+	size_t i = 0;
+	while (i < n) {
+		size_t run = i;
+		while (i < n && !TSX_JS_STR_ESC[(uint8_t)s[i]]) i++;
+		if (i > run) sb_append(sb, s + run, i - run);
+		if (i >= n) break;
+		unsigned char c = (unsigned char)s[i++];
 		if (c == '\\') {
-			sb_puts(sb, "\\\\");
+			sb_append(sb, "\\\\", 2);
 		} else if (c == '"') {
-			sb_puts(sb, "\\\"");
+			sb_append(sb, "\\\"", 2);
 		} else if (c == '\n') {
-			sb_puts(sb, "\\n");
+			sb_append(sb, "\\n", 2);
 		} else if (c == '\r') {
-			sb_puts(sb, "\\r");
+			sb_append(sb, "\\r", 2);
 		} else if (c == '\t') {
-			sb_puts(sb, "\\t");
-		} else {
-			sb_putc(sb, (char)c);
+			sb_append(sb, "\\t", 2);
 		}
 	}
 	sb_putc(sb, '"');
 }
 
-// ---- ASCII character helpers (locale-independent, clang-tidy clean) --------------------------
+// ---- ASCII character helpers (locale-independent, LUT-backed) --------------------------------
 
-static int is_ws(char c) {
-	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
+static inline int is_ws(char c) {
+	return TSX_CHAR_CLS[(uint8_t)c] & 1;
 }
 
-static int is_ident_start(char c) {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
+static inline int is_ident_start(char c) {
+	return TSX_CHAR_CLS[(uint8_t)c] & 2;
 }
 
-static int is_ident_cont(char c) {
-	return is_ident_start(c) || (c >= '0' && c <= '9');
+static inline int is_ident_cont(char c) {
+	return TSX_CHAR_CLS[(uint8_t)c] & 6;
 }
 
-static int is_jsx_ident_cont(char c) {
-	return is_ident_cont(c) || c == '-' || c == ':';
+static inline int is_jsx_ident_cont(char c) {
+	return TSX_CHAR_CLS[(uint8_t)c] & 22;
 }
 
-static int is_upper(char c) {
-	return c >= 'A' && c <= 'Z';
+static inline int is_upper(char c) {
+	return TSX_CHAR_CLS[(uint8_t)c] & 8;
 }
 
-static int is_digit(char c) {
-	return c >= '0' && c <= '9';
+static inline int is_digit(char c) {
+	return TSX_CHAR_CLS[(uint8_t)c] & 4;
 }
 
-static int tok_eq(const char *s, size_t n, const char *kw) {
+static inline int tok_eq(const char *s, size_t n, const char *kw) {
 	return strlen(kw) == n && memcmp(s, kw, n) == 0;
 }
 
@@ -192,15 +241,19 @@ static void skip_ws_and_comments(tsx_ctx *c, tsx_sb *copy_to) {
 	while (c->pos < c->len) {
 		char ch = c->src[c->pos];
 		if (is_ws(ch)) {
-			if (ch == '\n') c->line++;
-			if (copy_to) sb_putc(copy_to, ch);
-			c->pos++;
+			size_t s = c->pos;
+			while (c->pos < c->len && is_ws(c->src[c->pos])) {
+				if (c->src[c->pos] == '\n') c->line++;
+				c->pos++;
+			}
+			if (copy_to) sb_append(copy_to, c->src + s, c->pos - s);
 			continue;
 		}
 		if (ch == '/' && c->pos + 1 < c->len && c->src[c->pos + 1] == '/') {
 			size_t start = c->pos;
 			c->pos += 2;
-			while (c->pos < c->len && c->src[c->pos] != '\n') c->pos++;
+			const char *nl = memchr(c->src + c->pos, '\n', c->len - c->pos);
+			c->pos = nl ? (size_t)(nl - c->src) : c->len;
 			if (copy_to) sb_append(copy_to, c->src + start, c->pos - start);
 			continue;
 		}
@@ -228,13 +281,25 @@ static size_t peek_ws(const tsx_ctx *c, size_t p) {
 		}
 		if (c->src[p] == '/' && p + 1 < c->len && c->src[p + 1] == '/') {
 			p += 2;
-			while (p < c->len && c->src[p] != '\n') p++;
+			const char *nl = memchr(c->src + p, '\n', c->len - p);
+			p = nl ? (size_t)(nl - c->src) : c->len;
 			continue;
 		}
 		if (c->src[p] == '/' && p + 1 < c->len && c->src[p + 1] == '*') {
 			p += 2;
-			while (p + 1 < c->len && !(c->src[p] == '*' && c->src[p + 1] == '/')) p++;
-			if (p + 1 < c->len) p += 2;
+			while (p + 1 < c->len) {
+				const char *star = memchr(c->src + p, '*', c->len - 1 - p);
+				if (!star) {
+					p = c->len;
+					break;
+				}
+				p = (size_t)(star - c->src);
+				if (c->src[p + 1] == '/') {
+					p += 2;
+					break;
+				}
+				p++;
+			}
 			continue;
 		}
 		break;
@@ -251,29 +316,36 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out);
 
 static void copy_string_or_template(tsx_ctx *c, tsx_sb *out) {
 	char q = c->src[c->pos++];
-	if (out) sb_putc(out, q);
+	size_t run = c->pos - 1;
+	int is_tpl = (q == '`');
 	while (c->pos < c->len) {
-		char ch = c->src[c->pos++];
-		if (ch == '\n') c->line++;
-		if (out) sb_putc(out, ch);
-		if (ch == '\\' && c->pos < c->len) {
-			char esc = c->src[c->pos++];
-			if (esc == '\n') c->line++;
-			if (out) sb_putc(out, esc);
+		char ch = c->src[c->pos];
+		if (ch == '\n') {
+			c->line++;
+			c->pos++;
 			continue;
 		}
-		if (q == '`' && ch == '$' && c->pos < c->len && c->src[c->pos] == '{') {
+		if (ch == '\\' && c->pos + 1 < c->len) {
 			c->pos++;
-			if (out) sb_putc(out, '{');
+			if (c->src[c->pos] == '\n') c->line++;
+			c->pos++;
+			continue;
+		}
+		if (is_tpl && ch == '$' && c->pos + 1 < c->len && c->src[c->pos + 1] == '{') {
+			c->pos += 2;
+			if (out) sb_append(out, c->src + run, c->pos - run);
 			transform_code(c, out, '}', 1);
 			if (c->pos < c->len && c->src[c->pos] == '}') {
 				c->pos++;
 				if (out) sb_putc(out, '}');
 			}
+			run = c->pos;
 			continue;
 		}
+		c->pos++;
 		if (ch == q) break;
 	}
+	if (out && c->pos > run) sb_append(out, c->src + run, c->pos - run);
 }
 
 static size_t prev_skip_ws_and_comments(const char *buf, size_t len) {
@@ -340,12 +412,23 @@ static int prev_allows_expr(const tsx_sb *out) {
 		while (start > 0 && is_ident_cont(out->data[start - 1])) start--;
 		const char *tok = out->data + start;
 		size_t n = k - start;
-		static const char *const kws[] = {"return", "case", "throw", "in",    "of",    "typeof",  "void", "delete",
-		                                  "new",    "else", "do",    "yield", "await", "default", "async"};
-		for (size_t i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
-			if (tok_eq(tok, n, kws[i])) return 1;
+		switch (n) {
+		case 2:
+			return memcmp(tok, "in", 2) == 0 || memcmp(tok, "of", 2) == 0 || memcmp(tok, "do", 2) == 0;
+		case 3:
+			return memcmp(tok, "new", 3) == 0;
+		case 4:
+			return memcmp(tok, "case", 4) == 0 || memcmp(tok, "void", 4) == 0 || memcmp(tok, "else", 4) == 0;
+		case 5:
+			return memcmp(tok, "throw", 5) == 0 || memcmp(tok, "yield", 5) == 0 || memcmp(tok, "await", 5) == 0 ||
+			       memcmp(tok, "async", 5) == 0;
+		case 6:
+			return memcmp(tok, "return", 6) == 0 || memcmp(tok, "typeof", 6) == 0 || memcmp(tok, "delete", 6) == 0;
+		case 7:
+			return memcmp(tok, "default", 7) == 0;
+		default:
+			return 0;
 		}
-		return 0;
 	}
 	return 0;
 }
@@ -523,12 +606,29 @@ static int is_ts_generic_arrow(const tsx_ctx *c, size_t start) {
 	return 0;
 }
 
+// Fast lightweight probe copy: avoids copying 8.5 KiB of components/ctor_props/string buffers.
+static inline void tsx_probe_init(tsx_ctx *probe, const tsx_ctx *c, size_t pos) {
+	probe->src = c->src;
+	probe->len = c->len;
+	probe->pos = pos;
+	probe->line = c->line;
+	probe->is_ts = c->is_ts;
+	probe->is_jsx = c->is_jsx;
+	probe->dev_mode = 0;
+	probe->classic_runtime = c->classic_runtime;
+	probe->ctor_prop_count = 0;
+	probe->comp_count = 0;
+	probe->err = NULL;
+	probe->err_cap = 0;
+	probe->failed = c->failed;
+}
+
 // Check if `<...>` immediately after an identifier/member expression is a TS generic call
 // or instantiation (`useState<number | null>(null)`, `new Map<string, number>()`).
 static int is_ts_generic_call(const tsx_ctx *c, size_t start) {
 	if (!c->is_ts || start >= c->len || c->src[start] != '<') return 0;
-	tsx_ctx probe = *c;
-	probe.pos = start;
+	tsx_ctx probe;
+	tsx_probe_init(&probe, c, start);
 	if (!try_skip_angle_type(&probe)) return 0;
 	size_t after = peek_ws(&probe, probe.pos);
 	if (after < c->len && (c->src[after] == '(' || c->src[after] == '`')) return 1;
@@ -1026,18 +1126,22 @@ static void handle_namespace(tsx_ctx *c, tsx_sb *out, int is_export) {
 // ---- JSX Parser & Codegen --------------------------------------------------------------------
 
 static void decode_jsx_text(tsx_sb *out, const char *raw, size_t len) {
+	if (len == 0) return;
+	// Fast path: single-line text with no HTML entities -> zero temp buffers.
+	if (!memchr(raw, '\n', len) && !memchr(raw, '\r', len) && !memchr(raw, '&', len)) {
+		sb_append_js_str(out, raw, len);
+		return;
+	}
 	// React-spec JSX text whitespace normalization:
 	// trim blank leading/trailing lines and collapse multiline indentation to single spaces.
+	char clean_stack[256];
 	tsx_sb clean;
-	sb_init(&clean, len + 16);
-	int saw_nl = 0;
-	for (size_t i = 0; i < len; i++) {
-		if (raw[i] == '\n' || raw[i] == '\r') {
-			saw_nl = 1;
-			break;
-		}
+	if (len + 16 <= sizeof(clean_stack)) {
+		sb_init_buf(&clean, clean_stack, sizeof(clean_stack));
+	} else {
+		sb_init(&clean, len + 16);
 	}
-	if (!saw_nl) {
+	if (!memchr(raw, '\n', len) && !memchr(raw, '\r', len)) {
 		sb_append(&clean, raw, len);
 	} else {
 		size_t i = 0;
@@ -1074,49 +1178,71 @@ static void decode_jsx_text(tsx_sb *out, const char *raw, size_t len) {
 		}
 	}
 
+	if (clean.len == 0) {
+		sb_free(&clean);
+		return;
+	}
+	if (!memchr(clean.data, '&', clean.len)) {
+		sb_append_js_str(out, clean.data, clean.len);
+		sb_free(&clean);
+		return;
+	}
+
 	// Decode basic HTML entities (&amp;, &lt;, &gt;, &quot;, &apos;, &nbsp;)
+	char dec_stack[256];
 	tsx_sb decoded;
-	sb_init(&decoded, clean.len + 16);
-	for (size_t i = 0; i < clean.len; i++) {
-		if (clean.data[i] == '&') {
-			size_t semi = i + 1;
-			while (semi < clean.len && semi - i <= 10 && clean.data[semi] != ';' && clean.data[semi] != '&') semi++;
-			if (semi < clean.len && clean.data[semi] == ';') {
-				const char *ent = clean.data + i + 1;
-				size_t elen = semi - (i + 1);
-				if (tok_eq(ent, elen, "amp")) {
-					sb_putc(&decoded, '&');
-					i = semi;
-					continue;
-				}
-				if (tok_eq(ent, elen, "lt")) {
-					sb_putc(&decoded, '<');
-					i = semi;
-					continue;
-				}
-				if (tok_eq(ent, elen, "gt")) {
-					sb_putc(&decoded, '>');
-					i = semi;
-					continue;
-				}
-				if (tok_eq(ent, elen, "quot")) {
-					sb_putc(&decoded, '"');
-					i = semi;
-					continue;
-				}
-				if (tok_eq(ent, elen, "apos")) {
-					sb_putc(&decoded, '\'');
-					i = semi;
-					continue;
-				}
-				if (tok_eq(ent, elen, "nbsp")) {
-					sb_append(&decoded, "\xc2\xa0", 2);
-					i = semi;
-					continue;
-				}
+	if (clean.len + 16 <= sizeof(dec_stack)) {
+		sb_init_buf(&decoded, dec_stack, sizeof(dec_stack));
+	} else {
+		sb_init(&decoded, clean.len + 16);
+	}
+	size_t i = 0;
+	while (i < clean.len) {
+		const char *amp = memchr(clean.data + i, '&', clean.len - i);
+		if (!amp) {
+			sb_append(&decoded, clean.data + i, clean.len - i);
+			break;
+		}
+		size_t ai = (size_t)(amp - clean.data);
+		if (ai > i) sb_append(&decoded, clean.data + i, ai - i);
+		i = ai;
+		size_t semi = i + 1;
+		while (semi < clean.len && semi - i <= 10 && clean.data[semi] != ';' && clean.data[semi] != '&') semi++;
+		if (semi < clean.len && clean.data[semi] == ';') {
+			const char *ent = clean.data + i + 1;
+			size_t elen = semi - (i + 1);
+			if (tok_eq(ent, elen, "amp")) {
+				sb_putc(&decoded, '&');
+				i = semi + 1;
+				continue;
+			}
+			if (tok_eq(ent, elen, "lt")) {
+				sb_putc(&decoded, '<');
+				i = semi + 1;
+				continue;
+			}
+			if (tok_eq(ent, elen, "gt")) {
+				sb_putc(&decoded, '>');
+				i = semi + 1;
+				continue;
+			}
+			if (tok_eq(ent, elen, "quot")) {
+				sb_putc(&decoded, '"');
+				i = semi + 1;
+				continue;
+			}
+			if (tok_eq(ent, elen, "apos")) {
+				sb_putc(&decoded, '\'');
+				i = semi + 1;
+				continue;
+			}
+			if (tok_eq(ent, elen, "nbsp")) {
+				sb_append(&decoded, "\xc2\xa0", 2);
+				i = semi + 1;
+				continue;
 			}
 		}
-		sb_putc(&decoded, clean.data[i]);
+		sb_putc(&decoded, clean.data[i++]);
 	}
 
 	if (decoded.len > 0) sb_append_js_str(out, decoded.data, decoded.len);
@@ -1175,11 +1301,13 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 		}
 	}
 
+	char props_stack[256];
 	tsx_sb props;
-	sb_init(&props, 128);
+	sb_init_buf(&props, props_stack, sizeof(props_stack));
 	int prop_count = 0;
+	char key_stack[96];
 	tsx_sb key_expr;
-	sb_init(&key_expr, 64);
+	sb_init_buf(&key_expr, key_stack, sizeof(key_stack));
 	int has_key = 0;
 	int self_closing = 0;
 
@@ -1200,8 +1328,9 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 			if (c->src[c->pos] == '{') {
 				c->pos++;
 				skip_ws_and_comments(c, NULL);
+				char expr_stack[128];
 				tsx_sb expr;
-				sb_init(&expr, 64);
+				sb_init_buf(&expr, expr_stack, sizeof(expr_stack));
 				transform_code(c, &expr, '}', 1);
 				if (c->pos < c->len && c->src[c->pos] == '}') c->pos++;
 				if (prop_count > 0) sb_puts(&props, ", ");
@@ -1221,8 +1350,9 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 			const char *aname = c->src + as;
 			skip_ws_and_comments(c, NULL);
 
+			char val_stack[128];
 			tsx_sb val;
-			sb_init(&val, 64);
+			sb_init_buf(&val, val_stack, sizeof(val_stack));
 			if (c->pos < c->len && c->src[c->pos] == '=') {
 				c->pos++;
 				skip_ws_and_comments(c, NULL);
@@ -1236,17 +1366,17 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 					parse_jsx_element(c, &val);
 				}
 			} else {
-				sb_puts(&val, "true");
+				sb_append(&val, "true", 4);
 			}
 
-			if (!c->classic_runtime && tok_eq(aname, alen, "key")) {
+			if (!c->classic_runtime && alen == 3 && memcmp(aname, "key", 3) == 0) {
 				key_expr.len = 0;
 				sb_append(&key_expr, val.data, val.len);
 				has_key = 1;
 			} else {
-				if (prop_count > 0) sb_puts(&props, ", ");
+				if (prop_count > 0) sb_append(&props, ", ", 2);
 				emit_jsx_attr_key(&props, aname, alen);
-				sb_puts(&props, ": ");
+				sb_append(&props, ": ", 2);
 				sb_append(&props, val.data, val.len);
 				prop_count++;
 			}
@@ -1254,9 +1384,10 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 		}
 	}
 
-	// Parse children until closing `</tag>` or `</>`
-	tsx_sb *children = NULL;
-	size_t child_count = 0, child_cap = 0;
+	// Parse children until closing `</tag>` or `</>` (inline array avoids malloc for <= 8 children)
+	tsx_sb inline_children[8];
+	tsx_sb *children = inline_children;
+	size_t child_count = 0, child_cap = 8;
 
 	if (!self_closing) {
 		while (c->pos < c->len && !c->failed) {
@@ -1274,8 +1405,14 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 				sb_init(&ch, 128);
 				parse_jsx_element(c, &ch);
 				if (child_count == child_cap) {
-					size_t ncap = child_cap ? child_cap * 2 : 4;
-					tsx_sb *na = realloc(children, ncap * sizeof(*children));
+					size_t ncap = child_cap * 2;
+					tsx_sb *na;
+					if (children == inline_children) {
+						na = malloc(ncap * sizeof(*children));
+						if (na) memcpy(na, inline_children, child_count * sizeof(*children));
+					} else {
+						na = realloc(children, ncap * sizeof(*children));
+					}
 					if (!na) {
 						sb_free(&ch);
 						break;
@@ -1297,8 +1434,14 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 				while (p < expr.len && is_ws(expr.data[p])) p++;
 				if (p < expr.len) {
 					if (child_count == child_cap) {
-						size_t ncap = child_cap ? child_cap * 2 : 4;
-						tsx_sb *na = realloc(children, ncap * sizeof(*children));
+						size_t ncap = child_cap * 2;
+						tsx_sb *na;
+						if (children == inline_children) {
+							na = malloc(ncap * sizeof(*children));
+							if (na) memcpy(na, inline_children, child_count * sizeof(*children));
+						} else {
+							na = realloc(children, ncap * sizeof(*children));
+						}
 						if (!na) {
 							sb_free(&expr);
 							break;
@@ -1323,8 +1466,14 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 			decode_jsx_text(&txt, c->src + ts, c->pos - ts);
 			if (txt.len > 0) {
 				if (child_count == child_cap) {
-					size_t ncap = child_cap ? child_cap * 2 : 4;
-					tsx_sb *na = realloc(children, ncap * sizeof(*children));
+					size_t ncap = child_cap * 2;
+					tsx_sb *na;
+					if (children == inline_children) {
+						na = malloc(ncap * sizeof(*children));
+						if (na) memcpy(na, inline_children, child_count * sizeof(*children));
+					} else {
+						na = realloc(children, ncap * sizeof(*children));
+					}
 					if (!na) {
 						sb_free(&txt);
 						break;
@@ -1340,8 +1489,9 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 	}
 
 	// Emit tag type expression (string for intrinsic lowercase/namespaced tags, ident for Component/Member)
+	char type_stack[128];
 	tsx_sb type_expr;
-	sb_init(&type_expr, 64);
+	sb_init_buf(&type_expr, type_stack, sizeof(type_stack));
 	if (is_fragment) {
 		if (c->classic_runtime) {
 			sb_puts(&type_expr, c->frag_pragma);
@@ -1442,7 +1592,7 @@ static void parse_jsx_element(tsx_ctx *c, tsx_sb *out) {
 	sb_free(&props);
 	sb_free(&key_expr);
 	for (size_t i = 0; i < child_count; i++) sb_free(&children[i]);
-	free(children);
+	if (children != inline_children) free(children);
 }
 
 // ---- Main recursive JS/TS/JSX transformer ----------------------------------------------------
@@ -1615,9 +1765,12 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 		if (stop_ch && nested == 0 && ch == stop_ch) return;
 
 		if (is_ws(ch)) {
-			if (ch == '\n') c->line++;
-			if (out) sb_putc(out, ch);
-			c->pos++;
+			size_t ws_s = c->pos;
+			while (c->pos < c->len && is_ws(c->src[c->pos])) {
+				if (c->src[c->pos] == '\n') c->line++;
+				c->pos++;
+			}
+			if (out) sb_append(out, c->src + ws_s, c->pos - ws_s);
 			continue;
 		}
 		if (ch == '/' && c->pos + 1 < c->len && (c->src[c->pos + 1] == '/' || c->src[c->pos + 1] == '*')) {
@@ -1764,7 +1917,8 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 		if (ch == '(') {
 			// Check if this is an arrow function parameter list `(...) =>` or `(...): Ret =>`
 			if (c->is_ts && out && prev_allows_expr(out)) {
-				tsx_ctx probe = *c;
+				tsx_ctx probe;
+				tsx_probe_init(&probe, c, c->pos);
 				skip_balanced(&probe, '(', ')');
 				size_t nxt = peek_ws(&probe, probe.pos);
 				int is_arrow = 0;
@@ -2156,22 +2310,24 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 			    !tok_eq(kw, klen, "switch") && !tok_eq(kw, klen, "catch") && !tok_eq(kw, klen, "with") &&
 			    !tok_eq(kw, klen, "return") && !tok_eq(kw, klen, "new") && !tok_eq(kw, klen, "await")) {
 				size_t nxt = peek_ws(c, c->pos);
-				tsx_ctx gprobe = *c;
 				int has_generic = 0;
+				size_t gpos = 0;
 				if (nxt < c->len && c->src[nxt] == '<') {
-					gprobe.pos = nxt;
+					tsx_ctx gprobe;
+					tsx_probe_init(&gprobe, c, nxt);
 					if (try_skip_angle_type(&gprobe)) {
 						size_t a = peek_ws(&gprobe, gprobe.pos);
 						if (a < c->len && c->src[a] == '(') {
 							has_generic = 1;
+							gpos = gprobe.pos;
 							nxt = a;
 						}
 					}
 				}
 				if (nxt < c->len && c->src[nxt] == '(') {
 					// Check if followed by `): Type {` or `) {` (a method definition)
-					tsx_ctx probe = *c;
-					probe.pos = nxt;
+					tsx_ctx probe;
+					tsx_probe_init(&probe, c, nxt);
 					skip_balanced(&probe, '(', ')');
 					size_t after = peek_ws(&probe, probe.pos);
 					int is_method = 0;
@@ -2184,9 +2340,9 @@ static void transform_code(tsx_ctx *c, tsx_sb *out, char stop_ch, int brace_dept
 						if (after2 < c->len && c->src[after2] == '{') is_method = 1;
 					}
 					if (is_method) {
-						if (has_generic) c->pos = gprobe.pos;
+						if (has_generic) c->pos = gpos;
 						c->pos = nxt;
-						if (out) transform_param_list(c, out, 0);
+						transform_param_list(c, out, 0);
 					}
 				}
 			}
@@ -2264,8 +2420,9 @@ int hw_tsx_transform(const char *src, size_t src_len, const hw_tsx_opts *opts_in
 
 	scan_pragmas(&c);
 
+	char prologue_stack[256];
 	tsx_sb prologue;
-	sb_init(&prologue, 64);
+	sb_init_buf(&prologue, prologue_stack, sizeof(prologue_stack));
 	size_t body_start = extract_directive_prologue(src, src_len, &prologue);
 	for (size_t i = 0; i < body_start; i++) {
 		if (src[i] == '\n') c.line++;
@@ -2282,12 +2439,21 @@ int hw_tsx_transform(const char *src, size_t src_len, const hw_tsx_opts *opts_in
 		return -1;
 	}
 
+	int need_jsx_import = (!c.classic_runtime && (c.used_jsx || c.used_jsxs || c.used_frag || c.used_jsxdev));
+	int emit_refresh = (c.dev_mode && c.comp_count > 0);
+	if (prologue.len == 0 && !need_jsx_import && !emit_refresh) {
+		sb_free(&prologue);
+		*out_buf = body.data;
+		*out_len = body.len;
+		return 0;
+	}
+
 	tsx_sb final_out;
 	sb_init(&final_out, prologue.len + body.len + 512);
 	if (prologue.len > 0) sb_append(&final_out, prologue.data, prologue.len);
 
 	// Inject automatic JSX runtime imports (after `'use client'` / `'use server'`)
-	if (!c.classic_runtime && (c.used_jsx || c.used_jsxs || c.used_frag || c.used_jsxdev)) {
+	if (need_jsx_import) {
 		sb_puts(&final_out, "import { ");
 		int first = 1;
 		if (c.used_jsxdev) {
@@ -2314,7 +2480,6 @@ int hw_tsx_transform(const char *src, size_t src_len, const hw_tsx_opts *opts_in
 	}
 
 	// React Fast Refresh HMR prologue in dev_mode
-	int emit_refresh = (c.dev_mode && c.comp_count > 0);
 	if (emit_refresh) {
 		sb_puts(&final_out,
 		        "var prevRefreshReg = window.$RefreshReg$; var prevRefreshSig = window.$RefreshSig$;\n"
@@ -2370,29 +2535,36 @@ int hw_tsx_transform(const char *src, size_t src_len, const hw_tsx_opts *opts_in
 typedef struct css_mod_entry {
 	char orig[96];
 	char scoped[112];
+	uint32_t hash;
+	uint8_t orig_len;
+	uint8_t scoped_len;
 } css_mod_entry;
 
-static int is_css_ident_start(char c) {
+static inline int is_css_ident_start(char c) {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
 }
 
-static int is_css_ident_cont(char c) {
+static inline int is_css_ident_cont(char c) {
 	return is_css_ident_start(c) || is_digit(c);
 }
+
+static const uint8_t CSS_MOD_STOP[256] = {
+    ['/'] = 1, ['"'] = 1, ['\''] = 1, ['{'] = 1, ['}'] = 1, [':'] = 1, [')'] = 1, ['.'] = 1,
+};
 
 int hw_css_module_compile(const char *filename, const char *css_in, size_t css_len, char **out_css, size_t *out_css_len,
                           char **out_js, size_t *out_js_len) {
 	if (!css_in || !out_css || !out_css_len || !out_js || !out_js_len) return -1;
 
-	// Deterministic 6-hex scope hash from filename + css content
+	// Deterministic 6-hex scope hash from filename + css content (streaming, zero allocation).
 	uint8_t digest[HW_SHA256_LEN];
-	tsx_sb hash_in;
-	sb_init(&hash_in, (filename ? strlen(filename) : 0) + css_len + 8);
-	if (filename) sb_puts(&hash_in, filename);
-	sb_putc(&hash_in, '\0');
-	sb_append(&hash_in, css_in, css_len);
-	hw_sha256((const uint8_t *)hash_in.data, hash_in.len, digest);
-	sb_free(&hash_in);
+	hw_sha256_ctx hctx;
+	hw_sha256_init(&hctx);
+	if (filename) hw_sha256_update(&hctx, (const uint8_t *)filename, strlen(filename));
+	const uint8_t nul = 0;
+	hw_sha256_update(&hctx, &nul, 1);
+	hw_sha256_update(&hctx, (const uint8_t *)css_in, css_len);
+	hw_sha256_final(&hctx, digest);
 
 	static const char hex[] = "0123456789abcdef";
 	char scope[7];
@@ -2402,7 +2574,7 @@ int hw_css_module_compile(const char *filename, const char *css_in, size_t css_l
 	}
 	scope[6] = '\0';
 
-	css_mod_entry *map = calloc(CSS_MOD_MAX_CLASSES, sizeof(*map));
+	css_mod_entry *map = malloc(CSS_MOD_MAX_CLASSES * sizeof(*map));
 	if (!map) return -1;
 	size_t map_count = 0;
 
@@ -2414,28 +2586,45 @@ int hw_css_module_compile(const char *filename, const char *css_in, size_t css_l
 	size_t i = 0;
 	while (i < css_len) {
 		char ch = css_in[i];
+		if (!CSS_MOD_STOP[(uint8_t)ch]) {
+			size_t s = i++;
+			while (i < css_len && !CSS_MOD_STOP[(uint8_t)css_in[i]]) i++;
+			sb_append(&css_out, css_in + s, i - s);
+			continue;
+		}
 		// Comments
 		if (ch == '/' && i + 1 < css_len && css_in[i + 1] == '*') {
 			size_t s = i;
 			i += 2;
-			while (i + 1 < css_len && !(css_in[i] == '*' && css_in[i + 1] == '/')) i++;
-			if (i + 1 < css_len) i += 2;
+			while (i + 1 < css_len) {
+				const char *star = memchr(css_in + i, '*', css_len - 1 - i);
+				if (!star) {
+					i = css_len;
+					break;
+				}
+				i = (size_t)(star - css_in);
+				if (css_in[i + 1] == '/') {
+					i += 2;
+					break;
+				}
+				i++;
+			}
 			sb_append(&css_out, css_in + s, i - s);
 			continue;
 		}
 		// Strings
 		if (ch == '"' || ch == '\'') {
 			char q = ch;
-			sb_putc(&css_out, css_in[i++]);
+			size_t s = i++;
 			while (i < css_len) {
 				char sc = css_in[i++];
-				sb_putc(&css_out, sc);
 				if (sc == '\\' && i < css_len) {
-					sb_putc(&css_out, css_in[i++]);
+					i++;
 				} else if (sc == q) {
 					break;
 				}
 			}
+			sb_append(&css_out, css_in + s, i - s);
 			continue;
 		}
 		if (ch == '{') {
@@ -2467,27 +2656,31 @@ int hw_css_module_compile(const char *filename, const char *css_in, size_t css_l
 			while (ce < css_len && is_css_ident_cont(css_in[ce])) ce++;
 			size_t clen = ce - cs;
 			if (clen > 0 && clen < 96) {
-				char orig[96];
-				memcpy(orig, css_in + cs, clen);
-				orig[clen] = '\0';
-				char scoped[112];
-				snprintf(scoped, sizeof(scoped), "%s_%s", orig, scope);
-
+				const char *orig = css_in + cs;
+				uint32_t h = tsx_fnv1a(orig, clen);
 				// Record in export map if not already present
 				int found = 0;
 				for (size_t k = 0; k < map_count; k++) {
-					if (strcmp(map[k].orig, orig) == 0) {
+					if (map[k].hash == h && map[k].orig_len == clen && memcmp(map[k].orig, orig, clen) == 0) {
 						found = 1;
 						break;
 					}
 				}
 				if (!found && map_count < CSS_MOD_MAX_CLASSES) {
-					snprintf(map[map_count].orig, sizeof(map[0].orig), "%s", orig);
-					snprintf(map[map_count].scoped, sizeof(map[0].scoped), "%s", scoped);
-					map_count++;
+					css_mod_entry *e = &map[map_count++];
+					memcpy(e->orig, orig, clen);
+					e->orig[clen] = '\0';
+					e->orig_len = (uint8_t)clen;
+					memcpy(e->scoped, orig, clen);
+					e->scoped[clen] = '_';
+					memcpy(e->scoped + clen + 1, scope, 7);
+					e->scoped_len = (uint8_t)(clen + 7);
+					e->hash = h;
 				}
 				sb_putc(&css_out, '.');
-				sb_puts(&css_out, scoped);
+				sb_append(&css_out, orig, clen);
+				sb_putc(&css_out, '_');
+				sb_append(&css_out, scope, 6);
 				i = ce;
 				continue;
 			}
@@ -2499,17 +2692,17 @@ int hw_css_module_compile(const char *filename, const char *css_in, size_t css_l
 	tsx_sb js_out;
 	sb_init(&js_out, css_out.len + 256);
 	sb_puts(&js_out, "if (typeof document !== \"undefined\" && !document.querySelector('style[data-hw-cm=\"");
-	sb_puts(&js_out, scope);
+	sb_append(&js_out, scope, 6);
 	sb_puts(&js_out, "\"]')) { const _s = document.createElement(\"style\"); _s.setAttribute(\"data-hw-cm\", \"");
-	sb_puts(&js_out, scope);
+	sb_append(&js_out, scope, 6);
 	sb_puts(&js_out, "\"); _s.textContent = ");
 	sb_append_js_str(&js_out, css_out.data, css_out.len);
 	sb_puts(&js_out, "; document.head.appendChild(_s); }\nexport default {");
 	for (size_t k = 0; k < map_count; k++) {
-		if (k > 0) sb_puts(&js_out, ", ");
-		sb_append_js_str(&js_out, map[k].orig, strlen(map[k].orig));
-		sb_puts(&js_out, ": ");
-		sb_append_js_str(&js_out, map[k].scoped, strlen(map[k].scoped));
+		if (k > 0) sb_append(&js_out, ", ", 2);
+		sb_append_js_str(&js_out, map[k].orig, map[k].orig_len);
+		sb_append(&js_out, ": ", 2);
+		sb_append_js_str(&js_out, map[k].scoped, map[k].scoped_len);
 	}
 	sb_puts(&js_out, "};\n");
 

@@ -74,15 +74,31 @@ static void arena_set_err(char *err, size_t err_cap, const char *fmt, ...) {
 	if (n < 0) err[0] = '\0';
 }
 
-static void hdr_lock_writers(hw_shm_hdr *hdr) {
+static inline void shm_cpu_pause(void) {
+#if defined(__x86_64__)
+	__builtin_ia32_pause();
+#endif
+}
+
+static inline void hdr_lock_writers(hw_shm_hdr *hdr) {
 	uint32_t expected = 0;
-	while (!atomic_compare_exchange_weak_explicit(&hdr->writer_lock, &expected, 1U, memory_order_acquire,
-	                                              memory_order_relaxed)) {
+	if (__builtin_expect(atomic_compare_exchange_strong_explicit(&hdr->writer_lock, &expected, 1U, memory_order_acquire,
+	                                                             memory_order_relaxed),
+	                     1)) {
+		return;
+	}
+	// Contended TTAS spinlock: read-only spin avoids exclusive cache-line bouncing.
+	for (;;) {
+		while (atomic_load_explicit(&hdr->writer_lock, memory_order_relaxed) != 0U) shm_cpu_pause();
 		expected = 0;
+		if (atomic_compare_exchange_weak_explicit(&hdr->writer_lock, &expected, 1U, memory_order_acquire,
+		                                          memory_order_relaxed)) {
+			return;
+		}
 	}
 }
 
-static void hdr_unlock_writers(hw_shm_hdr *hdr) {
+static inline void hdr_unlock_writers(hw_shm_hdr *hdr) {
 	atomic_store_explicit(&hdr->writer_lock, 0U, memory_order_release);
 }
 
@@ -315,16 +331,16 @@ int hw_shm_arena_is_shared(const hw_shm_arena *arena) {
 }
 
 void *hw_shm_arena_alloc(hw_shm_arena *arena, size_t size, size_t align, uint64_t *offset_out) {
-	if (!arena || !arena->base || size == 0) {
+	if (__builtin_expect(!arena || !arena->base || size == 0, 0)) {
 		errno = EINVAL;
 		return NULL;
 	}
-	if (!arena->writable || (arena->seals & (HW_SHM_SEAL_SHRINK | HW_SHM_SEAL_WRITE)) != 0U) {
+	if (__builtin_expect(!arena->writable || (arena->seals & (HW_SHM_SEAL_SHRINK | HW_SHM_SEAL_WRITE)) != 0U, 0)) {
 		errno = EACCES;
 		return NULL;
 	}
 	if (align == 0) align = sizeof(void *);
-	if ((align & (align - 1U)) != 0U) {
+	if (__builtin_expect((align & (align - 1U)) != 0U, 0)) {
 		errno = EINVAL;
 		return NULL;
 	}
@@ -332,8 +348,9 @@ void *hw_shm_arena_alloc(hw_shm_arena *arena, size_t size, size_t align, uint64_
 	hw_shm_hdr *hdr = (hw_shm_hdr *)arena->base;
 	hdr_lock_writers(hdr);
 
-	uint32_t seals = atomic_load_explicit(&hdr->seals, memory_order_acquire);
-	if ((seals & (HW_SHM_SEAL_SHRINK | HW_SHM_SEAL_WRITE)) != 0U) {
+	// Lock acquire synchronizes with hw_shm_arena_seal and prior allocations.
+	uint32_t seals = atomic_load_explicit(&hdr->seals, memory_order_relaxed);
+	if (__builtin_expect((seals & (HW_SHM_SEAL_SHRINK | HW_SHM_SEAL_WRITE)) != 0U, 0)) {
 		arena->seals |= seals;
 		hdr_unlock_writers(hdr);
 		errno = EACCES;
@@ -343,21 +360,23 @@ void *hw_shm_arena_alloc(hw_shm_arena *arena, size_t size, size_t align, uint64_
 	uint64_t cur = atomic_load_explicit(&hdr->used_offset, memory_order_relaxed);
 	uint64_t align_u64 = (uint64_t)align;
 	uint64_t rem = cur & (align_u64 - 1U);
-	uint64_t pad = rem ? (align_u64 - rem) : 0U;
-	if (pad > UINT64_MAX - cur) {
-		hdr_unlock_writers(hdr);
-		errno = ENOMEM;
-		return NULL;
+	uint64_t aligned = cur;
+	if (__builtin_expect(rem != 0U, 0)) {
+		uint64_t pad = align_u64 - rem;
+		if (__builtin_expect(pad > UINT64_MAX - cur, 0)) {
+			hdr_unlock_writers(hdr);
+			errno = ENOMEM;
+			return NULL;
+		}
+		aligned = cur + pad;
 	}
-	uint64_t aligned = cur + pad;
 	uint64_t total = hdr->total_size;
-	if ((uint64_t)size > total || aligned > total - (uint64_t)size) {
+	if (__builtin_expect((uint64_t)size > total || aligned > total - (uint64_t)size, 0)) {
 		hdr_unlock_writers(hdr);
 		errno = ENOMEM;
 		return NULL;
 	}
-	uint64_t next = aligned + (uint64_t)size;
-	atomic_store_explicit(&hdr->used_offset, next, memory_order_release);
+	atomic_store_explicit(&hdr->used_offset, aligned + (uint64_t)size, memory_order_relaxed);
 	hdr_unlock_writers(hdr);
 
 	if (offset_out) *offset_out = aligned;
@@ -413,8 +432,8 @@ int hw_shm_arena_publish_slot(hw_shm_arena *arena, const char *slot_name, uint64
 	hw_shm_hdr *hdr = (hw_shm_hdr *)arena->base;
 	hdr_lock_writers(hdr);
 
-	uint32_t seals = atomic_load_explicit(&hdr->seals, memory_order_acquire);
-	if ((seals & HW_SHM_SEAL_WRITE) != 0U) {
+	uint32_t seals = atomic_load_explicit(&hdr->seals, memory_order_relaxed);
+	if (__builtin_expect((seals & HW_SHM_SEAL_WRITE) != 0U, 0)) {
 		arena->seals |= seals;
 		hdr_unlock_writers(hdr);
 		errno = EACCES;
@@ -426,8 +445,10 @@ int hw_shm_arena_publish_slot(hw_shm_arena *arena, const char *slot_name, uint64
 
 	hw_shm_slot_entry *slot = NULL;
 	int is_new = 0;
+	char first = slot_name[0];
+	size_t match_len = name_len + 1U;
 	for (uint32_t i = 0; i < count; i++) {
-		if (strcmp(hdr->slots[i].name, slot_name) == 0) {
+		if (hdr->slots[i].name[0] == first && memcmp(hdr->slots[i].name, slot_name, match_len) == 0) {
 			slot = &hdr->slots[i];
 			break;
 		}
@@ -466,10 +487,17 @@ int hw_shm_arena_publish_slot(hw_shm_arena *arena, const char *slot_name, uint64
 }
 
 int hw_shm_arena_lookup_slot(const hw_shm_arena *arena, const char *slot_name, hw_shm_slot_view *out) {
-	if (!arena || !arena->base || !slot_name || !slot_name[0] || !out) {
+	if (__builtin_expect(!arena || !arena->base || !slot_name || !slot_name[0] || !out, 0)) {
 		errno = EINVAL;
 		return -1;
 	}
+	size_t name_len = strlen(slot_name);
+	if (__builtin_expect(name_len >= HW_SHM_SLOT_NAME_MAX, 0)) {
+		errno = ENOENT;
+		return -1;
+	}
+	size_t match_len = name_len + 1U;
+	char first = slot_name[0];
 
 	const hw_shm_hdr *hdr = (const hw_shm_hdr *)arena->base;
 	uint32_t count = atomic_load_explicit(&hdr->slot_count, memory_order_acquire);
@@ -479,12 +507,19 @@ int hw_shm_arena_lookup_slot(const hw_shm_arena *arena, const char *slot_name, h
 		const hw_shm_slot_entry *slot = &hdr->slots[i];
 		for (int attempt = 0; attempt < 1024; attempt++) {
 			uint64_t s1 = atomic_load_explicit(&slot->seq, memory_order_acquire);
-			if (s1 == 0U) break;
-			if ((s1 & 1U) != 0U) continue;
+			if (__builtin_expect(s1 == 0U, 0)) break;
+			if (__builtin_expect((s1 & 1U) != 0U, 0)) {
+				shm_cpu_pause();
+				continue;
+			}
 
-			char name_copy[HW_SHM_SLOT_NAME_MAX];
-			memcpy(name_copy, slot->name, sizeof(name_copy));
-			name_copy[HW_SHM_SLOT_NAME_MAX - 1U] = '\0';
+			// Check name directly before snapshotting payload fields or issuing the trailing fence.
+			// match_len <= HW_SHM_SLOT_NAME_MAX keeps reads strictly within slot->name[64].
+			if (slot->name[0] != first || memcmp(slot->name, slot_name, match_len) != 0) {
+				uint64_t s2 = atomic_load_explicit(&slot->seq, memory_order_relaxed);
+				if (__builtin_expect(s1 != s2, 0)) continue;
+				break;
+			}
 
 			hw_shm_slot_view snap;
 			snap.offset = slot->offset;
@@ -495,13 +530,10 @@ int hw_shm_arena_lookup_slot(const hw_shm_arena *arena, const char *slot_name, h
 
 			atomic_thread_fence(memory_order_acquire);
 			uint64_t s2 = atomic_load_explicit(&slot->seq, memory_order_relaxed);
-			if (s1 != s2) continue;
+			if (__builtin_expect(s1 != s2, 0)) continue;
 
-			if (strcmp(name_copy, slot_name) == 0) {
-				*out = snap;
-				return 0;
-			}
-			break;
+			*out = snap;
+			return 0;
 		}
 	}
 

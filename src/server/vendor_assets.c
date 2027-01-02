@@ -34,47 +34,34 @@
 #define PATH_MAX 4096
 #endif
 
-#define VENDOR_MAX_ALIASES   6
 #define VENDOR_JSON_READ_MAX 65536
+#define VENDOR_ENC_ZSTD      (1u << 0)
+#define VENDOR_ENC_BR        (1u << 1)
+#define VENDOR_ENC_GZIP      (1u << 2)
 
 typedef struct vendor_pkg_spec {
 	const char *name;
+	size_t name_len;
 	const char *npm_package;
+	size_t npm_len;
 	const char *default_mount;
-	const char *aliases[VENDOR_MAX_ALIASES];
+	size_t mount_len;
 } vendor_pkg_spec;
 
+#define VSPEC(n, p, m) {n, sizeof(n) - 1u, p, sizeof(p) - 1u, m, sizeof(m) - 1u}
+
 static const vendor_pkg_spec VENDOR_SPECS[HW_VENDOR_PKG_COUNT] = {
-    {
-        "scramjet",
-        "@mercuryworkshop/scramjet",
-        "/scram/",
-        {"/scram/", "/scramjet/", "/vendor/scramjet/", "/libs/scramjet/", NULL, NULL},
-    },
-    {
-        "epoxy",
-        "@mercuryworkshop/epoxy-transport",
-        "/epoxy/",
-        {"/epoxy/", "/vendor/epoxy/", "/libs/epoxy/", NULL, NULL, NULL},
-    },
-    {
-        "bare-mux",
-        "@mercuryworkshop/bare-mux",
-        "/baremux/",
-        {"/baremux/", "/bare-mux/", "/vendor/bare-mux/", "/vendor/baremux/", "/libs/bare-mux/", "/libs/baremux/"},
-    },
-    {
-        "libcurl",
-        "@mercuryworkshop/libcurl-transport",
-        "/libcurl/",
-        {"/libcurl/", "/vendor/libcurl/", "/libs/libcurl/", NULL, NULL, NULL},
-    },
+    VSPEC("scramjet", "@mercuryworkshop/scramjet", "/scram/"),
+    VSPEC("epoxy", "@mercuryworkshop/epoxy-transport", "/epoxy/"),
+    VSPEC("bare-mux", "@mercuryworkshop/bare-mux", "/baremux/"),
+    VSPEC("libcurl", "@mercuryworkshop/libcurl-transport", "/libcurl/"),
 };
 
 typedef struct vendor_pkg_state {
 	int64_t updated_at;
 	int installed;
 	uint32_t file_count;
+	size_t root_real_len;
 	char version[64];
 	char root_real[PATH_MAX];
 } vendor_pkg_state;
@@ -82,8 +69,47 @@ typedef struct vendor_pkg_state {
 // Immutable after load; workers read without locks and release via atomic refcount.
 struct hw_vendor_store {
 	_Atomic int refs;
+	size_t base_dir_len;
 	char base_dir[PATH_MAX];
 	vendor_pkg_state pkgs[HW_VENDOR_PKG_COUNT];
+};
+
+static const unsigned char VENDOR_LOWER[256] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+    0x40, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+    0x60, 'a',  'b',  'c',  'd',  'e',  'f',  'g',  'h',  'i',  'j',  'k',  'l',  'm',  'n',  'o',
+    'p',  'q',  'r',  's',  't',  'u',  'v',  'w',  'x',  'y',  'z',  0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
+    0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+    0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+    0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
+    0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
+    0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf,
+    0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
+    0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef,
+    0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
+};
+
+static const int8_t VENDOR_HEX[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  -1, -1, -1, -1, -1, -1,
+    -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
 };
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
@@ -94,37 +120,58 @@ static void set_err(char *err, size_t cap, const char *fmt, ...) {
 	va_end(ap);
 }
 
-static int has_ext_ci(const char *path, const char *ext) {
-	size_t plen = strlen(path);
-	size_t elen = strlen(ext);
+static inline int has_ext_ci_len(const char *path, size_t plen, const char *ext_low, size_t elen) {
 	if (plen < elen) return 0;
 	const char *tail = path + plen - elen;
 	for (size_t i = 0; i < elen; i++) {
-		if (tolower((unsigned char)tail[i]) != tolower((unsigned char)ext[i])) return 0;
+		if (VENDOR_LOWER[(unsigned char)tail[i]] != (unsigned char)ext_low[i]) return 0;
+	}
+	return 1;
+}
+
+static inline int has_ext_ci(const char *path, const char *ext_low) {
+	return has_ext_ci_len(path, strlen(path), ext_low, strlen(ext_low));
+}
+
+static inline int eq_ci_len(const char *a, size_t alen, const char *lit_low, size_t llen) {
+	if (alen != llen) return 0;
+	for (size_t i = 0; i < llen; i++) {
+		if (VENDOR_LOWER[(unsigned char)a[i]] != (unsigned char)lit_low[i]) return 0;
 	}
 	return 1;
 }
 
 static int is_sidecar_ext(const char *name) {
-	return has_ext_ci(name, ".zst") || has_ext_ci(name, ".br") || has_ext_ci(name, ".gz");
+	size_t nlen = strlen(name);
+	return has_ext_ci_len(name, nlen, ".zst", 4) || has_ext_ci_len(name, nlen, ".br", 3) ||
+	       has_ext_ci_len(name, nlen, ".gz", 3);
 }
 
 static int is_compressible(const char *path) {
-	static const char *const exts[] = {".html", ".js", ".mjs", ".cjs", ".css", ".wasm", ".svg", ".json", ".map"};
-	for (size_t i = 0; i < HW_ARRAY_LEN(exts); i++) {
-		if (has_ext_ci(path, exts[i])) return 1;
-	}
-	return 0;
+	size_t plen = strlen(path);
+	return has_ext_ci_len(path, plen, ".html", 5) || has_ext_ci_len(path, plen, ".js", 3) ||
+	       has_ext_ci_len(path, plen, ".mjs", 4) || has_ext_ci_len(path, plen, ".cjs", 4) ||
+	       has_ext_ci_len(path, plen, ".css", 4) || has_ext_ci_len(path, plen, ".wasm", 5) ||
+	       has_ext_ci_len(path, plen, ".svg", 4) || has_ext_ci_len(path, plen, ".json", 5) ||
+	       has_ext_ci_len(path, plen, ".map", 4);
 }
 
-static int is_service_worker_path(const char *rel_path) {
-	const char *slash = strrchr(rel_path, '/');
-	const char *base = slash ? slash + 1 : rel_path;
-	if (strcasecmp(base, "sw.js") == 0 || strcasecmp(base, "sw.mjs") == 0) return 1;
-	if (strcasecmp(base, "worker.js") == 0 || strcasecmp(base, "worker.mjs") == 0) return 1;
-	if (strcasecmp(base, "service-worker.js") == 0 || strcasecmp(base, "serviceworker.js") == 0) return 1;
-	if (has_ext_ci(base, ".worker.js") || has_ext_ci(base, ".worker.mjs")) return 1;
-	if (has_ext_ci(base, ".sw.js") || has_ext_ci(base, ".sw.mjs")) return 1;
+static int is_service_worker_path_len(const char *rel_path, size_t rel_len) {
+	// All service worker names end in ".js" or ".mjs", so reject other extensions in one check.
+	if (rel_len < 5 || VENDOR_LOWER[(unsigned char)rel_path[rel_len - 1]] != 's') return 0;
+	const char *base = rel_path;
+	for (size_t i = rel_len; i > 0; i--) {
+		if (rel_path[i - 1] == '/') {
+			base = rel_path + i;
+			break;
+		}
+	}
+	size_t blen = rel_len - (size_t)(base - rel_path);
+	if (eq_ci_len(base, blen, "sw.js", 5) || eq_ci_len(base, blen, "sw.mjs", 6)) return 1;
+	if (eq_ci_len(base, blen, "worker.js", 9) || eq_ci_len(base, blen, "worker.mjs", 10)) return 1;
+	if (eq_ci_len(base, blen, "service-worker.js", 17) || eq_ci_len(base, blen, "serviceworker.js", 16)) return 1;
+	if (has_ext_ci_len(base, blen, ".worker.js", 10) || has_ext_ci_len(base, blen, ".worker.mjs", 11)) return 1;
+	if (has_ext_ci_len(base, blen, ".sw.js", 6) || has_ext_ci_len(base, blen, ".sw.mjs", 7)) return 1;
 	return 0;
 }
 
@@ -286,7 +333,8 @@ static void parse_versions_json(const char *json, vendor_pkg_state pkgs[HW_VENDO
 
 hw_vendor_store *hw_vendor_store_load(const char *base_dir, char *err, size_t err_cap) {
 	const char *dir = (base_dir && *base_dir) ? base_dir : HW_VENDOR_DEFAULT_DIR;
-	if (strlen(dir) >= PATH_MAX) {
+	size_t dir_len = strlen(dir);
+	if (dir_len >= PATH_MAX) {
 		set_err(err, err_cap, "vendor base_dir too long");
 		return NULL;
 	}
@@ -301,7 +349,8 @@ hw_vendor_store *hw_vendor_store_load(const char *base_dir, char *err, size_t er
 	struct stat bst;
 	if (stat(dir, &bst) != 0) {
 		if (errno == ENOENT) {
-			snprintf(vs->base_dir, sizeof(vs->base_dir), "%s", dir);
+			memcpy(vs->base_dir, dir, dir_len + 1);
+			vs->base_dir_len = dir_len;
 			return vs;
 		}
 		set_err(err, err_cap, "stat(%s) failed: %s", dir, strerror(errno));
@@ -318,6 +367,7 @@ hw_vendor_store *hw_vendor_store_load(const char *base_dir, char *err, size_t er
 		free(vs);
 		return NULL;
 	}
+	vs->base_dir_len = strlen(vs->base_dir);
 
 	char ver_path[PATH_MAX];
 	int vn = snprintf(ver_path, sizeof(ver_path), "%s/versions.json", vs->base_dir);
@@ -336,6 +386,7 @@ hw_vendor_store *hw_vendor_store_load(const char *base_dir, char *err, size_t er
 		struct stat pst;
 		if (stat(pdir, &pst) != 0 || !S_ISDIR(pst.st_mode)) continue;
 		if (!hw_sys_realpath(pdir, vs->pkgs[i].root_real, sizeof(vs->pkgs[i].root_real))) continue;
+		vs->pkgs[i].root_real_len = strlen(vs->pkgs[i].root_real);
 		vs->pkgs[i].installed = 1;
 		vs->pkgs[i].file_count = count_dir_files(vs->pkgs[i].root_real);
 		if (vs->pkgs[i].updated_at == 0) vs->pkgs[i].updated_at = (int64_t)pst.st_mtime;
@@ -354,49 +405,46 @@ void hw_vendor_store_unref(hw_vendor_store *vs) {
 	if (atomic_fetch_sub_explicit(&vs->refs, 1, memory_order_acq_rel) == 1) free(vs);
 }
 
-static int hex_val(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
-}
-
-// Decode percent-encoded URL path (stopping at '?' or '#') and reject traversal, NUL,
-// backslashes, control characters, and any "." or ".." path component.
-static int decode_clean_path(const char *target, char *out, size_t cap) {
+// Single-pass percent-decoder + traversal/dot-segment/control-char validator.
+static int decode_clean_path(const char *target, char *out, size_t cap, size_t *out_len) {
 	if (!target || target[0] != '/') return -1;
 	size_t o = 0;
-	for (const char *p = target; *p && *p != '?' && *p != '#'; p++) {
-		char ch = *p;
+	size_t seg_len = 0;
+	size_t seg_dots = 0;
+	for (const char *p = target;; p++) {
+		unsigned char ch = (unsigned char)*p;
+		if (ch == '\0' || ch == '?' || ch == '#') {
+			if ((seg_len == 1 && seg_dots == 1) || (seg_len == 2 && seg_dots == 2)) return -1;
+			break;
+		}
 		if (ch == '%') {
-			int hi = p[1] ? hex_val(p[1]) : -1;
-			int lo = hi >= 0 && p[2] ? hex_val(p[2]) : -1;
+			int hi = p[1] ? VENDOR_HEX[(unsigned char)p[1]] : -1;
+			int lo = (hi >= 0 && p[2]) ? VENDOR_HEX[(unsigned char)p[2]] : -1;
 			if (hi < 0 || lo < 0) return -1;
-			ch = (char)((hi << 4) | lo);
+			ch = (unsigned char)((hi << 4) | lo);
 			p += 2;
 		}
-		if (ch == '\0' || ch == '\\' || (unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return -1;
-		if (ch == '/' && o > 0 && out[o - 1] == '/') continue;
+		if (ch == '\0' || ch == '\\' || ch < 0x20 || ch == 0x7f) return -1;
+		if (ch == '/') {
+			if ((seg_len == 1 && seg_dots == 1) || (seg_len == 2 && seg_dots == 2)) return -1;
+			seg_len = 0;
+			seg_dots = 0;
+			if (o > 0 && out[o - 1] == '/') continue;
+		} else {
+			seg_len++;
+			if (ch == '.') seg_dots++;
+		}
 		if (o + 1 >= cap) return -1;
-		out[o++] = ch;
+		out[o++] = (char)ch;
 	}
 	out[o] = '\0';
-
-	const char *seg = out;
-	while (*seg) {
-		if (*seg == '/') seg++;
-		const char *next = strchr(seg, '/');
-		size_t slen = next ? (size_t)(next - seg) : strlen(seg);
-		if ((slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.')) return -1;
-		if (!next) break;
-		seg = next + 1;
-	}
+	*out_len = o;
 	return 0;
 }
 
-static int accepts_encoding(const char *ae, const char *tok) {
-	if (!ae || !*ae) return 0;
-	size_t tlen = strlen(tok);
+// Single-pass Accept-Encoding parser returning a bitmask of accepted encodings (q > 0).
+static unsigned parse_accept_encodings(const char *ae) {
+	unsigned mask = 0;
 	const char *p = ae;
 	while (*p) {
 		while (*p == ' ' || *p == '\t' || *p == ',') p++;
@@ -405,25 +453,65 @@ static int accepts_encoding(const char *ae, const char *tok) {
 		while (*p && *p != ',' && *p != ';') p++;
 		const char *end = p;
 		while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+		size_t tlen = (size_t)(end - start);
+
+		unsigned bit = 0;
+		if (tlen == 2 && VENDOR_LOWER[(unsigned char)start[0]] == 'b' &&
+		    VENDOR_LOWER[(unsigned char)start[1]] == 'r') {
+			bit = VENDOR_ENC_BR;
+		} else if (tlen == 4) {
+			unsigned char c0 = VENDOR_LOWER[(unsigned char)start[0]];
+			if (c0 == 'z' && VENDOR_LOWER[(unsigned char)start[1]] == 's' &&
+			    VENDOR_LOWER[(unsigned char)start[2]] == 't' && VENDOR_LOWER[(unsigned char)start[3]] == 'd') {
+				bit = VENDOR_ENC_ZSTD;
+			} else if (c0 == 'g' && VENDOR_LOWER[(unsigned char)start[1]] == 'z' &&
+			           VENDOR_LOWER[(unsigned char)start[2]] == 'i' &&
+			           VENDOR_LOWER[(unsigned char)start[3]] == 'p') {
+				bit = VENDOR_ENC_GZIP;
+			}
+		}
+
 		int qzero = 0;
 		if (*p == ';') {
-			const char *q = strstr(p, "q=");
 			const char *comma = strchr(p, ',');
-			if (q && (!comma || q < comma)) {
-				double qv = strtod(q + 2, NULL);
-				if (qv <= 0.0) qzero = 1;
+			if (bit != 0) {
+				const char *q = strstr(p, "q=");
+				if (q && (!comma || q < comma)) {
+					const char *d = q + 2;
+					if (*d == '0') {
+						d++;
+						int any_nz = 0;
+						if (*d == '.') {
+							d++;
+							while (*d >= '0' && *d <= '9') {
+								if (*d != '0') any_nz = 1;
+								d++;
+							}
+						}
+						if (!any_nz) {
+							if (*d == 'e' || *d == 'E') {
+								if (strtod(q + 2, NULL) <= 0.0) qzero = 1;
+							} else {
+								qzero = 1;
+							}
+						}
+					} else if (*d != '1' && (*d < '0' || *d > '9')) {
+						if (strtod(q + 2, NULL) <= 0.0) qzero = 1;
+					}
+				}
 			}
 			p = comma ? comma : p + strlen(p);
 		}
-		if (!qzero && (size_t)(end - start) == tlen && strncasecmp(start, tok, tlen) == 0) return 1;
+		if (bit != 0 && !qzero) mask |= bit;
+		if (mask == (VENDOR_ENC_ZSTD | VENDOR_ENC_BR | VENDOR_ENC_GZIP)) break;
 	}
-	return 0;
+	return mask;
 }
 
 // Verify `candidate` resolves strictly inside `pkg_root` and open it with O_NOFOLLOW | O_NONBLOCK
 // | O_CLOEXEC. Returns: fd >= 0 on success, -2 if missing or non-regular, -1 on symlink escape or
 // containment violation.
-static int open_contained_vendor_file(const char *pkg_root, const char *candidate, struct stat *st_out) {
+static int open_contained_vendor_file(const char *pkg_root, size_t rlen, const char *candidate, struct stat *st_out) {
 	char real_file[PATH_MAX];
 	if (!hw_sys_realpath(candidate, real_file, sizeof(real_file))) {
 		int saved = errno;
@@ -433,7 +521,6 @@ static int open_contained_vendor_file(const char *pkg_root, const char *candidat
 		return -1;
 	}
 
-	size_t rlen = strlen(pkg_root);
 	if (strncmp(real_file, pkg_root, rlen) != 0) return -1;
 	if (rlen > 1 && real_file[rlen] != '/' && real_file[rlen] != '\0') return -1;
 
@@ -459,19 +546,134 @@ static int open_contained_vendor_file(const char *pkg_root, const char *candidat
 	return fd;
 }
 
-static int match_pkg_alias(const char *clean_path, int *pkg_idx, const char **rel_out) {
-	for (int i = 0; i < HW_VENDOR_PKG_COUNT; i++) {
-		for (int a = 0; a < VENDOR_MAX_ALIASES && VENDOR_SPECS[i].aliases[a]; a++) {
-			const char *pfx = VENDOR_SPECS[i].aliases[a];
-			size_t plen = strlen(pfx);
-			if (strncmp(clean_path, pfx, plen) == 0) {
-				*pkg_idx = i;
-				*rel_out = clean_path + plen;
-				return 1;
-			}
+static inline int match_sub_pkg(const char *s, size_t rem, int *pkg_idx, size_t *off_add) {
+	if (rem < 7) return 0;
+	switch (s[0]) {
+	case 's':
+		if (rem >= 9 && memcmp(s, "scramjet/", 9) == 0) {
+			*pkg_idx = 0;
+			*off_add = 9;
+			return 1;
 		}
+		return 0;
+	case 'e':
+		if (rem >= 6 && memcmp(s, "epoxy/", 6) == 0) {
+			*pkg_idx = 1;
+			*off_add = 6;
+			return 1;
+		}
+		return 0;
+	case 'b':
+		if (rem >= 9 && memcmp(s, "bare-mux/", 9) == 0) {
+			*pkg_idx = 2;
+			*off_add = 9;
+			return 1;
+		}
+		if (rem >= 8 && memcmp(s, "baremux/", 8) == 0) {
+			*pkg_idx = 2;
+			*off_add = 8;
+			return 1;
+		}
+		return 0;
+	case 'l':
+		if (rem >= 8 && memcmp(s, "libcurl/", 8) == 0) {
+			*pkg_idx = 3;
+			*off_add = 8;
+			return 1;
+		}
+		return 0;
+	default:
+		return 0;
 	}
-	return 0;
+}
+
+// First-character dispatch over all 16 mount aliases (rejects non-vendor paths in 1 branch).
+static inline int match_pkg_alias(const char *clean_path, size_t clen, int *pkg_idx, const char **rel_out,
+                                  size_t *rel_len_out) {
+	if (clen < 7) return 0;
+	size_t plen = 0;
+	switch (clean_path[1]) {
+	case 's':
+		if (clen >= 7 && memcmp(clean_path + 1, "scram/", 6) == 0) {
+			*pkg_idx = 0;
+			plen = 7;
+		} else if (clen >= 10 && memcmp(clean_path + 1, "scramjet/", 9) == 0) {
+			*pkg_idx = 0;
+			plen = 10;
+		} else {
+			return 0;
+		}
+		break;
+	case 'e':
+		if (clen >= 7 && memcmp(clean_path + 1, "epoxy/", 6) == 0) {
+			*pkg_idx = 1;
+			plen = 7;
+		} else {
+			return 0;
+		}
+		break;
+	case 'b':
+		if (clen >= 9 && memcmp(clean_path + 1, "baremux/", 8) == 0) {
+			*pkg_idx = 2;
+			plen = 9;
+		} else if (clen >= 10 && memcmp(clean_path + 1, "bare-mux/", 9) == 0) {
+			*pkg_idx = 2;
+			plen = 10;
+		} else {
+			return 0;
+		}
+		break;
+	case 'l':
+		if (clen >= 9 && memcmp(clean_path + 1, "libcurl/", 8) == 0) {
+			*pkg_idx = 3;
+			plen = 9;
+		} else if (clen >= 12 && memcmp(clean_path + 1, "libs/", 5) == 0) {
+			size_t add = 0;
+			if (!match_sub_pkg(clean_path + 6, clen - 6, pkg_idx, &add)) return 0;
+			plen = 6 + add;
+		} else {
+			return 0;
+		}
+		break;
+	case 'v':
+		if (clen >= 14 && memcmp(clean_path + 1, "vendor/", 7) == 0) {
+			size_t add = 0;
+			if (!match_sub_pkg(clean_path + 8, clen - 8, pkg_idx, &add)) return 0;
+			plen = 8 + add;
+		} else {
+			return 0;
+		}
+		break;
+	default:
+		return 0;
+	}
+	*rel_out = clean_path + plen;
+	*rel_len_out = clen - plen;
+	return 1;
+}
+
+static size_t format_hex_u64(char *dst, uint64_t v) {
+	static const char HEX[] = "0123456789abcdef";
+	char tmp[16];
+	size_t n = 0;
+	do {
+		tmp[n++] = HEX[v & 0x0fu];
+		v >>= 4;
+	} while (v != 0);
+	for (size_t i = 0; i < n; i++) dst[i] = tmp[n - 1u - i];
+	return n;
+}
+
+static void format_weak_etag(char *out, uint64_t size, uint64_t mtime) {
+	out[0] = 'W';
+	out[1] = '/';
+	out[2] = '"';
+	size_t pos = 3;
+	pos += format_hex_u64(out + pos, size);
+	out[pos++] = '-';
+	pos += format_hex_u64(out + pos, mtime);
+	out[pos++] = '"';
+	out[pos] = '\0';
 }
 
 int hw_vendor_match_path(const hw_vendor_store *vs, const char *req_path, const char *accept_encoding,
@@ -483,53 +685,64 @@ int hw_vendor_match_path(const hw_vendor_store *vs, const char *req_path, const 
 	if (!vs || !req_path) return -1;
 
 	char clean[512];
-	if (decode_clean_path(req_path, clean, sizeof(clean)) != 0) return -1;
+	size_t clean_len = 0;
+	if (decode_clean_path(req_path, clean, sizeof(clean), &clean_len) != 0) return -1;
 
 	int pkg_idx = -1;
 	const char *rel = NULL;
-	if (!match_pkg_alias(clean, &pkg_idx, &rel)) return 0;
+	size_t rel_len = 0;
+	if (!match_pkg_alias(clean, clean_len, &pkg_idx, &rel, &rel_len)) return 0;
 
-	size_t rel_len = strlen(rel);
 	if (rel_len == 0 || rel[rel_len - 1] == '/') return 0;
 
 	const vendor_pkg_state *pkg = &vs->pkgs[pkg_idx];
-	if (!pkg->installed || !pkg->root_real[0]) return 0;
+	if (!pkg->installed || pkg->root_real_len == 0) return 0;
+
+	size_t rlen = pkg->root_real_len;
+	size_t base_len = rlen + 1u + rel_len;
+	if (base_len + 1u > PATH_MAX) return -1;
 
 	char base_file[PATH_MAX];
-	int bn = snprintf(base_file, sizeof(base_file), "%s/%s", pkg->root_real, rel);
-	if (bn <= 0 || (size_t)bn >= sizeof(base_file)) return -1;
-
-	static const struct {
-		const char *ext;
-		const char *enc;
-	} encs[] = {
-	    {".zst", "zstd"},
-	    {".br", "br"},
-	    {".gz", "gzip"},
-	};
+	memcpy(base_file, pkg->root_real, rlen);
+	base_file[rlen] = '/';
+	memcpy(base_file + rlen + 1u, rel, rel_len + 1u);
 
 	struct stat st;
 	int fd = -2;
 	const char *chosen_enc = NULL;
 
 	if (accept_encoding && *accept_encoding) {
-		char sidecar[PATH_MAX];
-		for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
-			if (!accepts_encoding(accept_encoding, encs[i].enc)) continue;
-			int sn = snprintf(sidecar, sizeof(sidecar), "%s%s", base_file, encs[i].ext);
-			if (sn <= 0 || (size_t)sn >= sizeof(sidecar)) continue;
-			int rc = open_contained_vendor_file(pkg->root_real, sidecar, &st);
-			if (rc == -1) return -1;
-			if (rc >= 0) {
-				fd = rc;
-				chosen_enc = encs[i].enc;
-				break;
+		unsigned ae_mask = parse_accept_encodings(accept_encoding);
+		if (ae_mask != 0) {
+			static const struct {
+				unsigned bit;
+				const char *ext;
+				size_t ext_len;
+				const char *enc;
+			} encs[] = {
+			    {VENDOR_ENC_ZSTD, ".zst", 4, "zstd"},
+			    {VENDOR_ENC_BR, ".br", 3, "br"},
+			    {VENDOR_ENC_GZIP, ".gz", 3, "gzip"},
+			};
+			char sidecar[PATH_MAX];
+			memcpy(sidecar, base_file, base_len);
+			for (size_t i = 0; i < HW_ARRAY_LEN(encs); i++) {
+				if ((ae_mask & encs[i].bit) == 0) continue;
+				if (base_len + encs[i].ext_len + 1u > sizeof(sidecar)) continue;
+				memcpy(sidecar + base_len, encs[i].ext, encs[i].ext_len + 1u);
+				int rc = open_contained_vendor_file(pkg->root_real, rlen, sidecar, &st);
+				if (rc == -1) return -1;
+				if (rc >= 0) {
+					fd = rc;
+					chosen_enc = encs[i].enc;
+					break;
+				}
 			}
 		}
 	}
 
 	if (fd < 0) {
-		int rc = open_contained_vendor_file(pkg->root_real, base_file, &st);
+		int rc = open_contained_vendor_file(pkg->root_real, rlen, base_file, &st);
 		if (rc == -1) return -1;
 		if (rc == -2) return 0;
 		fd = rc;
@@ -539,14 +752,44 @@ int hw_vendor_match_path(const hw_vendor_store *vs, const char *req_path, const 
 	out->fd = fd;
 	out->size = (uint64_t)st.st_size;
 	out->mtime = (int64_t)st.st_mtime;
-	snprintf(out->etag, sizeof(out->etag), "W/\"%llx-%llx\"", (unsigned long long)out->size,
-	         (unsigned long long)out->mtime);
+	format_weak_etag(out->etag, out->size, (uint64_t)out->mtime);
 	out->content_type = hw_mime_type(rel);
 	out->content_encoding = chosen_enc;
-	out->cache_control = is_service_worker_path(rel) ? "public, max-age=300, must-revalidate"
-	                                                 : "public, max-age=31536000, immutable";
+	out->cache_control = is_service_worker_path_len(rel, rel_len) ? "public, max-age=300, must-revalidate"
+	                                                              : "public, max-age=31536000, immutable";
 	out->vary_encoding = 1;
 	return 1;
+}
+
+static inline int json_append_lit(char *buf, size_t cap, size_t *off, const char *lit, size_t len) {
+	if (*off + len >= cap) return -1;
+	memcpy(buf + *off, lit, len);
+	*off += len;
+	buf[*off] = '\0';
+	return 0;
+}
+
+static int json_append_u64(char *buf, size_t cap, size_t *off, uint64_t v) {
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	if (*off + n >= cap) return -1;
+	for (size_t i = 0; i < n; i++) buf[(*off)++] = tmp[n - 1u - i];
+	buf[*off] = '\0';
+	return 0;
+}
+
+static int json_append_i64(char *buf, size_t cap, size_t *off, int64_t v) {
+	if (v < 0) {
+		if (*off + 1 >= cap) return -1;
+		buf[(*off)++] = '-';
+		uint64_t mag = (uint64_t)(-(v + 1)) + 1u;
+		return json_append_u64(buf, cap, off, mag);
+	}
+	return json_append_u64(buf, cap, off, (uint64_t)v);
 }
 
 static int json_append_str(char *buf, size_t cap, size_t *off, const char *s) {
@@ -569,48 +812,56 @@ static int json_append_str(char *buf, size_t cap, size_t *off, const char *s) {
 	return 0;
 }
 
-static int json_append_fmt(char *buf, size_t cap, size_t *off, const char *fmt, ...) {
-	if (*off >= cap) return -1;
-	va_list ap;
-	va_start(ap, fmt);
-	int n = vsnprintf(buf + *off, cap - *off, fmt, ap);
-	va_end(ap);
-	if (n < 0 || (size_t)n >= cap - *off) return -1;
-	*off += (size_t)n;
+static int json_append_str_len(char *buf, size_t cap, size_t *off, const char *s, size_t len) {
+	if (*off + len + 2 >= cap) return json_append_str(buf, cap, off, s);
+	// Fast path when no escaping/filtering is needed.
+	for (size_t i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c == '"' || c == '\\' || c < 0x20 || c == 0x7f) return json_append_str(buf, cap, off, s);
+	}
+	buf[(*off)++] = '"';
+	memcpy(buf + *off, s, len);
+	*off += len;
+	buf[(*off)++] = '"';
+	buf[*off] = '\0';
 	return 0;
 }
+
+#define JSON_LIT(b, c, o, s) json_append_lit((b), (c), (o), (s), sizeof(s) - 1u)
 
 int hw_vendor_status(const hw_vendor_store *vs, char *out_json, size_t cap) {
 	if (!vs || !out_json || cap == 0) return -1;
 	size_t off = 0;
 	out_json[0] = '\0';
 
-	if (json_append_fmt(out_json, cap, &off, "{\"base_dir\":") != 0) return -1;
-	if (json_append_str(out_json, cap, &off, vs->base_dir) != 0) return -1;
-	if (json_append_fmt(out_json, cap, &off, ",\"packages\":[") != 0) return -1;
+	if (JSON_LIT(out_json, cap, &off, "{\"base_dir\":") != 0) return -1;
+	if (json_append_str_len(out_json, cap, &off, vs->base_dir, vs->base_dir_len) != 0) return -1;
+	if (JSON_LIT(out_json, cap, &off, ",\"packages\":[") != 0) return -1;
 
 	for (int i = 0; i < HW_VENDOR_PKG_COUNT; i++) {
 		const vendor_pkg_spec *sp = &VENDOR_SPECS[i];
 		const vendor_pkg_state *st = &vs->pkgs[i];
-		if (i > 0 && json_append_fmt(out_json, cap, &off, ",") != 0) return -1;
-		if (json_append_fmt(out_json, cap, &off, "{\"name\":") != 0) return -1;
-		if (json_append_str(out_json, cap, &off, sp->name) != 0) return -1;
-		if (json_append_fmt(out_json, cap, &off, ",\"npm_package\":") != 0) return -1;
-		if (json_append_str(out_json, cap, &off, sp->npm_package) != 0) return -1;
-		if (json_append_fmt(out_json, cap, &off, ",\"mount\":") != 0) return -1;
-		if (json_append_str(out_json, cap, &off, sp->default_mount) != 0) return -1;
-		if (json_append_fmt(out_json, cap, &off, ",\"installed\":%s,\"version\":", st->installed ? "true" : "false") !=
-		    0) {
-			return -1;
+		if (i > 0 && JSON_LIT(out_json, cap, &off, ",") != 0) return -1;
+		if (JSON_LIT(out_json, cap, &off, "{\"name\":") != 0) return -1;
+		if (json_append_str_len(out_json, cap, &off, sp->name, sp->name_len) != 0) return -1;
+		if (JSON_LIT(out_json, cap, &off, ",\"npm_package\":") != 0) return -1;
+		if (json_append_str_len(out_json, cap, &off, sp->npm_package, sp->npm_len) != 0) return -1;
+		if (JSON_LIT(out_json, cap, &off, ",\"mount\":") != 0) return -1;
+		if (json_append_str_len(out_json, cap, &off, sp->default_mount, sp->mount_len) != 0) return -1;
+		if (st->installed) {
+			if (JSON_LIT(out_json, cap, &off, ",\"installed\":true,\"version\":") != 0) return -1;
+		} else {
+			if (JSON_LIT(out_json, cap, &off, ",\"installed\":false,\"version\":") != 0) return -1;
 		}
 		if (json_append_str(out_json, cap, &off, st->version) != 0) return -1;
-		if (json_append_fmt(out_json, cap, &off, ",\"files\":%u,\"updated_at\":%lld}", st->file_count,
-		                    (long long)st->updated_at) != 0) {
-			return -1;
-		}
+		if (JSON_LIT(out_json, cap, &off, ",\"files\":") != 0) return -1;
+		if (json_append_u64(out_json, cap, &off, st->file_count) != 0) return -1;
+		if (JSON_LIT(out_json, cap, &off, ",\"updated_at\":") != 0) return -1;
+		if (json_append_i64(out_json, cap, &off, st->updated_at) != 0) return -1;
+		if (JSON_LIT(out_json, cap, &off, "}") != 0) return -1;
 	}
 
-	if (json_append_fmt(out_json, cap, &off, "]}") != 0) return -1;
+	if (JSON_LIT(out_json, cap, &off, "]}") != 0) return -1;
 	return (int)off;
 }
 
@@ -967,23 +1218,23 @@ static int write_versions_json(const char *base_dir, const vendor_pkg_state pkgs
 
 	char buf[4096];
 	size_t off = 0;
-	if (json_append_fmt(buf, sizeof(buf), &off, "{") != 0) {
+	if (JSON_LIT(buf, sizeof(buf), &off, "{") != 0) {
 		set_err(err, err_cap, "versions.json buffer overflow");
 		return -1;
 	}
 	int wrote = 0;
 	for (int i = 0; i < HW_VENDOR_PKG_COUNT; i++) {
 		if (!pkgs[i].version[0] && pkgs[i].updated_at == 0) continue;
-		if (wrote > 0 && json_append_fmt(buf, sizeof(buf), &off, ",") != 0) return -1;
-		if (json_append_str(buf, sizeof(buf), &off, VENDOR_SPECS[i].name) != 0) return -1;
-		if (json_append_fmt(buf, sizeof(buf), &off, ":{\"version\":") != 0) return -1;
+		if (wrote > 0 && JSON_LIT(buf, sizeof(buf), &off, ",") != 0) return -1;
+		if (json_append_str_len(buf, sizeof(buf), &off, VENDOR_SPECS[i].name, VENDOR_SPECS[i].name_len) != 0) return -1;
+		if (JSON_LIT(buf, sizeof(buf), &off, ":{\"version\":") != 0) return -1;
 		if (json_append_str(buf, sizeof(buf), &off, pkgs[i].version) != 0) return -1;
-		if (json_append_fmt(buf, sizeof(buf), &off, ",\"updated_at\":%lld}", (long long)pkgs[i].updated_at) != 0) {
-			return -1;
-		}
+		if (JSON_LIT(buf, sizeof(buf), &off, ",\"updated_at\":") != 0) return -1;
+		if (json_append_i64(buf, sizeof(buf), &off, pkgs[i].updated_at) != 0) return -1;
+		if (JSON_LIT(buf, sizeof(buf), &off, "}") != 0) return -1;
 		wrote++;
 	}
-	if (json_append_fmt(buf, sizeof(buf), &off, "}\n") != 0) return -1;
+	if (JSON_LIT(buf, sizeof(buf), &off, "}\n") != 0) return -1;
 
 	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0) {

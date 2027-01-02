@@ -6,7 +6,6 @@
 #include "holywisp/hw.h"
 #include "holywisp/sys.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -238,12 +237,62 @@ int hw_connect_tcp(const char *host, uint16_t port, int timeout_ms) {
 	return fd;
 }
 
-// Whether the last label of host is a number: all digits, or hexadecimal behind "0x". Such a name
-// is an address to every resolver's inet_aton ("0x7f.1", "2130706433", "0x8.0x8.0x8.0x8"), never
-// a name in the DNS, whose top-level labels are not numeric. One trailing dot is not a label.
-static int ends_in_number(const char *host) {
-	size_t n = strlen(host);
+// Byte classification LUT for hw_addr_parse / hw_addr_parse_endpoint (avoids locale-dependent ctype).
+enum {
+	ADDR_CHR_BAD = 1u << 0,   // <= 0x20 or 0x7f
+	ADDR_CHR_DEC = 1u << 1,   // '0'..'9'
+	ADDR_CHR_HEX = 1u << 2,   // '0'..'9', 'a'..'f', 'A'..'F'
+	ADDR_CHR_DOT = 1u << 3,   // '.'
+	ADDR_CHR_COLON = 1u << 4, // ':'
+	ADDR_CHR_NONV6 = 1u << 5, // not in [0-9a-fA-F:.]
+	ADDR_CHR_V6 = ADDR_CHR_HEX | ADDR_CHR_DOT | ADDR_CHR_COLON
+};
+
+#define N ADDR_CHR_NONV6
+#define B (ADDR_CHR_BAD | ADDR_CHR_NONV6)
+#define D (ADDR_CHR_DEC | ADDR_CHR_HEX)
+#define H ADDR_CHR_HEX
+static const uint8_t ADDR_CHAR_LUT[256] = {
+    // 0x00..0x20: control chars + space
+    B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B, B,
+    // 0x21..0x2d
+    N, N, N, N, N, N, N, N, N, N, N, N, N,
+    // 0x2e '.' , 0x2f '/'
+    ADDR_CHR_DOT, N,
+    // 0x30..0x39 '0'..'9'
+    D, D, D, D, D, D, D, D, D, D,
+    // 0x3a ':' , 0x3b..0x40
+    ADDR_CHR_COLON, N, N, N, N, N, N,
+    // 0x41..0x46 'A'..'F'
+    H, H, H, H, H, H,
+    // 0x47..0x60
+    N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+    // 0x61..0x66 'a'..'f'
+    H, H, H, H, H, H,
+    // 0x67..0x7e
+    N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+    // 0x7f DEL
+    B,
+    // 0x80..0xff
+    N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+    N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+    N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+    N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+};
+#undef N
+#undef B
+#undef D
+#undef H
+
+// Whether the last label of host[0..n) is a number: all digits, or hexadecimal behind "0x". Such a
+// name is an address to every resolver's inet_aton ("0x7f.1", "2130706433", "0x8.0x8.0x8.0x8"),
+// never a name in the DNS, whose top-level labels are not numeric. One trailing dot is not a label.
+static inline int ends_in_number_len(const char *host, size_t n) {
 	if (n > 0 && host[n - 1] == '.') n--;
+	if (n == 0) return 0;
+	unsigned char last = (unsigned char)host[n - 1];
+	// Fast reject: almost all DNS TLDs end in a non-hex letter (neither [0-9a-fA-F] nor 'x'/'X').
+	if (__builtin_expect(!(ADDR_CHAR_LUT[last] & ADDR_CHR_HEX) && last != 'x' && last != 'X', 1)) return 0;
 	size_t start = n;
 	while (start > 0 && host[start - 1] != '.') start--;
 	const char *label = host + start;
@@ -251,31 +300,41 @@ static int ends_in_number(const char *host) {
 	if (len == 0) return 0;
 	if (len >= 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X')) {
 		for (size_t i = 2; i < len; i++) {
-			if (!isxdigit((unsigned char)label[i])) return 0;
+			if (!(ADDR_CHAR_LUT[(unsigned char)label[i]] & ADDR_CHR_HEX)) return 0;
 		}
 		return 1;
 	}
 	for (size_t i = 0; i < len; i++) {
-		if (label[i] < '0' || label[i] > '9') return 0;
+		if (!(ADDR_CHAR_LUT[(unsigned char)label[i]] & ADDR_CHR_DEC)) return 0;
 	}
 	return 1;
 }
 
 // Fast single-pass strict canonical IPv4 dotted-quad parser (no leading zeros, 4 octets 0..255).
 // Avoids 128-byte memset + inet_pton + inet_ntop + strcmp on every numeric IPv4 connect.
-static int parse_ipv4_canonical(const char *s, struct in_addr *addr) {
+static inline int parse_ipv4_canonical(const char *s, struct in_addr *addr) {
 	uint8_t oct[4];
-	const char *p = s;
+	const unsigned char *p = (const unsigned char *)s;
 	for (int i = 0; i < 4; i++) {
-		if (*p < '0' || *p > '9') return 0;
-		unsigned v = (unsigned)(*p++ - '0');
+		unsigned d = (unsigned)(*p - '0');
+		if (d > 9u) return 0;
+		p++;
+		unsigned v = d;
 		if (v == 0) {
 			// Leading zero is only canonical when the octet is literally "0".
-			if (*p >= '0' && *p <= '9') return 0;
+			if ((unsigned)(*p - '0') <= 9u) return 0;
 		} else {
-			while (*p >= '0' && *p <= '9') {
-				v = v * 10u + (unsigned)(*p++ - '0');
-				if (v > 255u) return 0;
+			d = (unsigned)(*p - '0');
+			if (d <= 9u) {
+				v = v * 10u + d;
+				p++;
+				d = (unsigned)(*p - '0');
+				if (d <= 9u) {
+					v = v * 10u + d;
+					if (v > 255u) return 0;
+					p++;
+					if ((unsigned)(*p - '0') <= 9u) return 0;
+				}
 			}
 		}
 		oct[i] = (uint8_t)v;
@@ -290,28 +349,30 @@ static int parse_ipv4_canonical(const char *s, struct in_addr *addr) {
 }
 
 // Whether host holds only what an IPv6 address is written with: no zone ("%eth0"), no spaces.
-static int v6_chars_only(const char *host) {
-	for (const char *c = host; *c; c++) {
-		if (!isxdigit((unsigned char)*c) && *c != ':' && *c != '.') return 0;
+static inline int v6_chars_only(const char *host) {
+	for (const unsigned char *c = (const unsigned char *)host; *c; c++) {
+		if (!(ADDR_CHAR_LUT[*c] & ADDR_CHR_V6)) return 0;
 	}
 	return 1;
 }
 
 int hw_addr_parse(const char *host, uint16_t port, struct sockaddr_storage *out, socklen_t *out_len) {
 	char tmp[INET6_ADDRSTRLEN + 2];
-	size_t n = strlen(host);
 	int bracketed = 0;
-	if (n >= 2 && host[0] == '[' && host[n - 1] == ']') {
-		if (n - 2 >= sizeof(tmp)) return -1;
-		memcpy(tmp, host + 1, n - 2);
-		tmp[n - 2] = '\0';
-		host = tmp;
-		bracketed = 1;
+	if (host[0] == '[') {
+		size_t n = strlen(host);
+		if (n >= 2 && host[n - 1] == ']') {
+			if (n - 2 >= sizeof(tmp)) return -1;
+			memcpy(tmp, host + 1, n - 2);
+			tmp[n - 2] = '\0';
+			host = tmp;
+			bracketed = 1;
+		}
 	}
 	struct sockaddr_in *v4 = (struct sockaddr_in *)out;
 	struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
 	// Fast path for canonical IPv4 literals (only zeroes the 16-byte sockaddr_in).
-	if (host[0] >= '0' && host[0] <= '9') {
+	if ((unsigned)(host[0] - '0') <= 9u) {
 		struct in_addr a4;
 		if (parse_ipv4_canonical(host, &a4)) {
 			memset(v4, 0, sizeof(*v4));
@@ -322,69 +383,136 @@ int hw_addr_parse(const char *host, uint16_t port, struct sockaddr_storage *out,
 			return 1;
 		}
 	}
-	if (v6_chars_only(host)) {
-		struct in6_addr a6;
-		if (inet_pton(AF_INET6, host, &a6) == 1) {
-			memset(v6, 0, sizeof(*v6));
-			v6->sin6_family = AF_INET6;
-			v6->sin6_port = htons(port);
-			v6->sin6_addr = a6;
-			*out_len = sizeof(*v6);
-			return 1;
+	// Single-pass branchless LUT scan: simultaneously checks control/space bytes, colon presence,
+	// IPv6-only character set, and captures length for ends_in_number_len.
+	uint8_t seen = 0;
+	const unsigned char *p = (const unsigned char *)host;
+	while (*p) seen |= ADDR_CHAR_LUT[*p++];
+	if (__builtin_expect((seen & ADDR_CHR_BAD) != 0, 0)) return -1;
+	size_t len = (size_t)((const char *)p - host);
+	if (__builtin_expect((seen & ADDR_CHR_COLON) != 0, 0)) {
+		if (!(seen & ADDR_CHR_NONV6)) {
+			struct in6_addr a6;
+			if (inet_pton(AF_INET6, host, &a6) == 1) {
+				memset(v6, 0, sizeof(*v6));
+				v6->sin6_family = AF_INET6;
+				v6->sin6_port = htons(port);
+				v6->sin6_addr = a6;
+				*out_len = sizeof(*v6);
+				return 1;
+			}
 		}
+		return -1;
 	}
-	// Brackets around something that is not an address, a stray colon, or a name that ends in a
-	// number: a malformed literal rather than a hostname. The last one matters most. A resolver
-	// reads such a name as an address without asking the DNS (one to four parts, each decimal,
-	// octal or hexadecimal), so handing it on as a hostname would connect to an address that was
-	// never checked as a literal.
+	// Brackets around something that is not an address, or a name that ends in a number: a
+	// malformed literal rather than a hostname. The last one matters most. A resolver reads such
+	// a name as an address without asking the DNS (one to four parts, each decimal, octal or
+	// hexadecimal), so handing it on as a hostname would connect to an address that was never
+	// checked as a literal.
 	if (bracketed) return -1;
-	if (strchr(host, ':')) return -1;
-	if (ends_in_number(host)) return -1;
-	// Nor is anything with a space or a control byte in it a name. Some resolvers stop reading
-	// a number at the first whitespace and take what stood before it ("0x7f.1 x").
-	for (const char *c = host; *c; c++) {
-		if ((unsigned char)*c <= 0x20 || *c == 0x7f) return -1;
+	if (ends_in_number_len(host, len)) return -1;
+	return 0;
+}
+
+static inline int parse_port_str(const char *port_s, uint16_t *out_port) {
+	unsigned long p = 0;
+	size_t digits = 0;
+	for (const char *c = port_s; *c; c++, digits++) {
+		unsigned d = (unsigned)(*c - '0');
+		if (d > 9u || digits >= 5) return -1;
+		p = p * 10 + d;
 	}
+	if (digits == 0 || p == 0 || p > 65535) return -1;
+	*out_port = (uint16_t)p;
 	return 0;
 }
 
 int hw_addr_parse_endpoint(const char *spec, uint16_t default_port, struct sockaddr_storage *out, socklen_t *out_len) {
+	// Zero-copy fast path for canonical IPv4[:port].
+	if ((unsigned)(spec[0] - '0') <= 9u) {
+		uint8_t oct[4];
+		const unsigned char *p = (const unsigned char *)spec;
+		int ok = 1;
+		for (int i = 0; i < 4; i++) {
+			unsigned d = (unsigned)(*p - '0');
+			if (d > 9u) {
+				ok = 0;
+				break;
+			}
+			p++;
+			unsigned v = d;
+			if (v == 0) {
+				if ((unsigned)(*p - '0') <= 9u) {
+					ok = 0;
+					break;
+				}
+			} else {
+				d = (unsigned)(*p - '0');
+				if (d <= 9u) {
+					v = v * 10u + d;
+					p++;
+					d = (unsigned)(*p - '0');
+					if (d <= 9u) {
+						v = v * 10u + d;
+						if (v > 255u) {
+							ok = 0;
+							break;
+						}
+						p++;
+						if ((unsigned)(*p - '0') <= 9u) {
+							ok = 0;
+							break;
+						}
+					}
+				}
+			}
+			oct[i] = (uint8_t)v;
+			if (i < 3) {
+				if (*p != '.') {
+					ok = 0;
+					break;
+				}
+				p++;
+			}
+		}
+		if (ok && (*p == '\0' || *p == ':')) {
+			uint16_t port = default_port;
+			if (*p == ':') {
+				if (parse_port_str((const char *)(p + 1), &port) != 0) return -1;
+			}
+			struct sockaddr_in *v4 = (struct sockaddr_in *)out;
+			memset(v4, 0, sizeof(*v4));
+			v4->sin_family = AF_INET;
+			v4->sin_port = htons(port);
+			memcpy(&v4->sin_addr.s_addr, oct, 4);
+			*out_len = sizeof(*v4);
+			return 0;
+		}
+		return -1;
+	}
+	if (spec[0] != '[') return -1;
 	char host[INET6_ADDRSTRLEN + 2];
-	const char *port_s = NULL;
-	size_t hl;
-	int bracketed = spec[0] == '[';
-	if (bracketed) {
-		const char *close = strchr(spec, ']');
-		if (!close) return -1;
-		hl = (size_t)(close - spec) + 1; // the brackets go to hw_addr_parse with the address
-		if (close[1] == ':') {
-			port_s = close + 2;
-		} else if (close[1]) {
-			return -1;
-		}
-	} else {
-		const char *colon = strchr(spec, ':');
-		if (colon && strchr(colon + 1, ':')) return -1; // IPv6 without brackets
-		hl = colon ? (size_t)(colon - spec) : strlen(spec);
-		if (colon) port_s = colon + 1;
-	}
+	const char *close = strchr(spec + 1, ']');
+	if (!close) return -1;
+	size_t hl = (size_t)(close - (spec + 1));
 	if (hl == 0 || hl >= sizeof(host)) return -1;
-	memcpy(host, spec, hl);
-	host[hl] = '\0';
 	uint16_t port = default_port;
-	if (port_s) {
-		unsigned long p = 0;
-		size_t digits = 0;
-		for (const char *c = port_s; *c; c++, digits++) {
-			if (*c < '0' || *c > '9' || digits >= 5) return -1;
-			p = p * 10 + (unsigned long)(*c - '0');
-		}
-		if (digits == 0 || p == 0 || p > 65535) return -1;
-		port = (uint16_t)p;
+	if (close[1] == ':') {
+		if (parse_port_str(close + 2, &port) != 0) return -1;
+	} else if (close[1]) {
+		return -1;
 	}
-	if (hw_addr_parse(host, port, out, out_len) != 1) return -1;
-	if (bracketed != (out->ss_family == AF_INET6)) return -1;
+	memcpy(host, spec + 1, hl);
+	host[hl] = '\0';
+	if (!v6_chars_only(host)) return -1;
+	struct in6_addr a6;
+	if (inet_pton(AF_INET6, host, &a6) != 1) return -1;
+	struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
+	memset(v6, 0, sizeof(*v6));
+	v6->sin6_family = AF_INET6;
+	v6->sin6_port = htons(port);
+	v6->sin6_addr = a6;
+	*out_len = sizeof(*v6);
 	return 0;
 }
 
@@ -394,13 +522,93 @@ uint16_t hw_addr_port(const struct sockaddr *sa) {
 	return 0;
 }
 
+static const char DIGIT_PAIRS[201] = "0001020304050607080910111213141516171819"
+                                       "2021222324252627282930313233343536373839"
+                                       "4041424344454647484950515253545556575859"
+                                       "6061626364656667686970717273747576777879"
+                                       "8081828384858687888990919293949596979899";
+
+static inline char *fmt_u8(char *p, uint8_t v) {
+	if (v >= 100) {
+		unsigned q = v / 100u;
+		*p++ = (char)('0' + q);
+		unsigned r = v - q * 100u;
+		memcpy(p, DIGIT_PAIRS + r * 2u, 2);
+		return p + 2;
+	}
+	if (v >= 10) {
+		memcpy(p, DIGIT_PAIRS + (unsigned)v * 2u, 2);
+		return p + 2;
+	}
+	*p++ = (char)('0' + v);
+	return p;
+}
+
+static inline char *fmt_u16(char *p, uint16_t v) {
+	char tmp[5];
+	int n = 0;
+	unsigned u = v;
+	if (u == 0) {
+		*p++ = '0';
+		return p;
+	}
+	while (u >= 100u) {
+		unsigned q = u / 100u;
+		unsigned r = u - q * 100u;
+		tmp[n++] = DIGIT_PAIRS[r * 2u + 1u];
+		tmp[n++] = DIGIT_PAIRS[r * 2u];
+		u = q;
+	}
+	if (u >= 10u) {
+		tmp[n++] = DIGIT_PAIRS[u * 2u + 1u];
+		tmp[n++] = DIGIT_PAIRS[u * 2u];
+	} else if (u > 0) {
+		tmp[n++] = (char)('0' + u);
+	}
+	while (n > 0) *p++ = tmp[--n];
+	return p;
+}
+
 const char *hw_addr_str(const struct sockaddr *sa, char *buf, size_t cap) {
-	char ip[INET6_ADDRSTRLEN] = "?";
+	if (cap == 0) return buf;
 	if (sa->sa_family == AF_INET) {
-		inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr, ip, sizeof(ip));
-		snprintf(buf, cap, "%s:%u", ip, hw_addr_port(sa));
+		const struct sockaddr_in *s4 = (const struct sockaddr_in *)sa;
+		uint8_t ip[4];
+		memcpy(ip, &s4->sin_addr.s_addr, 4);
+		char tmp[24];
+		char *p = cap >= sizeof(tmp) ? buf : tmp;
+		char *start = p;
+		p = fmt_u8(p, ip[0]);
+		*p++ = '.';
+		p = fmt_u8(p, ip[1]);
+		*p++ = '.';
+		p = fmt_u8(p, ip[2]);
+		*p++ = '.';
+		p = fmt_u8(p, ip[3]);
+		*p++ = ':';
+		p = fmt_u16(p, ntohs(s4->sin_port));
+		*p = '\0';
+		if (start != buf) {
+			size_t len = (size_t)(p - start);
+			if (len >= cap) len = cap - 1;
+			memcpy(buf, start, len);
+			buf[len] = '\0';
+		}
 	} else if (sa->sa_family == AF_INET6) {
-		inet_ntop(AF_INET6, &((const struct sockaddr_in6 *)sa)->sin6_addr, ip, sizeof(ip));
+		const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)sa;
+		if (cap >= INET6_ADDRSTRLEN + 8) {
+			buf[0] = '[';
+			if (inet_ntop(AF_INET6, &s6->sin6_addr, buf + 1, INET6_ADDRSTRLEN)) {
+				char *p = buf + 1 + strlen(buf + 1);
+				*p++ = ']';
+				*p++ = ':';
+				p = fmt_u16(p, ntohs(s6->sin6_port));
+				*p = '\0';
+				return buf;
+			}
+		}
+		char ip[INET6_ADDRSTRLEN] = "?";
+		inet_ntop(AF_INET6, &s6->sin6_addr, ip, sizeof(ip));
 		snprintf(buf, cap, "[%s]:%u", ip, hw_addr_port(sa));
 	} else {
 		snprintf(buf, cap, "<af %d>", sa->sa_family);
@@ -408,35 +616,57 @@ const char *hw_addr_str(const struct sockaddr *sa, char *buf, size_t cap) {
 	return buf;
 }
 
-static enum hw_addr_class classify_v4(uint32_t a) {
+static inline uint64_t load_be64(const uint8_t *p) {
+	uint64_t v;
+	memcpy(&v, p, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	return __builtin_bswap64(v);
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	return v;
+#else
+	return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
+	       ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) | ((uint64_t)p[6] << 8) | (uint64_t)p[7];
+#endif
+}
+
+static inline enum hw_addr_class classify_v4(uint32_t a) {
 	uint8_t b0 = (uint8_t)(a >> 24), b1 = (uint8_t)(a >> 16), b2 = (uint8_t)(a >> 8);
-	if (a == 0xFFFFFFFFu) return HW_ADDR_MULTICAST; // limited broadcast
 	if (b0 == 0) return HW_ADDR_UNSPECIFIED;
 	if (b0 == 127) return HW_ADDR_LOOPBACK;
-	// Cloud metadata (IMDS) endpoints are always reserved so allow-private and allow-link-local
-	// cannot expose instance credentials (169.254.169.254, 169.254.170.2, 100.100.100.200).
-	if (a == 0xA9FEA9FEu || a == 0xA9FEAA02u || a == 0x646464C8u) return HW_ADDR_RESERVED;
 	if (b0 == 10) return HW_ADDR_PRIVATE;
-	if (b0 == 172 && (b1 & 0xF0) == 16) return HW_ADDR_PRIVATE;
-	if (b0 == 192 && b1 == 168) return HW_ADDR_PRIVATE;
-	if (b0 == 100 && (b1 & 0xC0) == 64) return HW_ADDR_PRIVATE; // CGNAT
-	if (b0 == 169 && b1 == 254) return HW_ADDR_LINK_LOCAL;
-	if (b0 >= 224 && b0 <= 239) return HW_ADDR_MULTICAST;
-	if (b0 >= 240) return HW_ADDR_RESERVED;
-	if (b0 == 192 && b1 == 0 && b2 == 0) return HW_ADDR_RESERVED;     // IETF protocol assignments
-	if (b0 == 192 && b1 == 0 && b2 == 2) return HW_ADDR_RESERVED;     // TEST-NET-1
-	if (b0 == 192 && b1 == 88 && b2 == 99) return HW_ADDR_RESERVED;   // 6to4 relay anycast, deprecated
-	if (b0 == 198 && b1 == 51 && b2 == 100) return HW_ADDR_RESERVED;  // TEST-NET-2
-	if (b0 == 203 && b1 == 0 && b2 == 113) return HW_ADDR_RESERVED;   // TEST-NET-3
-	if (b0 == 198 && (b1 == 18 || b1 == 19)) return HW_ADDR_RESERVED; // benchmarking
+	if (b0 == 172) return (b1 & 0xF0) == 16 ? HW_ADDR_PRIVATE : HW_ADDR_PUBLIC;
+	if (b0 == 192) {
+		if (b1 == 168) return HW_ADDR_PRIVATE;
+		if (b1 == 0 && (b2 == 0 || b2 == 2)) return HW_ADDR_RESERVED; // IETF protocol / TEST-NET-1
+		if (b1 == 88 && b2 == 99) return HW_ADDR_RESERVED;            // 6to4 relay anycast, deprecated
+		return HW_ADDR_PUBLIC;
+	}
+	if (b0 == 100) {
+		if (a == 0x646464C8u) return HW_ADDR_RESERVED; // cloud IMDS 100.100.100.200
+		return (b1 & 0xC0) == 64 ? HW_ADDR_PRIVATE : HW_ADDR_PUBLIC;
+	}
+	if (b0 == 169 && b1 == 254) {
+		// Cloud metadata (IMDS) endpoints are always reserved so allow-link-local cannot expose them.
+		if (a == 0xA9FEA9FEu || a == 0xA9FEAA02u) return HW_ADDR_RESERVED;
+		return HW_ADDR_LINK_LOCAL;
+	}
+	if (b0 == 198) {
+		if ((b1 & 0xFE) == 18 || (b1 == 51 && b2 == 100)) return HW_ADDR_RESERVED; // benchmarking / TEST-NET-2
+		return HW_ADDR_PUBLIC;
+	}
+	if (b0 == 203 && b1 == 0 && b2 == 113) return HW_ADDR_RESERVED; // TEST-NET-3
+	if (b0 >= 224) {
+		if (b0 <= 239 || a == 0xFFFFFFFFu) return HW_ADDR_MULTICAST;
+		return HW_ADDR_RESERVED;
+	}
 	return HW_ADDR_PUBLIC;
 }
 
 // An IPv4 address carried inside an IPv6 one by a translation or tunnelling scheme: the packet
 // ends up at the IPv4 address, so that is what the policy is about. A public one is still not a
 // public IPv6 destination (nothing routes these prefixes for a stranger), so it is reserved.
-static enum hw_addr_class classify_wrapped(const uint8_t *v4) {
-	enum hw_addr_class c = classify_v4((uint32_t)v4[0] << 24 | (uint32_t)v4[1] << 16 | (uint32_t)v4[2] << 8 | v4[3]);
+static inline enum hw_addr_class classify_wrapped_u32(uint32_t v4) {
+	enum hw_addr_class c = classify_v4(v4);
 	return c == HW_ADDR_PUBLIC ? HW_ADDR_RESERVED : c;
 }
 
@@ -444,45 +674,47 @@ enum hw_addr_class hw_addr_classify(const struct sockaddr *sa) {
 	if (sa->sa_family == AF_INET) {
 		return classify_v4(ntohl(((const struct sockaddr_in *)sa)->sin_addr.s_addr));
 	}
-	if (sa->sa_family != AF_INET6) return HW_ADDR_RESERVED;
+	if (__builtin_expect(sa->sa_family != AF_INET6, 0)) return HW_ADDR_RESERVED;
 	const uint8_t *a = ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr;
-	static const uint8_t zero[15] = {0};
-	if (memcmp(a, zero, 15) == 0) return a[15] == 1 ? HW_ADDR_LOOPBACK : HW_ADDR_UNSPECIFIED;
-	// ::ffff:a.b.c.d is the IPv4 address itself, public ones included: a dual-stack socket
-	// connects to it over IPv4.
-	static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-	if (memcmp(a, mapped, 12) == 0) {
-		return classify_v4((uint32_t)a[12] << 24 | (uint32_t)a[13] << 16 | (uint32_t)a[14] << 8 | a[15]);
+	uint64_t hi = load_be64(a);
+	uint64_t lo = load_be64(a + 8);
+	uint32_t lo_hi = (uint32_t)(lo >> 32);
+	uint32_t lo_lo = (uint32_t)lo;
+	if (__builtin_expect(hi == 0, 0)) {
+		if (lo <= 1u) return lo ? HW_ADDR_LOOPBACK : HW_ADDR_UNSPECIFIED;
+		// ::ffff:a.b.c.d is the IPv4 address itself, public ones included: a dual-stack socket
+		// connects to it over IPv4.
+		if (lo_hi == 0x0000ffffu) return classify_v4(lo_lo);
+		// ::a.b.c.d (deprecated compatible) and ::ffff:0:a.b.c.d (IPv4-translated, RFC 2765).
+		if (lo_hi == 0u || lo_hi == 0xffff0000u) return classify_wrapped_u32(lo_lo);
+		return HW_ADDR_RESERVED;
 	}
-	// The other forms that wrap an IPv4 address in the last 32 bits: 64:ff9b::/96 (NAT64),
-	// ::a.b.c.d (deprecated compatible) and ::ffff:0:a.b.c.d (IPv4-translated, RFC 2765).
-	static const uint8_t nat64[12] = {0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
-	static const uint8_t translated[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0};
-	if (memcmp(a, nat64, 12) == 0 || memcmp(a, zero, 12) == 0 || memcmp(a, translated, 12) == 0) {
-		return classify_wrapped(a + 12);
-	}
-	if (a[0] == 0xff) return HW_ADDR_MULTICAST;
+	// 64:ff9b::/96 (NAT64).
+	if (__builtin_expect(hi == 0x0064ff9b00000000ULL && lo_hi == 0u, 0)) return classify_wrapped_u32(lo_lo);
+	if (__builtin_expect((hi >> 56) == 0xffu, 0)) return HW_ADDR_MULTICAST;
 	// An ISATAP interface id (RFC 5214: 0000:5efe or 0200:5efe, then the IPv4 address) under any
 	// prefix, link-local and private ones included: a host with such an interface tunnels the
 	// packet to the IPv4 address, so that address decides before the prefix does.
-	if ((a[8] & 0xfd) == 0 && a[9] == 0 && a[10] == 0x5e && a[11] == 0xfe) return classify_wrapped(a + 12);
+	if (__builtin_expect((lo_hi & 0xfdffffffu) == 0x00005efeu, 0)) return classify_wrapped_u32(lo_lo);
+	// Global unicast is 2000::/3 and nothing else.
+	if (__builtin_expect((hi >> 61) == 1u, 1)) {
+		if ((hi >> 48) == 0x2002u) return classify_wrapped_u32((uint32_t)(hi >> 16)); // 2002::/16, 6to4
+		// 2001::/23 (IETF protocol assignments: Teredo, benchmarking, ORCHID, etc.).
+		if ((hi & 0xfffffe0000000000ULL) == 0x2001000000000000ULL) return HW_ADDR_RESERVED;
+		if ((hi >> 32) == 0x20010db8u) return HW_ADDR_RESERVED; // 2001:db8::/32
+		if ((hi >> 44) == 0x3fff0u) return HW_ADDR_RESERVED;    // 3fff::/20
+		return HW_ADDR_PUBLIC;
+	}
 	// IPv6 cloud IMDS endpoints (AWS EC2 fd00:ec2::254, link-local fe80::a9fe:a9fe) are always reserved.
-	static const uint8_t aws_imds_v6[16] = {0xfd, 0x00, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54};
-	static const uint8_t ll_imds_v6[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa9, 0xfe, 0xa9, 0xfe};
-	if (memcmp(a, aws_imds_v6, 16) == 0 || memcmp(a, ll_imds_v6, 16) == 0) return HW_ADDR_RESERVED;
-	if ((a[0] & 0xfe) == 0xfc) return HW_ADDR_PRIVATE;                    // fc00::/7 ULA
-	if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) return HW_ADDR_LINK_LOCAL; // fe80::/10
-	// Global unicast is 2000::/3 and nothing else. What is left outside it is unassigned or set
-	// aside: 64:ff9b:1::/48 (local-use NAT64, whose IPv4 address sits at a place only its operator
-	// knows), 100::/64 (discard), 5f00::/16 (SRv6 SIDs), fec0::/10 (site-local) and the rest.
-	if ((a[0] & 0xe0) != 0x20) return HW_ADDR_RESERVED;
-	if (a[0] == 0x20 && a[1] == 0x02) return classify_wrapped(a + 2); // 2002::/16, 6to4
-	// 2001::/23, the IETF protocol assignments: Teredo (2001::/32), benchmarking (2001:2::/48),
-	// ORCHID (2001:10::/28, 2001:20::/28) and smaller ones, none of them a host to relay to.
-	if (a[0] == 0x20 && a[1] == 0x01 && a[2] <= 0x01) return HW_ADDR_RESERVED;
-	if (a[0] == 0x20 && a[1] == 0x01 && a[2] == 0x0d && a[3] == 0xb8) return HW_ADDR_RESERVED; // 2001:db8::/32
-	if (a[0] == 0x3f && a[1] == 0xff && (a[2] & 0xf0) == 0) return HW_ADDR_RESERVED;           // 3fff::/20
-	return HW_ADDR_PUBLIC;
+	if ((hi & 0xfe00000000000000ULL) == 0xfc00000000000000ULL) {
+		if (hi == 0xfd000ec200000000ULL && lo == 0x0000000000000254ULL) return HW_ADDR_RESERVED;
+		return HW_ADDR_PRIVATE; // fc00::/7 ULA
+	}
+	if ((hi & 0xffc0000000000000ULL) == 0xfe80000000000000ULL) {
+		if (hi == 0xfe80000000000000ULL && lo == 0x00000000a9fea9feULL) return HW_ADDR_RESERVED;
+		return HW_ADDR_LINK_LOCAL; // fe80::/10
+	}
+	return HW_ADDR_RESERVED;
 }
 
 const char *hw_addr_class_str(enum hw_addr_class c) {
