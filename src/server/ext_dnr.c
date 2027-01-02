@@ -217,7 +217,8 @@ static inline int host_matches_domain_lower_len(const char *host, size_t hl, con
 	if (hl > dl && host[hl - dl - 1] != '.') return 0;
 
 	const char *tail = host + (hl - dl);
-	for (size_t i = 0; i < dl; i++) {
+	// Compare backward so distinct TLDs and right-most labels reject first.
+	for (size_t i = dl; i-- > 0;) {
 		if (HW_ASCII_LOWER[(unsigned char)tail[i]] != (unsigned char)domain_lower[i]) return 0;
 	}
 	return 1;
@@ -230,7 +231,7 @@ static int host_matches_domain_len(const char *host, size_t hl, const char *doma
 	if (hl > dl && host[hl - dl - 1] != '.') return 0;
 
 	const char *tail = host + (hl - dl);
-	for (size_t i = 0; i < dl; i++) {
+	for (size_t i = dl; i-- > 0;) {
 		if (HW_ASCII_LOWER[(unsigned char)tail[i]] != HW_ASCII_LOWER[(unsigned char)domain[i]]) return 0;
 	}
 	return 1;
