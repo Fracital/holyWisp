@@ -1429,7 +1429,7 @@
 
 .Lss_drain:
 	/* When tail is 65..128B (common 1400B QUIC packet has 120B tail!), overlap its 2-ZMM AES
-	 * rounds with the final 256B drain GHASH instead of serializing them! */
+	 * rounds and J0 (counter 1) with the final 256B drain GHASH instead of serializing them! */
 	cmpq		$128, %r14
 	ja		.Lss_drain_plain
 	cmpq		$64, %r14
@@ -1437,30 +1437,42 @@
 	vpshufb		%zmm25, %zmm16, %zmm17
 	vpaddd		.Lgcm_step4(%rip), %zmm16, %zmm18
 	vpshufb		%zmm25, %zmm18, %zmm18
+	movl		$1, %eax
+	vmovdqa32	STK_J0(%rbp), %xmm20
+	vpinsrd		$3, %eax, %xmm20, %xmm20
+	vpshufb		%xmm25, %xmm20, %xmm20
 	vpxord		%zmm0, %zmm17, %zmm17
 	vpxord		%zmm0, %zmm18, %zmm18
+	vpxord		%xmm0, %xmm20, %xmm20
 
 	GHASH_REG_INIT	%zmm11, %zmm26, 0
 	vaesenc		%zmm1, %zmm17, %zmm17
 	vaesenc		%zmm1, %zmm18, %zmm18
+	vaesenc		%xmm1, %xmm20, %xmm20
 	GHASH_REG_ADD	%zmm12, %zmm27, 64
 	vaesenc		%zmm2, %zmm17, %zmm17
 	vaesenc		%zmm2, %zmm18, %zmm18
+	vaesenc		%xmm2, %xmm20, %xmm20
 	GHASH_REG_ADD	%zmm13, %zmm28, 128
 	vaesenc		%zmm3, %zmm17, %zmm17
 	vaesenc		%zmm3, %zmm18, %zmm18
+	vaesenc		%xmm3, %xmm20, %xmm20
 	GHASH_REG_ADD	%zmm14, %zmm29, 192
 	vaesenc		%zmm4, %zmm17, %zmm17
 	vaesenc		%zmm4, %zmm18, %zmm18
+	vaesenc		%xmm4, %xmm20, %xmm20
 	vaesenc		%zmm5, %zmm17, %zmm17
 	vaesenc		%zmm5, %zmm18, %zmm18
+	vaesenc		%xmm5, %xmm20, %xmm20
 	CLMUL_FINISH_K
 	.irp rk, 6, 7, 8, 9
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	vaesenclast	%zmm10, %zmm17, %zmm17
 	vaesenclast	%zmm10, %zmm18, %zmm18
+	vaesenclast	%xmm10, %xmm20, %xmm20
 	jmp		.Lss_t128_emit
 
 .Lss_drain_plain:
@@ -1494,18 +1506,25 @@
 	ja		.Lss_tail_slow
 	cmpq		$64, %r14
 	jbe		.Lss_tail_slow
-	/* Encrypt 8 blocks (128B) in parallel into %zmm17, %zmm18. */
+	/* Encrypt 8 blocks (128B) + J0 (counter 1) in parallel into %zmm17, %zmm18, %xmm20. */
 	vpshufb		%zmm25, %zmm16, %zmm17
 	vpaddd		.Lgcm_step4(%rip), %zmm16, %zmm18
 	vpshufb		%zmm25, %zmm18, %zmm18
+	movl		$1, %eax
+	vmovdqa32	STK_J0(%rbp), %xmm20
+	vpinsrd		$3, %eax, %xmm20, %xmm20
+	vpshufb		%xmm25, %xmm20, %xmm20
 	vpxord		%zmm0, %zmm17, %zmm17
 	vpxord		%zmm0, %zmm18, %zmm18
+	vpxord		%xmm0, %xmm20, %xmm20
 	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	vaesenclast	%zmm10, %zmm17, %zmm17
 	vaesenclast	%zmm10, %zmm18, %zmm18
+	vaesenclast	%xmm10, %xmm20, %xmm20
 .Lss_t128_emit:
 	/* First 64B: XOR+store and keep byte-swapped in %zmm17 (zero reload!). */
 	vpxord		0(%r12), %zmm17, %zmm17
@@ -1534,7 +1553,7 @@
 	vpshufb		%zmm24, %zmm18, %zmm18
 	GHASH_REG_INIT	%zmm18, %zmm29, 192
 	CLMUL_FINISH_K
-	jmp		.Lss_finish
+	jmp		.Lss_t128_done
 
 .Lss_t128_lanes:
 	xorl		%ecx, %ecx
@@ -1548,7 +1567,7 @@
 	GF_MUL_H1_ADD_Y
 	addq		$16, %rcx
 	subq		$16, %r9
-	jz		.Lss_finish
+	jz		.Lss_t128_done
 
 	/* Lane 1 (bytes 16..31) */
 	vextracti32x4	$1, %zmm18, %xmm19
@@ -1560,7 +1579,7 @@
 	GF_MUL_H1_ADD_Y
 	addq		$16, %rcx
 	subq		$16, %r9
-	jz		.Lss_finish
+	jz		.Lss_t128_done
 
 	/* Lane 2 (bytes 32..47) */
 	vextracti32x4	$2, %zmm18, %xmm19
@@ -1572,7 +1591,7 @@
 	GF_MUL_H1_ADD_Y
 	addq		$16, %rcx
 	subq		$16, %r9
-	jz		.Lss_finish
+	jz		.Lss_t128_done
 
 	/* Lane 3 (bytes 48..63) */
 	vextracti32x4	$3, %zmm18, %xmm19
@@ -1582,7 +1601,7 @@
 	vmovdqu32	%xmm30, 48(%r10)
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF_MUL_H1_ADD_Y
-	jmp		.Lss_finish
+	jmp		.Lss_t128_done
 
 .Lss_t128_p0:
 	vmovdqa32	%xmm18, %xmm19
@@ -1604,7 +1623,14 @@
 	vmovdqa32	STK_TMP(%rbp), %xmm30
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF_MUL_H1_ADD_Y
-	jmp		.Lss_finish
+.Lss_t128_done:
+	cmpq		$0, STK_SP_TAIL_LEN(%rbp)
+	jne		.Lss_finish
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm20, %xmm15, %xmm30
+	ret
 
 .Lss_tail_slow:
 	movq		%r13, STK_TAIL_OUT(%rbp)
@@ -1864,16 +1890,25 @@
 	vpshufb		%zmm25, %zmm18, %zmm18
 	vpxord		%zmm0, %zmm17, %zmm17
 	vpxord		%zmm0, %zmm18, %zmm18
+	movl		$1, %eax
+	vmovdqa32	STK_J0(%rbp), %xmm20
+	vpinsrd		$3, %eax, %xmm20, %xmm20
+	vpshufb		%xmm25, %xmm20, %xmm20
+	vpxord		%xmm0, %xmm20, %xmm20
 	vmovdqu64	OFF_HP_REV+192(%rdi), %zmm29
 	GHASH_REG_INIT	%zmm28, %zmm29, 192
 	vaesenc		%zmm1, %zmm17, %zmm17
 	vaesenc		%zmm1, %zmm18, %zmm18
+	vaesenc		%xmm1, %xmm20, %xmm20
 	vaesenc		%zmm2, %zmm17, %zmm17
 	vaesenc		%zmm2, %zmm18, %zmm18
+	vaesenc		%xmm2, %xmm20, %xmm20
 	vaesenc		%zmm3, %zmm17, %zmm17
 	vaesenc		%zmm3, %zmm18, %zmm18
+	vaesenc		%xmm3, %xmm20, %xmm20
 	vaesenc		%zmm4, %zmm17, %zmm17
 	vaesenc		%zmm4, %zmm18, %zmm18
+	vaesenc		%xmm4, %xmm20, %xmm20
 	CLMUL_FINISH_K
 	cmpq		$49, %r9
 	jb		.Los_t128_short
@@ -1883,24 +1918,32 @@
 	.irp rk, 5, 6, 7, 8, 9
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	CLMUL_FINISH_K
 	vaesenclast	%zmm10, %zmm17, %zmm17
 	vaesenclast	%zmm10, %zmm18, %zmm18
+	vaesenclast	%xmm10, %xmm20, %xmm20
 	vpxord		%zmm26, %zmm17, %zmm17
 	vpxord		%zmm27, %zmm18, %zmm18
 	vmovdqu64	%zmm17, 0(%r13)
 	vmovdqu8	%zmm18, 64(%r13){%k2}
-	jmp		.Los_fin_lens
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm20, %xmm15, %xmm30
+	ret
 
 .Los_t128_short:
-	/* 1..48B tail: finish AES rounds 5..10, then GHASH 1..3 XMM blocks from %zmm27 (in-reg). */
+	/* 1..48B tail: finish AES rounds 5..10 + J0, then GHASH 1..3 XMM blocks from %zmm27 (in-reg). */
 	.irp rk, 5, 6, 7, 8, 9
 	vaesenc		%zmm\rk, %zmm17, %zmm17
 	vaesenc		%zmm\rk, %zmm18, %zmm18
+	vaesenc		%xmm\rk, %xmm20, %xmm20
 	.endr
 	vaesenclast	%zmm10, %zmm17, %zmm17
 	vaesenclast	%zmm10, %zmm18, %zmm18
+	vaesenclast	%xmm10, %xmm20, %xmm20
 	vpxord		%zmm26, %zmm17, %zmm17
 	vpxord		%zmm27, %zmm18, %zmm18
 	vmovdqu64	%zmm17, 0(%r13)
@@ -1909,16 +1952,21 @@
 	vpshufb		%xmm24, %xmm27, %xmm30
 	GF_MUL_H1_ADD_Y
 	cmpq		$16, %r9
-	jbe		.Los_fin_lens
+	jbe		.Los_t128_fin_ej0
 	vextracti32x4	$1, %zmm27, %xmm30
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF_MUL_H1_ADD_Y
 	cmpq		$32, %r9
-	jbe		.Los_fin_lens
+	jbe		.Los_t128_fin_ej0
 	vextracti32x4	$2, %zmm27, %xmm30
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF_MUL_H1_ADD_Y
-	jmp		.Los_fin_lens
+.Los_t128_fin_ej0:
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm20, %xmm15, %xmm30
+	ret
 
 .Los_tail_slow:
 	movq		%r12, %r8
