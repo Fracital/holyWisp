@@ -72,10 +72,17 @@ static int parse_color_override(int argc, char **argv) {
 }
 
 static void json_write_str(FILE *fp, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	fputc('"', fp);
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			switch (*p) {
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p >= 0x20u && *p != '"' && *p != '\\') p++;
+			if (p > run) (void)fwrite(run, 1, (size_t)(p - run), fp);
+			if (!*p) break;
+			unsigned char c = *p++;
+			switch (c) {
 			case '"':
 				fputs("\\\"", fp);
 				break;
@@ -97,13 +104,11 @@ static void json_write_str(FILE *fp, const char *s) {
 			case '\t':
 				fputs("\\t", fp);
 				break;
-			default:
-				if (*p < 0x20u) {
-					fprintf(fp, "\\u%04x", (unsigned)*p);
-				} else {
-					fputc((int)*p, fp);
-				}
+			default: {
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+				(void)fwrite(esc, 1, sizeof(esc), fp);
 				break;
+			}
 			}
 		}
 	}

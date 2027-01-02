@@ -880,6 +880,7 @@ void hw_ws_print_table(const hw_ws_graph *g, FILE *out) {
 }
 
 static void ws_fprint_json_str(FILE *out, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	fputc('"', out);
 	if (s) {
 		const unsigned char *p = (const unsigned char *)s;
@@ -903,8 +904,10 @@ static void ws_fprint_json_str(FILE *out, const char *s) {
 				fputs("\\r", out);
 			else if (c == '\t')
 				fputs("\\t", out);
-			else
-				fprintf(out, "\\u%04x", (unsigned)c);
+			else {
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+				(void)fwrite(esc, 1, sizeof(esc), out);
+			}
 		}
 	}
 	fputc('"', out);

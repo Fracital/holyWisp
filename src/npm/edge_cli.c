@@ -137,10 +137,17 @@ static void compute_bottleneck(hw_edge_host_metrics *m) {
 }
 
 static void json_write_str(FILE *out, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	fputc('"', out);
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			switch (*p) {
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p >= 0x20u && *p != '"' && *p != '\\') p++;
+			if (p > run) (void)fwrite(run, 1, (size_t)(p - run), out);
+			if (!*p) break;
+			unsigned char c = *p++;
+			switch (c) {
 			case '"':
 				fputs("\\\"", out);
 				break;
@@ -162,13 +169,11 @@ static void json_write_str(FILE *out, const char *s) {
 			case '\t':
 				fputs("\\t", out);
 				break;
-			default:
-				if (*p < 0x20u) {
-					fprintf(out, "\\u%04x", (unsigned)*p);
-				} else {
-					fputc((int)*p, out);
-				}
+			default: {
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+				(void)fwrite(esc, 1, sizeof(esc), out);
 				break;
+			}
 			}
 		}
 	}
