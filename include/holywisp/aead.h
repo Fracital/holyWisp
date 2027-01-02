@@ -76,6 +76,41 @@ void hw_aes128gcm_seal_pieces(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD
 // the life of the process (but for a test that forces the base kernels, aead_internal.h).
 int hw_aes128gcm_hw(void);
 
+// ---- AES-256 ------------------------------------------------------------------------------
+typedef struct {
+	uint32_t rk[60]; // expanded 14-round key schedule
+} hw_aes256;
+
+void hw_aes256_init(hw_aes256 *k, const uint8_t key[32]);
+void hw_aes256_encrypt(const hw_aes256 *k, const uint8_t in[16], uint8_t out[16]);
+
+// AES-256-GCM with a 12-byte nonce. init precomputes H, its GHASH powers, and byte-swapped keys.
+typedef struct {
+	hw_aes256 aes;       // offset 0: 240 B
+	uint64_t htable[36]; // offset 240: 288 B (H^1..H^16 for VPCLMULQDQ / portable GHASH)
+#if defined(__x86_64__)
+	uint8_t rk_sw[15 * 16]; // offset 528: 240 B (15x 16B round keys in AES-NI/VAES byte order)
+	uint64_t hp_rev[32];    // offset 768: 256 B ([H^16..H^13], [H^12..H^9], [H^8..H^5], [H^4..H^1])
+	uint64_t hx_rev[32];    // offset 1024: 256 B (hp_rev ^ swap64(hp_rev) for Karatsuba VPCLMULQDQ)
+#endif
+} hw_aes256gcm;
+
+void hw_aes256gcm_init(hw_aes256gcm *g, const uint8_t key[32]);
+void hw_aes256gcm_seal(const hw_aes256gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
+                       const uint8_t *in, size_t len, uint8_t *out);
+int hw_aes256gcm_open(const hw_aes256gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad, size_t aad_len,
+                      const uint8_t *in, size_t len, uint8_t *out);
+void hw_aes256gcm_seal_pieces(const hw_aes256gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
+                              size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces, size_t npieces);
+
+// 1 when AES-256-GCM runs on hardware AES instructions (VAES-512 or AES-NI + PCLMULQDQ), 0 on
+// portable constant-time C11 fallback.
+int hw_aes256gcm_hw(void);
+
+// Test hook: force AES-256-GCM backend level (-1 = auto, 0 = portable C11, 1 = AES-NI, 2 = VAES-512).
+// Returns the previous forced setting.
+int hw_aes256gcm_force_level(int level);
+
 // ---- ChaCha20-Poly1305 --------------------------------------------------------------------
 // The ChaCha20 keystream XORed into len bytes, starting at block counter (RFC 8439 2.4).
 // QUIC header protection calls it with the first four sample bytes as the counter and the

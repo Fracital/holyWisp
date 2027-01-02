@@ -11,6 +11,7 @@
 #include "holywisp/hw.h"
 #include "holywisp/net.h"
 #include "holywisp/sha256.h"
+#include "holywisp/sha512.h"
 #include "holywisp/sys.h"
 
 #include <arpa/inet.h>
@@ -37,6 +38,7 @@
 #define TLS13_VER            0x0304
 #define TLS13_LEGACY_VER_CH  0x0301
 #define TLS13_LEGACY_VER_REC 0x0303
+#define TLS13_GROUP_P256     0x0017
 #define TLS13_GROUP_X25519   0x001d
 #define TLS13_SIG_ECDSA_P256 0x0403
 
@@ -118,8 +120,10 @@ struct hw_tls13_tcp {
 	void *std_cert_ud;
 	const char *std_alpn_list[TLS13_STD_ALPN_MAX];
 	size_t std_alpn_count;
-	uint8_t std_peer_fin[HW_SHA256_LEN];
+	uint8_t std_peer_fin[HW_SHA384_LEN];
+	size_t std_hash_len;
 	hw_sha256_ctx std_th;
+	hw_sha384_ctx std_th384;
 };
 
 static _Atomic int g_ktls_ulp_ok = -1; // -1 = unprobed, 0 = unavailable, 1 = available
@@ -167,33 +171,501 @@ static inline int ranges_overlap(const uint8_t *a, size_t alen, const uint8_t *b
 	return sa < eb && sb < ea;
 }
 
+// ---- SHA-384 HMAC / HKDF-Expand-Label (RFC 8446 section 7.1) ------------------------------
+
+static void hmac_sha384(const uint8_t *key, size_t key_len, const void *data, size_t len, uint8_t out[HW_SHA384_LEN]) {
+	uint8_t kbuf[HW_SHA384_BLOCK];
+	memset(kbuf, 0, sizeof kbuf);
+	if (key_len > HW_SHA384_BLOCK) {
+		hw_sha384(key, key_len, kbuf);
+	} else if (key_len > 0) {
+		memcpy(kbuf, key, key_len);
+	}
+	uint8_t pad[HW_SHA384_BLOCK];
+	for (size_t i = 0; i < HW_SHA384_BLOCK; i++) pad[i] = (uint8_t)(kbuf[i] ^ 0x36);
+	hw_sha384_ctx c;
+	hw_sha384_init(&c);
+	hw_sha384_update(&c, pad, sizeof pad);
+	if (len > 0) hw_sha384_update(&c, data, len);
+	uint8_t inner[HW_SHA384_LEN];
+	hw_sha384_final(&c, inner);
+
+	for (size_t i = 0; i < HW_SHA384_BLOCK; i++) pad[i] = (uint8_t)(kbuf[i] ^ 0x5c);
+	hw_sha384_init(&c);
+	hw_sha384_update(&c, pad, sizeof pad);
+	hw_sha384_update(&c, inner, sizeof inner);
+	hw_sha384_final(&c, out);
+	wipe_bytes(kbuf, sizeof kbuf);
+	wipe_bytes(pad, sizeof pad);
+	wipe_bytes(inner, sizeof inner);
+}
+
+static void hkdf384_extract(const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
+                            uint8_t prk[HW_SHA384_LEN]) {
+	uint8_t zeros[HW_SHA384_LEN] = {0};
+	if (!salt || salt_len == 0) {
+		salt = zeros;
+		salt_len = sizeof zeros;
+	}
+	hmac_sha384(salt, salt_len, ikm, ikm_len, prk);
+}
+
+static int hkdf384_expand(const uint8_t prk[HW_SHA384_LEN], const uint8_t *info, size_t info_len, uint8_t *out,
+                          size_t out_len) {
+	if (out_len > 255u * HW_SHA384_LEN) return -1;
+	uint8_t t[HW_SHA384_LEN];
+	size_t t_len = 0;
+	size_t pos = 0;
+	uint8_t ctr = 1;
+	while (pos < out_len) {
+		uint8_t buf[HW_SHA384_LEN + 512 + 1];
+		if (t_len + info_len + 1 > sizeof buf) return -1;
+		if (t_len > 0) memcpy(buf, t, t_len);
+		if (info_len > 0) memcpy(buf + t_len, info, info_len);
+		buf[t_len + info_len] = ctr++;
+		hmac_sha384(prk, HW_SHA384_LEN, buf, t_len + info_len + 1, t);
+		t_len = HW_SHA384_LEN;
+		size_t take = HW_MIN(out_len - pos, (size_t)HW_SHA384_LEN);
+		memcpy(out + pos, t, take);
+		pos += take;
+	}
+	wipe_bytes(t, sizeof t);
+	return 0;
+}
+
+static int hkdf384_expand_label(const uint8_t secret[HW_SHA384_LEN], const char *label, const uint8_t *context,
+                                size_t context_len, uint8_t *out, size_t out_len) {
+	size_t llen = strlen(label);
+	if (llen > 249 || context_len > 255 || out_len > 255u * HW_SHA384_LEN) return -1;
+	uint8_t info[2 + 1 + 6 + 249 + 1 + 255];
+	size_t p = 0;
+	info[p++] = (uint8_t)(out_len >> 8);
+	info[p++] = (uint8_t)(out_len & 0xff);
+	info[p++] = (uint8_t)(6 + llen);
+	memcpy(info + p, "tls13 ", 6);
+	p += 6;
+	memcpy(info + p, label, llen);
+	p += llen;
+	info[p++] = (uint8_t)context_len;
+	if (context_len > 0) {
+		memcpy(info + p, context, context_len);
+		p += context_len;
+	}
+	return hkdf384_expand(secret, info, p, out, out_len);
+}
+
+// ---- Constant-time P-256 ECDHE (reuses p256_x64.S BMI2+ADX ASM with C11 fallback) -----------
+
+typedef uint64_t p256_u256[4];
+typedef struct {
+	p256_u256 x, y, z;
+} p256_proj;
+
+static const p256_u256 P256_ECDH_P = {0xffffffffffffffffULL, 0x00000000ffffffffULL, 0x0000000000000000ULL,
+                                      0xffffffff00000001ULL};
+static const p256_u256 P256_ECDH_RR = {0x0000000000000003ULL, 0xfffffffbffffffffULL, 0xfffffffffffffffeULL,
+                                       0x00000004fffffffdULL};
+static const p256_u256 P256_ECDH_ONE = {0x0000000000000001ULL, 0xffffffff00000000ULL, 0xffffffffffffffffULL,
+                                        0x00000000fffffffeULL};
+static const p256_u256 P256_ECDH_N = {0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL, 0xffffffffffffffffULL,
+                                      0xffffffff00000000ULL};
+static const p256_u256 P256_ECDH_B_MONT = {0xd89cdf6229c4bddfULL, 0xacf005cd78843090ULL, 0xe5a220abf7212ed6ULL,
+                                           0xdc30061d04874834ULL};
+
+static uint64_t p256_load_be64(const uint8_t *p) {
+	return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
+	       ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) | ((uint64_t)p[6] << 8) | (uint64_t)p[7];
+}
+
+static void p256_store_be64(uint8_t *p, uint64_t v) {
+	p[0] = (uint8_t)(v >> 56);
+	p[1] = (uint8_t)(v >> 48);
+	p[2] = (uint8_t)(v >> 40);
+	p[3] = (uint8_t)(v >> 32);
+	p[4] = (uint8_t)(v >> 24);
+	p[5] = (uint8_t)(v >> 16);
+	p[6] = (uint8_t)(v >> 8);
+	p[7] = (uint8_t)v;
+}
+
+static void p256_from_be(p256_u256 r, const uint8_t b[32]) {
+	r[0] = p256_load_be64(b + 24);
+	r[1] = p256_load_be64(b + 16);
+	r[2] = p256_load_be64(b + 8);
+	r[3] = p256_load_be64(b + 0);
+}
+
+static void p256_to_be(uint8_t b[32], const p256_u256 a) {
+	p256_store_be64(b + 24, a[0]);
+	p256_store_be64(b + 16, a[1]);
+	p256_store_be64(b + 8, a[2]);
+	p256_store_be64(b + 0, a[3]);
+}
+
+static uint64_t p256_sub_raw(p256_u256 r, const p256_u256 a, const p256_u256 b) {
+	uint64_t borrow = 0;
+	for (unsigned i = 0; i < 4; i++) {
+		uint64_t ai = a[i];
+		uint64_t d = ai - b[i];
+		uint64_t b1 = d > ai;
+		uint64_t d2 = d - borrow;
+		uint64_t b2 = d2 > d;
+		r[i] = d2;
+		borrow = b1 | b2;
+	}
+	return borrow;
+}
+
+static uint64_t p256_in_range(const p256_u256 a, const p256_u256 m) {
+	p256_u256 t;
+	uint64_t below = p256_sub_raw(t, a, m);
+	uint64_t nz = a[0] | a[1] | a[2] | a[3];
+	uint64_t nonzero = (nz | (0ULL - nz)) >> 63;
+	return below & nonzero;
+}
+
+#if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM) && !defined(HW_NO_ASM)
+#include <cpuid.h>
+#define HW_TLS13_P256_X64_ASM 1
+
+extern void hw_p256_mont_mul_p_bmi2_adx(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]);
+extern void hw_p256_mont_sqr_p_bmi2_adx(uint64_t r[4], const uint64_t a[4]);
+extern void hw_p256_mont_inv_p_bmi2_adx(uint64_t r[4], const uint64_t a[4]);
+extern void hw_p256_select_point_bmi2_adx(void *r, const void *table, uint64_t idx);
+extern void hw_p256_point_add_bmi2_adx(void *r, const void *p, const void *q);
+extern void hw_p256_point_double_bmi2_adx(void *r, const void *p);
+
+static _Atomic int g_tls13_p256_bmi2_adx = -1;
+
+static int tls13_p256_has_bmi2_adx(void) {
+	int v = atomic_load_explicit(&g_tls13_p256_bmi2_adx, memory_order_relaxed);
+	if (v >= 0) return v;
+	unsigned a = 0, b = 0, c = 0, d = 0;
+	int ok = 0;
+	if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+		ok = ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0);
+	}
+	atomic_store_explicit(&g_tls13_p256_bmi2_adx, ok, memory_order_relaxed);
+	return ok;
+}
+#endif
+
+static void p256_fp_add_c(p256_u256 r, const p256_u256 a, const p256_u256 b) {
+	uint64_t s[4], carry = 0;
+	for (unsigned i = 0; i < 4; i++) {
+		uint64_t t = a[i] + b[i];
+		uint64_t c1 = t < a[i];
+		uint64_t t2 = t + carry;
+		uint64_t c2 = t2 < t;
+		s[i] = t2;
+		carry = c1 | c2;
+	}
+	p256_u256 d;
+	uint64_t borrow = p256_sub_raw(d, s, P256_ECDH_P);
+	uint64_t mask = 0ULL - ((carry | (borrow ^ 1)) & 1);
+	for (unsigned i = 0; i < 4; i++) r[i] = (d[i] & mask) | (s[i] & ~mask);
+}
+
+static void p256_fp_sub_c(p256_u256 r, const p256_u256 a, const p256_u256 b) {
+	p256_u256 d;
+	uint64_t borrow = p256_sub_raw(d, a, b);
+	uint64_t mask = 0ULL - borrow;
+	uint64_t carry = 0;
+	for (unsigned i = 0; i < 4; i++) {
+		uint64_t add = P256_ECDH_P[i] & mask;
+		uint64_t t = d[i] + add;
+		uint64_t c1 = t < d[i];
+		uint64_t t2 = t + carry;
+		uint64_t c2 = t2 < t;
+		r[i] = t2;
+		carry = c1 | c2;
+	}
+}
+
+static void p256_fp_mul_c(p256_u256 r, const p256_u256 a, const p256_u256 b) {
+#if defined(__SIZEOF_INT128__)
+	__extension__ typedef unsigned __int128 hw_u128;
+	uint64_t t[6] = {0};
+	for (unsigned i = 0; i < 4; i++) {
+		hw_u128 c = 0;
+		for (unsigned j = 0; j < 4; j++) {
+			c += (hw_u128)a[j] * b[i] + t[j];
+			t[j] = (uint64_t)c;
+			c >>= 64;
+		}
+		c += t[4];
+		t[4] = (uint64_t)c;
+		t[5] = (uint64_t)(c >> 64);
+
+		// For P-256 p, m0inv = -p[0]^-1 mod 2^64 == 1.
+		uint64_t q = t[0];
+		c = ((hw_u128)q * P256_ECDH_P[0] + t[0]) >> 64;
+		for (unsigned j = 1; j < 4; j++) {
+			c += (hw_u128)q * P256_ECDH_P[j] + t[j];
+			t[j - 1] = (uint64_t)c;
+			c >>= 64;
+		}
+		c += t[4];
+		t[3] = (uint64_t)c;
+		t[4] = t[5] + (uint64_t)(c >> 64);
+	}
+	p256_u256 s;
+	uint64_t borrow = p256_sub_raw(s, t, P256_ECDH_P);
+	uint64_t mask = 0ULL - ((t[4] | (borrow ^ 1)) & 1);
+	for (unsigned i = 0; i < 4; i++) r[i] = (s[i] & mask) | (t[i] & ~mask);
+#else
+	uint32_t a32[8], b32[8], m32[8], t[10] = {0};
+	for (unsigned i = 0; i < 4; i++) {
+		a32[2 * i] = (uint32_t)a[i];
+		a32[2 * i + 1] = (uint32_t)(a[i] >> 32);
+		b32[2 * i] = (uint32_t)b[i];
+		b32[2 * i + 1] = (uint32_t)(b[i] >> 32);
+		m32[2 * i] = (uint32_t)P256_ECDH_P[i];
+		m32[2 * i + 1] = (uint32_t)(P256_ECDH_P[i] >> 32);
+	}
+	for (unsigned i = 0; i < 8; i++) {
+		uint64_t c = 0;
+		for (unsigned j = 0; j < 8; j++) {
+			c += (uint64_t)a32[j] * b32[i] + t[j];
+			t[j] = (uint32_t)c;
+			c >>= 32;
+		}
+		c += t[8];
+		t[8] = (uint32_t)c;
+		t[9] = (uint32_t)(c >> 32);
+		uint32_t q = t[0];
+		c = ((uint64_t)q * m32[0] + t[0]) >> 32;
+		for (unsigned j = 1; j < 8; j++) {
+			c += (uint64_t)q * m32[j] + t[j];
+			t[j - 1] = (uint32_t)c;
+			c >>= 32;
+		}
+		c += t[8];
+		t[7] = (uint32_t)c;
+		t[8] = t[9] + (uint32_t)(c >> 32);
+	}
+	p256_u256 res, s;
+	for (unsigned i = 0; i < 4; i++) res[i] = (uint64_t)t[2 * i] | ((uint64_t)t[2 * i + 1] << 32);
+	uint64_t borrow = p256_sub_raw(s, res, P256_ECDH_P);
+	uint64_t mask = 0ULL - ((t[8] | (borrow ^ 1)) & 1);
+	for (unsigned i = 0; i < 4; i++) r[i] = (s[i] & mask) | (res[i] & ~mask);
+#endif
+}
+
+static void p256_fp_inv_c(p256_u256 r, const p256_u256 a) {
+	// a^(p - 2) mod p via binary square-and-multiply (fixed 256 iterations).
+	static const p256_u256 pm2 = {0xfffffffffffffffdULL, 0x00000000ffffffffULL, 0x0000000000000000ULL,
+	                              0xffffffff00000001ULL};
+	p256_u256 acc, prod;
+	memcpy(acc, P256_ECDH_ONE, sizeof acc);
+	for (int i = 255; i >= 0; i--) {
+		p256_fp_mul_c(acc, acc, acc);
+		p256_fp_mul_c(prod, acc, a);
+		uint64_t bit = (pm2[i >> 6] >> (i & 63)) & 1ULL;
+		uint64_t mask = 0ULL - bit;
+		for (unsigned j = 0; j < 4; j++) acc[j] = (prod[j] & mask) | (acc[j] & ~mask);
+	}
+	memcpy(r, acc, sizeof acc);
+}
+
+// Complete Renes-Costello-Batina algorithm 4 (a = -3) in Montgomery projective form (C11 fallback).
+static void p256_point_add_c(p256_proj *r, const p256_proj *p, const p256_proj *q) {
+	p256_u256 t0, t1, t2, t3, t4, x3, y3, z3;
+	p256_fp_mul_c(t0, p->x, q->x);
+	p256_fp_mul_c(t1, p->y, q->y);
+	p256_fp_mul_c(t2, p->z, q->z);
+	p256_fp_add_c(t3, p->x, p->y);
+	p256_fp_add_c(t4, q->x, q->y);
+	p256_fp_mul_c(t3, t3, t4);
+	p256_fp_add_c(t4, t0, t1);
+	p256_fp_sub_c(t3, t3, t4);
+	p256_fp_add_c(t4, p->y, p->z);
+	p256_fp_add_c(x3, q->y, q->z);
+	p256_fp_mul_c(t4, t4, x3);
+	p256_fp_add_c(x3, t1, t2);
+	p256_fp_sub_c(t4, t4, x3);
+	p256_fp_add_c(x3, p->x, p->z);
+	p256_fp_add_c(y3, q->x, q->z);
+	p256_fp_mul_c(x3, x3, y3);
+	p256_fp_add_c(y3, t0, t2);
+	p256_fp_sub_c(y3, x3, y3);
+	p256_fp_mul_c(z3, P256_ECDH_B_MONT, t2);
+	p256_fp_sub_c(x3, y3, z3);
+	p256_fp_add_c(z3, x3, x3);
+	p256_fp_add_c(x3, x3, z3);
+	p256_fp_sub_c(z3, t1, x3);
+	p256_fp_add_c(x3, t1, x3);
+	p256_fp_mul_c(y3, P256_ECDH_B_MONT, y3);
+	p256_fp_add_c(t1, t2, t2);
+	p256_fp_add_c(t2, t1, t2);
+	p256_fp_sub_c(y3, y3, t2);
+	p256_fp_sub_c(y3, y3, t0);
+	p256_fp_add_c(t1, y3, y3);
+	p256_fp_add_c(y3, t1, y3);
+	p256_fp_add_c(t1, t0, t0);
+	p256_fp_add_c(t0, t1, t0);
+	p256_fp_sub_c(t0, t0, t2);
+	p256_fp_mul_c(t1, t4, y3);
+	p256_fp_mul_c(t2, t0, y3);
+	p256_fp_mul_c(y3, x3, z3);
+	p256_fp_add_c(y3, y3, t2);
+	p256_fp_mul_c(x3, t3, x3);
+	p256_fp_sub_c(x3, x3, t1);
+	p256_fp_mul_c(z3, t4, z3);
+	p256_fp_mul_c(t1, t3, t0);
+	p256_fp_add_c(z3, z3, t1);
+	memcpy(r->x, x3, sizeof x3);
+	memcpy(r->y, y3, sizeof y3);
+	memcpy(r->z, z3, sizeof z3);
+}
+
+static void p256_select_point_c(p256_proj *r, const p256_proj table[16], uint64_t idx) {
+	memset(r, 0, sizeof *r);
+	for (uint64_t j = 0; j < 16; j++) {
+		uint64_t diff = j ^ idx;
+		uint64_t mask = 0ULL - ((~diff & (diff - 1)) >> 63);
+		for (unsigned i = 0; i < 4; i++) {
+			r->x[i] |= table[j].x[i] & mask;
+			r->y[i] |= table[j].y[i] & mask;
+			r->z[i] |= table[j].z[i] & mask;
+		}
+	}
+}
+
+static int p256_ecdh(uint8_t out_x[32], const uint8_t priv[HW_P256_PRIV_LEN], const uint8_t peer_pub[HW_P256_PUB_LEN]) {
+	if (!hw_p256_public_valid(peer_pub)) return -1;
+	p256_u256 k, px, py, zinv, xm;
+	p256_from_be(k, priv);
+	if (!p256_in_range(k, P256_ECDH_N)) {
+		wipe_bytes(k, sizeof k);
+		return -1;
+	}
+	p256_from_be(px, peer_pub + 1);
+	p256_from_be(py, peer_pub + 33);
+
+	p256_proj table[16], acc, tmp;
+	memset(&table[0], 0, sizeof table[0]);
+	memcpy(table[0].y, P256_ECDH_ONE, sizeof P256_ECDH_ONE);
+	memset(&acc, 0, sizeof acc);
+	memcpy(acc.y, P256_ECDH_ONE, sizeof P256_ECDH_ONE);
+
+#if defined(HW_TLS13_P256_X64_ASM)
+	if (tls13_p256_has_bmi2_adx()) {
+		hw_p256_mont_mul_p_bmi2_adx(table[1].x, px, P256_ECDH_RR);
+		hw_p256_mont_mul_p_bmi2_adx(table[1].y, py, P256_ECDH_RR);
+		memcpy(table[1].z, P256_ECDH_ONE, sizeof P256_ECDH_ONE);
+		hw_p256_point_double_bmi2_adx(&table[2], &table[1]);
+		for (int i = 3; i < 16; i++) {
+			hw_p256_point_add_bmi2_adx(&table[i], &table[i - 1], &table[1]);
+		}
+		for (int i = 63; i >= 0; i--) {
+			hw_p256_point_double_bmi2_adx(&acc, &acc);
+			hw_p256_point_double_bmi2_adx(&acc, &acc);
+			hw_p256_point_double_bmi2_adx(&acc, &acc);
+			hw_p256_point_double_bmi2_adx(&acc, &acc);
+			uint64_t win = (k[i >> 4] >> ((i & 15) * 4)) & 0xf;
+			hw_p256_select_point_bmi2_adx(&tmp, table, win);
+			hw_p256_point_add_bmi2_adx(&acc, &acc, &tmp);
+		}
+		uint64_t z_nz = acc.z[0] | acc.z[1] | acc.z[2] | acc.z[3];
+		if (!z_nz) {
+			wipe_bytes(k, sizeof k);
+			wipe_bytes(table, sizeof table);
+			wipe_bytes(&acc, sizeof acc);
+			wipe_bytes(&tmp, sizeof tmp);
+			return -1;
+		}
+		static const p256_u256 one = {1, 0, 0, 0};
+		hw_p256_mont_inv_p_bmi2_adx(zinv, acc.z);
+		hw_p256_mont_mul_p_bmi2_adx(xm, acc.x, zinv);
+		hw_p256_mont_mul_p_bmi2_adx(xm, xm, one);
+	} else
+#endif
+	{
+		p256_fp_mul_c(table[1].x, px, P256_ECDH_RR);
+		p256_fp_mul_c(table[1].y, py, P256_ECDH_RR);
+		memcpy(table[1].z, P256_ECDH_ONE, sizeof P256_ECDH_ONE);
+		for (int i = 2; i < 16; i++) {
+			p256_point_add_c(&table[i], &table[i - 1], &table[1]);
+		}
+		for (int i = 63; i >= 0; i--) {
+			p256_point_add_c(&acc, &acc, &acc);
+			p256_point_add_c(&acc, &acc, &acc);
+			p256_point_add_c(&acc, &acc, &acc);
+			p256_point_add_c(&acc, &acc, &acc);
+			uint64_t win = (k[i >> 4] >> ((i & 15) * 4)) & 0xf;
+			p256_select_point_c(&tmp, table, win);
+			p256_point_add_c(&acc, &acc, &tmp);
+		}
+		uint64_t z_nz = acc.z[0] | acc.z[1] | acc.z[2] | acc.z[3];
+		if (!z_nz) {
+			wipe_bytes(k, sizeof k);
+			wipe_bytes(table, sizeof table);
+			wipe_bytes(&acc, sizeof acc);
+			wipe_bytes(&tmp, sizeof tmp);
+			return -1;
+		}
+		static const p256_u256 one = {1, 0, 0, 0};
+		p256_fp_inv_c(zinv, acc.z);
+		p256_fp_mul_c(xm, acc.x, zinv);
+		p256_fp_mul_c(xm, xm, one);
+	}
+
+	p256_to_be(out_x, xm);
+	wipe_bytes(k, sizeof k);
+	wipe_bytes(table, sizeof table);
+	wipe_bytes(&acc, sizeof acc);
+	wipe_bytes(&tmp, sizeof tmp);
+	wipe_bytes(zinv, sizeof zinv);
+	wipe_bytes(xm, sizeof xm);
+	return 0;
+}
+
 // ---- RFC 8446 record-layer crypto -----------------------------------------------------------
 
-int hw_tls13_keys_init(hw_tls13_keys *k, uint16_t cipher, const uint8_t secret[32]) {
+int hw_tls13_keys_init_len(hw_tls13_keys *k, uint16_t cipher, const uint8_t *secret, size_t secret_len) {
 	if (!k || !secret) return -1;
 	hw_tls13_keys_wipe(k);
 	size_t key_len = 0;
 	if (cipher == HW_TLS_CIPHER_AES128GCM) {
+		if (secret_len != HW_SHA256_LEN) return -1;
 		key_len = 16;
 	} else if (cipher == HW_TLS_CIPHER_CHACHA20) {
+		if (secret_len != HW_SHA256_LEN) return -1;
+		key_len = 32;
+	} else if (cipher == HW_TLS_CIPHER_AES256GCM) {
+		if (secret_len != HW_SHA384_LEN) return -1;
 		key_len = 32;
 	} else {
 		return -1;
 	}
-	if (hw_hkdf_expand_label(secret, "key", NULL, 0, k->key, key_len) != 0) {
+	int rc = (cipher == HW_TLS_CIPHER_AES256GCM)
+	             ? hkdf384_expand_label(secret, "key", NULL, 0, k->key, key_len)
+	             : hw_hkdf_expand_label(secret, "key", NULL, 0, k->key, key_len);
+	if (rc != 0) {
 		hw_tls13_keys_wipe(k);
 		return -1;
 	}
-	if (hw_hkdf_expand_label(secret, "iv", NULL, 0, k->iv, HW_AEAD_NONCE) != 0) {
+	rc = (cipher == HW_TLS_CIPHER_AES256GCM) ? hkdf384_expand_label(secret, "iv", NULL, 0, k->iv, HW_AEAD_NONCE)
+	                                         : hw_hkdf_expand_label(secret, "iv", NULL, 0, k->iv, HW_AEAD_NONCE);
+	if (rc != 0) {
 		hw_tls13_keys_wipe(k);
 		return -1;
 	}
-	if (cipher == HW_TLS_CIPHER_AES128GCM) hw_aes128gcm_init(&k->gcm, k->key);
+	if (cipher == HW_TLS_CIPHER_AES128GCM) {
+		hw_aes128gcm_init(&k->gcm, k->key);
+	} else if (cipher == HW_TLS_CIPHER_AES256GCM) {
+		hw_aes256gcm_init(&k->gcm256, k->key);
+	}
 	k->cipher = cipher;
 	k->key_len = key_len;
 	k->seq = 0;
 	k->ready = 1;
 	return 0;
+}
+
+int hw_tls13_keys_init(hw_tls13_keys *k, uint16_t cipher, const uint8_t secret[32]) {
+	return hw_tls13_keys_init_len(k, cipher, secret, HW_SHA256_LEN);
 }
 
 void hw_tls13_keys_wipe(hw_tls13_keys *k) {
@@ -230,6 +702,8 @@ int hw_tls13_record_seal(hw_tls13_keys *k, uint8_t inner_type, const uint8_t *pt
 		hw_aead_piece piece = {.at = 0, .len = pt_len, .src = pt};
 		if (k->cipher == HW_TLS_CIPHER_AES128GCM) {
 			hw_aes128gcm_seal_pieces(&k->gcm, nonce, out, HW_TLS13_TCP_HEADER_LEN, dst, inner_len, &piece, 1);
+		} else if (k->cipher == HW_TLS_CIPHER_AES256GCM) {
+			hw_aes256gcm_seal_pieces(&k->gcm256, nonce, out, HW_TLS13_TCP_HEADER_LEN, dst, inner_len, &piece, 1);
 		} else if (k->cipher == HW_TLS_CIPHER_CHACHA20) {
 			hw_chacha20poly1305_seal_pieces(k->key, nonce, out, HW_TLS13_TCP_HEADER_LEN, dst, inner_len, &piece, 1);
 		} else {
@@ -240,6 +714,8 @@ int hw_tls13_record_seal(hw_tls13_keys *k, uint8_t inner_type, const uint8_t *pt
 		if (pt_len > 0 && pt != dst) memmove(dst, pt, pt_len);
 		if (k->cipher == HW_TLS_CIPHER_AES128GCM) {
 			hw_aes128gcm_seal(&k->gcm, nonce, out, HW_TLS13_TCP_HEADER_LEN, dst, inner_len, dst);
+		} else if (k->cipher == HW_TLS_CIPHER_AES256GCM) {
+			hw_aes256gcm_seal(&k->gcm256, nonce, out, HW_TLS13_TCP_HEADER_LEN, dst, inner_len, dst);
 		} else if (k->cipher == HW_TLS_CIPHER_CHACHA20) {
 			hw_chacha20poly1305_seal(k->key, nonce, out, HW_TLS13_TCP_HEADER_LEN, dst, inner_len, dst);
 		} else {
@@ -272,6 +748,9 @@ int hw_tls13_record_open(hw_tls13_keys *k, const uint8_t *rec, size_t rec_len, u
 	int rc = -1;
 	if (k->cipher == HW_TLS_CIPHER_AES128GCM) {
 		rc = hw_aes128gcm_open(&k->gcm, nonce, rec, HW_TLS13_TCP_HEADER_LEN, rec + HW_TLS13_TCP_HEADER_LEN,
+		                       payload_len, out);
+	} else if (k->cipher == HW_TLS_CIPHER_AES256GCM) {
+		rc = hw_aes256gcm_open(&k->gcm256, nonce, rec, HW_TLS13_TCP_HEADER_LEN, rec + HW_TLS13_TCP_HEADER_LEN,
 		                       payload_len, out);
 	} else if (k->cipher == HW_TLS_CIPHER_CHACHA20) {
 		rc = hw_chacha20poly1305_open(k->key, nonce, rec, HW_TLS13_TCP_HEADER_LEN, rec + HW_TLS13_TCP_HEADER_LEN,
@@ -399,12 +878,16 @@ static int ext_set_add(ext_set *s, uint16_t type) {
 typedef struct {
 	rd_cur session_id;
 	int has_aes128;
+	int has_aes256;
 	int has_chacha;
 	uint16_t chosen_cipher;
+	uint16_t chosen_group;
 	int has_tls13;
 	int has_x25519_group;
+	int has_p256_group;
 	int has_ecdsa_p256;
 	const uint8_t *x25519_share;
+	const uint8_t *p256_share;
 	int has_sni;
 	rd_cur sni;
 	int has_alpn;
@@ -459,6 +942,7 @@ static int std_ch_parse(const uint8_t *buf, size_t len, const char *const *alpn_
 	if (rdc_vec(&r, 2, &cs) || cs.n < 2 || (cs.n & 1)) return -1;
 	while (!rdc_u16(&cs, &x)) {
 		if (x == HW_TLS_CIPHER_AES128GCM) out->has_aes128 = 1;
+		else if (x == HW_TLS_CIPHER_AES256GCM) out->has_aes256 = 1;
 		else if (x == HW_TLS_CIPHER_CHACHA20) out->has_chacha = 1;
 	}
 	if (rdc_vec(&r, 1, &comp) || comp.n != 1 || comp.p[0] != 0) return -1;
@@ -495,6 +979,7 @@ static int std_ch_parse(const uint8_t *buf, size_t len, const char *const *alpn_
 			if (rdc_vec(&body, 2, &v) || body.n != 0 || v.n < 2 || (v.n & 1)) return -1;
 			while (!rdc_u16(&v, &x)) {
 				if (x == TLS13_GROUP_X25519) out->has_x25519_group = 1;
+				else if (x == TLS13_GROUP_P256) out->has_p256_group = 1;
 			}
 			break;
 		case TLS13_EXT_SIGNATURE_ALGS:
@@ -511,6 +996,9 @@ static int std_ch_parse(const uint8_t *buf, size_t len, const char *const *alpn_
 				if (x == TLS13_GROUP_X25519) {
 					if (out->x25519_share || ke.n != HW_X25519_LEN) return -1;
 					out->x25519_share = ke.p;
+				} else if (x == TLS13_GROUP_P256) {
+					if (out->p256_share || ke.n != HW_P256_PUB_LEN || ke.p[0] != 0x04) return -1;
+					out->p256_share = ke.p;
 				}
 			}
 			break;
@@ -547,17 +1035,26 @@ static int std_ch_parse(const uint8_t *buf, size_t len, const char *const *alpn_
 		}
 	}
 
-	if (!out->has_tls13 || !out->has_x25519_group || !out->x25519_share || !out->has_ecdsa_p256) return -1;
+	if (!out->has_tls13 || !out->has_ecdsa_p256) return -1;
+	if (out->has_x25519_group && out->x25519_share) {
+		out->chosen_group = TLS13_GROUP_X25519;
+	} else if (out->has_p256_group && out->p256_share) {
+		out->chosen_group = TLS13_GROUP_P256;
+	} else {
+		return -1;
+	}
 	if (out->has_early_data) return -1; // fallback so OpenSSL handles/rejects 0-RTT safely
 	if (out->has_psk && !out->has_psk_modes) return -1;
 
-	// Match tls_tcp.c's server cipher preference: AES-128-GCM on HW first, then ChaCha20-Poly1305.
+	// Server cipher preference: AES-128-GCM on HW first, then ChaCha20-Poly1305, then AES-256-GCM.
 	if (out->has_aes128 && hw_aes128gcm_hw()) {
 		out->chosen_cipher = HW_TLS_CIPHER_AES128GCM;
 	} else if (out->has_chacha) {
 		out->chosen_cipher = HW_TLS_CIPHER_CHACHA20;
+	} else if (out->has_aes256) {
+		out->chosen_cipher = HW_TLS_CIPHER_AES256GCM;
 	} else {
-		return -1; // e.g. AES-256-GCM-only -> fallback to OpenSSL
+		return -1;
 	}
 
 	if (out->has_alpn) {
@@ -594,6 +1091,7 @@ int hw_tls13_tcp_inspect_ch(const uint8_t *buf, size_t len, const char *const *a
 	if (rc <= 0) return rc;
 	memset(out, 0, sizeof *out);
 	out->chosen_cipher = ch.chosen_cipher;
+	out->chosen_group = ch.chosen_group;
 	out->has_quic_tp = ch.has_quic_tp;
 	out->has_early_data = ch.has_early_data;
 	out->record_len = ch.record_len;
@@ -610,24 +1108,64 @@ int hw_tls13_tcp_inspect_ch(const uint8_t *buf, size_t len, const char *const *a
 	return 1;
 }
 
-static void std_th_peek(const hw_sha256_ctx *c, uint8_t out[HW_SHA256_LEN]) {
-	hw_sha256_ctx copy = *c;
-	hw_sha256_final(&copy, out);
-	wipe_bytes(&copy, sizeof copy);
+static void std_th_init(hw_tls13_tcp *s) {
+	if (s->std_hash_len == HW_SHA384_LEN) {
+		hw_sha384_init(&s->std_th384);
+	} else {
+		hw_sha256_init(&s->std_th);
+	}
 }
 
-static void std_derive_secret(const uint8_t secret[32], const char *label, const uint8_t th[32], uint8_t out[32]) {
-	(void)hw_hkdf_expand_label(secret, label, th, HW_SHA256_LEN, out, HW_SHA256_LEN);
+static void std_th_update(hw_tls13_tcp *s, const void *data, size_t len) {
+	if (s->std_hash_len == HW_SHA384_LEN) {
+		hw_sha384_update(&s->std_th384, data, len);
+	} else {
+		hw_sha256_update(&s->std_th, data, len);
+	}
 }
 
-static void std_verify_data(const uint8_t traffic[32], const uint8_t th[32], uint8_t out[32]) {
-	uint8_t fk[32];
-	(void)hw_hkdf_expand_label(traffic, "finished", NULL, 0, fk, HW_SHA256_LEN);
-	hw_hmac_sha256(fk, sizeof fk, th, HW_SHA256_LEN, out);
+static void std_th_peek(const hw_tls13_tcp *s, uint8_t out[HW_SHA384_LEN]) {
+	if (s->std_hash_len == HW_SHA384_LEN) {
+		hw_sha384_ctx copy = s->std_th384;
+		hw_sha384_final(&copy, out);
+		wipe_bytes(&copy, sizeof copy);
+	} else {
+		hw_sha256_ctx copy = s->std_th;
+		hw_sha256_final(&copy, out);
+		wipe_bytes(&copy, sizeof copy);
+	}
+}
+
+static void std_hash_empty(size_t hlen, uint8_t out[HW_SHA384_LEN]) {
+	if (hlen == HW_SHA384_LEN) hw_sha384("", 0, out);
+	else hw_sha256("", 0, out);
+}
+
+static void std_hkdf_extract(size_t hlen, const uint8_t *salt, size_t salt_len, const uint8_t *ikm, size_t ikm_len,
+                             uint8_t out[HW_SHA384_LEN]) {
+	if (hlen == HW_SHA384_LEN) hkdf384_extract(salt, salt_len, ikm, ikm_len, out);
+	else hw_hkdf_extract(salt, salt_len, ikm, ikm_len, out);
+}
+
+static void std_derive_secret(size_t hlen, const uint8_t *secret, const char *label, const uint8_t *th,
+                              uint8_t *out) {
+	if (hlen == HW_SHA384_LEN) (void)hkdf384_expand_label(secret, label, th, hlen, out, hlen);
+	else (void)hw_hkdf_expand_label(secret, label, th, hlen, out, hlen);
+}
+
+static void std_verify_data(size_t hlen, const uint8_t *traffic, const uint8_t *th, uint8_t *out) {
+	uint8_t fk[HW_SHA384_LEN];
+	if (hlen == HW_SHA384_LEN) {
+		(void)hkdf384_expand_label(traffic, "finished", NULL, 0, fk, hlen);
+		hmac_sha384(fk, hlen, th, hlen, out);
+	} else {
+		(void)hw_hkdf_expand_label(traffic, "finished", NULL, 0, fk, hlen);
+		hw_hmac_sha256(fk, hlen, th, hlen, out);
+	}
 	wipe_bytes(fk, sizeof fk);
 }
 
-static void std_cv_digest(const uint8_t th[32], uint8_t out[32]) {
+static void std_cv_digest(const uint8_t *th, size_t hlen, uint8_t out[HW_SHA256_LEN]) {
 	static const char ctx[] = "TLS 1.3, server CertificateVerify";
 	uint8_t pad[64];
 	memset(pad, 0x20, sizeof pad);
@@ -635,12 +1173,12 @@ static void std_cv_digest(const uint8_t th[32], uint8_t out[32]) {
 	hw_sha256_init(&c);
 	hw_sha256_update(&c, pad, sizeof pad);
 	hw_sha256_update(&c, ctx, sizeof ctx);
-	hw_sha256_update(&c, th, HW_SHA256_LEN);
+	hw_sha256_update(&c, th, hlen);
 	hw_sha256_final(&c, out);
 }
 
 static int std_seal_into_tx(hw_tls13_tcp *s, hw_tls13_keys *k, uint8_t inner_type, const uint8_t *msg, size_t len) {
-	hw_sha256_update(&s->std_th, msg, len);
+	std_th_update(s, msg, len);
 	return queue_encrypted_record(s, k, inner_type, msg, len);
 }
 
@@ -676,7 +1214,7 @@ static int std_seal_cert_msg(hw_tls13_tcp *s, const hw_der *chain, size_t chain_
 			m[p++] = 0;
 			m[p++] = 0;
 		}
-		hw_sha256_update(&s->std_th, m, msg_len);
+		std_th_update(s, m, msg_len);
 		size_t out_len = 0;
 		if (hw_tls13_record_seal(&s->hs_tx, HW_TLS13_CT_HANDSHAKE, m, msg_len, rec, hw_buf_room(&s->tx_wire),
 		                         &out_len) != 0) {
@@ -728,6 +1266,8 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	}
 
 	s->std_cipher = ch.chosen_cipher;
+	size_t hlen = (s->std_cipher == HW_TLS_CIPHER_AES256GCM) ? HW_SHA384_LEN : HW_SHA256_LEN;
+	s->std_hash_len = hlen;
 	if (ch.has_sni) {
 		s->std_has_sni = 1;
 		memcpy(s->std_sni, ch.sni.p, ch.sni.n);
@@ -761,19 +1301,42 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 		return -1;
 	}
 
-	// Ephemeral X25519 keygen + ECDHE (x25519_x64.S ASM).
-	uint8_t srv_rnd[32], eph_priv[HW_X25519_LEN], eph_pub[HW_X25519_LEN], ecdhe[HW_X25519_LEN];
-	if (hw_sys_random(srv_rnd, sizeof srv_rnd) != 0 || hw_x25519_keygen(eph_priv, eph_pub) != 0) {
+	// Ephemeral ECDHE: X25519 (x25519_x64.S ASM) or P-256 (p256_x64.S BMI2+ADX ASM).
+	uint8_t srv_rnd[32], eph_priv[32], srv_pub[HW_P256_PUB_LEN], ecdhe[32];
+	size_t srv_pub_len = 0;
+	if (hw_sys_random(srv_rnd, sizeof srv_rnd) != 0) {
 		s->local_alert = HW_TLS_ALERT_INTERNAL_ERROR;
 		s->fatal = 1;
 		return -1;
 	}
-	if (hw_x25519(ecdhe, eph_priv, ch.x25519_share) != 0) {
-		wipe_bytes(eph_priv, sizeof eph_priv);
-		wipe_bytes(ecdhe, sizeof ecdhe);
-		s->local_alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
-		s->fatal = 1;
-		return -1;
+	if (ch.chosen_group == TLS13_GROUP_X25519) {
+		if (hw_x25519_keygen(eph_priv, srv_pub) != 0) {
+			s->local_alert = HW_TLS_ALERT_INTERNAL_ERROR;
+			s->fatal = 1;
+			return -1;
+		}
+		if (hw_x25519(ecdhe, eph_priv, ch.x25519_share) != 0) {
+			wipe_bytes(eph_priv, sizeof eph_priv);
+			wipe_bytes(ecdhe, sizeof ecdhe);
+			s->local_alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+			s->fatal = 1;
+			return -1;
+		}
+		srv_pub_len = HW_X25519_LEN;
+	} else {
+		if (hw_p256_keygen(eph_priv, srv_pub) != 0) {
+			s->local_alert = HW_TLS_ALERT_INTERNAL_ERROR;
+			s->fatal = 1;
+			return -1;
+		}
+		if (p256_ecdh(ecdhe, eph_priv, ch.p256_share) != 0) {
+			wipe_bytes(eph_priv, sizeof eph_priv);
+			wipe_bytes(ecdhe, sizeof ecdhe);
+			s->local_alert = HW_TLS_ALERT_ILLEGAL_PARAMETER;
+			s->fatal = 1;
+			return -1;
+		}
+		srv_pub_len = HW_P256_PUB_LEN;
 	}
 	wipe_bytes(eph_priv, sizeof eph_priv);
 
@@ -783,12 +1346,12 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	if (sid_len > 0) memcpy(sid, ch.session_id.p, sid_len);
 
 	// Update transcript with ClientHello and consume the record from rx_wire.
-	hw_sha256_init(&s->std_th);
-	hw_sha256_update(&s->std_th, ch.hs_msg, ch.hs_msg_len);
+	std_th_init(s);
+	std_th_update(s, ch.hs_msg, ch.hs_msg_len);
 	hw_buf_consume(&s->rx_wire, ch.record_len);
 
 	// Build ServerHello on stack and frame into tx_wire.
-	uint8_t sh[192];
+	uint8_t sh[256];
 	size_t p = 0;
 	sh[p++] = TLS13_HS_SERVER_HELLO;
 	size_t sh_len_pos = p;
@@ -805,9 +1368,11 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	sh[p++] = (uint8_t)(s->std_cipher >> 8);
 	sh[p++] = (uint8_t)(s->std_cipher & 0xff);
 	sh[p++] = 0; // legacy_compression_method
-	// Extensions: supported_versions (6 B) + key_share (40 B) = 46 B.
-	sh[p++] = 0x00;
-	sh[p++] = 46;
+	// Extensions: supported_versions (6 B) + key_share (8 + srv_pub_len B).
+	size_t ks_body = 4 + srv_pub_len;
+	size_t sh_exts_len = 6 + 4 + ks_body;
+	sh[p++] = (uint8_t)(sh_exts_len >> 8);
+	sh[p++] = (uint8_t)(sh_exts_len & 0xff);
 	sh[p++] = 0x00;
 	sh[p++] = TLS13_EXT_SUPPORTED_VERSIONS;
 	sh[p++] = 0x00;
@@ -816,20 +1381,20 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	sh[p++] = 0x04;
 	sh[p++] = 0x00;
 	sh[p++] = TLS13_EXT_KEY_SHARE;
-	sh[p++] = 0x00;
-	sh[p++] = 36;
-	sh[p++] = 0x00;
-	sh[p++] = TLS13_GROUP_X25519;
-	sh[p++] = 0x00;
-	sh[p++] = HW_X25519_LEN;
-	memcpy(sh + p, eph_pub, HW_X25519_LEN);
-	p += HW_X25519_LEN;
+	sh[p++] = (uint8_t)(ks_body >> 8);
+	sh[p++] = (uint8_t)(ks_body & 0xff);
+	sh[p++] = (uint8_t)(ch.chosen_group >> 8);
+	sh[p++] = (uint8_t)(ch.chosen_group & 0xff);
+	sh[p++] = (uint8_t)(srv_pub_len >> 8);
+	sh[p++] = (uint8_t)(srv_pub_len & 0xff);
+	memcpy(sh + p, srv_pub, srv_pub_len);
+	p += srv_pub_len;
 	size_t sh_body = p - 4;
 	sh[sh_len_pos] = (uint8_t)(sh_body >> 16);
 	sh[sh_len_pos + 1] = (uint8_t)(sh_body >> 8);
 	sh[sh_len_pos + 2] = (uint8_t)sh_body;
 
-	hw_sha256_update(&s->std_th, sh, p);
+	std_th_update(s, sh, p);
 	if (queue_plaintext_record(s, HW_TLS13_CT_HANDSHAKE, TLS13_LEGACY_VER_REC, sh, p) != 0) {
 		wipe_bytes(ecdhe, sizeof ecdhe);
 		s->last_errno = ENOMEM;
@@ -848,23 +1413,23 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 		}
 	}
 
-	// Handshake key schedule (sha256_shani_x64.S ASM).
-	uint8_t th[HW_SHA256_LEN], zero[HW_SHA256_LEN] = {0}, empty[HW_SHA256_LEN];
-	uint8_t early[HW_SHA256_LEN], derived[HW_SHA256_LEN], hs_sec[HW_SHA256_LEN];
-	uint8_t c_hs[HW_SHA256_LEN], s_hs[HW_SHA256_LEN];
-	std_th_peek(&s->std_th, th);
-	hw_sha256("", 0, empty);
-	hw_hkdf_extract(NULL, 0, zero, sizeof zero, early);
-	std_derive_secret(early, "derived", empty, derived);
-	hw_hkdf_extract(derived, sizeof derived, ecdhe, sizeof ecdhe, hs_sec);
-	std_derive_secret(hs_sec, "c hs traffic", th, c_hs);
-	std_derive_secret(hs_sec, "s hs traffic", th, s_hs);
+	// Handshake key schedule (SHA-256 or SHA-384 depending on cipher suite).
+	uint8_t th[HW_SHA384_LEN], zero[HW_SHA384_LEN] = {0}, empty[HW_SHA384_LEN];
+	uint8_t early[HW_SHA384_LEN], derived[HW_SHA384_LEN], hs_sec[HW_SHA384_LEN];
+	uint8_t c_hs[HW_SHA384_LEN], s_hs[HW_SHA384_LEN];
+	std_th_peek(s, th);
+	std_hash_empty(hlen, empty);
+	std_hkdf_extract(hlen, NULL, 0, zero, hlen, early);
+	std_derive_secret(hlen, early, "derived", empty, derived);
+	std_hkdf_extract(hlen, derived, hlen, ecdhe, sizeof ecdhe, hs_sec);
+	std_derive_secret(hlen, hs_sec, "c hs traffic", th, c_hs);
+	std_derive_secret(hlen, hs_sec, "s hs traffic", th, s_hs);
 	wipe_bytes(ecdhe, sizeof ecdhe);
 	wipe_bytes(early, sizeof early);
 	wipe_bytes(derived, sizeof derived);
 
-	if (hw_tls13_keys_init(&s->hs_rx, s->std_cipher, c_hs) != 0 ||
-	    hw_tls13_keys_init(&s->hs_tx, s->std_cipher, s_hs) != 0) {
+	if (hw_tls13_keys_init_len(&s->hs_rx, s->std_cipher, c_hs, hlen) != 0 ||
+	    hw_tls13_keys_init_len(&s->hs_tx, s->std_cipher, s_hs, hlen) != 0) {
 		wipe_bytes(hs_sec, sizeof hs_sec);
 		wipe_bytes(c_hs, sizeof c_hs);
 		wipe_bytes(s_hs, sizeof s_hs);
@@ -909,10 +1474,10 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	// Certificate (sealed in place inside tx_wire when <= 16 KiB).
 	if (std_seal_cert_msg(s, chain, chain_len) != 0) goto fail_keys;
 
-	// CertificateVerify (p256_x64.S ASM).
+	// CertificateVerify (p256_x64.S ASM, ecdsa_secp256r1_sha256).
 	uint8_t digest[HW_SHA256_LEN], sig[HW_P256_SIG_DER_MAX];
-	std_th_peek(&s->std_th, th);
-	std_cv_digest(th, digest);
+	std_th_peek(s, th);
+	std_cv_digest(th, hlen, digest);
 	int sig_len = hw_p256_sign(priv_key, digest, sig);
 	if (sig_len < 0) goto fail_keys;
 	uint8_t cv[8 + HW_P256_SIG_DER_MAX];
@@ -929,33 +1494,33 @@ static int std_handle_client_hello(hw_tls13_tcp *s, const uint8_t *rec, size_t a
 	if (std_seal_into_tx(s, &s->hs_tx, HW_TLS13_CT_HANDSHAKE, cv, 8 + (size_t)sig_len) != 0) goto fail_keys;
 
 	// Server Finished.
-	uint8_t fin[4 + HW_SHA256_LEN];
-	std_th_peek(&s->std_th, th);
+	uint8_t fin[4 + HW_SHA384_LEN];
+	std_th_peek(s, th);
 	fin[0] = TLS13_HS_FINISHED;
 	fin[1] = 0;
 	fin[2] = 0;
-	fin[3] = HW_SHA256_LEN;
-	std_verify_data(s_hs, th, fin + 4);
-	if (std_seal_into_tx(s, &s->hs_tx, HW_TLS13_CT_HANDSHAKE, fin, sizeof fin) != 0) goto fail_keys;
+	fin[3] = (uint8_t)hlen;
+	std_verify_data(hlen, s_hs, th, fin + 4);
+	if (std_seal_into_tx(s, &s->hs_tx, HW_TLS13_CT_HANDSHAKE, fin, 4 + hlen) != 0) goto fail_keys;
 
 	// Expected client Finished verify_data + application traffic secrets.
-	std_th_peek(&s->std_th, th);
-	std_verify_data(c_hs, th, s->std_peer_fin);
+	std_th_peek(s, th);
+	std_verify_data(hlen, c_hs, th, s->std_peer_fin);
 	wipe_bytes(c_hs, sizeof c_hs);
 	wipe_bytes(s_hs, sizeof s_hs);
 	hw_tls13_keys_wipe(&s->hs_tx); // done sending handshake messages
 
-	uint8_t master[HW_SHA256_LEN], c_ap[HW_SHA256_LEN], s_ap[HW_SHA256_LEN];
-	std_derive_secret(hs_sec, "derived", empty, derived);
-	hw_hkdf_extract(derived, sizeof derived, zero, sizeof zero, master);
-	std_derive_secret(master, "c ap traffic", th, c_ap);
-	std_derive_secret(master, "s ap traffic", th, s_ap);
+	uint8_t master[HW_SHA384_LEN], c_ap[HW_SHA384_LEN], s_ap[HW_SHA384_LEN];
+	std_derive_secret(hlen, hs_sec, "derived", empty, derived);
+	std_hkdf_extract(hlen, derived, hlen, zero, hlen, master);
+	std_derive_secret(hlen, master, "c ap traffic", th, c_ap);
+	std_derive_secret(hlen, master, "s ap traffic", th, s_ap);
 	wipe_bytes(hs_sec, sizeof hs_sec);
 	wipe_bytes(derived, sizeof derived);
 	wipe_bytes(master, sizeof master);
 
-	if (hw_tls13_keys_init(&s->app_tx, s->std_cipher, s_ap) != 0 ||
-	    hw_tls13_keys_init(&s->app_rx, s->std_cipher, c_ap) != 0) {
+	if (hw_tls13_keys_init_len(&s->app_tx, s->std_cipher, s_ap, hlen) != 0 ||
+	    hw_tls13_keys_init_len(&s->app_rx, s->std_cipher, c_ap, hlen) != 0) {
 		wipe_bytes(c_ap, sizeof c_ap);
 		wipe_bytes(s_ap, sizeof s_ap);
 		s->fatal = 1;
@@ -978,12 +1543,13 @@ fail_keys:
 
 static int std_handle_hs_payload(hw_tls13_tcp *s, const uint8_t *p, size_t n) {
 	if (s->std_state == TLS13_STD_WAIT_FIN) {
-		if (n != 4 + HW_SHA256_LEN || p[0] != TLS13_HS_FINISHED || p[1] != 0 || p[2] != 0 || p[3] != HW_SHA256_LEN) {
+		size_t hlen = s->std_hash_len ? s->std_hash_len : HW_SHA256_LEN;
+		if (n != 4 + hlen || p[0] != TLS13_HS_FINISHED || p[1] != 0 || p[2] != 0 || p[3] != hlen) {
 			s->local_alert = HW_TLS_ALERT_DECODE_ERROR;
 			s->fatal = 1;
 			return -1;
 		}
-		if (!hw_ct_equal(p + 4, s->std_peer_fin, HW_SHA256_LEN)) {
+		if (!hw_ct_equal(p + 4, s->std_peer_fin, hlen)) {
 			s->local_alert = HW_TLS_ALERT_DECRYPT_ERROR;
 			s->fatal = 1;
 			return -1;
@@ -1065,6 +1631,7 @@ static int ktls_ulp_cached(void) {
 }
 
 static int fill_ktls_crypto_info(const hw_tls13_keys *k, struct tls12_crypto_info_aes_gcm_128 *gcm,
+                                 struct tls12_crypto_info_aes_gcm_256 *gcm256,
                                  struct tls12_crypto_info_chacha20_poly1305 *chacha, const void **ptr_out,
                                  socklen_t *len_out) {
 	if (!k || !k->ready) return -1;
@@ -1078,6 +1645,18 @@ static int fill_ktls_crypto_info(const hw_tls13_keys *k, struct tls12_crypto_inf
 		be64_put(gcm->rec_seq, k->seq);
 		*ptr_out = gcm;
 		*len_out = (socklen_t)sizeof *gcm;
+		return 0;
+	}
+	if (k->cipher == HW_TLS_CIPHER_AES256GCM) {
+		memset(gcm256, 0, sizeof *gcm256);
+		gcm256->info.version = TLS_1_3_VERSION;
+		gcm256->info.cipher_type = TLS_CIPHER_AES_GCM_256;
+		memcpy(gcm256->salt, k->iv, TLS_CIPHER_AES_GCM_256_SALT_SIZE);
+		memcpy(gcm256->iv, k->iv + TLS_CIPHER_AES_GCM_256_SALT_SIZE, TLS_CIPHER_AES_GCM_256_IV_SIZE);
+		memcpy(gcm256->key, k->key, TLS_CIPHER_AES_GCM_256_KEY_SIZE);
+		be64_put(gcm256->rec_seq, k->seq);
+		*ptr_out = gcm256;
+		*len_out = (socklen_t)sizeof *gcm256;
 		return 0;
 	}
 	if (k->cipher == HW_TLS_CIPHER_CHACHA20) {
@@ -1115,11 +1694,12 @@ static void try_enable_ktls(hw_tls13_tcp *s) {
 	}
 
 	struct tls12_crypto_info_aes_gcm_128 gcm;
+	struct tls12_crypto_info_aes_gcm_256 gcm256;
 	struct tls12_crypto_info_chacha20_poly1305 chacha;
 	const void *ci = NULL;
 	socklen_t ci_len = 0;
 
-	if (fill_ktls_crypto_info(&s->app_tx, &gcm, &chacha, &ci, &ci_len) == 0) {
+	if (fill_ktls_crypto_info(&s->app_tx, &gcm, &gcm256, &chacha, &ci, &ci_len) == 0) {
 		if (setsockopt(s->fd, SOL_TLS, TLS_TX, ci, ci_len) == 0) {
 			s->ktls.tx_enabled = 1;
 			s->ktls.tx_errno = 0;
@@ -1134,7 +1714,7 @@ static void try_enable_ktls(hw_tls13_tcp *s) {
 	}
 
 	// Only hand off RX when there are no unread ciphertext records left in rx_wire.
-	if (hw_buf_avail(&s->rx_wire) == 0 && fill_ktls_crypto_info(&s->app_rx, &gcm, &chacha, &ci, &ci_len) == 0) {
+	if (hw_buf_avail(&s->rx_wire) == 0 && fill_ktls_crypto_info(&s->app_rx, &gcm, &gcm256, &chacha, &ci, &ci_len) == 0) {
 		if (setsockopt(s->fd, SOL_TLS, TLS_RX, ci, ci_len) == 0) {
 			s->ktls.rx_enabled = 1;
 			s->ktls.rx_errno = 0;
@@ -1151,6 +1731,7 @@ static void try_enable_ktls(hw_tls13_tcp *s) {
 	}
 
 	wipe_bytes(&gcm, sizeof gcm);
+	wipe_bytes(&gcm256, sizeof gcm256);
 	wipe_bytes(&chacha, sizeof chacha);
 }
 #else
@@ -1304,6 +1885,7 @@ void hw_tls13_tcp_free(hw_tls13_tcp *s) {
 	hw_tls13_keys_wipe(&s->app_rx);
 	wipe_bytes(s->std_peer_fin, sizeof s->std_peer_fin);
 	wipe_bytes(&s->std_th, sizeof s->std_th);
+	wipe_bytes(&s->std_th384, sizeof s->std_th384);
 	hw_buf_free(&s->rx_wire);
 	hw_buf_free(&s->rx_plain);
 	hw_buf_free(&s->tx_wire);

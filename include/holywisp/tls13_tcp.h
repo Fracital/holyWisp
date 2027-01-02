@@ -61,20 +61,29 @@
 #define HW_TLS13_MODE_KTLS_RX   (1u << 1)
 #define HW_TLS13_MODE_KTLS_BOTH (HW_TLS13_MODE_KTLS_TX | HW_TLS13_MODE_KTLS_RX)
 
+#ifndef HW_TLS_CIPHER_AES256GCM
+#define HW_TLS_CIPHER_AES256GCM 0x1302
+#endif
+
 // Per-direction RFC 8446 record protection state.
 typedef struct {
-	uint16_t cipher; // HW_TLS_CIPHER_AES128GCM or HW_TLS_CIPHER_CHACHA20
+	uint16_t cipher; // HW_TLS_CIPHER_AES128GCM, HW_TLS_CIPHER_AES256GCM or HW_TLS_CIPHER_CHACHA20
 	uint8_t key[32];
-	size_t key_len; // 16 for AES-128-GCM, 32 for ChaCha20-Poly1305
+	size_t key_len; // 16 for AES-128-GCM, 32 for AES-256-GCM / ChaCha20-Poly1305
 	uint8_t iv[HW_AEAD_NONCE];
 	uint64_t seq;
 	int ready;
 	hw_aes128gcm gcm;
+	hw_aes256gcm gcm256;
 } hw_tls13_keys;
 
-// Derive TLS 1.3 record key and IV from a 32-byte traffic secret (RFC 8446 section 7.3).
+// Derive TLS 1.3 record key and IV from a 32-byte traffic secret (0x1301/0x1303, SHA-256).
 // Returns 0 on success, -1 on unsupported cipher.
 int hw_tls13_keys_init(hw_tls13_keys *k, uint16_t cipher, const uint8_t secret[32]);
+
+// Derive TLS 1.3 record key and IV from a secret of hash_len bytes (32 for SHA-256 ciphers,
+// 48 for TLS_AES_256_GCM_SHA384). Returns 0 on success, -1 on unsupported cipher or length.
+int hw_tls13_keys_init_len(hw_tls13_keys *k, uint16_t cipher, const uint8_t *secret, size_t secret_len);
 
 // Wipe all secret material from k.
 void hw_tls13_keys_wipe(hw_tls13_keys *k);
@@ -124,7 +133,8 @@ typedef struct {
 	char sni[256];
 	int has_alpn;
 	char alpn[256];
-	uint16_t chosen_cipher; // HW_TLS_CIPHER_AES128GCM or HW_TLS_CIPHER_CHACHA20
+	uint16_t chosen_cipher; // HW_TLS_CIPHER_AES128GCM, HW_TLS_CIPHER_AES256GCM or HW_TLS_CIPHER_CHACHA20
+	uint16_t chosen_group;  // 0x001d (X25519) or 0x0017 (secp256r1/P-256)
 	int has_quic_tp;
 	int has_early_data;
 	size_t record_len;

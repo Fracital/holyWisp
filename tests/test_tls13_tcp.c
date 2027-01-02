@@ -38,12 +38,13 @@ static void init_fixture_cert(void) {
 }
 
 static void test_record_seal_open_cipher(uint16_t cipher) {
-	uint8_t secret[32];
+	uint8_t secret[48];
+	size_t secret_len = (cipher == HW_TLS_CIPHER_AES256GCM) ? 48 : 32;
 	for (size_t i = 0; i < sizeof secret; i++) secret[i] = (uint8_t)(0xa5 ^ i);
 
 	hw_tls13_keys tx, rx;
-	CHECK(hw_tls13_keys_init(&tx, cipher, secret) == 0, "keys_init tx %#x", cipher);
-	CHECK(hw_tls13_keys_init(&rx, cipher, secret) == 0, "keys_init rx %#x", cipher);
+	CHECK(hw_tls13_keys_init_len(&tx, cipher, secret, secret_len) == 0, "keys_init tx %#x", cipher);
+	CHECK(hw_tls13_keys_init_len(&rx, cipher, secret, secret_len) == 0, "keys_init rx %#x", cipher);
 
 	// Test multiple records including empty, small, and max plaintext (16384 bytes).
 	size_t sizes[] = {0, 1, 13, 127, 4096, HW_TLS13_TCP_MAX_PLAINTEXT};
@@ -110,6 +111,8 @@ static void test_record_seal_open_cipher(uint16_t cipher) {
 	rec[4] = (uint8_t)(ct_len & 0xff);
 	if (cipher == HW_TLS_CIPHER_AES128GCM) {
 		hw_aes128gcm_seal(&tx.gcm, nonce, rec, 5, padded_in, sizeof padded_in, rec + 5);
+	} else if (cipher == HW_TLS_CIPHER_AES256GCM) {
+		hw_aes256gcm_seal(&tx.gcm256, nonce, rec, 5, padded_in, sizeof padded_in, rec + 5);
 	} else {
 		hw_chacha20poly1305_seal(tx.key, nonce, rec, 5, padded_in, sizeof padded_in, rec + 5);
 	}
@@ -130,6 +133,7 @@ static void test_record_seal_open_cipher(uint16_t cipher) {
 static void test_record_layer_both_ciphers(void) {
 	test_record_seal_open_cipher(HW_TLS_CIPHER_CHACHA20);
 	test_record_seal_open_cipher(HW_TLS_CIPHER_AES128GCM);
+	test_record_seal_open_cipher(HW_TLS_CIPHER_AES256GCM);
 }
 
 static void test_ktls_probe(void) {
@@ -518,15 +522,92 @@ static void test_inspect_ch(void) {
 	CHECK_EQ(info.has_alpn, 0);
 	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 0, &info), -1);
 
-	// TLS 1.2, AES-256-only, missing X25519 share, and early_data all return -1.
+	// TLS 1.2, missing X25519/P-256 share, and early_data return -1; AES-256-GCM returns 1 natively.
 	n = build_std_ch(ch, sizeof ch, 0x0303, HW_TLS_CIPHER_CHACHA20, 1, 0, "a.test", "http/1.1");
 	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
-	n = build_std_ch(ch, sizeof ch, 0x0304, 0x1302, 1, 0, "a.test", "http/1.1");
-	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
+	n = build_std_ch(ch, sizeof ch, 0x0304, HW_TLS_CIPHER_AES256GCM, 1, 0, "a.test", "http/1.1");
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), 1);
+	CHECK_EQ(info.chosen_cipher, HW_TLS_CIPHER_AES256GCM);
+	CHECK_EQ(info.chosen_group, 0x001d);
 	n = build_std_ch(ch, sizeof ch, 0x0304, HW_TLS_CIPHER_CHACHA20, 0, 0, "a.test", "http/1.1");
 	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
 	n = build_std_ch(ch, sizeof ch, 0x0304, HW_TLS_CIPHER_CHACHA20, 1, 1, "a.test", "http/1.1");
 	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, n, srv_alpn, 2, 1, &info), -1);
+
+	// P-256-only ClientHello (group 0x0017, 65-byte uncompressed key_share) returns 1 natively.
+	uint8_t p256_ch[512];
+	size_t pp = 0;
+	p256_ch[pp++] = 0x03;
+	p256_ch[pp++] = 0x03;
+	memset(p256_ch + pp, 0x11, 32);
+	pp += 32;
+	p256_ch[pp++] = 0; // empty sid
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x02;
+	p256_ch[pp++] = 0x13;
+	p256_ch[pp++] = 0x02; // TLS_AES_256_GCM_SHA384
+	p256_ch[pp++] = 0x01;
+	p256_ch[pp++] = 0x00;
+	size_t pe_pos = pp;
+	pp += 2;
+	size_t pe_start = pp;
+	// supported_versions: 0x0304
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x2b;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x03;
+	p256_ch[pp++] = 0x02;
+	p256_ch[pp++] = 0x03;
+	p256_ch[pp++] = 0x04;
+	// supported_groups: P-256 (0x0017)
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x0a;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x04;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x02;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x17;
+	// signature_algorithms: ecdsa_secp256r1_sha256
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x0d;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x04;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x02;
+	p256_ch[pp++] = 0x04;
+	p256_ch[pp++] = 0x03;
+	// key_share: P-256 65-byte uncompressed point
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x33;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 71;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 69;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 0x17;
+	p256_ch[pp++] = 0x00;
+	p256_ch[pp++] = 65;
+	p256_ch[pp++] = 0x04;
+	memset(p256_ch + pp, 0x44, 64);
+	pp += 64;
+	size_t pe_len = pp - pe_start;
+	p256_ch[pe_pos] = (uint8_t)(pe_len >> 8);
+	p256_ch[pe_pos + 1] = (uint8_t)pe_len;
+	size_t hs_len = 4 + pp;
+	ch[0] = 0x16;
+	ch[1] = 0x03;
+	ch[2] = 0x01;
+	ch[3] = (uint8_t)(hs_len >> 8);
+	ch[4] = (uint8_t)hs_len;
+	ch[5] = 0x01;
+	ch[6] = (uint8_t)(pp >> 16);
+	ch[7] = (uint8_t)(pp >> 8);
+	ch[8] = (uint8_t)pp;
+	memcpy(ch + 9, p256_ch, pp);
+	CHECK_EQ(hw_tls13_tcp_inspect_ch(ch, 5 + hs_len, srv_alpn, 2, 1, &info), 1);
+	CHECK_EQ(info.chosen_cipher, HW_TLS_CIPHER_AES256GCM);
+	CHECK_EQ(info.chosen_group, 0x0017);
 }
 
 int main(void) {

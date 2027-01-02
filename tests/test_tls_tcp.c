@@ -996,7 +996,7 @@ static void run_openssl_client_case(hw_tls_tcp_ctx *ctx, int min_ver, int max_ve
 		CHECK(memcmp(sel, expect_alpn, sel_len) == 0, "ALPN mismatch");
 	}
 
-	// Verify 64 KiB round-trip client -> server.
+	// Verify 64 KiB bidirectional round-trip (client -> server and server -> client).
 	const size_t total = 65536;
 	uint8_t *tx = malloc(total);
 	uint8_t *rx = malloc(total);
@@ -1015,7 +1015,24 @@ static void run_openssl_client_case(hw_tls_tcp_ctx *ctx, int min_ver, int max_ve
 	}
 	CHECK_EQ(sent, total);
 	CHECK_EQ(got, total);
-	CHECK(memcmp(tx, rx, total) == 0, "payload mismatch");
+	CHECK(memcmp(tx, rx, total) == 0, "c->s payload mismatch");
+
+	memset(rx, 0, total);
+	sent = 0;
+	got = 0;
+	for (int iter = 0; iter < 5000 && (sent < total || got < total); iter++) {
+		if (sent < total) {
+			ssize_t wn = hw_tls_tcp_write(srv, tx + sent, total - sent);
+			if (wn > 0) sent += (size_t)wn;
+		}
+		if (got < total) {
+			int rn = SSL_read(cli, rx + got, (int)(total - got));
+			if (rn > 0) got += (size_t)rn;
+		}
+	}
+	CHECK_EQ(sent, total);
+	CHECK_EQ(got, total);
+	CHECK(memcmp(tx, rx, total) == 0, "s->c payload mismatch");
 	free(tx);
 	free(rx);
 
@@ -1088,16 +1105,19 @@ static void test_tls_tcp_native_and_fallbacks(void) {
 	// 4. Fallback: TLS 1.2 client.
 	run_openssl_client_case(ctx, TLS1_2_VERSION, TLS1_2_VERSION, NULL, NULL, NULL, 0, 0, NULL);
 
-	// 5. Fallback: AES-256-GCM-only TLS 1.3 client.
-	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_256_GCM_SHA384", "X25519", NULL, 0, 0, NULL);
+	// 5. Native: AES-256-GCM-only TLS 1.3 client (X25519).
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_256_GCM_SHA384", "X25519", NULL, 0, 1, NULL);
 
-	// 6. Fallback: P-256-only key_share (no X25519).
-	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_128_GCM_SHA256", "P-256", NULL, 0, 0, NULL);
+	// 6. Native: P-256-only key_share (no X25519) with AES-128-GCM.
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_128_GCM_SHA256", "P-256", NULL, 0, 1, NULL);
 
-	CHECK_EQ(hw_tls_tcp_native_handshakes() - nat0, 2u);
-	CHECK_EQ(hw_tls_tcp_openssl_fallbacks() - fb0, 4u);
+	// 7. Native: AES-256-GCM-SHA384 + P-256-only key_share together.
+	run_openssl_client_case(ctx, TLS1_3_VERSION, TLS1_3_VERSION, "TLS_AES_256_GCM_SHA384", "P-256", NULL, 0, 1, NULL);
 
-	// 7. Fallback: RSA-2048 SNI certificate.
+	CHECK_EQ(hw_tls_tcp_native_handshakes() - nat0, 5u);
+	CHECK_EQ(hw_tls_tcp_openssl_fallbacks() - fb0, 2u);
+
+	// 8. Fallback: RSA-2048 SNI certificate.
 	char rsa_cert[8192], rsa_key[8192];
 	make_rsa_pem_selfsigned("rsa.example.test", rsa_cert, sizeof rsa_cert, rsa_key, sizeof rsa_key);
 	CHECK_EQ(hw_tls_tcp_ctx_add_sni_pem(ctx, "example.test", rsa_cert, strlen(rsa_cert), rsa_key, strlen(rsa_key)), 0);

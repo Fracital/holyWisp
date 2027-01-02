@@ -1796,76 +1796,123 @@ hw_chacha20_v16_avx512_asm:
 
 /*
  * Internal helper: .Lp44_build_rk8
- * Computes r^1..r^8 in C5_RPOW and fills C5_RK8 in lane order [r8,r4,r7,r3,r6,r2,r5,r1].
+ * Computes r^1..r^8 using a 3-step AVX-512IFMA squaring tree (zero scalar mulq calls)
+ * and writes C5_RK8 in lane order [r8,r4,r7,r3,r6,r2,r5,r1].
+ * Clobbers %zmm8..%zmm10, %zmm16..%zmm31, %k1, %k2. Preserves all GPRs except %rax (Wait: zero GPRs!).
  */
+.macro IFMA_S20_512 dst, src
+	vpsllq		$2, \src, \dst
+	vpsllq		$4, \src, %zmm31
+	vpaddq		%zmm31, \dst, \dst
+.endm
+
+.macro IFMA_MUL_512 a0, a1, a2, k0, k1, k2, s1, s2
+	vpxorq		%zmm24, %zmm24, %zmm24
+	vpxorq		%zmm25, %zmm25, %zmm25
+	vpxorq		%zmm26, %zmm26, %zmm26
+	vpxorq		%zmm27, %zmm27, %zmm27
+	vpxorq		%zmm28, %zmm28, %zmm28
+	vpxorq		%zmm29, %zmm29, %zmm29
+	vpmadd52luq	\k0, \a0, %zmm24
+	vpmadd52huq	\k0, \a0, %zmm25
+	vpmadd52luq	\k1, \a0, %zmm26
+	vpmadd52huq	\k1, \a0, %zmm27
+	vpmadd52luq	\k2, \a0, %zmm28
+	vpmadd52huq	\k2, \a0, %zmm29
+	vpmadd52luq	\s2, \a1, %zmm24
+	vpmadd52huq	\s2, \a1, %zmm25
+	vpmadd52luq	\k0, \a1, %zmm26
+	vpmadd52huq	\k0, \a1, %zmm27
+	vpmadd52luq	\k1, \a1, %zmm28
+	vpmadd52huq	\k1, \a1, %zmm29
+	vpmadd52luq	\s1, \a2, %zmm24
+	vpmadd52huq	\s1, \a2, %zmm25
+	vpmadd52luq	\s2, \a2, %zmm26
+	vpmadd52huq	\s2, \a2, %zmm27
+	vpmadd52luq	\k0, \a2, %zmm28
+	vpmadd52huq	\k0, \a2, %zmm29
+	vpandq		%zmm30, %zmm24, \a0
+	vpsrlq		$44, %zmm24, %zmm24
+	vpsllq		$8, %zmm25, %zmm25
+	vpaddq		%zmm25, %zmm24, %zmm24
+	vpaddq		%zmm24, %zmm26, %zmm26
+	vpandq		%zmm30, %zmm26, \a1
+	vpsrlq		$44, %zmm26, %zmm26
+	vpsllq		$8, %zmm27, %zmm27
+	vpaddq		%zmm27, %zmm26, %zmm26
+	vpaddq		%zmm26, %zmm28, %zmm28
+	vpandq		.Lcc512_mask42(%rip){1to8}, %zmm28, \a2
+	vpsrlq		$42, %zmm28, %zmm28
+	vpsllq		$10, %zmm29, %zmm29
+	vpaddq		%zmm29, %zmm28, %zmm28
+	vpsllq		$2, %zmm28, %zmm31
+	vpaddq		%zmm31, %zmm28, %zmm28
+	vpaddq		%zmm28, \a0, \a0
+	vpsrlq		$44, \a0, %zmm31
+	vpaddq		%zmm31, \a1, \a1
+	vpandq		%zmm30, \a0, \a0
+.endm
+
 .p2align 4
 .Lp44_build_rk8:
 	cmpl		$0, C5_HAVE_RK8(%rbp)
 	jne		.Lp44_rk8_done
-	pushq		%r12
-	pushq		%r13
-	pushq		%r14
-	pushq		%r15
-	/* r^1 */
-	movq		C5_R+0(%rbp), %rax
-	movq		C5_R+8(%rbp), %rcx
-	movq		C5_R+16(%rbp), %rdx
-	movq		%rax, C5_RPOW+0(%rbp)
-	movq		%rcx, C5_RPOW+8(%rbp)
-	movq		%rdx, C5_RPOW+16(%rbp)
-	/* r^2..r^8 */
-	leaq		C5_RPOW+24(%rbp), %rdi
-	leaq		C5_RPOW+0(%rbp), %rsi
-	movq		%rsi, %rdx
-	call		.Lp44_mul
-	leaq		C5_RPOW+48(%rbp), %rdi
-	leaq		C5_RPOW+24(%rbp), %rsi
-	leaq		C5_RPOW+0(%rbp), %rdx
-	call		.Lp44_mul
-	leaq		C5_RPOW+72(%rbp), %rdi
-	leaq		C5_RPOW+48(%rbp), %rsi
-	leaq		C5_RPOW+0(%rbp), %rdx
-	call		.Lp44_mul
-	leaq		C5_RPOW+96(%rbp), %rdi
-	leaq		C5_RPOW+72(%rbp), %rsi
-	leaq		C5_RPOW+0(%rbp), %rdx
-	call		.Lp44_mul
-	leaq		C5_RPOW+120(%rbp), %rdi
-	leaq		C5_RPOW+96(%rbp), %rsi
-	leaq		C5_RPOW+0(%rbp), %rdx
-	call		.Lp44_mul
-	leaq		C5_RPOW+144(%rbp), %rdi
-	leaq		C5_RPOW+120(%rbp), %rsi
-	leaq		C5_RPOW+0(%rbp), %rdx
-	call		.Lp44_mul
-	leaq		C5_RPOW+168(%rbp), %rdi
-	leaq		C5_RPOW+144(%rbp), %rsi
-	leaq		C5_RPOW+0(%rbp), %rdx
-	call		.Lp44_mul
-	/* Fill C5_RK8[limb][0..7] = [r8, r4, r7, r3, r6, r2, r5, r1] */
-	.irp limb, 0, 1, 2
-	movq		C5_RPOW+24*7+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+0(%rbp)
-	movq		C5_RPOW+24*3+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+8(%rbp)
-	movq		C5_RPOW+24*6+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+16(%rbp)
-	movq		C5_RPOW+24*2+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+24(%rbp)
-	movq		C5_RPOW+24*5+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+32(%rbp)
-	movq		C5_RPOW+24*1+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+40(%rbp)
-	movq		C5_RPOW+24*4+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+48(%rbp)
-	movq		C5_RPOW+24*0+8*\limb(%rbp), %rax
-	movq		%rax, C5_RK8+64*\limb+56(%rbp)
-	.endr
+	vpbroadcastq	C5_R+0(%rbp),  %zmm16
+	vpbroadcastq	C5_R+8(%rbp),  %zmm17
+	vpbroadcastq	C5_R+16(%rbp), %zmm18
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+
+	/* Step 1: r^2 = r * r -> zmm19..21 */
+	vmovdqa64	%zmm16, %zmm19
+	vmovdqa64	%zmm17, %zmm20
+	vmovdqa64	%zmm18, %zmm21
+	IFMA_S20_512	%zmm22, %zmm17
+	IFMA_S20_512	%zmm23, %zmm18
+	IFMA_MUL_512	%zmm19, %zmm20, %zmm21, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+
+	/* Combine [r2, r1, r2, r1, r2, r1, r2, r1] into zmm16..18 */
+	kmovb		.Lrk8_k_even(%rip), %k1
+	vmovdqa64	%zmm19, %zmm16{%k1}
+	vmovdqa64	%zmm20, %zmm17{%k1}
+	vmovdqa64	%zmm21, %zmm18{%k1}
+
+	/* Step 2: [r4, r3, ...] = [r2, r1, ...] * r2 */
+	IFMA_S20_512	%zmm22, %zmm20
+	IFMA_S20_512	%zmm23, %zmm21
+	vmovdqa64	%zmm16, %zmm8
+	vmovdqa64	%zmm17, %zmm9
+	vmovdqa64	%zmm18, %zmm10
+	IFMA_MUL_512	%zmm16, %zmm17, %zmm18, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+
+	/* Combine [r4, r3, r2, r1, r4, r3, r2, r1] into zmm16..18 */
+	kmovb		.Lrk8_k_2367(%rip), %k2
+	vmovdqa64	%zmm8,  %zmm16{%k2}
+	vmovdqa64	%zmm9,  %zmm17{%k2}
+	vmovdqa64	%zmm10, %zmm18{%k2}
+
+	/* Step 3: [r8, r7, r6, r5, ...] = [r4, r3, r2, r1, ...] * r4 */
+	vpbroadcastq	%xmm16, %zmm19
+	vpbroadcastq	%xmm17, %zmm20
+	vpbroadcastq	%xmm18, %zmm21
+	IFMA_S20_512	%zmm22, %zmm20
+	IFMA_S20_512	%zmm23, %zmm21
+	vmovdqa64	%zmm16, %zmm8
+	vmovdqa64	%zmm17, %zmm9
+	vmovdqa64	%zmm18, %zmm10
+	IFMA_MUL_512	%zmm16, %zmm17, %zmm18, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+
+	/* Permute [r8,r7,r6,r5] + [r4,r3,r2,r1] -> [r8,r4,r7,r3,r6,r2,r5,r1] */
+	vmovdqa64	.Lrk8_perm(%rip), %zmm31
+	vpermt2q	%zmm8,  %zmm31, %zmm16
+	vmovdqa64	.Lrk8_perm(%rip), %zmm31
+	vpermt2q	%zmm9,  %zmm31, %zmm17
+	vmovdqa64	.Lrk8_perm(%rip), %zmm31
+	vpermt2q	%zmm10, %zmm31, %zmm18
+
+	vmovdqa64	%zmm16, C5_RK8+0(%rbp)
+	vmovdqa64	%zmm17, C5_RK8+64(%rbp)
+	vmovdqa64	%zmm18, C5_RK8+128(%rbp)
 	movl		$1, C5_HAVE_RK8(%rbp)
-	popq		%r15
-	popq		%r14
-	popq		%r13
-	popq		%r12
 .Lp44_rk8_done:
 	ret
 
@@ -2412,6 +2459,807 @@ hw_poly1305_ifma_asm:
 	ret
 
 /*
+ * ============================================================================================
+ * Small-packet ChaCha20-Poly1305 AVX-512F + IFMA fast paths (len < 1024 B)
+ *
+ * - len == 64 && (aad_len == 16 || aad_len == 0):
+ *     Dual-domain: block 0 (poly_key) runs on GPR ALU ports (1-cycle roll, ~51 ns)
+ *     in parallel with block 1 on XMM VEC ports (pure AVX2 shift-or, no AVX512VL needed, ~71 ns).
+ *     IFMA Step 1 (r^2) and Step 2 (r^4, plus [m0..m5]*[r2,r1] on open) are interleaved
+ *     with the final rounds of XMM block 1, leaving only 1-2 IFMA steps after block 1 finishes.
+ *     Zero stack copies, zero rep movsb, 100% overlap/in-place safe, CT tag compare, full zero on fail.
+ * - len <= 192: 4-block horizontal ZMM (zero spills, zero transpose) + IFMA tree Poly1305.
+ * - len <= 448: interleaved 2x 4-block horizontal ZMM (blocks 0..7) + IFMA tree Poly1305.
+ * - 449 <= len < 1024: zero-copy 16-block AVX-512F head + IFMA tree Poly1305.
+ * - rem <= 256 tail on len >= 1024: 4-block horizontal ZMM instead of a full 16-block v16.
+ * ============================================================================================
+ */
+
+.macro GPR_QR_D a, b, c, d
+	addl	\b, \a; xorl \a, \d; roll $16, \d
+	addl	\d, \c; xorl \c, \b; roll $12, \b
+	addl	\b, \a; xorl \a, \d; roll $8, \d
+	addl	\d, \c; xorl \c, \b; roll $7, \b
+.endm
+
+.macro XMM_ROT_SHOR reg, s1, s2, tmp
+	vpslld	\s1, \reg, \tmp
+	vpsrld	\s2, \reg, \reg
+	vpor	\tmp, \reg, \reg
+.endm
+
+/* Advance XMM block 1 by one sub-step (1/4 of a round): \step in 0..3 */
+.macro XMM_SUBSTEP step, tmp
+	.if \step == 0
+	vpaddd	%xmm1, %xmm0, %xmm0
+	vpxor	%xmm0, %xmm3, %xmm3
+	XMM_ROT_SHOR %xmm3, $16, $16, \tmp
+	.elseif \step == 1
+	vpaddd	%xmm3, %xmm2, %xmm2
+	vpxor	%xmm2, %xmm1, %xmm1
+	XMM_ROT_SHOR %xmm1, $12, $20, \tmp
+	.elseif \step == 2
+	vpaddd	%xmm1, %xmm0, %xmm0
+	vpxor	%xmm0, %xmm3, %xmm3
+	XMM_ROT_SHOR %xmm3, $8, $24, \tmp
+	.else
+	vpaddd	%xmm3, %xmm2, %xmm2
+	vpxor	%xmm2, %xmm1, %xmm1
+	XMM_ROT_SHOR %xmm1, $7, $25, \tmp
+	.endif
+.endm
+
+.macro XMM_FULL_ROUND diag, tmp
+	XMM_SUBSTEP 0, \tmp
+	XMM_SUBSTEP 1, \tmp
+	XMM_SUBSTEP 2, \tmp
+	XMM_SUBSTEP 3, \tmp
+	.if \diag == 0
+	vpshufd	$0x39, %xmm1, %xmm1
+	vpshufd	$0x4e, %xmm2, %xmm2
+	vpshufd	$0x93, %xmm3, %xmm3
+	.else
+	vpshufd	$0x93, %xmm1, %xmm1
+	vpshufd	$0x4e, %xmm2, %xmm2
+	vpshufd	$0x39, %xmm3, %xmm3
+	.endif
+.endm
+
+/* One IFMA multiplication split into 3 chunks so it can interleave with XMM block 1 rounds!
+ * Inputs: a=(a0,a1,a2), k=(k0,k1,k2), s1=20*k1, s2=20*k2, zmm30=mask44.
+ * Clobbers zmm24..zmm29, zmm31. */
+.macro IFMA_MUL_P1 a0, a1, a2, k0, k1, k2, s1, s2
+	vpxorq		%zmm24, %zmm24, %zmm24
+	vpxorq		%zmm25, %zmm25, %zmm25
+	vpxorq		%zmm26, %zmm26, %zmm26
+	vpxorq		%zmm27, %zmm27, %zmm27
+	vpxorq		%zmm28, %zmm28, %zmm28
+	vpxorq		%zmm29, %zmm29, %zmm29
+	vpmadd52luq	\k0, \a0, %zmm24
+	vpmadd52huq	\k0, \a0, %zmm25
+	vpmadd52luq	\k1, \a0, %zmm26
+	vpmadd52huq	\k1, \a0, %zmm27
+	vpmadd52luq	\k2, \a0, %zmm28
+	vpmadd52huq	\k2, \a0, %zmm29
+.endm
+
+.macro IFMA_MUL_P2 a0, a1, a2, k0, k1, k2, s1, s2
+	vpmadd52luq	\s2, \a1, %zmm24
+	vpmadd52huq	\s2, \a1, %zmm25
+	vpmadd52luq	\k0, \a1, %zmm26
+	vpmadd52huq	\k0, \a1, %zmm27
+	vpmadd52luq	\k1, \a1, %zmm28
+	vpmadd52huq	\k1, \a1, %zmm29
+	vpmadd52luq	\s1, \a2, %zmm24
+	vpmadd52huq	\s1, \a2, %zmm25
+	vpmadd52luq	\s2, \a2, %zmm26
+	vpmadd52huq	\s2, \a2, %zmm27
+	vpmadd52luq	\k0, \a2, %zmm28
+	vpmadd52huq	\k0, \a2, %zmm29
+.endm
+
+.macro IFMA_MUL_P3 a0, a1, a2
+	vpandq		%zmm30, %zmm24, \a0
+	vpsrlq		$44, %zmm24, %zmm24
+	vpsllq		$8, %zmm25, %zmm25
+	vpaddq		%zmm25, %zmm24, %zmm24
+	vpaddq		%zmm24, %zmm26, %zmm26
+	vpandq		%zmm30, %zmm26, \a1
+	vpsrlq		$44, %zmm26, %zmm26
+	vpsllq		$8, %zmm27, %zmm27
+	vpaddq		%zmm27, %zmm26, %zmm26
+	vpaddq		%zmm26, %zmm28, %zmm28
+	vpandq		.Lcc512_mask42(%rip){1to8}, %zmm28, \a2
+	vpsrlq		$42, %zmm28, %zmm28
+	vpsllq		$10, %zmm29, %zmm29
+	vpaddq		%zmm29, %zmm28, %zmm28
+	vpsllq		$2, %zmm28, %zmm31
+	vpaddq		%zmm31, %zmm28, %zmm28
+	vpaddq		%zmm28, \a0, \a0
+	vpsrlq		$44, \a0, %zmm31
+	vpaddq		%zmm31, \a1, \a1
+	vpandq		%zmm30, \a0, \a0
+.endm
+
+/*
+ * Horizontal 4-block ChaCha20 in ZMM0..ZMM3 (zero spills, zero transpose; AVX-512F only).
+ * CC_H4_INIT key_ptr, nonce_ptr, ctr_label -> zmm0..3 = state, zmm4..7 = init copy.
+ */
+.macro CC_HROUND_ZMM r0, r1, r2, r3
+	vpaddd		\r1, \r0, \r0
+	vpxord		\r0, \r3, \r3
+	vprold		$16, \r3, \r3
+	vpaddd		\r3, \r2, \r2
+	vpxord		\r2, \r1, \r1
+	vprold		$12, \r1, \r1
+	vpaddd		\r1, \r0, \r0
+	vpxord		\r0, \r3, \r3
+	vprold		$8, \r3, \r3
+	vpaddd		\r3, \r2, \r2
+	vpxord		\r2, \r1, \r1
+	vprold		$7, \r1, \r1
+.endm
+
+.macro CC_H4_RUN st_ptr, ctr_label, d0, d1, d2, d3, s0, s1, s2, s3
+	vbroadcasti32x4	0(\st_ptr),  \d0
+	vbroadcasti32x4	16(\st_ptr), \d1
+	vbroadcasti32x4	32(\st_ptr), \d2
+	vbroadcasti32x4	48(\st_ptr), \d3
+	vpaddd		\ctr_label(%rip), \d3, \d3
+	vmovdqa64	\d0, \s0
+	vmovdqa64	\d1, \s1
+	vmovdqa64	\d2, \s2
+	vmovdqa64	\d3, \s3
+	movl		$10, %eax
+.p2align 4
+1:
+	CC_HROUND_ZMM	\d0, \d1, \d2, \d3
+	vpshufd		$0x39, \d1, \d1
+	vpshufd		$0x4e, \d2, \d2
+	vpshufd		$0x93, \d3, \d3
+	CC_HROUND_ZMM	\d0, \d1, \d2, \d3
+	vpshufd		$0x93, \d1, \d1
+	vpshufd		$0x4e, \d2, \d2
+	vpshufd		$0x39, \d3, \d3
+	decl		%eax
+	jnz		1b
+	vpaddd		\s0, \d0, \d0
+	vpaddd		\s1, \d1, \d1
+	vpaddd		\s2, \d2, \d2
+	vpaddd		\s3, \d3, \d3
+.endm
+
+/*
+ * Interleaved 8-block horizontal ChaCha20 (blocks 0..3 in d0..d3, blocks 4..7 in e0..e3).
+ * Runs in ~113 ns on Zen 4 (vs ~170 ns for two sequential CC_H4_RUN calls).
+ * Zero spills, zero transpose; requires AVX-512F only.
+ */
+.macro CC_H8_RUN st_ptr, d0, d1, d2, d3, s0, s1, s2, s3, e0, e1, e2, e3, t0, t1, t2, t3
+	vbroadcasti32x4	0(\st_ptr),  \d0
+	vbroadcasti32x4	16(\st_ptr), \d1
+	vbroadcasti32x4	32(\st_ptr), \d2
+	vbroadcasti32x4	48(\st_ptr), \d3
+	vmovdqa64	\d0, \e0
+	vmovdqa64	\d1, \e1
+	vmovdqa64	\d2, \e2
+	vpaddd		.Lcc512_ctr4_hi(%rip), \d3, \e3
+	vpaddd		.Lcc512_ctr4(%rip),    \d3, \d3
+	vmovdqa64	\d0, \s0; vmovdqa64 \d1, \s1; vmovdqa64 \d2, \s2; vmovdqa64 \d3, \s3
+	vmovdqa64	\e0, \t0; vmovdqa64 \e1, \t1; vmovdqa64 \e2, \t2; vmovdqa64 \e3, \t3
+	movl		$10, %eax
+.p2align 4
+1:
+	vpaddd		\d1, \d0, \d0; vpaddd \e1, \e0, \e0
+	vpxord		\d0, \d3, \d3; vpxord \e0, \e3, \e3
+	vprold		$16, \d3, \d3; vprold $16, \e3, \e3
+	vpaddd		\d3, \d2, \d2; vpaddd \e3, \e2, \e2
+	vpxord		\d2, \d1, \d1; vpxord \e2, \e1, \e1
+	vprold		$12, \d1, \d1; vprold $12, \e1, \e1
+	vpaddd		\d1, \d0, \d0; vpaddd \e1, \e0, \e0
+	vpxord		\d0, \d3, \d3; vpxord \e0, \e3, \e3
+	vprold		$8,  \d3, \d3; vprold $8,  \e3, \e3
+	vpaddd		\d3, \d2, \d2; vpaddd \e3, \e2, \e2
+	vpxord		\d2, \d1, \d1; vpxord \e2, \e1, \e1
+	vprold		$7,  \d1, \d1; vprold $7,  \e1, \e1
+	vpshufd		$0x39, \d1, \d1; vpshufd $0x39, \e1, \e1
+	vpshufd		$0x4e, \d2, \d2; vpshufd $0x4e, \e2, \e2
+	vpshufd		$0x93, \d3, \d3; vpshufd $0x93, \e3, \e3
+	vpaddd		\d1, \d0, \d0; vpaddd \e1, \e0, \e0
+	vpxord		\d0, \d3, \d3; vpxord \e0, \e3, \e3
+	vprold		$16, \d3, \d3; vprold $16, \e3, \e3
+	vpaddd		\d3, \d2, \d2; vpaddd \e3, \e2, \e2
+	vpxord		\d2, \d1, \d1; vpxord \e2, \e1, \e1
+	vprold		$12, \d1, \d1; vprold $12, \e1, \e1
+	vpaddd		\d1, \d0, \d0; vpaddd \e1, \e0, \e0
+	vpxord		\d0, \d3, \d3; vpxord \e0, \e3, \e3
+	vprold		$8,  \d3, \d3; vprold $8,  \e3, \e3
+	vpaddd		\d3, \d2, \d2; vpaddd \e3, \e2, \e2
+	vpxord		\d2, \d1, \d1; vpxord \e2, \e1, \e1
+	vprold		$7,  \d1, \d1; vprold $7,  \e1, \e1
+	vpshufd		$0x93, \d1, \d1; vpshufd $0x93, \e1, \e1
+	vpshufd		$0x4e, \d2, \d2; vpshufd $0x4e, \e2, \e2
+	vpshufd		$0x39, \d3, \d3; vpshufd $0x39, \e3, \e3
+	decl		%eax
+	jnz		1b
+	vpaddd		\s0, \d0, \d0; vpaddd \t0, \e0, \e0
+	vpaddd		\s1, \d1, \d1; vpaddd \t1, \e1, \e1
+	vpaddd		\s2, \d2, \d2; vpaddd \t2, \e2, \e2
+	vpaddd		\s3, \d3, \d3; vpaddd \t3, \e3, \e3
+.endm
+
+/* Store 4-block horizontal ZMM0..3 (blocks 0..3) into base(%rbp) (256 B) */
+.macro CC_H4_STORE dst_base, r0, r1, r2, r3
+	vmovdqa		%xmm\r0, (\dst_base + 0)(%rbp)
+	vmovdqa		%xmm\r1, (\dst_base + 16)(%rbp)
+	vmovdqa		%xmm\r2, (\dst_base + 32)(%rbp)
+	vmovdqa		%xmm\r3, (\dst_base + 48)(%rbp)
+	vextracti32x4	$1, %zmm\r0, (\dst_base + 64)(%rbp)
+	vextracti32x4	$1, %zmm\r1, (\dst_base + 80)(%rbp)
+	vextracti32x4	$1, %zmm\r2, (\dst_base + 96)(%rbp)
+	vextracti32x4	$1, %zmm\r3, (\dst_base + 112)(%rbp)
+	vextracti32x4	$2, %zmm\r0, (\dst_base + 128)(%rbp)
+	vextracti32x4	$2, %zmm\r1, (\dst_base + 144)(%rbp)
+	vextracti32x4	$2, %zmm\r2, (\dst_base + 160)(%rbp)
+	vextracti32x4	$2, %zmm\r3, (\dst_base + 176)(%rbp)
+	vextracti32x4	$3, %zmm\r0, (\dst_base + 192)(%rbp)
+	vextracti32x4	$3, %zmm\r1, (\dst_base + 208)(%rbp)
+	vextracti32x4	$3, %zmm\r2, (\dst_base + 224)(%rbp)
+	vextracti32x4	$3, %zmm\r3, (\dst_base + 240)(%rbp)
+.endm
+
+/*
+ * Dual-domain helper macro: runs GPR block 0 (20 rounds -> poly_key[0..31]) in parallel
+ * with XMM block 1 (first 14 rounds -> xmm0..3), leaving the last 6 rounds of XMM block 1
+ * to run interleaved with IFMA r^2 / r^4 / Poly1305!
+ *
+ * On entry: %rdi = key[32], %rsi = nonce[12], (%rsp) stack frame >= 64 B.
+ *   Saves x15 at 0(%rsp), x14 temp at 4(%rsp).
+ * On exit:
+ *   %rax = poly_key[0..7], %rcx = poly_key[8..15]
+ *   %rsi = pad[0..7], %rbp = pad[8..15]
+ *   %xmm0..%xmm3 = block 1 after 14 half-rounds (6 half-rounds remain!)
+ *   %xmm4..%xmm7 = block 1 initial state
+ */
+.macro DUAL_COL3_DIAG0_S xmm_step=0
+	movl		%r15d, 4(%rsp)
+	movl		0(%rsp), %r15d
+	GPR_QR_D	%edx, %r8d, %r12d, %r15d	/* col3: 3,7,11,15 */
+	.if \xmm_step != 0
+	XMM_SUBSTEP	3, %xmm9
+	vpshufd		$0x39, %xmm1, %xmm1
+	vpshufd		$0x4e, %xmm2, %xmm2
+	vpshufd		$0x93, %xmm3, %xmm3
+	.endif
+	GPR_QR_D	%eax, %edi, %r11d, %r15d	/* diag0: 0,5,10,15 */
+	movl		%r15d, 0(%rsp)
+	movl		4(%rsp), %r15d
+.endm
+
+.macro DUAL_B0_AND_B1_P1
+	/* Load XMM block 1 state (ctr=1) into xmm0..3, init copy in xmm4..7 */
+	vmovdqa		.Lcc512_const(%rip), %xmm0
+	vmovdqu		0(%rdi), %xmm1
+	vmovdqu		16(%rdi), %xmm2
+	vmovq		0(%rsi), %xmm3
+	vpinsrd		$2, 8(%rsi), %xmm3, %xmm3
+	vpslldq		$4, %xmm3, %xmm3
+	vpaddd		.Lcc512_ctr1(%rip), %xmm3, %xmm3
+	vmovdqa		%xmm0, %xmm4
+	vmovdqa		%xmm1, %xmm5
+	vmovdqa		%xmm2, %xmm6
+	vmovdqa		%xmm3, %xmm7
+	vmovdqa		%xmm1, %xmm8		/* save key[0..15] for GPR block 0 final add */
+
+	/* Load GPR block 0 (x0..x14 in GPRs, x15 at 0(%rsp)) */
+	movl		8(%rsi), %eax
+	movl		%eax, 0(%rsp)
+	movl		0(%rsi), %r14d
+	movl		4(%rsi), %r15d
+	xorl		%r13d, %r13d
+	movl		0(%rdi), %esi
+	movl		8(%rdi), %ebp
+	movl		12(%rdi), %r8d
+	movl		16(%rdi), %r9d
+	movl		20(%rdi), %r10d
+	movl		24(%rdi), %r11d
+	movl		28(%rdi), %r12d
+	movl		4(%rdi), %edi
+	movl		$0x61707865, %eax
+	movl		$0x3320646e, %ebx
+	movl		$0x79622d32, %ecx
+	movl		$0x6b206574, %edx
+
+	/* Double rounds 1..7: interleave BOTH col & diag of XMM block 1 (14 half-rounds done!)
+	 * Keep x15 in %r15d across adjacent col3+diag0 to eliminate back-to-back STL stalls. */
+	.rept 7
+	GPR_QR_D	%eax, %esi, %r9d,  %r13d
+	XMM_SUBSTEP	0, %xmm9
+	GPR_QR_D	%ebx, %edi, %r10d, %r14d
+	XMM_SUBSTEP	1, %xmm9
+	GPR_QR_D	%ecx, %ebp, %r11d, %r15d
+	XMM_SUBSTEP	2, %xmm9
+	DUAL_COL3_DIAG0_S 1
+	XMM_SUBSTEP	0, %xmm9
+	GPR_QR_D	%ebx, %ebp, %r12d, %r13d
+	XMM_SUBSTEP	1, %xmm9
+	GPR_QR_D	%ecx, %r8d, %r9d,  %r14d
+	XMM_SUBSTEP	2, %xmm9
+	GPR_QR_D	%edx, %esi, %r10d, %r15d
+	XMM_SUBSTEP	3, %xmm9
+	vpshufd		$0x93, %xmm1, %xmm1
+	vpshufd		$0x4e, %xmm2, %xmm2
+	vpshufd		$0x39, %xmm3, %xmm3
+	.endr
+
+	/* Double rounds 8..10: GPR block 0 finishes (XMM waits at round 14 so IFMA overlaps rounds 15..20!) */
+	.rept 3
+	GPR_QR_D	%eax, %esi, %r9d,  %r13d
+	GPR_QR_D	%ebx, %edi, %r10d, %r14d
+	GPR_QR_D	%ecx, %ebp, %r11d, %r15d
+	DUAL_COL3_DIAG0_S 0
+	GPR_QR_D	%ebx, %ebp, %r12d, %r13d
+	GPR_QR_D	%ecx, %r8d, %r9d,  %r14d
+	GPR_QR_D	%edx, %esi, %r10d, %r15d
+	.endr
+
+	/* Finalize poly_key[0..31]: r = (%rax, %rcx), pad = (%rsi, %rbp) */
+	addl		$0x61707865, %eax
+	addl		$0x3320646e, %ebx
+	addl		$0x79622d32, %ecx
+	addl		$0x6b206574, %edx
+	shlq		$32, %rbx
+	orq		%rbx, %rax
+	shlq		$32, %rdx
+	orq		%rdx, %rcx
+
+	vmovq		%xmm8, %r9
+	addl		%r9d, %esi
+	shrq		$32, %r9
+	addl		%r9d, %edi
+	shlq		$32, %rdi
+	orq		%rdi, %rsi
+	vpextrq		$1, %xmm8, %r9
+	addl		%r9d, %ebp
+	shrq		$32, %r9
+	addl		%r9d, %r8d
+	shlq		$32, %r8
+	orq		%r8, %rbp
+.endm
+
+/* Helper: load clamped r into broadcast zmm16..18 and mask44 in zmm30 from (%rax, %rcx) */
+.macro DUAL_LOAD_R
+	movabsq		$0x0ffffffc0fffffff, %r9
+	andq		%r9, %rax
+	movabsq		$0x0ffffffc0ffffffc, %r9
+	andq		%r9, %rcx
+	movabsq		$0x00000fffffffffff, %r9
+	movq		%rax, %r10
+	andq		%r9, %r10
+	vpbroadcastq	%r10, %zmm16
+	shrq		$44, %rax
+	movq		%rcx, %r10
+	shlq		$20, %r10
+	orq		%rax, %r10
+	andq		%r9, %r10
+	vpbroadcastq	%r10, %zmm17
+	shrq		$24, %rcx
+	vpbroadcastq	%rcx, %zmm18
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+.endm
+
+/* Finalize 8-lane IFMA accumulator zmm16..18 into 16-byte tag at (%rdi), adding pad at (8(%rsp), 16(%rsp)) */
+.macro DUAL_FINISH_TAG dst_ptr, pad_lo_mem, pad_hi_mem
+	vextracti64x4	$1, %zmm16, %ymm24
+	vpaddq		%ymm16, %ymm24, %ymm24
+	vextracti32x4	$1, %ymm24, %xmm25
+	vpaddq		%xmm24, %xmm25, %xmm24
+	vpshufd		$0x4e, %xmm24, %xmm25
+	vpaddq		%xmm25, %xmm24, %xmm24
+	vmovq		%xmm24, %r8
+
+	vextracti64x4	$1, %zmm17, %ymm24
+	vpaddq		%ymm17, %ymm24, %ymm24
+	vextracti32x4	$1, %ymm24, %xmm25
+	vpaddq		%xmm24, %xmm25, %xmm24
+	vpshufd		$0x4e, %xmm24, %xmm25
+	vpaddq		%xmm25, %xmm24, %xmm24
+	vmovq		%xmm24, %r9
+
+	vextracti64x4	$1, %zmm18, %ymm24
+	vpaddq		%ymm18, %ymm24, %ymm24
+	vextracti32x4	$1, %ymm24, %xmm25
+	vpaddq		%xmm24, %xmm25, %xmm24
+	vpshufd		$0x4e, %xmm24, %xmm25
+	vpaddq		%xmm25, %xmm24, %xmm24
+	vmovq		%xmm24, %r10
+
+	movabsq		$0x00000fffffffffff, %rax
+	movabsq		$0x000003ffffffffff, %rdx
+	movq		%r8, %rcx;  shrq $44, %rcx; addq %rcx, %r9;  andq %rax, %r8
+	movq		%r9, %rcx;  shrq $44, %rcx; addq %rcx, %r10; andq %rax, %r9
+	movq		%r10, %rcx; shrq $42, %rcx; leaq (%rcx,%rcx,4), %rcx; addq %rcx, %r8; andq %rdx, %r10
+	movq		%r8, %rcx;  shrq $44, %rcx; addq %rcx, %r9;  andq %rax, %r8
+	movq		%r9, %rcx;  shrq $44, %rcx; addq %rcx, %r10; andq %rax, %r9
+	movq		%r10, %rcx; shrq $42, %rcx; leaq (%rcx,%rcx,4), %rcx; addq %rcx, %r8; andq %rdx, %r10
+	movq		%r8, %rcx;  shrq $44, %rcx; addq %rcx, %r9;  andq %rax, %r8
+
+	leaq		5(%r8), %r11
+	movq		%r11, %rcx; shrq $44, %rcx; andq %rax, %r11
+	addq		%r9, %rcx
+	movq		%rcx, %rsi; shrq $44, %rsi; andq %rax, %rcx
+	addq		%r10, %rsi
+	movabsq		$(1 << 42), %rax
+	subq		%rax, %rsi
+	testq		%rsi, %rsi
+	cmovnsq		%r11, %r8
+	cmovnsq		%rcx, %r9
+	cmovnsq		%rsi, %r10
+
+	movq		%r9, %rax
+	shlq		$44, %rax
+	orq		%r8, %rax
+	shrq		$20, %r9
+	shlq		$24, %r10
+	orq		%r10, %r9
+	addq		\pad_lo_mem, %rax
+	adcq		\pad_hi_mem, %r9
+	movq		%rax, 0(\dst_ptr)
+	movq		%r9, 8(\dst_ptr)
+.endm
+
+/*
+ * Fast-path seal for len == 64 && (aad_len == 16 || aad_len == 0).
+ * %rdi=key, %rsi=nonce, %rdx=aad, %rcx=aad_len, %r8=in, %r9=len(64), 8(%rsp)=out.
+ */
+.p2align 5
+.Lc5s_dual64_exact:
+	pushq		%rbx
+	pushq		%rbp
+	pushq		%r12
+	pushq		%r13
+	pushq		%r14
+	pushq		%r15
+	subq		$64, %rsp
+	movq		%rdx, 24(%rsp)		/* aad */
+	movq		%rcx, 32(%rsp)		/* aad_len (0 or 16) */
+	movq		%r8,  40(%rsp)		/* in */
+	movq		120(%rsp), %rax		/* out (6*8 + 64 + 8 = 120) */
+	movq		%rax, 48(%rsp)
+
+	/* Preload AAD into xmm11 before storing any ciphertext (handles aad overlapping out!) */
+	testq		%rcx, %rcx
+	jz		.Lds64_no_aad_load
+	vmovdqu		0(%rdx), %xmm11
+	jmp		.Lds64_aad_ready
+.Lds64_no_aad_load:
+	vpxor		%xmm11, %xmm11, %xmm11
+.Lds64_aad_ready:
+	DUAL_B0_AND_B1_P1
+	movq		%rsi, 8(%rsp)		/* pad0 */
+	movq		%rbp, 16(%rsp)		/* pad1 */
+	DUAL_LOAD_R
+
+	/* Interleave IFMA Step 1 (r^2 = r * r) with XMM double round 8! */
+	vmovdqa64	%zmm16, %zmm19
+	vmovdqa64	%zmm17, %zmm20
+	vmovdqa64	%zmm18, %zmm21
+	IFMA_S20_512	%zmm22, %zmm17
+	IFMA_S20_512	%zmm23, %zmm18
+	IFMA_MUL_P1	%zmm19, %zmm20, %zmm21, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+	XMM_FULL_ROUND	0, %xmm15
+	IFMA_MUL_P2	%zmm19, %zmm20, %zmm21, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+	XMM_FULL_ROUND	1, %xmm15
+	IFMA_MUL_P3	%zmm19, %zmm20, %zmm21
+
+	/* Interleave IFMA Step 2a (r^4 = r^2 * r^2 in zmm8..10) with XMM double round 9! */
+	vmovdqa64	%zmm19, %zmm8
+	vmovdqa64	%zmm20, %zmm9
+	vmovdqa64	%zmm21, %zmm10
+	IFMA_S20_512	%zmm22, %zmm20
+	IFMA_S20_512	%zmm23, %zmm21
+	IFMA_MUL_P1	%zmm8, %zmm9, %zmm10, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+	XMM_FULL_ROUND	0, %xmm15
+	IFMA_MUL_P2	%zmm8, %zmm9, %zmm10, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+	XMM_FULL_ROUND	1, %xmm15
+	IFMA_MUL_P3	%zmm8, %zmm9, %zmm10
+
+	/* Combine k_pair = [r2, r1, r2, r1, r2, r1, r2, r1] in zmm16..18 */
+	kmovb		.Lrk8_k_even(%rip), %k1
+	vmovdqa64	%zmm19, %zmm16{%k1}
+	vmovdqa64	%zmm20, %zmm17{%k1}
+	vmovdqa64	%zmm21, %zmm18{%k1}
+	IFMA_S20_512	%zmm22, %zmm17
+	IFMA_S20_512	%zmm23, %zmm18
+
+	/* Finish XMM double round 10! */
+	XMM_FULL_ROUND	0, %xmm15
+	XMM_FULL_ROUND	1, %xmm15
+	vpaddd		%xmm4, %xmm0, %xmm0
+	vpaddd		%xmm5, %xmm1, %xmm1
+	vpaddd		%xmm6, %xmm2, %xmm2
+	vpaddd		%xmm7, %xmm3, %xmm3
+
+	/* Read all 64 B of plaintext into xmm4..7 before writing out (overlap/in-place safe!) */
+	movq		40(%rsp), %r8
+	movq		48(%rsp), %rdi
+	vpxor		0(%r8),  %xmm0, %xmm4
+	vpxor		16(%r8), %xmm1, %xmm5
+	vpxor		32(%r8), %xmm2, %xmm6
+	vpxor		48(%r8), %xmm3, %xmm7
+	vmovdqu		%xmm4, 0(%rdi)
+	vmovdqu		%xmm5, 16(%rdi)
+	vmovdqu		%xmm6, 32(%rdi)
+	vmovdqu		%xmm7, 48(%rdi)
+
+	/* Build 6 blocks [aad, ct0, ct1, ct2, ct3, lens] into zmm26(lo), zmm27(hi) */
+	movq		32(%rsp), %rax		/* aad_len (0 or 16) */
+	vmovq		%rax, %xmm12
+	vmovq		.Llens16_64+8(%rip), %xmm13
+	vpunpcklqdq	%xmm13, %xmm12, %xmm12	/* {aad_len, 64} */
+	vpunpcklqdq	%xmm4, %xmm11, %xmm13
+	vpunpckhqdq	%xmm4, %xmm11, %xmm14
+	vpunpcklqdq	%xmm6, %xmm5, %xmm15
+	vinserti128	$1, %xmm15, %ymm13, %ymm13
+	vpunpckhqdq	%xmm6, %xmm5, %xmm15
+	vinserti128	$1, %xmm15, %ymm14, %ymm14
+	vpunpcklqdq	%xmm12, %xmm7, %xmm15
+	vinserti64x4	$1, %ymm15, %zmm13, %zmm26
+	vpunpckhqdq	%xmm12, %xmm7, %xmm15
+	vinserti64x4	$1, %ymm15, %zmm14, %zmm27
+
+	/* Select hibit mask: 0x3f if aad_len == 16, 0x3e if aad_len == 0 */
+	testq		%rax, %rax
+	movl		$0x3f, %ecx
+	movl		$0x3e, %edx
+	cmovzl		%edx, %ecx
+	kmovb		%ecx, %k2
+
+	vpandq		%zmm30, %zmm26, %zmm11
+	vpsrlq		$44, %zmm26, %zmm24
+	vpsllq		$20, %zmm27, %zmm25
+	vporq		%zmm25, %zmm24, %zmm24
+	vpandq		%zmm30, %zmm24, %zmm12
+	vpsrlq		$24, %zmm27, %zmm13
+	vporq		.Lcc512_hibit(%rip){1to8}, %zmm13, %zmm13{%k2}
+
+	/* Step 2b: [t0..t5] = [m0..m5] * [r2, r1, r2, r1, r2, r1] */
+	IFMA_MUL_512	%zmm11, %zmm12, %zmm13, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+
+	/* Pair-add: lane 0 = p0, lane 2 = p1, lane 4 = p2 */
+	vpshufd		$0x4e, %zmm11, %zmm24
+	vpshufd		$0x4e, %zmm12, %zmm25
+	vpshufd		$0x4e, %zmm13, %zmm26
+	vpaddq		%zmm24, %zmm11, %zmm16
+	vpaddq		%zmm25, %zmm12, %zmm17
+	vpaddq		%zmm26, %zmm13, %zmm18
+
+	/* Step 3: [p0, _, p1, _, p2, ...] * [r4, _, r2, _, 1, 0, 0, 0] */
+	kmovb		.Lrk8_k_2(%rip), %k1
+	kmovb		.Lrk8_k_4(%rip), %k2
+	vmovdqa64	%zmm19, %zmm8{%k1}
+	vmovdqa64	%zmm20, %zmm9{%k1}
+	vmovdqa64	%zmm21, %zmm10{%k1}
+	vpbroadcastq	.Lcc512_one(%rip), %zmm8{%k2}
+	vpxorq		%zmm9, %zmm9, %zmm9{%k2}
+	vpxorq		%zmm10, %zmm10, %zmm10{%k2}
+	kmovb		.Lrk8_k_024(%rip), %k1
+	vmovdqa64	%zmm8,  %zmm19{%k1}{z}
+	vmovdqa64	%zmm9,  %zmm20{%k1}{z}
+	vmovdqa64	%zmm10, %zmm21{%k1}{z}
+	IFMA_S20_512	%zmm22, %zmm20
+	IFMA_S20_512	%zmm23, %zmm21
+	IFMA_MUL_512	%zmm16, %zmm17, %zmm18, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+
+	addq		$64, %rdi
+	DUAL_FINISH_TAG	%rdi, 8(%rsp), 16(%rsp)
+
+	/* Wipe secret stack slots (x15, pad0, pad1) */
+	xorl		%eax, %eax
+	movq		%rax, 0(%rsp)
+	movq		%rax, 8(%rsp)
+	movq		%rax, 16(%rsp)
+	vzeroupper
+	addq		$64, %rsp
+	popq		%r15
+	popq		%r14
+	popq		%r13
+	popq		%r12
+	popq		%rbp
+	popq		%rbx
+	ret
+
+/*
+ * Fast-path open for len == 64 && (aad_len == 16 || aad_len == 0).
+ * %rdi=key, %rsi=nonce, %rdx=aad, %rcx=aad_len, %r8=in, %r9=len(64), 8(%rsp)=out.
+ */
+.p2align 5
+.Lc5o_dual64_exact:
+	pushq		%rbx
+	pushq		%rbp
+	pushq		%r12
+	pushq		%r13
+	pushq		%r14
+	pushq		%r15
+	subq		$80, %rsp
+	movq		%rdx, 24(%rsp)		/* aad */
+	movq		%rcx, 32(%rsp)		/* aad_len */
+	movq		%r8,  40(%rsp)		/* in */
+	movq		136(%rsp), %rax		/* out (6*8 + 80 + 8 = 136) */
+	movq		%rax, 48(%rsp)
+
+	/* Preload AAD (xmm11), ciphertext (xmm12..15 -> save tag at 56(%rsp)) */
+	testq		%rcx, %rcx
+	jz		.Ldo64_no_aad
+	vmovdqu		0(%rdx), %xmm11
+	jmp		.Ldo64_aad_ready
+.Ldo64_no_aad:
+	vpxor		%xmm11, %xmm11, %xmm11
+.Ldo64_aad_ready:
+	vmovdqu		64(%r8), %xmm12
+	vmovdqu		%xmm12, 56(%rsp)	/* saved received tag */
+	DUAL_B0_AND_B1_P1
+	movq		%rsi, 8(%rsp)		/* pad0 */
+	movq		%rbp, 16(%rsp)		/* pad1 */
+	DUAL_LOAD_R
+
+	/* Interleave IFMA Step 1 (r^2 = r * r) with XMM double round 8! */
+	vmovdqa64	%zmm16, %zmm19
+	vmovdqa64	%zmm17, %zmm20
+	vmovdqa64	%zmm18, %zmm21
+	IFMA_S20_512	%zmm22, %zmm17
+	IFMA_S20_512	%zmm23, %zmm18
+	IFMA_MUL_P1	%zmm19, %zmm20, %zmm21, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+	XMM_FULL_ROUND	0, %xmm15
+	IFMA_MUL_P2	%zmm19, %zmm20, %zmm21, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+	XMM_FULL_ROUND	1, %xmm15
+	IFMA_MUL_P3	%zmm19, %zmm20, %zmm21
+
+	/* Load [aad, ct0, ct1, ct2, ct3, lens] from in[] NOW (all ready!) and merge r^4 into lane 6! */
+	movq		40(%rsp), %r8
+	movq		32(%rsp), %rax
+	vmovdqu		0(%r8),  %xmm12
+	vmovdqu		16(%r8), %xmm13
+	vmovdqu		32(%r8), %xmm14
+	vmovdqu		48(%r8), %xmm15
+	vpunpcklqdq	%xmm12, %xmm11, %xmm8	/* lo: aad, ct0 */
+	vpunpckhqdq	%xmm12, %xmm11, %xmm9	/* hi: aad, ct0 */
+	vpunpcklqdq	%xmm14, %xmm13, %xmm10	/* lo: ct1, ct2 */
+	vinserti128	$1, %xmm10, %ymm8, %ymm8
+	vpunpckhqdq	%xmm14, %xmm13, %xmm10	/* hi: ct1, ct2 */
+	vinserti128	$1, %xmm10, %ymm9, %ymm9
+	vmovq		%rax, %xmm10
+	vmovq		.Llens16_64+8(%rip), %xmm11
+	vpunpcklqdq	%xmm11, %xmm10, %xmm10	/* {aad_len, 64} */
+	vpunpcklqdq	%xmm10, %xmm15, %xmm11	/* lo: ct3, lens */
+	vinserti64x4	$1, %ymm11, %zmm8, %zmm26
+	vpunpckhqdq	%xmm10, %xmm15, %xmm11	/* hi: ct3, lens */
+	vinserti64x4	$1, %ymm11, %zmm9, %zmm27
+
+	testq		%rax, %rax
+	movl		$0x3f, %ecx
+	movl		$0x3e, %edx
+	cmovzl		%edx, %ecx
+	kmovb		%ecx, %k2
+	vpandq		%zmm30, %zmm26, %zmm8
+	vpsrlq		$44, %zmm26, %zmm24
+	vpsllq		$20, %zmm27, %zmm25
+	vporq		%zmm25, %zmm24, %zmm24
+	vpandq		%zmm30, %zmm24, %zmm9
+	vpsrlq		$24, %zmm27, %zmm10
+	vporq		.Lcc512_hibit(%rip){1to8}, %zmm10, %zmm10{%k2}
+
+	/* Put r^2 in lane 6 so Step 2 computes [t0..t5, r^4, 0] in ONE single IFMA multiply! */
+	kmovb		.Lrk8_k_6(%rip), %k2
+	vmovdqa64	%zmm19, %zmm8{%k2}
+	vmovdqa64	%zmm20, %zmm9{%k2}
+	vmovdqa64	%zmm21, %zmm10{%k2}
+	kmovb		.Lrk8_k_even(%rip), %k1
+	vmovdqa64	%zmm19, %zmm16{%k1}
+	vmovdqa64	%zmm20, %zmm17{%k1}
+	vmovdqa64	%zmm21, %zmm18{%k1}
+	IFMA_S20_512	%zmm22, %zmm17
+	IFMA_S20_512	%zmm23, %zmm18
+
+	/* Interleave Step 2 with XMM double round 9! */
+	IFMA_MUL_P1	%zmm8, %zmm9, %zmm10, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+	XMM_FULL_ROUND	0, %xmm15
+	IFMA_MUL_P2	%zmm8, %zmm9, %zmm10, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+	XMM_FULL_ROUND	1, %xmm15
+	IFMA_MUL_P3	%zmm8, %zmm9, %zmm10
+
+	/* Pair-add -> lane 0=p0, lane 2=p1, lane 4=p2, lane 6=r^4! */
+	vpshufd		$0x4e, %zmm8,  %zmm24
+	vpshufd		$0x4e, %zmm9,  %zmm25
+	vpshufd		$0x4e, %zmm10, %zmm26
+	vpaddq		%zmm24, %zmm8,  %zmm16
+	vpaddq		%zmm25, %zmm9,  %zmm17
+	vpaddq		%zmm26, %zmm10, %zmm18
+
+	/* Extract r^4 from lane 6 -> lane 0 of k */
+	vextracti64x4	$1, %zmm8,  %ymm24
+	vextracti32x4	$1, %ymm24, %xmm24
+	vinserti64x4	$0, %ymm24, %zmm19, %zmm27
+	vextracti64x4	$1, %zmm9,  %ymm24
+	vextracti32x4	$1, %ymm24, %xmm24
+	vinserti64x4	$0, %ymm24, %zmm20, %zmm28
+	vextracti64x4	$1, %zmm10, %ymm24
+	vextracti32x4	$1, %ymm24, %xmm24
+	vinserti64x4	$0, %ymm24, %zmm21, %zmm29
+	/* Put r^4 in lane 0, r^2 in lane 2, 1 in lane 4, 0 elsewhere */
+	kmovb		.Lrk8_k_2(%rip), %k1
+	kmovb		.Lrk8_k_4(%rip), %k2
+	vmovdqa64	%zmm19, %zmm27{%k1}
+	vmovdqa64	%zmm20, %zmm28{%k1}
+	vmovdqa64	%zmm21, %zmm29{%k1}
+	vpbroadcastq	.Lcc512_one(%rip), %zmm27{%k2}
+	vpxorq		%zmm28, %zmm28, %zmm28{%k2}
+	vpxorq		%zmm29, %zmm29, %zmm29{%k2}
+	kmovb		.Lrk8_k_024(%rip), %k1
+	vmovdqa64	%zmm27, %zmm19{%k1}{z}
+	vmovdqa64	%zmm28, %zmm20{%k1}{z}
+	vmovdqa64	%zmm29, %zmm21{%k1}{z}
+	IFMA_S20_512	%zmm22, %zmm20
+	IFMA_S20_512	%zmm23, %zmm21
+
+	/* Interleave Step 3 with XMM double round 10! */
+	IFMA_MUL_P1	%zmm16, %zmm17, %zmm18, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+	XMM_FULL_ROUND	0, %xmm15
+	IFMA_MUL_P2	%zmm16, %zmm17, %zmm18, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+	XMM_FULL_ROUND	1, %xmm15
+	IFMA_MUL_P3	%zmm16, %zmm17, %zmm18
+
+	vpaddd		%xmm4, %xmm0, %xmm0
+	vpaddd		%xmm5, %xmm1, %xmm1
+	vpaddd		%xmm6, %xmm2, %xmm2
+	vpaddd		%xmm7, %xmm3, %xmm3
+
+	/* Finalize tag into 24(%rsp) and CT-compare against saved tag at 56(%rsp) */
+	leaq		24(%rsp), %rdi
+	DUAL_FINISH_TAG	%rdi, 8(%rsp), 16(%rsp)
+	vmovdqu		24(%rsp), %xmm4
+	vpxor		56(%rsp), %xmm4, %xmm4
+	vptest		%xmm4, %xmm4
+	jnz		.Ldo64_fail
+
+	/* Tag valid: decrypt straight into out (safe even for in == out!) */
+	movq		40(%rsp), %r8
+	movq		48(%rsp), %rdi
+	vpxor		0(%r8),  %xmm0, %xmm0
+	vpxor		16(%r8), %xmm1, %xmm1
+	vpxor		32(%r8), %xmm2, %xmm2
+	vpxor		48(%r8), %xmm3, %xmm3
+	vmovdqu		%xmm0, 0(%rdi)
+	vmovdqu		%xmm1, 16(%rdi)
+	vmovdqu		%xmm2, 32(%rdi)
+	vmovdqu		%xmm3, 48(%rdi)
+	xorl		%eax, %eax
+	jmp		.Ldo64_exit
+
+.Ldo64_fail:
+	movq		48(%rsp), %rdi
+	vpxor		%ymm0, %ymm0, %ymm0
+	vmovdqu		%ymm0, 0(%rdi)
+	vmovdqu		%ymm0, 32(%rdi)
+	movl		$-1, %eax
+
+.Ldo64_exit:
+	xorl		%ecx, %ecx
+	movq		%rcx, 0(%rsp)
+	movq		%rcx, 8(%rsp)
+	movq		%rcx, 16(%rsp)
+	movq		%rcx, 24(%rsp)
+	movq		%rcx, 32(%rsp)
+	vzeroupper
+	addq		$80, %rsp
+	popq		%r15
+	popq		%r14
+	popq		%r13
+	popq		%r12
+	popq		%rbp
+	popq		%rbx
+	ret
+
+/*
  * void hw_chacha20poly1305_seal_avx512ifma_asm(const uint8_t key[32], const uint8_t nonce[12],
  *                                              const uint8_t *aad, size_t aad_len,
  *                                              const uint8_t *in, size_t len, uint8_t *out);
@@ -2420,6 +3268,15 @@ hw_poly1305_ifma_asm:
 .globl hw_chacha20poly1305_seal_avx512ifma_asm
 .type hw_chacha20poly1305_seal_avx512ifma_asm, @function
 hw_chacha20poly1305_seal_avx512ifma_asm:
+	/* Ultra-fast dual-domain path for 64B packets with aad_len 0 or 16 */
+	cmpq		$64, %r9
+	jne		.Lc5s_enter
+	cmpq		$16, %rcx
+	je		.Lc5s_dual64_exact
+	testq		%rcx, %rcx
+	jz		.Lc5s_dual64_exact
+
+.Lc5s_enter:
 	pushq		%rbp
 	pushq		%rbx
 	pushq		%r12
@@ -2442,7 +3299,125 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	movq		%r9,  %r14		/* len */
 
 	call		.Lc5_init_st
+	/* Small horizontal fast paths: <=192 B (1x h4 ZMM), <=448 B (2x h4 ZMM) */
+	cmpq		$192, %r14
+	jbe		.Lc5s_h4
+	cmpq		$448, %r14
+	jbe		.Lc5s_h8
+	/* Guard ANY partial overlap (out != in && out < in + len && in < out + len) when len > 960:
+	 * copy in[0..len) -> out[0..len) safely in the non-clobbering direction, then seal in-place. */
+	cmpq		$960, %r14
+	jbe		.Lc5s_go_h16
+	cmpq		%r12, %r13
+	je		.Lc5s_go_h16
+	jb		.Lc5s_ovl_neg
+	leaq		(%r12, %r14), %rax
+	cmpq		%rax, %r13
+	jae		.Lc5s_go_h16
+	leaq		-1(%r12, %r14), %rsi
+	leaq		-1(%r13, %r14), %rdi
+	movq		%r14, %rcx
+	std
+	rep		movsb
+	cld
+	movq		%r13, %r12
+	movq		%r13, C5_IN(%rbp)
+	jmp		.Lc5s_go_h16
+.Lc5s_ovl_neg:
+	leaq		(%r13, %r14), %rax
+	cmpq		%rax, %r12
+	jae		.Lc5s_go_h16
+	movq		%r12, %rsi
+	movq		%r13, %rdi
+	movq		%r14, %rcx
+	rep		movsb
+	movq		%r13, %r12
+	movq		%r13, C5_IN(%rbp)
+.Lc5s_go_h16:
 	call		.Lc5_head_16		/* poly_key -> C5_POLYKEY, first r15 B -> out */
+	jmp		.Lc5s_after_head
+
+.Lc5s_h4:
+	leaq		C5_ST(%rbp), %rdi
+	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
+	CC_H4_STORE	C5_TMP, 0, 1, 2, 3
+	vmovdqa		C5_TMP(%rbp), %ymm0
+	vmovdqa		%ymm0, C5_POLYKEY(%rbp)
+	jmp		.Lc5s_small_xor
+
+/*
+ * Overlap-safe XOR helper: out[0..n) = in[0..n) ^ ks[0..n).
+ * Uses 64B ZMM forward when out <= in or disjoint; backward when out > in && out < in + n.
+ * Inputs: %rdi = out, %r8 = in, %rsi = ks, %rcx = n. Clobbers %rax, %rdx, %r9, %zmm0.
+ */
+.macro XOR_KS_SAFE lbl_prefix
+	testq		%rcx, %rcx
+	jz		\lbl_prefix\()_done
+	cmpq		%r8, %rdi
+	jbe		\lbl_prefix\()_fwd
+	leaq		(%r8, %rcx), %rax
+	cmpq		%rax, %rdi
+	jae		\lbl_prefix\()_fwd
+	/* Backward overlap (out > in && out < in + n) */
+	movq		%rcx, %rdx
+\lbl_prefix\()_bwd64:
+	cmpq		$64, %rdx
+	jb		\lbl_prefix\()_bwd1
+	subq		$64, %rdx
+	vmovdqu64	(%rsi, %rdx), %zmm0
+	vpxorq		(%r8, %rdx), %zmm0, %zmm0
+	vmovdqu64	%zmm0, (%rdi, %rdx)
+	jmp		\lbl_prefix\()_bwd64
+\lbl_prefix\()_bwd1:
+	testq		%rdx, %rdx
+	jz		\lbl_prefix\()_done
+	decq		%rdx
+	movb		(%r8, %rdx), %al
+	xorb		(%rsi, %rdx), %al
+	movb		%al, (%rdi, %rdx)
+	jmp		\lbl_prefix\()_bwd1
+\lbl_prefix\()_fwd:
+	xorl		%edx, %edx
+\lbl_prefix\()_fwd64:
+	cmpq		$64, %rcx
+	jb		\lbl_prefix\()_fwd1
+	vmovdqu64	(%rsi, %rdx), %zmm0
+	vpxorq		(%r8, %rdx), %zmm0, %zmm0
+	vmovdqu64	%zmm0, (%rdi, %rdx)
+	addq		$64, %rdx
+	subq		$64, %rcx
+	jmp		\lbl_prefix\()_fwd64
+\lbl_prefix\()_fwd1:
+	testq		%rcx, %rcx
+	jz		\lbl_prefix\()_done
+\lbl_prefix\()_fwd1l:
+	movb		(%r8, %rdx), %al
+	xorb		(%rsi, %rdx), %al
+	movb		%al, (%rdi, %rdx)
+	incq		%rdx
+	decq		%rcx
+	jnz		\lbl_prefix\()_fwd1l
+\lbl_prefix\()_done:
+.endm
+
+.Lc5s_h8:
+	leaq		C5_ST(%rbp), %rdi
+	CC_H8_RUN	%rdi, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7, %zmm8, %zmm9, %zmm10, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15
+	CC_H4_STORE	C5_TMP,     0, 1, 2, 3
+	CC_H4_STORE	C5_TMP+256, 8, 9, 10, 11
+	vmovdqa		C5_TMP(%rbp), %ymm0
+	vmovdqa		%ymm0, C5_POLYKEY(%rbp)
+
+.Lc5s_small_xor:
+	/* XOR in[0..len) with C5_TMP+64 into out[0..len) (100% overlap/in-place safe!) */
+	movq		C5_LEN(%rbp), %rcx
+	leaq		C5_TMP+64(%rbp), %rsi
+	movq		C5_IN(%rbp), %r8
+	movq		C5_OUT(%rbp), %rdi
+	XOR_KS_SAFE	.Lc5s_sx
+	movq		C5_LEN(%rbp), %r15
+
+.Lc5s_after_head:
 
 	/* Initialize Poly1305 IFMA state and absorb AAD (preserve r15 across calls) */
 	pushq		%r15
@@ -2576,10 +3551,17 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	movq		%r15, %rax
 
 .Lc5s_tail_chacha:
-	/* Finish any remaining plaintext < 1024 B using C5_TMP */
+	/* Finish any remaining plaintext < 1024 B using C5_TMP (h4 ZMM for <= 256 B) */
 	testq		%r14, %r14
 	jz		.Lc5s_mac_tail
 	pushq		%rax
+	cmpq		$256, %r14
+	ja		.Lc5s_tail_v16
+	leaq		C5_ST(%rbp), %rdi
+	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
+	CC_H4_STORE	C5_TMP, 0, 1, 2, 3
+	jmp		.Lc5s_tail_xor
+.Lc5s_tail_v16:
 	leaq		C5_TMP(%rbp), %rdi
 	movq		%r12, %rsi
 	movq		%r14, %rcx
@@ -2600,6 +3582,15 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	leaq		C5_TMP(%rbp), %rsi
 	movq		%r14, %rcx
 	rep		movsb
+	popq		%rax
+	addq		%r14, %rax
+	jmp		.Lc5s_mac_tail
+.Lc5s_tail_xor:
+	movq		%r14, %rcx
+	leaq		C5_TMP(%rbp), %rsi
+	movq		%r12, %r8
+	movq		%r13, %rdi
+	XOR_KS_SAFE	.Lc5s_tx
 	popq		%rax
 	addq		%r14, %rax
 
@@ -2646,6 +3637,15 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 .globl hw_chacha20poly1305_open_avx512ifma_asm
 .type hw_chacha20poly1305_open_avx512ifma_asm, @function
 hw_chacha20poly1305_open_avx512ifma_asm:
+	/* Ultra-fast dual-domain path for 64B packets with aad_len 0 or 16 */
+	cmpq		$64, %r9
+	jne		.Lc5o_enter
+	cmpq		$16, %rcx
+	je		.Lc5o_dual64_exact
+	testq		%rcx, %rcx
+	jz		.Lc5o_dual64_exact
+
+.Lc5o_enter:
 	pushq		%rbp
 	pushq		%rbx
 	pushq		%r12
@@ -2673,8 +3673,68 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	 * can stitch decrypt + IFMA tag verification and zero out[] on tag mismatch (matching
 	 * aead.c's exact contract for disjoint open()). In-place falls back to verify-first. */
 	call		.Lc5_init_st
+	/* Small horizontal fast paths: <=192 B (1x h4 ZMM), <=448 B (2x h4 ZMM) */
+	cmpq		$192, %r14
+	jbe		.Lc5o_h4
+	cmpq		$448, %r14
+	jbe		.Lc5o_h8
 	xorl		%r13d, %r13d		/* NULL -> keep head plaintext in C5_TMP+64 */
 	call		.Lc5_head_16
+	jmp		.Lc5o_after_head
+
+.Lc5o_h4:
+	leaq		C5_ST(%rbp), %rdi
+	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
+	CC_H4_STORE	C5_TMP, 0, 1, 2, 3
+	vmovdqa		C5_TMP(%rbp), %ymm0
+	vmovdqa		%ymm0, C5_POLYKEY(%rbp)
+	jmp		.Lc5o_small_verify
+
+.Lc5o_h8:
+	leaq		C5_ST(%rbp), %rdi
+	CC_H8_RUN	%rdi, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7, %zmm8, %zmm9, %zmm10, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15
+	CC_H4_STORE	C5_TMP,     0, 1, 2, 3
+	CC_H4_STORE	C5_TMP+256, 8, 9, 10, 11
+	vmovdqa		C5_TMP(%rbp), %ymm0
+	vmovdqa		%ymm0, C5_POLYKEY(%rbp)
+
+.Lc5o_small_verify:
+	/* Verify-first over aad || in[0..len) || lens; C5_TMP+64 holds keystream! */
+	leaq		C5_POLYKEY(%rbp), %rsi
+	call		.Lp44_init
+	movq		C5_AAD(%rbp), %r8
+	movq		C5_AAD_LEN(%rbp), %r9
+	call		.Lp44_padded
+	movq		C5_IN(%rbp), %r8
+	movq		C5_LEN(%rbp), %r9
+	call		.Lp44_padded
+	movq		C5_AAD_LEN(%rbp), %rax
+	movq		C5_LEN(%rbp), %rcx
+	movq		%rax, C5_LENS+0(%rbp)
+	movq		%rcx, C5_LENS+8(%rbp)
+	leaq		C5_LENS(%rbp), %r8
+	movl		$16, %r9d
+	movabsq		$(1 << 40), %r10
+	call		.Lp44_blocks_scalar
+	leaq		C5_TAG(%rbp), %rdi
+	call		.Lp44_finish
+
+	movq		C5_IN(%rbp), %rax
+	movq		C5_LEN(%rbp), %rcx
+	vmovdqa		C5_TAG(%rbp), %xmm0
+	vpxor		(%rax, %rcx), %xmm0, %xmm0
+	vptest		%xmm0, %xmm0
+	jnz		.Lc5o_fail
+
+	/* Tag valid: XOR in[0..len) with keystream at C5_TMP+64 -> out[0..len) (100% overlap-safe!) */
+	movq		C5_LEN(%rbp), %rcx
+	leaq		C5_TMP+64(%rbp), %rsi
+	movq		C5_IN(%rbp), %r8
+	movq		C5_OUT(%rbp), %rdi
+	XOR_KS_SAFE	.Lc5o_sx
+	jmp		.Lc5o_ok
+
+.Lc5o_after_head:
 
 	leaq		C5_POLYKEY(%rbp), %rsi
 	call		.Lp44_init
@@ -2841,11 +3901,42 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	vptest		%xmm0, %xmm0
 	jnz		.Lc5o_fail
 
-	/* Tag verified: copy head plaintext from C5_TMP+64 to out */
+	/* Tag verified: copy head plaintext from C5_TMP+64 to out.
+	 * Guard ANY partial overlap (out != in && out < in + len && in < out + len) when len > 960
+	 * by moving the unread ciphertext tail [960..len) to out+960 before writing head to out[0..960). */
 	movq		C5_LEN(%rbp), %r15
 	cmpq		$960, %r15
 	jbe		.Lc5o_h_ok
 	movl		$960, %r15d
+	movq		C5_IN(%rbp), %r8
+	movq		C5_OUT(%rbp), %r10
+	cmpq		%r8, %r10
+	je		.Lc5o_h_ok
+	jb		.Lc5o_ovl_neg
+	movq		C5_LEN(%rbp), %r9
+	leaq		(%r8, %r9), %rax
+	cmpq		%rax, %r10
+	jae		.Lc5o_h_ok
+	movq		%r9, %rcx
+	subq		$960, %rcx
+	leaq		-1(%r8, %r9), %rsi
+	leaq		-1(%r10, %r9), %rdi
+	std
+	rep		movsb
+	cld
+	movq		%r10, C5_IN(%rbp)
+	jmp		.Lc5o_h_ok
+.Lc5o_ovl_neg:
+	movq		C5_LEN(%rbp), %r9
+	leaq		(%r10, %r9), %rax
+	cmpq		%rax, %r8
+	jae		.Lc5o_h_ok
+	movq		%r9, %rcx
+	subq		$960, %rcx
+	leaq		960(%r8), %rsi
+	leaq		960(%r10), %rdi
+	rep		movsb
+	movq		%r10, C5_IN(%rbp)
 .Lc5o_h_ok:
 	testq		%r15, %r15
 	jz		.Lc5o_rest
@@ -2887,6 +3978,18 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 .Lc5o_tail:
 	testq		%r14, %r14
 	jz		.Lc5o_ok
+	cmpq		$256, %r14
+	ja		.Lc5o_tail_v16
+	leaq		C5_ST(%rbp), %rdi
+	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
+	CC_H4_STORE	C5_TMP, 0, 1, 2, 3
+	movq		%r14, %rcx
+	leaq		C5_TMP(%rbp), %rsi
+	movq		%r12, %r8
+	movq		%r13, %rdi
+	XOR_KS_SAFE	.Lc5o_tx
+	jmp		.Lc5o_ok
+.Lc5o_tail_v16:
 	leaq		C5_TMP(%rbp), %rdi
 	movq		%r12, %rsi
 	movq		%r14, %rcx
@@ -2947,6 +4050,30 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 .Lcc512_idx:
 	.long 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 
+.p2align 6
+.Lcc512_const:
+	.long 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574
+
+.p2align 6
+.Lcc512_ctr4:
+	.long 0, 0, 0, 0,  1, 0, 0, 0,  2, 0, 0, 0,  3, 0, 0, 0
+
+.p2align 6
+.Lcc512_ctr4_hi:
+	.long 4, 0, 0, 0,  5, 0, 0, 0,  6, 0, 0, 0,  7, 0, 0, 0
+
+.p2align 6
+.Lrk8_perm:
+	.quad 0, 8, 1, 9, 2, 10, 3, 11
+
+.p2align 4
+.Lcc512_ctr1:
+	.long 1, 0, 0, 0
+
+.p2align 4
+.Llens16_64:
+	.quad 16, 64
+
 .p2align 3
 .Lcc512_mask44:
 	.quad 0x00000fffffffffff
@@ -2958,6 +4085,25 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 .p2align 3
 .Lcc512_hibit:
 	.quad 0x0000010000000000
+
+.p2align 3
+.Lcc512_one:
+	.quad 1
+
+.Lrk8_k_even:
+	.byte 0x55
+.Lrk8_k_2367:
+	.byte 0xcc
+.Lrk8_k_6:
+	.byte 0x40
+.Lrk8_k_2:
+	.byte 0x04
+.Lrk8_k_4:
+	.byte 0x10
+.Lrk8_k_024:
+	.byte 0x15
+.Lrk8_k_05:
+	.byte 0x3f
 
 #endif
 

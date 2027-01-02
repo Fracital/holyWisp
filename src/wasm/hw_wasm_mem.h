@@ -190,11 +190,22 @@ int32_t aes128gcm_seal(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aad_ptr, u
                        uint32_t pt_len, uint32_t ct_out_ptr, uint32_t tag_out_ptr);
 int32_t aes128gcm_open(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aad_ptr, uint32_t aad_len, uint32_t ct_ptr,
                        uint32_t ct_len, uint32_t tag_ptr, uint32_t pt_out_ptr);
+int32_t aes256_encrypt_block(uint32_t key_ptr, uint32_t in_ptr, uint32_t out_ptr);
+int32_t aes256gcm_seal(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aad_ptr, uint32_t aad_len, uint32_t pt_ptr,
+                       uint32_t pt_len, uint32_t ct_out_ptr, uint32_t tag_out_ptr);
+int32_t aes256gcm_open(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aad_ptr, uint32_t aad_len, uint32_t ct_ptr,
+                       uint32_t ct_len, uint32_t tag_ptr, uint32_t pt_out_ptr);
 int32_t sha256_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);
 int32_t hmac_sha256(uint32_t key_ptr, uint32_t key_len, uint32_t msg_ptr, uint32_t msg_len, uint32_t out_ptr);
 int32_t hkdf_extract_sha256(uint32_t salt_ptr, uint32_t salt_len, uint32_t ikm_ptr, uint32_t ikm_len,
                             uint32_t prk_out_ptr);
 int32_t hkdf_expand_label_sha256(uint32_t secret_ptr, uint32_t label_ptr, uint32_t label_len, uint32_t ctx_ptr,
+                                 uint32_t ctx_len, uint32_t out_ptr, uint32_t out_len);
+int32_t sha384_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);
+int32_t hmac_sha384(uint32_t key_ptr, uint32_t key_len, uint32_t msg_ptr, uint32_t msg_len, uint32_t out_ptr);
+int32_t hkdf_extract_sha384(uint32_t salt_ptr, uint32_t salt_len, uint32_t ikm_ptr, uint32_t ikm_len,
+                            uint32_t prk_out_ptr);
+int32_t hkdf_expand_label_sha384(uint32_t secret_ptr, uint32_t label_ptr, uint32_t label_len, uint32_t ctx_ptr,
                                  uint32_t ctx_len, uint32_t out_ptr, uint32_t out_len);
 int32_t tls13_make_nonce(uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi, uint32_t nonce_out_ptr);
 int32_t tls13_chacha20_seal_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi,
@@ -204,6 +215,10 @@ int32_t tls13_chacha20_open_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t s
 int32_t tls13_aes128gcm_seal_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi,
                                     uint32_t content_type, uint32_t pt_ptr, uint32_t pt_len, uint32_t out_ptr);
 int32_t tls13_aes128gcm_open_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi,
+                                    uint32_t rec_ptr, uint32_t rec_len, uint32_t pt_out_ptr, uint32_t out_ct_ptr);
+int32_t tls13_aes256gcm_seal_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi,
+                                    uint32_t content_type, uint32_t pt_ptr, uint32_t pt_len, uint32_t out_ptr);
+int32_t tls13_aes256gcm_open_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi,
                                     uint32_t rec_ptr, uint32_t rec_len, uint32_t pt_out_ptr, uint32_t out_ct_ptr);
 
 // Wave 2: X25519 & UV2-compatible hw_tls_* client handshake exports (0 imports).
@@ -229,11 +244,22 @@ int hw_wasm_chacha20_raw(const uint8_t key[32], uint32_t counter, const uint8_t 
                          uint32_t len, uint8_t *out);
 void hw_wasm_sha256_raw(const uint8_t *in, uint32_t len, uint8_t out[32]);
 void hw_wasm_hmac_sha256_raw(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t out[32]);
+void hw_wasm_sha384_raw(const uint8_t *in, uint32_t len, uint8_t out[48]);
+void hw_wasm_hmac_sha384_raw(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t out[48]);
 int hw_wasm_hkdf_expand_label_raw(const uint8_t secret[32], const char *label, size_t label_len, const uint8_t *ctx,
                                   size_t ctx_len, uint8_t *out, size_t out_len);
+int hw_wasm_hkdf_expand_label_sha384_raw(const uint8_t secret[48], const char *label, size_t label_len,
+                                         const uint8_t *ctx, size_t ctx_len, uint8_t *out, size_t out_len);
+void hw_wasm_tls12_prf_raw(int use_sha384, const uint8_t *secret, size_t secret_len, const char *label,
+                           size_t label_len, const uint8_t *seed, size_t seed_len, uint8_t *out, size_t out_len);
 int32_t hw_wasm_tls13_seal_raw(uint16_t cipher, const uint8_t *key, const uint8_t iv[12], uint64_t seq, uint8_t ctype,
                                const uint8_t *pt, uint32_t pt_len, uint8_t *out);
 int32_t hw_wasm_tls13_open_raw(uint16_t cipher, const uint8_t *key, const uint8_t iv[12], uint64_t seq,
+                               const uint8_t *rec, uint32_t rec_len, uint8_t *pt_out, uint8_t *out_ct,
+                               uint32_t *out_consumed);
+int32_t hw_wasm_tls12_seal_raw(uint16_t cipher, const uint8_t *key, const uint8_t iv[12], uint64_t seq, uint8_t ctype,
+                               const uint8_t *pt, uint32_t pt_len, uint8_t *out);
+int32_t hw_wasm_tls12_open_raw(uint16_t cipher, const uint8_t *key, const uint8_t iv[12], uint64_t seq,
                                const uint8_t *rec, uint32_t rec_len, uint8_t *pt_out, uint8_t *out_ct,
                                uint32_t *out_consumed);
 

@@ -8,6 +8,7 @@
 #include "holywisp/aead.h"
 #include "holywisp/hw.h"
 #include "holywisp/sha256.h"
+#include "holywisp/sha512.h"
 
 #include "common/aead_internal.h"
 #include "test.h"
@@ -600,6 +601,198 @@ static void test_base_kernels(void) {
 	CHECK_EQ(hw_aead_force_base_kernels(0), other);
 }
 
+static void test_sha384_vectors(void) {
+	uint8_t out[HW_SHA384_LEN];
+	// FIPS 180-4 / NIST CAVP vectors.
+	hw_sha384("", 0, out);
+	CHECK_HEX(out, 48,
+	          "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da"
+	          "274edebfe76f65fbd51ad2f14898b95b");
+	hw_sha384("abc", 3, out);
+	CHECK_HEX(out, 48,
+	          "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
+	          "8086072ba1e7cc2358baeca134c825a7");
+	static const char msg56[] = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+	hw_sha384(msg56, strlen(msg56), out);
+	CHECK_HEX(out, 48,
+	          "3391fdddfc8dc7393707a65b1b4709397cf8b1d162af05abfe8f450de5f36bc6"
+	          "b0455a8520bc4e6f5fe95b1fe3c8452b");
+
+	// Incremental split updates + value-copy fork check.
+	hw_sha384_ctx c, fork;
+	hw_sha384_init(&c);
+	hw_sha384_update(&c, msg56, 17);
+	fork = c;
+	hw_sha384_update(&fork, msg56 + 17, strlen(msg56) - 17);
+	hw_sha384_final(&fork, out);
+	CHECK_HEX(out, 48,
+	          "3391fdddfc8dc7393707a65b1b4709397cf8b1d162af05abfe8f450de5f36bc6"
+	          "b0455a8520bc4e6f5fe95b1fe3c8452b");
+	// 1,000,000 'a' bytes.
+	uint8_t chunk[1000];
+	memset(chunk, 'a', sizeof chunk);
+	hw_sha384_init(&c);
+	for (int i = 0; i < 1000; i++) hw_sha384_update(&c, chunk, sizeof chunk);
+	hw_sha384_final(&c, out);
+	CHECK_HEX(out, 48,
+	          "9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b"
+	          "07b8b3dc38ecc4ebae97ddd87f3d8985");
+}
+
+static int gcm256_open(const void *ctx, const uint8_t *nonce, const uint8_t *aad, size_t aad_len, const uint8_t *in,
+                       size_t len, uint8_t *out) {
+	return hw_aes256gcm_open(ctx, nonce, aad, aad_len, in, len, out);
+}
+
+static void gcm256_case(const char *key_hex, const char *iv_hex, const char *aad_hex, const char *pt_hex,
+                        const char *want) {
+	uint8_t key[32], iv[12], aad[64], pt[64], ct[80], back[64];
+	size_t aad_len = strlen(aad_hex) / 2, len = strlen(pt_hex) / 2;
+	hex(key_hex, key, 32);
+	hex(iv_hex, iv, 12);
+	hex(aad_hex, aad, aad_len);
+	hex(pt_hex, pt, len);
+	hw_aes256gcm g;
+	hw_aes256gcm_init(&g, key);
+	hw_aes256gcm_seal(&g, iv, aad, aad_len, pt, len, ct);
+	CHECK_HEX(ct, len + HW_AEAD_TAG, want);
+	CHECK_EQ(hw_aes256gcm_open(&g, iv, aad, aad_len, ct, len + HW_AEAD_TAG, back), 0);
+	CHECK(memcmp(back, pt, len) == 0, "aes256gcm open mismatch");
+	CHECK_EQ(hw_aes256gcm_open(&g, iv, aad, aad_len, ct, len + HW_AEAD_TAG, ct), 0);
+	CHECK(memcmp(ct, pt, len) == 0, "aes256gcm in-place open mismatch");
+}
+
+static void test_aes256_and_gcm_level(int level) {
+	static const char *const zk = "0000000000000000000000000000000000000000000000000000000000000000";
+	static const char *const zpt = "00000000000000000000000000000000";
+	static const char *const ziv = "000000000000000000000000";
+	static const char *const k15 = "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308";
+	static const char *const p15 = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+	                               "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255";
+	static const char *const c15 = "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa"
+	                               "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad";
+	char pt16[121], want15[192], want16[192];
+	memcpy(pt16, p15, 120);
+	pt16[120] = '\0';
+	snprintf(want15, sizeof want15, "%s%s", c15, "b094dac5d93471bdec1a502270e3cc6c");
+	memcpy(want16, c15, 120);
+	snprintf(want16 + 120, sizeof want16 - 120, "%s", "76fc6ece0f4e1768cddf8853bb2d551b");
+
+	int prev = hw_aes256gcm_force_level(level);
+
+	// FIPS 197 Appendix C.3: AES-256 block encrypt.
+	uint8_t key256[32], in16[16], out16[16];
+	hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", key256, 32);
+	hex("00112233445566778899aabbccddeeff", in16, 16);
+	hw_aes256 a256;
+	hw_aes256_init(&a256, key256);
+	hw_aes256_encrypt(&a256, in16, out16);
+	CHECK_HEX(out16, 16, "8ea2b7ca516745bfeafc49904b496089");
+
+	// McGrew & Viega / NIST SP 800-38D Test Cases 13..16.
+	gcm256_case(zk, ziv, "", "", "530f8afbc74536b9a963b4f1c4cb738b");
+	gcm256_case(zk, ziv, "", zpt, "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919");
+	gcm256_case(k15, "cafebabefacedbaddecaf888", "", p15, want15);
+	gcm256_case(k15, "cafebabefacedbaddecaf888", "feedfacedeadbeeffeedfacedeadbeefabaddad2", pt16, want16);
+
+	// Reject flips + output zeroing.
+	uint8_t nonce[12], aad[20], pt[70], ct[70 + HW_AEAD_TAG];
+	pattern(key256, 32, 5, 9);
+	pattern(nonce, 12, 3, 1);
+	pattern(aad, 20, 7, 2);
+	pattern(pt, 70, 11, 4);
+	hw_aes256gcm g;
+	hw_aes256gcm_init(&g, key256);
+	hw_aes256gcm_seal(&g, nonce, aad, sizeof aad, pt, sizeof pt, ct);
+	reject_flips(gcm256_open, &g, nonce, aad, sizeof aad, ct, sizeof pt);
+
+	// Length sweep + cross-level check against portable (level 0) + scatter pieces.
+	static const size_t lens[] = {0,   1,   15,  16,  17,  63,  64,  65,  112,  127, 128,
+	                              129, 255, 256, 257, 300, 512, 1400, 1420, 4096, 16384};
+	static const size_t aads[] = {0, 1, 5, 13, 16, 65, 257};
+	enum { MAX256 = 16384 };
+	uint8_t *m = malloc(MAX256), *aad_b = malloc(257), *want = malloc(MAX256 + HW_AEAD_TAG),
+	        *got = malloc(MAX256 + HW_AEAD_TAG), *back = malloc(MAX256), *src = malloc(MAX256);
+	CHECK(m && aad_b && want && got && back && src, "malloc");
+
+	for (size_t i = 0; i < HW_ARRAY_LEN(lens); i++) {
+		size_t len = lens[i], aad_len = aads[i % HW_ARRAY_LEN(aads)];
+		pattern(key256, 32, 3, (unsigned)(len + aad_len));
+		pattern(nonce, 12, 7, (unsigned)len);
+		pattern(aad_b, aad_len, 5, (unsigned)aad_len);
+		pattern(m, len, 11, (unsigned)len);
+		hw_aes256gcm_init(&g, key256);
+
+		hw_aes256gcm_force_level(0);
+		hw_aes256gcm_seal(&g, nonce, aad_b, aad_len, m, len, want);
+		hw_aes256gcm_force_level(level);
+		hw_aes256gcm_seal(&g, nonce, aad_b, aad_len, m, len, got);
+		CHECK(memcmp(want, got, len + HW_AEAD_TAG) == 0, "aes256gcm lvl %d seal differs at len=%zu aad=%zu", level,
+		      len, aad_len);
+
+		memcpy(got, m, len);
+		hw_aes256gcm_seal(&g, nonce, aad_b, aad_len, got, len, got);
+		CHECK(memcmp(want, got, len + HW_AEAD_TAG) == 0, "aes256gcm lvl %d in-place seal differs at len=%zu", level,
+		      len);
+
+		CHECK_EQ(hw_aes256gcm_open(&g, nonce, aad_b, aad_len, want, len + HW_AEAD_TAG, back), 0);
+		CHECK(memcmp(back, m, len) == 0, "aes256gcm lvl %d open differs at len=%zu", level, len);
+		CHECK_EQ(hw_aes256gcm_open(&g, nonce, aad_b, aad_len, got, len + HW_AEAD_TAG, got), 0);
+		CHECK(memcmp(got, m, len) == 0, "aes256gcm lvl %d in-place open differs at len=%zu", level, len);
+
+		if (len <= 1420) {
+			for (unsigned layout = 0; layout < 6; layout++) {
+				hw_aead_piece pc[4];
+				size_t n = 0;
+				size_t step = layout + 1, span = 3 * layout + 5;
+				for (size_t at = layout % 2 ? 0 : step; at < len && n < 4; at += span + step * (layout % 3)) {
+					size_t l = HW_MIN(span, len - at);
+					pc[n++] = (hw_aead_piece){.at = at, .len = l, .src = src + at};
+					at += l - span;
+				}
+				if (layout == 5 && len) {
+					n = 1;
+					pc[0] = (hw_aead_piece){.at = 0, .len = len, .src = src};
+				}
+				memcpy(got, m, len);
+				memset(src, 0xee, len);
+				for (size_t k = 0; k < n; k++) {
+					memcpy(src + pc[k].at, m + pc[k].at, pc[k].len);
+					memset(got + pc[k].at, 0xa5, pc[k].len);
+				}
+				hw_aes256gcm_seal_pieces(&g, nonce, aad_b, aad_len, got, len, pc, n);
+				CHECK(memcmp(got, want, len + HW_AEAD_TAG) == 0,
+				      "aes256gcm lvl %d pieces differ at len=%zu layout=%u", level, len, layout);
+			}
+		}
+	}
+
+	// Single-piece scatter matching TLS record seal (at=0, len=16384, trailer in out[16384]).
+	pattern(m, MAX256, 13, 7);
+	hw_aes256gcm_init(&g, key256);
+	hw_aes256gcm_seal(&g, nonce, aad, 5, m, MAX256, want);
+	memcpy(src, m, MAX256 - 1);
+	got[MAX256 - 1] = m[MAX256 - 1];
+	hw_aead_piece one = {.at = 0, .len = MAX256 - 1, .src = src};
+	hw_aes256gcm_seal_pieces(&g, nonce, aad, 5, got, MAX256, &one, 1);
+	CHECK(memcmp(got, want, MAX256 + HW_AEAD_TAG) == 0, "aes256gcm lvl %d tls-style seal_pieces differs", level);
+
+	free(m);
+	free(aad_b);
+	free(want);
+	free(got);
+	free(back);
+	free(src);
+	hw_aes256gcm_force_level(prev);
+}
+
+static void test_aes256gcm_all_levels(void) {
+	printf("# AES-256-GCM auto hw=%d\n", hw_aes256gcm_hw());
+	test_aes256_and_gcm_level(0); // portable constant-time C11
+	test_aes256_and_gcm_level(1); // AES-NI + PCLMULQDQ (or portable if unavailable)
+	test_aes256_and_gcm_level(2); // VAES-512 + VPCLMULQDQ (or best available)
+}
+
 int main(void) {
 	RUN(test_ct_equal);
 	RUN(test_aes128);
@@ -617,5 +810,7 @@ int main(void) {
 	RUN(test_gcm_pieces);
 	RUN(test_aesni_kernel);
 	RUN(test_base_kernels);
+	RUN(test_sha384_vectors);
+	RUN(test_aes256gcm_all_levels);
 	return 0;
 }

@@ -210,7 +210,7 @@ void hw_sha512_update(hw_sha512_ctx *c, const void *data, size_t len) {
 	c->len_lo += add;
 	if (c->len_lo < add) c->len_hi++;
 
-	if (c->n > 0) {
+	if (c->n > 0 && c->n < HW_SHA512_BLOCK) {
 		size_t take = HW_SHA512_BLOCK - c->n;
 		if (len < take) {
 			memcpy(c->buf + c->n, p, len);
@@ -262,4 +262,36 @@ void hw_sha512(const void *data, size_t len, uint8_t out[HW_SHA512_LEN]) {
 	hw_sha512_init(&c);
 	if (len > 0) hw_sha512_update(&c, data, len);
 	hw_sha512_final(&c, out);
+}
+
+void hw_sha384_init(hw_sha384_ctx *c) {
+	// FIPS 180-4 section 5.3.4 initial hash values for SHA-384.
+	c->h[0] = 0xcbbb9d5dc1059ed8ULL;
+	c->h[1] = 0x629a292a367cd507ULL;
+	c->h[2] = 0x9159015a3070dd17ULL;
+	c->h[3] = 0x152fecd8f70e5939ULL;
+	c->h[4] = 0x67332667ffc00b31ULL;
+	c->h[5] = 0x8eb44a8768581511ULL;
+	c->h[6] = 0xdb0c2e0d64f98fa7ULL;
+	c->h[7] = 0x47b5481dbefa4fa4ULL;
+	c->len_lo = 0;
+	c->len_hi = 0;
+	c->n = 0;
+}
+
+void hw_sha384_update(hw_sha384_ctx *c, const void *data, size_t len) {
+	hw_sha512_update(c, data, len);
+}
+
+void hw_sha384_final(hw_sha384_ctx *c, uint8_t out[HW_SHA384_LEN]) {
+	uint8_t full[HW_SHA512_LEN];
+	hw_sha512_final(c, full);
+	memcpy(out, full, HW_SHA384_LEN);
+}
+
+void hw_sha384(const void *data, size_t len, uint8_t out[HW_SHA384_LEN]) {
+	hw_sha384_ctx c;
+	hw_sha384_init(&c);
+	if (len > 0) hw_sha384_update(&c, data, len);
+	hw_sha384_final(&c, out);
 }

@@ -1,0 +1,1827 @@
+/*
+ * src/common/asm/aes256_gcm_vaes_x64.S - constant-time 14-round AES-256-GCM kernels
+ * (SysV x86-64 ABI):
+ *   1. VAES-512 + VPCLMULQDQ register-stitched 256B pipeline:
+ *        hw_gcm256_vaes512_seal_asm
+ *        hw_gcm256_vaes512_open_asm
+ *        hw_gcm256_vaes512_seal_pieces_asm
+ *      Requires AVX-512F + AVX-512VL + AVX-512BW + VAES + VPCLMULQDQ (OS ZMM state).
+ *   2. Pure 128-bit SSE4.1 + SSSE3 + AES-NI + PCLMULQDQ fallback (no AVX required):
+ *        hw_aes256_encrypt_aesni_asm
+ *        hw_gcm256_aesni_init_asm
+ *        hw_gcm256_aesni_seal_asm
+ *        hw_gcm256_aesni_open_asm
+ *        hw_gcm256_aesni_seal_pieces_asm
+ *
+ * Precomputed fields in hw_aes256gcm (asserted in src/common/aead_aes256.c):
+ *   0(%rdi)     aes.rk[60]     (240 B)
+ *   240(%rdi)   htable[0..35]  (288 B, H^1..H^16 at offset 272)
+ *   528(%rdi)   rk_sw[15*16]   (240 B, 15x 16B byte-swapped round keys)
+ *   768(%rdi)   hp_rev[32]     (256 B, [H^16..H^13], [H^12..H^9], [H^8..H^5], [H^4..H^1])
+ *   1024(%rdi)  hx_rev[32]     (256 B, hp_rev ^ swap64(hp_rev) for Karatsuba VPCLMULQDQ)
+ *   sizeof(hw_aead_piece) == 24 (at@0, len@8, src@16)
+ */
+#if defined(__x86_64__) && defined(__ELF__)
+
+.set OFF256_H1,		272
+.set OFF256_RK_SW,	528
+.set OFF256_HP_REV,	768
+.set OFF256_HX_REV,	1024
+
+.set STK_J0,		0	/* 16B: nonce[0..11] || 0 */
+.set STK_LENS,		16	/* 16B: [total_len*8, aad_len*8] */
+.set STK_TMP,		32	/* 16B: partial block / keystream scratch */
+.set STK_ORIG_OUT,	48
+.set STK_ORIG_IN,	56
+.set STK_ORIG_LEN,	64
+.set STK_AAD,		72
+.set STK_AAD_LEN,	80
+.set STK_NPIECES,	88
+.set STK_TAIL_OUT,	96
+.set STK_TAIL_REM,	104
+.set STK_PIECES_CUR,	112
+.set STK_NPIECES_CUR,	120
+.set STK_GATHER,	128	/* 256B scratch for boundary-spanning scatter-gather chunks */
+.set STK_SIZE,		392	/* 392 + 48 (6 pushes) + 8 (ret) = 448, 16B aligned */
+
+.macro GCM256_ENTER
+	pushq		%rbp
+	pushq		%rbx
+	pushq		%r12
+	pushq		%r13
+	pushq		%r14
+	pushq		%r15
+	subq		$STK_SIZE, %rsp
+	movq		%rsp, %rbp
+.endm
+
+.macro GCM256_LEAVE_AVX
+	vzeroupper
+	addq		$STK_SIZE, %rsp
+	popq		%r15
+	popq		%r14
+	popq		%r13
+	popq		%r12
+	popq		%rbx
+	popq		%rbp
+	ret
+.endm
+
+.macro GCM256_LEAVE_SSE
+	addq		$STK_SIZE, %rsp
+	popq		%r15
+	popq		%r14
+	popq		%r13
+	popq		%r12
+	popq		%rbx
+	popq		%rbp
+	ret
+.endm
+
+/* ============================================================================
+ * Part 1: VAES-512 + VPCLMULQDQ 14-round AES-256-GCM
+ * ============================================================================ */
+
+.macro LOAD_KEYS256_AND_J0
+	vbroadcasti32x4	OFF256_RK_SW+0(%rdi),   %zmm0
+	vbroadcasti32x4	OFF256_RK_SW+16(%rdi),  %zmm1
+	vbroadcasti32x4	OFF256_RK_SW+32(%rdi),  %zmm2
+	vbroadcasti32x4	OFF256_RK_SW+48(%rdi),  %zmm3
+	vbroadcasti32x4	OFF256_RK_SW+64(%rdi),  %zmm4
+	vbroadcasti32x4	OFF256_RK_SW+80(%rdi),  %zmm5
+	vbroadcasti32x4	OFF256_RK_SW+96(%rdi),  %zmm6
+	vbroadcasti32x4	OFF256_RK_SW+112(%rdi), %zmm7
+	vbroadcasti32x4	OFF256_RK_SW+128(%rdi), %zmm8
+	vbroadcasti32x4	OFF256_RK_SW+144(%rdi), %zmm9
+	vbroadcasti32x4	OFF256_RK_SW+160(%rdi), %zmm10
+	vmovdqa64	.Lgcm256_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm256_ord(%rip), %zmm25
+	movq		0(%rsi), %r10
+	movl		8(%rsi), %r11d
+	movq		%r10, STK_J0+0(%rbp)
+	movl		%r11d, STK_J0+8(%rbp)
+	movl		$0, STK_J0+12(%rbp)
+	vpxord		%xmm15, %xmm15, %xmm15
+.endm
+
+.macro LOAD_CTR256 n_reg
+	vmovdqa32	STK_J0(%rbp), %xmm30
+	vpinsrd		$3, \n_reg, %xmm30, %xmm16
+	vshufi32x4	$0x00, %zmm16, %zmm16, %zmm16
+	vpaddd		.Lgcm256_idx0123(%rip), %zmm16, %zmm16
+.endm
+
+.macro CLMUL256_FINISH_K
+	vextracti64x4	$1, %zmm21, %ymm30
+	vpxord		%ymm21, %ymm30, %ymm21
+	vextracti32x4	$1, %ymm21, %xmm30
+	vpxord		%xmm21, %xmm30, %xmm21
+
+	vextracti64x4	$1, %zmm23, %ymm30
+	vpxord		%ymm23, %ymm30, %ymm23
+	vextracti32x4	$1, %ymm23, %xmm30
+	vpxord		%xmm23, %xmm30, %xmm23
+
+	vextracti64x4	$1, %zmm22, %ymm30
+	vpxord		%ymm22, %ymm30, %ymm22
+	vextracti32x4	$1, %ymm22, %xmm30
+	vpxord		%xmm22, %xmm30, %xmm22
+	vpternlogd	$0x96, %xmm23, %xmm21, %xmm22
+
+	vpslldq		$8, %xmm22, %xmm30
+	vpsrldq		$8, %xmm22, %xmm31
+	vpxord		%xmm30, %xmm21, %xmm21
+	vpxord		%xmm31, %xmm23, %xmm23
+
+	vpsrld		$31, %xmm21, %xmm30
+	vpsrld		$31, %xmm23, %xmm31
+	vpslld		$1, %xmm21, %xmm21
+	vpslld		$1, %xmm23, %xmm23
+	vpslldq		$4, %xmm31, %xmm31
+	vpord		%xmm31, %xmm23, %xmm23
+	vpsrldq		$12, %xmm30, %xmm31
+	vpord		%xmm31, %xmm23, %xmm23
+	vpslldq		$4, %xmm30, %xmm30
+	vpord		%xmm30, %xmm21, %xmm21
+
+	vmovdqa32	.Lgcm256_poly(%rip), %xmm31
+	vpclmulqdq	$0x10, %xmm31, %xmm21, %xmm30
+	vpshufd		$0x4e, %xmm21, %xmm21
+	vpxord		%xmm30, %xmm21, %xmm21
+	vpclmulqdq	$0x10, %xmm31, %xmm21, %xmm30
+	vpshufd		$0x4e, %xmm21, %xmm21
+	vpternlogd	$0x96, %xmm30, %xmm23, %xmm21
+	vmovdqa32	%xmm21, %xmm15
+.endm
+
+.macro GF256_MUL_H1_ADD_Y
+	vpxord		%xmm30, %xmm15, %xmm30
+	vmovdqu32	OFF256_H1(%rdi), %xmm31
+	vpclmulqdq	$0x00, %xmm31, %xmm30, %xmm21
+	vpclmulqdq	$0x11, %xmm31, %xmm30, %xmm23
+	vpshufd		$0x4e, %xmm30, %xmm22
+	vpxord		%xmm30, %xmm22, %xmm22
+	vpshufd		$0x4e, %xmm31, %xmm30
+	vpxord		%xmm31, %xmm30, %xmm30
+	vpclmulqdq	$0x00, %xmm30, %xmm22, %xmm22
+	vpternlogd	$0x96, %xmm23, %xmm21, %xmm22
+
+	vpslldq		$8, %xmm22, %xmm30
+	vpsrldq		$8, %xmm22, %xmm31
+	vpxord		%xmm30, %xmm21, %xmm21
+	vpxord		%xmm31, %xmm23, %xmm23
+
+	vpsrld		$31, %xmm21, %xmm30
+	vpsrld		$31, %xmm23, %xmm31
+	vpslld		$1, %xmm21, %xmm21
+	vpslld		$1, %xmm23, %xmm23
+	vpslldq		$4, %xmm31, %xmm31
+	vpord		%xmm31, %xmm23, %xmm23
+	vpsrldq		$12, %xmm30, %xmm31
+	vpord		%xmm31, %xmm23, %xmm23
+	vpslldq		$4, %xmm30, %xmm30
+	vpord		%xmm30, %xmm21, %xmm21
+
+	vmovdqa32	.Lgcm256_poly(%rip), %xmm31
+	vpclmulqdq	$0x10, %xmm31, %xmm21, %xmm30
+	vpshufd		$0x4e, %xmm21, %xmm21
+	vpxord		%xmm30, %xmm21, %xmm21
+	vpclmulqdq	$0x10, %xmm31, %xmm21, %xmm30
+	vpshufd		$0x4e, %xmm21, %xmm21
+	vpternlogd	$0x96, %xmm30, %xmm23, %xmm21
+	vmovdqa32	%xmm21, %xmm15
+.endm
+
+.macro GHASH256_REG_INIT ct_reg, hp_reg, hx_off
+	vpxord		%zmm15, \ct_reg, %zmm30
+	vpshufd		$0x4e, %zmm30, %zmm31
+	vpxord		%zmm30, %zmm31, %zmm31
+	vpclmulqdq	$0x00, \hp_reg, %zmm30, %zmm21
+	vpclmulqdq	$0x11, \hp_reg, %zmm30, %zmm23
+	vpclmulqdq	$0x00, OFF256_HX_REV+\hx_off(%rdi), %zmm31, %zmm22
+.endm
+
+.macro GHASH256_REG_ADD ct_reg, hp_reg, hx_off
+	vpshufd		$0x4e, \ct_reg, %zmm31
+	vpxord		\ct_reg, %zmm31, %zmm31
+	vpclmulqdq	$0x00, \hp_reg, \ct_reg, %zmm30
+	vpxord		%zmm30, %zmm21, %zmm21
+	vpclmulqdq	$0x11, \hp_reg, \ct_reg, %zmm30
+	vpxord		%zmm30, %zmm23, %zmm23
+	vpclmulqdq	$0x00, OFF256_HX_REV+\hx_off(%rdi), %zmm31, %zmm31
+	vpxord		%zmm31, %zmm22, %zmm22
+.endm
+
+.macro GHASH256_MEM_INIT base_reg, off, hp_reg, hx_off, xor_y
+	vmovdqu64	\off(\base_reg), %zmm30
+	vpshufb		%zmm24, %zmm30, %zmm30
+.if \xor_y
+	vpxord		%zmm15, %zmm30, %zmm30
+.endif
+	vpshufd		$0x4e, %zmm30, %zmm31
+	vpxord		%zmm30, %zmm31, %zmm31
+	vpclmulqdq	$0x00, \hp_reg, %zmm30, %zmm21
+	vpclmulqdq	$0x11, \hp_reg, %zmm30, %zmm23
+	vpclmulqdq	$0x00, OFF256_HX_REV+\hx_off(%rdi), %zmm31, %zmm22
+.endm
+
+.macro GHASH256_MEM_ADD_OPEN base_reg, off, hp_reg, hx_off
+	vmovdqu64	\off(\base_reg), %zmm29
+	vpshufb		%zmm24, %zmm29, %zmm29
+	vpshufd		$0x4e, %zmm29, %zmm31
+	vpxord		%zmm29, %zmm31, %zmm31
+	vpclmulqdq	$0x00, \hp_reg, %zmm29, %zmm30
+	vpxord		%zmm30, %zmm21, %zmm21
+	vpclmulqdq	$0x11, \hp_reg, %zmm29, %zmm30
+	vpxord		%zmm30, %zmm23, %zmm23
+	vpclmulqdq	$0x00, OFF256_HX_REV+\hx_off(%rdi), %zmm31, %zmm31
+	vpxord		%zmm31, %zmm22, %zmm22
+.endm
+
+.macro AES4_256_R0
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpaddd		.Lgcm256_step4(%rip), %zmm16, %zmm18
+	vpaddd		.Lgcm256_step8(%rip), %zmm16, %zmm19
+	vpaddd		.Lgcm256_step12(%rip), %zmm16, %zmm20
+	vpaddd		.Lgcm256_step16(%rip), %zmm16, %zmm16
+	vpshufb		%zmm25, %zmm18, %zmm18
+	vpshufb		%zmm25, %zmm19, %zmm19
+	vpshufb		%zmm25, %zmm20, %zmm20
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%zmm0, %zmm18, %zmm18
+	vpxord		%zmm0, %zmm19, %zmm19
+	vpxord		%zmm0, %zmm20, %zmm20
+.endm
+
+.macro AES4_256_ROUND rk
+	vaesenc		\rk, %zmm17, %zmm17
+	vaesenc		\rk, %zmm18, %zmm18
+	vaesenc		\rk, %zmm19, %zmm19
+	vaesenc		\rk, %zmm20, %zmm20
+.endm
+
+/* Execute rounds 10..14 (rk[10] in %zmm10, rk[11..14] broadcast into %zmm30/%zmm31). */
+.macro AES4_256_R10_14
+	AES4_256_ROUND		%zmm10
+	vbroadcasti32x4		OFF256_RK_SW+176(%rdi), %zmm30
+	vbroadcasti32x4		OFF256_RK_SW+192(%rdi), %zmm31
+	AES4_256_ROUND		%zmm30
+	AES4_256_ROUND		%zmm31
+	vbroadcasti32x4		OFF256_RK_SW+208(%rdi), %zmm30
+	vbroadcasti32x4		OFF256_RK_SW+224(%rdi), %zmm31
+	AES4_256_ROUND		%zmm30
+	vaesenclast		%zmm31, %zmm17, %zmm17
+	vaesenclast		%zmm31, %zmm18, %zmm18
+	vaesenclast		%zmm31, %zmm19, %zmm19
+	vaesenclast		%zmm31, %zmm20, %zmm20
+.endm
+
+.macro AES4_256_XOR_STORE_BSWAP in_reg, out_reg
+	AES4_256_R10_14
+	vpxord		0(\in_reg), %zmm17, %zmm17
+	vpxord		64(\in_reg), %zmm18, %zmm18
+	vpxord		128(\in_reg), %zmm19, %zmm19
+	vpxord		192(\in_reg), %zmm20, %zmm20
+	vmovdqu64	%zmm17, 0(\out_reg)
+	vmovdqu64	%zmm18, 64(\out_reg)
+	vmovdqu64	%zmm19, 128(\out_reg)
+	vmovdqu64	%zmm20, 192(\out_reg)
+	vpshufb		%zmm24, %zmm17, %zmm11
+	vpshufb		%zmm24, %zmm18, %zmm12
+	vpshufb		%zmm24, %zmm19, %zmm13
+	vpshufb		%zmm24, %zmm20, %zmm14
+.endm
+
+.macro AES4_256_XOR_STORE in_reg, out_reg
+	AES4_256_R10_14
+	vpxord		0(\in_reg), %zmm17, %zmm17
+	vpxord		64(\in_reg), %zmm18, %zmm18
+	vpxord		128(\in_reg), %zmm19, %zmm19
+	vpxord		192(\in_reg), %zmm20, %zmm20
+	vmovdqu64	%zmm17, 0(\out_reg)
+	vmovdqu64	%zmm18, 64(\out_reg)
+	vmovdqu64	%zmm19, 128(\out_reg)
+	vmovdqu64	%zmm20, 192(\out_reg)
+.endm
+
+.macro AES1_256_CTR n_reg
+	movl		\n_reg, %r11d
+	bswapl		%r11d
+	vmovdqa32	STK_J0(%rbp), %xmm30
+	vpinsrd		$3, %r11d, %xmm30, %xmm30
+	vpxord		%xmm0, %xmm30, %xmm30
+	vaesenc		%xmm1, %xmm30, %xmm30
+	vaesenc		%xmm2, %xmm30, %xmm30
+	vaesenc		%xmm3, %xmm30, %xmm30
+	vaesenc		%xmm4, %xmm30, %xmm30
+	vaesenc		%xmm5, %xmm30, %xmm30
+	vaesenc		%xmm6, %xmm30, %xmm30
+	vaesenc		%xmm7, %xmm30, %xmm30
+	vaesenc		%xmm8, %xmm30, %xmm30
+	vaesenc		%xmm9, %xmm30, %xmm30
+	vaesenc		%xmm10, %xmm30, %xmm30
+	vmovdqu32	OFF256_RK_SW+176(%rdi), %xmm31
+	vaesenc		%xmm31, %xmm30, %xmm30
+	vmovdqu32	OFF256_RK_SW+192(%rdi), %xmm31
+	vaesenc		%xmm31, %xmm30, %xmm30
+	vmovdqu32	OFF256_RK_SW+208(%rdi), %xmm31
+	vaesenc		%xmm31, %xmm30, %xmm30
+	vmovdqu32	OFF256_RK_SW+224(%rdi), %xmm31
+	vaesenclast	%xmm31, %xmm30, %xmm30
+.endm
+
+.text
+
+.p2align 4
+.Lgcm256_ghash_buf:
+	cmpq		$256, %r9
+	jb		.Lgh256_128
+	vmovdqu64	OFF256_HP_REV+0(%rdi),   %zmm26
+	vmovdqu64	OFF256_HP_REV+64(%rdi),  %zmm27
+	vmovdqu64	OFF256_HP_REV+128(%rdi), %zmm28
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+.Lgh256_256_loop:
+	cmpq		$256, %r9
+	jb		.Lgh256_128
+	vmovdqu64	0(%r8), %zmm30
+	vpshufb		%zmm24, %zmm30, %zmm30
+	vpxord		%zmm15, %zmm30, %zmm30
+	vpshufd		$0x4e, %zmm30, %zmm31
+	vpxord		%zmm30, %zmm31, %zmm31
+	vpclmulqdq	$0x00, %zmm26, %zmm30, %zmm21
+	vpclmulqdq	$0x11, %zmm26, %zmm30, %zmm23
+	vpclmulqdq	$0x00, OFF256_HX_REV+0(%rdi), %zmm31, %zmm22
+
+	vmovdqu64	64(%r8), %zmm17
+	vpshufb		%zmm24, %zmm17, %zmm17
+	GHASH256_REG_ADD	%zmm17, %zmm27, 64
+	vmovdqu64	128(%r8), %zmm17
+	vpshufb		%zmm24, %zmm17, %zmm17
+	GHASH256_REG_ADD	%zmm17, %zmm28, 128
+	vmovdqu64	192(%r8), %zmm17
+	vpshufb		%zmm24, %zmm17, %zmm17
+	GHASH256_REG_ADD	%zmm17, %zmm29, 192
+	CLMUL256_FINISH_K
+	addq		$256, %r8
+	subq		$256, %r9
+	jmp		.Lgh256_256_loop
+
+.Lgh256_128:
+	cmpq		$128, %r9
+	jb		.Lgh256_64
+	vmovdqu64	OFF256_HP_REV+128(%rdi), %zmm28
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+	GHASH256_MEM_INIT	%r8, 0, %zmm28, 128, 1
+	vmovdqu64	64(%r8), %zmm17
+	vpshufb		%zmm24, %zmm17, %zmm17
+	GHASH256_REG_ADD	%zmm17, %zmm29, 192
+	CLMUL256_FINISH_K
+	addq		$128, %r8
+	subq		$128, %r9
+
+.Lgh256_64:
+	cmpq		$64, %r9
+	jb		.Lgh256_16
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+	GHASH256_MEM_INIT	%r8, 0, %zmm29, 192, 1
+	CLMUL256_FINISH_K
+	addq		$64, %r8
+	subq		$64, %r9
+
+.Lgh256_16:
+	cmpq		$16, %r9
+	jb		.Lgh256_rem
+	vmovdqu32	0(%r8), %xmm30
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	addq		$16, %r8
+	subq		$16, %r9
+	jmp		.Lgh256_16
+
+.Lgh256_rem:
+	testq		%r9, %r9
+	jz		.Lgh256_done
+	vpxord		%xmm30, %xmm30, %xmm30
+	vmovdqa32	%xmm30, STK_TMP(%rbp)
+	xorl		%r10d, %r10d
+.Lgh256_copy:
+	movzbl		(%r8, %r10), %r11d
+	movb		%r11b, STK_TMP(%rbp, %r10)
+	incq		%r10
+	cmpq		%r9, %r10
+	jb		.Lgh256_copy
+	vmovdqa32	STK_TMP(%rbp), %xmm30
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+.Lgh256_done:
+	ret
+
+.p2align 4
+.Lsp256_copy_fast:
+	cmpq		$64, %r9
+	jb		.Lscf256_32
+.Lscf256_64:
+	vmovdqu64	0(%r12), %zmm30
+	vmovdqu64	%zmm30, 0(%r8)
+	addq		$64, %r12
+	addq		$64, %r8
+	subq		$64, %r9
+	cmpq		$64, %r9
+	jae		.Lscf256_64
+.Lscf256_32:
+	cmpq		$32, %r9
+	jb		.Lscf256_16
+	vmovdqu64	0(%r12), %ymm30
+	vmovdqu64	%ymm30, 0(%r8)
+	addq		$32, %r12
+	addq		$32, %r8
+	subq		$32, %r9
+.Lscf256_16:
+	cmpq		$16, %r9
+	jb		.Lscf256_8
+	vmovdqu32	0(%r12), %xmm30
+	vmovdqu32	%xmm30, 0(%r8)
+	addq		$16, %r12
+	addq		$16, %r8
+	subq		$16, %r9
+.Lscf256_8:
+	cmpq		$8, %r9
+	jb		.Lscf256_4
+	movq		0(%r12), %rax
+	movq		%rax, 0(%r8)
+	addq		$8, %r12
+	addq		$8, %r8
+	subq		$8, %r9
+.Lscf256_4:
+	cmpq		$4, %r9
+	jb		.Lscf256_1
+	movl		0(%r12), %eax
+	movl		%eax, 0(%r8)
+	addq		$4, %r12
+	addq		$4, %r8
+	subq		$4, %r9
+.Lscf256_1:
+	testq		%r9, %r9
+	jz		.Lscf256_done
+.Lscf256_byte:
+	movzbl		0(%r12), %eax
+	movb		%al, 0(%r8)
+	incq		%r12
+	incq		%r8
+	decq		%r9
+	jnz		.Lscf256_byte
+.Lscf256_done:
+	ret
+
+.p2align 4
+.Lsp256_get_chunk:
+	movq		STK_PIECES_CUR(%rbp), %rsi
+	movq		STK_NPIECES_CUR(%rbp), %rcx
+.Lgc256_skip:
+	testq		%rcx, %rcx
+	jz		.Lgc256_contig_out
+	movq		0(%rsi), %rax
+	addq		8(%rsi), %rax
+	cmpq		%rbx, %rax
+	ja		.Lgc256_check_cov
+	addq		$24, %rsi
+	decq		%rcx
+	jmp		.Lgc256_skip
+
+.Lgc256_check_cov:
+	movq		%rsi, STK_PIECES_CUR(%rbp)
+	movq		%rcx, STK_NPIECES_CUR(%rbp)
+	leaq		(%rbx, %r9), %r11
+	movq		0(%rsi), %rdx
+	cmpq		%r11, %rdx
+	jae		.Lgc256_contig_out
+	cmpq		%rbx, %rdx
+	ja		.Lgc256_gather
+	cmpq		%r11, %rax
+	jb		.Lgc256_gather
+	movq		16(%rsi), %r12
+	addq		%rbx, %r12
+	subq		%rdx, %r12
+	ret
+
+.Lgc256_contig_out:
+	movq		%rsi, STK_PIECES_CUR(%rbp)
+	movq		%rcx, STK_NPIECES_CUR(%rbp)
+	movq		STK_ORIG_OUT(%rbp), %r12
+	addq		%rbx, %r12
+	ret
+
+.Lgc256_gather:
+	movq		%rbx, %r10
+	leaq		STK_GATHER(%rbp), %r8
+.Lgc256_gloop:
+	cmpq		%r11, %r10
+	jae		.Lgc256_gdone
+	testq		%rcx, %rcx
+	jz		.Lgc256_g_tail_gap
+	movq		0(%rsi), %rdx
+	cmpq		%r11, %rdx
+	jae		.Lgc256_g_tail_gap
+	cmpq		%r10, %rdx
+	jbe		.Lgc256_g_piece
+	movq		STK_ORIG_OUT(%rbp), %r12
+	addq		%r10, %r12
+	movq		%rdx, %r9
+	subq		%r10, %r9
+	call		.Lsp256_copy_fast
+	movq		0(%rsi), %r10
+.Lgc256_g_piece:
+	movq		0(%rsi), %rdx
+	movq		8(%rsi), %rax
+	addq		%rdx, %rax
+	movq		%rax, %r9
+	cmpq		%r11, %r9
+	cmovaq		%r11, %r9
+	movq		16(%rsi), %r12
+	addq		%r10, %r12
+	subq		%rdx, %r12
+	movq		%r9, %rdx
+	subq		%r10, %r9
+	movq		%rdx, %r10
+	pushq		%rax
+	call		.Lsp256_copy_fast
+	popq		%rax
+	cmpq		%r10, %rax
+	ja		.Lgc256_gloop
+	addq		$24, %rsi
+	decq		%rcx
+	jmp		.Lgc256_gloop
+
+.Lgc256_g_tail_gap:
+	movq		STK_ORIG_OUT(%rbp), %r12
+	addq		%r10, %r12
+	movq		%r11, %r9
+	subq		%r10, %r9
+	call		.Lsp256_copy_fast
+.Lgc256_gdone:
+	movq		%rsi, STK_PIECES_CUR(%rbp)
+	movq		%rcx, STK_NPIECES_CUR(%rbp)
+	leaq		STK_GATHER(%rbp), %r12
+	ret
+
+.p2align 4
+.Lgcm256_ctr_run:
+	testq		%r9, %r9
+	jz		.Lctr256_done
+	LOAD_CTR256	%eax
+.Lctr256_256:
+	cmpq		$256, %r9
+	jb		.Lctr256_128
+	AES4_256_R0
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9
+	AES4_256_ROUND	%zmm\rk
+	.endr
+	AES4_256_XOR_STORE	%r8, %r10
+	addq		$256, %r8
+	addq		$256, %r10
+	addl		$16, %eax
+	subq		$256, %r9
+	jmp		.Lctr256_256
+
+.Lctr256_128:
+	cmpq		$128, %r9
+	jb		.Lctr256_64
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpaddd		.Lgcm256_step4(%rip), %zmm16, %zmm18
+	vpaddd		.Lgcm256_step8(%rip), %zmm16, %zmm16
+	vpshufb		%zmm25, %zmm18, %zmm18
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%zmm0, %zmm18, %zmm18
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%zmm\rk, %zmm18, %zmm18
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%zmm31, %zmm17, %zmm17
+	vaesenc		%zmm31, %zmm18, %zmm18
+	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenclast	%zmm31, %zmm17, %zmm17
+	vaesenclast	%zmm31, %zmm18, %zmm18
+	vpxord		0(%r8), %zmm17, %zmm17
+	vpxord		64(%r8), %zmm18, %zmm18
+	vmovdqu64	%zmm17, 0(%r10)
+	vmovdqu64	%zmm18, 64(%r10)
+	addq		$128, %r8
+	addq		$128, %r10
+	addl		$8, %eax
+	subq		$128, %r9
+
+.Lctr256_64:
+	cmpq		$64, %r9
+	jb		.Lctr256_16
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpaddd		.Lgcm256_step4(%rip), %zmm16, %zmm16
+	vpxord		%zmm0, %zmm17, %zmm17
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm30
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm30
+	vaesenclast	%zmm30, %zmm17, %zmm17
+	vpxord		0(%r8), %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r10)
+	addq		$64, %r8
+	addq		$64, %r10
+	addl		$4, %eax
+	subq		$64, %r9
+
+.Lctr256_16:
+	cmpq		$16, %r9
+	jb		.Lctr256_rem
+	AES1_256_CTR	%eax
+	vpxord		0(%r8), %xmm30, %xmm30
+	vmovdqu32	%xmm30, 0(%r10)
+	addq		$16, %r8
+	addq		$16, %r10
+	incl		%eax
+	subq		$16, %r9
+	jmp		.Lctr256_16
+
+.Lctr256_rem:
+	testq		%r9, %r9
+	jz		.Lctr256_done
+	AES1_256_CTR	%eax
+	vmovdqa32	%xmm30, STK_TMP(%rbp)
+	xorl		%ecx, %ecx
+.Lctr256_byte:
+	movzbl		(%r8, %rcx), %r11d
+	xorb		STK_TMP(%rbp, %rcx), %r11b
+	movb		%r11b, (%r10, %rcx)
+	incq		%rcx
+	cmpq		%r9, %rcx
+	jb		.Lctr256_byte
+	vpxord		%xmm30, %xmm30, %xmm30
+	vmovdqa32	%xmm30, STK_TMP(%rbp)
+.Lctr256_done:
+	ret
+
+.p2align 4
+.Lgcm256_seal_stitched:
+	LOAD_CTR256	%r15d
+	cmpq		$256, %r14
+	jb		.Lss256_tail
+
+	vmovdqu64	OFF256_HP_REV+0(%rdi),   %zmm26
+	vmovdqu64	OFF256_HP_REV+64(%rdi),  %zmm27
+	vmovdqu64	OFF256_HP_REV+128(%rdi), %zmm28
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+
+	AES4_256_R0
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9
+	AES4_256_ROUND	%zmm\rk
+	.endr
+	AES4_256_XOR_STORE_BSWAP %r12, %r13
+	addq		$256, %r12
+	addq		$256, %r13
+	addl		$16, %r15d
+	subq		$256, %r14
+
+.p2align 4
+.Lss256_loop:
+	cmpq		$256, %r14
+	jb		.Lss256_drain
+
+	AES4_256_R0
+
+	GHASH256_REG_INIT	%zmm11, %zmm26, 0
+	AES4_256_ROUND		%zmm1
+
+	GHASH256_REG_ADD	%zmm12, %zmm27, 64
+	AES4_256_ROUND		%zmm2
+
+	GHASH256_REG_ADD	%zmm13, %zmm28, 128
+	AES4_256_ROUND		%zmm3
+
+	GHASH256_REG_ADD	%zmm14, %zmm29, 192
+	AES4_256_ROUND		%zmm4
+
+	AES4_256_ROUND		%zmm5
+	CLMUL256_FINISH_K
+	AES4_256_ROUND		%zmm6
+	AES4_256_ROUND		%zmm7
+	AES4_256_ROUND		%zmm8
+	AES4_256_ROUND		%zmm9
+	AES4_256_XOR_STORE_BSWAP %r12, %r13
+	addq		$256, %r12
+	addq		$256, %r13
+	addl		$16, %r15d
+	subq		$256, %r14
+	jmp		.Lss256_loop
+
+.Lss256_drain:
+	cmpq		$128, %r14
+	ja		.Lss256_drain_plain
+	cmpq		$64, %r14
+	jbe		.Lss256_drain_plain
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpaddd		.Lgcm256_step4(%rip), %zmm16, %zmm18
+	vpshufb		%zmm25, %zmm18, %zmm18
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%zmm0, %zmm18, %zmm18
+
+	GHASH256_REG_INIT	%zmm11, %zmm26, 0
+	vaesenc		%zmm1, %zmm17, %zmm17
+	vaesenc		%zmm1, %zmm18, %zmm18
+	GHASH256_REG_ADD	%zmm12, %zmm27, 64
+	vaesenc		%zmm2, %zmm17, %zmm17
+	vaesenc		%zmm2, %zmm18, %zmm18
+	GHASH256_REG_ADD	%zmm13, %zmm28, 128
+	vaesenc		%zmm3, %zmm17, %zmm17
+	vaesenc		%zmm3, %zmm18, %zmm18
+	GHASH256_REG_ADD	%zmm14, %zmm29, 192
+	vaesenc		%zmm4, %zmm17, %zmm17
+	vaesenc		%zmm4, %zmm18, %zmm18
+	vaesenc		%zmm5, %zmm17, %zmm17
+	vaesenc		%zmm5, %zmm18, %zmm18
+	CLMUL256_FINISH_K
+	.irp rk, 6, 7, 8, 9, 10
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%zmm\rk, %zmm18, %zmm18
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%zmm31, %zmm17, %zmm17
+	vaesenc		%zmm31, %zmm18, %zmm18
+	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenclast	%zmm31, %zmm17, %zmm17
+	vaesenclast	%zmm31, %zmm18, %zmm18
+	jmp		.Lss256_t128_emit
+
+.Lss256_drain_plain:
+	GHASH256_REG_INIT	%zmm11, %zmm26, 0
+	GHASH256_REG_ADD	%zmm12, %zmm27, 64
+	GHASH256_REG_ADD	%zmm13, %zmm28, 128
+	GHASH256_REG_ADD	%zmm14, %zmm29, 192
+	CLMUL256_FINISH_K
+
+.Lss256_tail:
+	cmpq		$64, %r14
+	jne		.Lss256_tail_gen
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpxord		%zmm0, %zmm17, %zmm17
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm30
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm30
+	vaesenclast	%zmm30, %zmm17, %zmm17
+	vpxord		0(%r12), %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r13)
+	vpshufb		%zmm24, %zmm17, %zmm17
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+	GHASH256_REG_INIT	%zmm17, %zmm29, 192
+	CLMUL256_FINISH_K
+	jmp		.Lss256_finish
+
+.Lss256_tail_gen:
+	cmpq		$128, %r14
+	ja		.Lss256_tail_slow
+	cmpq		$64, %r14
+	jbe		.Lss256_tail_slow
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpaddd		.Lgcm256_step4(%rip), %zmm16, %zmm18
+	vpshufb		%zmm25, %zmm18, %zmm18
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%zmm0, %zmm18, %zmm18
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%zmm\rk, %zmm18, %zmm18
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenc		%zmm31, %zmm17, %zmm17
+	vaesenc		%zmm31, %zmm18, %zmm18
+	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%zmm30, %zmm18, %zmm18
+	vaesenclast	%zmm31, %zmm17, %zmm17
+	vaesenclast	%zmm31, %zmm18, %zmm18
+.Lss256_t128_emit:
+	vpxord		0(%r12), %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r13)
+	vpshufb		%zmm24, %zmm17, %zmm17
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+	GHASH256_REG_INIT	%zmm17, %zmm29, 192
+	CLMUL256_FINISH_K
+	leaq		64(%r12), %r8
+	leaq		64(%r13), %r10
+	movq		%r14, %r9
+	subq		$64, %r9
+	cmpq		$49, %r9
+	jb		.Lss256_t128_lanes
+	movq		$-1, %rax
+	movl		$64, %ecx
+	subl		%r9d, %ecx
+	shrq		%cl, %rax
+	kmovq		%rax, %k1
+	vmovdqu8	0(%r8), %zmm30{%k1}{z}
+	vpxord		%zmm30, %zmm18, %zmm18
+	vmovdqu8	%zmm18, 0(%r10){%k1}
+	vmovdqu8	%zmm18, %zmm18{%k1}{z}
+	vpshufb		%zmm24, %zmm18, %zmm18
+	GHASH256_REG_INIT	%zmm18, %zmm29, 192
+	CLMUL256_FINISH_K
+	jmp		.Lss256_finish
+
+.Lss256_t128_lanes:
+	xorl		%ecx, %ecx
+	cmpq		$16, %r9
+	jb		.Lss256_t128_p0
+	vpxord		0(%r8), %xmm18, %xmm30
+	vmovdqu32	%xmm30, 0(%r10)
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	addq		$16, %rcx
+	subq		$16, %r9
+	jz		.Lss256_finish
+
+	vextracti32x4	$1, %zmm18, %xmm19
+	cmpq		$16, %r9
+	jb		.Lss256_t128_p1
+	vpxord		16(%r8), %xmm19, %xmm30
+	vmovdqu32	%xmm30, 16(%r10)
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	addq		$16, %rcx
+	subq		$16, %r9
+	jz		.Lss256_finish
+
+	vextracti32x4	$2, %zmm18, %xmm19
+	cmpq		$16, %r9
+	jb		.Lss256_t128_p1
+	vpxord		32(%r8), %xmm19, %xmm30
+	vmovdqu32	%xmm30, 32(%r10)
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	addq		$16, %rcx
+	subq		$16, %r9
+	jz		.Lss256_finish
+
+	vextracti32x4	$3, %zmm18, %xmm19
+	cmpq		$16, %r9
+	jb		.Lss256_t128_p1
+	vpxord		48(%r8), %xmm19, %xmm30
+	vmovdqu32	%xmm30, 48(%r10)
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	jmp		.Lss256_finish
+
+.Lss256_t128_p0:
+	vmovdqa32	%xmm18, %xmm19
+.Lss256_t128_p1:
+	vpxord		%xmm30, %xmm30, %xmm30
+	vmovdqa32	%xmm30, STK_TMP(%rbp)
+	xorl		%r11d, %r11d
+.Lss256_t128_bl:
+	movzbl		(%r8, %rcx), %eax
+	vpextrb		$0, %xmm19, %esi
+	xorb		%sil, %al
+	vpsrldq		$1, %xmm19, %xmm19
+	movb		%al, (%r10, %rcx)
+	movb		%al, STK_TMP(%rbp, %r11)
+	incq		%rcx
+	incq		%r11
+	cmpq		%r9, %r11
+	jb		.Lss256_t128_bl
+	vmovdqa32	STK_TMP(%rbp), %xmm30
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	jmp		.Lss256_finish
+
+.Lss256_tail_slow:
+	movq		%r13, STK_TAIL_OUT(%rbp)
+	movq		%r14, STK_TAIL_REM(%rbp)
+	movq		%r12, %r8
+	movq		%r14, %r9
+	movq		%r13, %r10
+	movl		%r15d, %eax
+	call		.Lgcm256_ctr_run
+	movq		STK_TAIL_OUT(%rbp), %r8
+	movq		STK_TAIL_REM(%rbp), %r9
+	call		.Lgcm256_ghash_buf
+
+.Lss256_finish:
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF256_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	movl		$1, %r10d
+	AES1_256_CTR	%r10d
+	vpxord		%xmm15, %xmm30, %xmm30
+	ret
+
+.p2align 4
+.Lgcm256_open_stitched:
+	LOAD_CTR256	%r15d
+	cmpq		$256, %r14
+	jb		.Los256_tail
+
+	vmovdqu64	OFF256_HP_REV+0(%rdi),   %zmm11
+	vmovdqu64	OFF256_HP_REV+64(%rdi),  %zmm12
+	vmovdqu64	OFF256_HP_REV+128(%rdi), %zmm13
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm14
+
+.p2align 4
+.Los256_loop:
+	cmpq		$256, %r14
+	jb		.Los256_tail
+
+	AES4_256_R0
+
+	GHASH256_MEM_INIT	%r12, 0,   %zmm11, 0,   1
+	AES4_256_ROUND		%zmm1
+
+	GHASH256_MEM_ADD_OPEN	%r12, 64,  %zmm12, 64
+	AES4_256_ROUND		%zmm2
+
+	GHASH256_MEM_ADD_OPEN	%r12, 128, %zmm13, 128
+	AES4_256_ROUND		%zmm3
+
+	GHASH256_MEM_ADD_OPEN	%r12, 192, %zmm14, 192
+	AES4_256_ROUND		%zmm4
+
+	AES4_256_ROUND		%zmm5
+	CLMUL256_FINISH_K
+	AES4_256_ROUND		%zmm6
+	AES4_256_ROUND		%zmm7
+	AES4_256_ROUND		%zmm8
+	AES4_256_ROUND		%zmm9
+	AES4_256_XOR_STORE	%r12, %r13
+	addq		$256, %r12
+	addq		$256, %r13
+	addl		$16, %r15d
+	subq		$256, %r14
+	jmp		.Los256_loop
+
+.Los256_tail:
+	movq		%r12, %r8
+	movq		%r14, %r9
+	call		.Lgcm256_ghash_buf
+	movq		%r12, %r8
+	movq		%r14, %r9
+	movq		%r13, %r10
+	movl		%r15d, %eax
+	call		.Lgcm256_ctr_run
+
+	vmovdqa32	STK_LENS(%rbp), %xmm30
+	GF256_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	movl		$1, %r10d
+	AES1_256_CTR	%r10d
+	vpxord		%xmm15, %xmm30, %xmm30
+	ret
+
+/*
+ * void hw_gcm256_vaes512_seal_asm(const hw_aes256gcm *g, const uint8_t nonce[12],
+ *                                 const uint8_t *aad, size_t aad_len,
+ *                                 const uint8_t *in, size_t len, uint8_t *out);
+ */
+.p2align 4
+.globl hw_gcm256_vaes512_seal_asm
+.type hw_gcm256_vaes512_seal_asm, @function
+hw_gcm256_vaes512_seal_asm:
+	GCM256_ENTER
+	movq		STK_SIZE+56(%rsp), %r13
+	movq		%r8, %r12
+	movq		%r9, %r14
+	movq		%rdx, %rbx
+	movq		%rcx, %r15
+	movq		%r13, STK_ORIG_OUT(%rbp)
+	movq		%r14, STK_ORIG_LEN(%rbp)
+
+	LOAD_KEYS256_AND_J0
+
+	movq		%r14, %r10
+	shlq		$3, %r10
+	movq		%r15, %r11
+	shlq		$3, %r11
+	movq		%r10, STK_LENS+0(%rbp)
+	movq		%r11, STK_LENS+8(%rbp)
+
+	movq		%rbx, %r8
+	movq		%r15, %r9
+	call		.Lgcm256_ghash_buf
+
+	movl		$2, %r15d
+	call		.Lgcm256_seal_stitched
+
+	movq		STK_ORIG_OUT(%rbp), %r13
+	movq		STK_ORIG_LEN(%rbp), %r14
+	vmovdqu32	%xmm30, (%r13, %r14)
+	GCM256_LEAVE_AVX
+.size hw_gcm256_vaes512_seal_asm, .-hw_gcm256_vaes512_seal_asm
+
+/*
+ * int hw_gcm256_vaes512_open_asm(const hw_aes256gcm *g, const uint8_t nonce[12],
+ *                                const uint8_t *aad, size_t aad_len,
+ *                                const uint8_t *in, size_t len, uint8_t *out);
+ * Note: len excludes the 16-byte tag (caller strips tag length).
+ */
+.p2align 4
+.globl hw_gcm256_vaes512_open_asm
+.type hw_gcm256_vaes512_open_asm, @function
+hw_gcm256_vaes512_open_asm:
+	GCM256_ENTER
+	movq		STK_SIZE+56(%rsp), %r13
+	movq		%r8, %r12
+	movq		%r9, %r14
+	movq		%rdx, %rbx
+	movq		%rcx, %r15
+	movq		%r12, STK_ORIG_IN(%rbp)
+	movq		%r13, STK_ORIG_OUT(%rbp)
+	movq		%r14, STK_ORIG_LEN(%rbp)
+
+	LOAD_KEYS256_AND_J0
+
+	movq		%r14, %r10
+	shlq		$3, %r10
+	movq		%r15, %r11
+	shlq		$3, %r11
+	movq		%r10, STK_LENS+0(%rbp)
+	movq		%r11, STK_LENS+8(%rbp)
+
+	movq		%rbx, %r8
+	movq		%r15, %r9
+	call		.Lgcm256_ghash_buf
+
+	movl		$2, %r15d
+	call		.Lgcm256_open_stitched
+
+	movq		STK_ORIG_IN(%rbp), %r8
+	movq		STK_ORIG_LEN(%rbp), %rcx
+	vpxord		(%r8, %rcx), %xmm30, %xmm30
+	vptestmd	%xmm30, %xmm30, %k1
+	kmovb		%k1, %eax
+	testl		%eax, %eax
+	jz		.Lopen256_ok
+
+	testq		%rcx, %rcx
+	jz		.Lopen256_fail
+	pushq		%rdi
+	movq		STK_ORIG_OUT(%rbp), %rdi
+	xorl		%eax, %eax
+	rep		stosb
+	popq		%rdi
+.Lopen256_fail:
+	movl		$-1, %eax
+	GCM256_LEAVE_AVX
+
+.Lopen256_ok:
+	xorl		%eax, %eax
+	GCM256_LEAVE_AVX
+.size hw_gcm256_vaes512_open_asm, .-hw_gcm256_vaes512_open_asm
+
+/*
+ * void hw_gcm256_vaes512_seal_pieces_asm(const hw_aes256gcm *g, const uint8_t nonce[12],
+ *                                        const uint8_t *aad, size_t aad_len,
+ *                                        uint8_t *out, size_t len,
+ *                                        const hw_aead_piece *pieces, size_t npieces);
+ */
+.p2align 4
+.globl hw_gcm256_vaes512_seal_pieces_asm
+.type hw_gcm256_vaes512_seal_pieces_asm, @function
+hw_gcm256_vaes512_seal_pieces_asm:
+	GCM256_ENTER
+	movq		STK_SIZE+56(%rsp), %r12
+	movq		STK_SIZE+64(%rsp), %r15
+	movq		%rdx, STK_AAD(%rbp)
+	movq		%rcx, STK_AAD_LEN(%rbp)
+	movq		%r8, STK_ORIG_OUT(%rbp)
+	movq		%r9, STK_ORIG_LEN(%rbp)
+	movq		%r12, STK_ORIG_IN(%rbp)
+	movq		%r15, STK_NPIECES(%rbp)
+
+	LOAD_KEYS256_AND_J0
+
+	movq		STK_ORIG_LEN(%rbp), %r14
+	movq		STK_AAD_LEN(%rbp), %r11
+	movq		%r14, %r10
+	shlq		$3, %r10
+	shlq		$3, %r11
+	movq		%r10, STK_LENS+0(%rbp)
+	movq		%r11, STK_LENS+8(%rbp)
+
+	testq		%r15, %r15
+	jnz		.Lsp256_check1
+	movq		STK_AAD(%rbp), %r8
+	movq		STK_AAD_LEN(%rbp), %r9
+	call		.Lgcm256_ghash_buf
+	movq		STK_ORIG_OUT(%rbp), %r12
+	movq		%r12, %r13
+	movq		STK_ORIG_LEN(%rbp), %r14
+	movl		$2, %r15d
+	call		.Lgcm256_seal_stitched
+	jmp		.Lsp256_store_tag
+
+.Lsp256_check1:
+	cmpq		$1, %r15
+	jne		.Lsp256_general
+	cmpq		$64, %r14
+	jb		.Lsp256_general
+	movq		0(%r12), %r13
+	movq		8(%r12), %rax
+	leaq		(%r13, %rax), %rcx
+	cmpq		%r14, %rcx
+	jne		.Lsp256_general
+	leaq		15(%r13), %rbx
+	andq		$-16, %rbx
+	cmpq		%r14, %rbx
+	ja		.Lsp256_general
+
+	movq		16(%r12), %r12
+	movq		%rbx, %rcx
+	subq		%r13, %rcx
+	movq		STK_ORIG_OUT(%rbp), %r10
+	jz		.Lsp256_1_nocopy
+	xorl		%eax, %eax
+.Lsp256_1_copy:
+	movzbl		(%r12, %rax), %edx
+	addq		%r13, %rax
+	movb		%dl, (%r10, %rax)
+	subq		%r13, %rax
+	incq		%rax
+	cmpq		%rcx, %rax
+	jb		.Lsp256_1_copy
+.Lsp256_1_nocopy:
+	addq		%rcx, %r12
+	movq		%rbx, STK_TAIL_OUT(%rbp)
+	movq		%r12, STK_TAIL_REM(%rbp)
+
+	testq		%rbx, %rbx
+	jz		.Lsp256_1_ghash
+	movq		%r10, %r8
+	movq		%rbx, %r9
+	movl		$2, %eax
+	call		.Lgcm256_ctr_run
+
+.Lsp256_1_ghash:
+	movq		STK_AAD(%rbp), %r8
+	movq		STK_AAD_LEN(%rbp), %r9
+	call		.Lgcm256_ghash_buf
+	movq		STK_TAIL_OUT(%rbp), %rbx
+	testq		%rbx, %rbx
+	jz		.Lsp256_1_stitch
+	movq		STK_ORIG_OUT(%rbp), %r8
+	movq		%rbx, %r9
+	call		.Lgcm256_ghash_buf
+
+.Lsp256_1_stitch:
+	movq		STK_TAIL_REM(%rbp), %r12
+	movq		STK_ORIG_OUT(%rbp), %r13
+	addq		%rbx, %r13
+	movq		STK_ORIG_LEN(%rbp), %r14
+	subq		%rbx, %r14
+	shrq		$4, %rbx
+	leal		2(%rbx), %r15d
+	call		.Lgcm256_seal_stitched
+	jmp		.Lsp256_store_tag
+
+.Lsp256_general:
+	movq		STK_ORIG_IN(%rbp), %rax
+	movq		STK_NPIECES(%rbp), %rcx
+	movq		%rax, STK_PIECES_CUR(%rbp)
+	movq		%rcx, STK_NPIECES_CUR(%rbp)
+
+	movq		STK_AAD(%rbp), %r8
+	movq		STK_AAD_LEN(%rbp), %r9
+	call		.Lgcm256_ghash_buf
+
+	movq		STK_ORIG_OUT(%rbp), %r13
+	movq		STK_ORIG_LEN(%rbp), %r14
+	xorq		%rbx, %rbx
+	movl		$2, %r15d
+	LOAD_CTR256	%r15d
+
+	cmpq		$256, %r14
+	jae		.Lspg256_256
+	testq		%r14, %r14
+	jz		.Lspg256_empty
+	movq		%r14, %r9
+	call		.Lsp256_get_chunk
+	call		.Lss256_tail
+	jmp		.Lsp256_store_tag
+
+.Lspg256_empty:
+	call		.Lss256_finish
+	jmp		.Lsp256_store_tag
+
+.Lspg256_256:
+	vmovdqu64	OFF256_HP_REV+0(%rdi),   %zmm26
+	vmovdqu64	OFF256_HP_REV+64(%rdi),  %zmm27
+	vmovdqu64	OFF256_HP_REV+128(%rdi), %zmm28
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+
+	movl		$256, %r9d
+	call		.Lsp256_get_chunk
+	AES4_256_R0
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9
+	AES4_256_ROUND	%zmm\rk
+	.endr
+	AES4_256_XOR_STORE_BSWAP %r12, %r13
+	addq		$256, %rbx
+	addq		$256, %r13
+	addl		$16, %r15d
+	subq		$256, %r14
+
+.p2align 4
+.Lspg256_loop:
+	cmpq		$256, %r14
+	jb		.Lspg256_tail
+	movl		$256, %r9d
+	call		.Lsp256_get_chunk
+
+	AES4_256_R0
+
+	GHASH256_REG_INIT	%zmm11, %zmm26, 0
+	AES4_256_ROUND		%zmm1
+
+	GHASH256_REG_ADD	%zmm12, %zmm27, 64
+	AES4_256_ROUND		%zmm2
+
+	GHASH256_REG_ADD	%zmm13, %zmm28, 128
+	AES4_256_ROUND		%zmm3
+
+	GHASH256_REG_ADD	%zmm14, %zmm29, 192
+	AES4_256_ROUND		%zmm4
+
+	AES4_256_ROUND		%zmm5
+	CLMUL256_FINISH_K
+	AES4_256_ROUND		%zmm6
+	AES4_256_ROUND		%zmm7
+	AES4_256_ROUND		%zmm8
+	AES4_256_ROUND		%zmm9
+	AES4_256_XOR_STORE_BSWAP %r12, %r13
+	addq		$256, %rbx
+	addq		$256, %r13
+	addl		$16, %r15d
+	subq		$256, %r14
+	jmp		.Lspg256_loop
+
+.Lspg256_tail:
+	testq		%r14, %r14
+	jz		.Lspg256_drain_zero
+	movq		%r14, %r9
+	call		.Lsp256_get_chunk
+.Lspg256_drain_zero:
+	call		.Lss256_drain
+
+.Lsp256_store_tag:
+	movq		STK_ORIG_OUT(%rbp), %r10
+	movq		STK_ORIG_LEN(%rbp), %r11
+	vmovdqu32	%xmm30, (%r10, %r11)
+	GCM256_LEAVE_AVX
+.size hw_gcm256_vaes512_seal_pieces_asm, .-hw_gcm256_vaes512_seal_pieces_asm
+
+/* ============================================================================
+ * Part 2: Pure 128-bit SSE4.1 + SSSE3 + AES-NI + PCLMULQDQ (no AVX required)
+ * ============================================================================ */
+
+/* Single-block AES-256 encrypt: in=%xmm0, rk_sw at %rdi, out=%xmm0. Clobbers %xmm1. */
+.macro SSE_AES256_BLOCK
+	movdqu		OFF256_RK_SW+0(%rdi), %xmm1
+	pxor		%xmm1, %xmm0
+	.irp off, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208
+	movdqu		OFF256_RK_SW+\off(%rdi), %xmm1
+	aesenc		%xmm1, %xmm0
+	.endr
+	movdqu		OFF256_RK_SW+224(%rdi), %xmm1
+	aesenclast	%xmm1, %xmm0
+.endm
+
+/*
+ * void hw_aes256_encrypt_aesni_asm(const uint8_t rk_sw[15*16], const uint8_t in[16],
+ *                                  uint8_t out[16]);
+ */
+.p2align 4
+.globl hw_aes256_encrypt_aesni_asm
+.type hw_aes256_encrypt_aesni_asm, @function
+hw_aes256_encrypt_aesni_asm:
+	movdqu		(%rsi), %xmm0
+	movdqu		0(%rdi), %xmm1
+	pxor		%xmm1, %xmm0
+	.irp off, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208
+	movdqu		\off(%rdi), %xmm1
+	aesenc		%xmm1, %xmm0
+	.endr
+	movdqu		224(%rdi), %xmm1
+	aesenclast	%xmm1, %xmm0
+	movdqu		%xmm0, (%rdx)
+	ret
+.size hw_aes256_encrypt_aesni_asm, .-hw_aes256_encrypt_aesni_asm
+
+/* GF(2^128) multiply: %xmm0 = %xmm0 * %xmm1 (reflected GCM mod x^128+x^7+x^2+x+1).
+ * Clobbers: %xmm2..%xmm7. */
+.p2align 4
+.Lsse_gf_mul:
+	movdqa		%xmm0, %xmm2
+	movdqa		%xmm0, %xmm3
+	pclmulqdq	$0x00, %xmm1, %xmm2		/* lo */
+	pclmulqdq	$0x11, %xmm1, %xmm3		/* hi */
+	pshufd		$0x4e, %xmm0, %xmm4
+	pxor		%xmm0, %xmm4
+	pshufd		$0x4e, %xmm1, %xmm5
+	pxor		%xmm1, %xmm5
+	pclmulqdq	$0x00, %xmm5, %xmm4		/* mid_raw */
+	pxor		%xmm2, %xmm4
+	pxor		%xmm3, %xmm4			/* mid = mid_raw ^ lo ^ hi */
+
+	movdqa		%xmm4, %xmm5
+	pslldq		$8, %xmm4
+	psrldq		$8, %xmm5
+	pxor		%xmm4, %xmm2			/* lo ^= mid << 64 */
+	pxor		%xmm5, %xmm3			/* hi ^= mid >> 64 */
+
+	/* Shift 256-bit (hi:lo) left by 1 bit */
+	movdqa		%xmm2, %xmm4
+	movdqa		%xmm3, %xmm5
+	psrld		$31, %xmm4
+	psrld		$31, %xmm5
+	pslld		$1, %xmm2
+	pslld		$1, %xmm3
+	pslldq		$4, %xmm5
+	por		%xmm5, %xmm3
+	movdqa		%xmm4, %xmm5
+	psrldq		$12, %xmm5
+	por		%xmm5, %xmm3
+	pslldq		$4, %xmm4
+	por		%xmm4, %xmm2
+
+	/* Gueron 2-PCLMULQDQ Barrett fold */
+	movdqa		.Lgcm256_poly(%rip), %xmm6
+	movdqa		%xmm2, %xmm4
+	pclmulqdq	$0x10, %xmm6, %xmm4
+	pshufd		$0x4e, %xmm2, %xmm2
+	pxor		%xmm4, %xmm2
+	movdqa		%xmm2, %xmm4
+	pclmulqdq	$0x10, %xmm6, %xmm4
+	pshufd		$0x4e, %xmm2, %xmm2
+	pxor		%xmm4, %xmm2
+	pxor		%xmm3, %xmm2
+	movdqa		%xmm2, %xmm0
+	ret
+
+/*
+ * void hw_gcm256_aesni_init_asm(hw_aes256gcm *g);
+ * Assumes rk_sw[15*16] is already populated at OFF256_RK_SW(%rdi).
+ * Fills H^1..H^16 at OFF256_H1(%rdi), hp_rev at OFF256_HP_REV(%rdi), hx_rev at OFF256_HX_REV(%rdi).
+ */
+.p2align 4
+.globl hw_gcm256_aesni_init_asm
+.type hw_gcm256_aesni_init_asm, @function
+hw_gcm256_aesni_init_asm:
+	pxor		%xmm0, %xmm0
+	SSE_AES256_BLOCK
+	movdqa		.Lgcm256_bswap(%rip), %xmm8
+	pshufb		%xmm8, %xmm0
+	movdqa		%xmm0, %xmm9			/* h = H^1 */
+	movdqa		%xmm0, %xmm10			/* p = H^1 */
+	xorl		%ecx, %ecx
+.Linit_loop:
+	movdqu		%xmm10, OFF256_H1(%rdi, %rcx)
+	movl		$240, %eax
+	subl		%ecx, %eax			/* rev_off = (15 - i) * 16 */
+	movdqu		%xmm10, OFF256_HP_REV(%rdi, %rax)
+	movdqa		%xmm10, %xmm11
+	pshufd		$0x4e, %xmm11, %xmm11
+	pxor		%xmm10, %xmm11
+	movdqu		%xmm11, OFF256_HX_REV(%rdi, %rax)
+	addq		$16, %rcx
+	cmpq		$256, %rcx
+	je		.Linit_done
+	movdqa		%xmm10, %xmm0
+	movdqa		%xmm9, %xmm1
+	call		.Lsse_gf_mul
+	movdqa		%xmm0, %xmm10
+	jmp		.Linit_loop
+.Linit_done:
+	ret
+.size hw_gcm256_aesni_init_asm, .-hw_gcm256_aesni_init_asm
+
+/* Internal SSE helper: GHASH %r9 bytes at %r8 into %xmm15 (y).
+ * Preserves %rdi, %rbp, %xmm14 (bswap mask). Clobbers %xmm0..%xmm7, %r8..%r11. */
+.p2align 4
+.Lsse_ghash_buf:
+.Lsgh_16:
+	cmpq		$16, %r9
+	jb		.Lsgh_rem
+	movdqu		(%r8), %xmm0
+	pshufb		%xmm14, %xmm0
+	pxor		%xmm15, %xmm0
+	movdqu		OFF256_H1(%rdi), %xmm1
+	call		.Lsse_gf_mul
+	movdqa		%xmm0, %xmm15
+	addq		$16, %r8
+	subq		$16, %r9
+	jmp		.Lsgh_16
+.Lsgh_rem:
+	testq		%r9, %r9
+	jz		.Lsgh_done
+	pxor		%xmm0, %xmm0
+	movdqa		%xmm0, STK_TMP(%rbp)
+	xorl		%r10d, %r10d
+.Lsgh_cp:
+	movzbl		(%r8, %r10), %r11d
+	movb		%r11b, STK_TMP(%rbp, %r10)
+	incq		%r10
+	cmpq		%r9, %r10
+	jb		.Lsgh_cp
+	movdqa		STK_TMP(%rbp), %xmm0
+	pshufb		%xmm14, %xmm0
+	pxor		%xmm15, %xmm0
+	movdqu		OFF256_H1(%rdi), %xmm1
+	call		.Lsse_gf_mul
+	movdqa		%xmm0, %xmm15
+.Lsgh_done:
+	ret
+
+/* Internal SSE helper: CTR encrypt %r9 bytes from %r8 to %r10 starting at counter %eax.
+ * Preserves %rdi, %rbp, %xmm14, %xmm15. */
+.p2align 4
+.Lsse_ctr_run:
+	movl		%eax, %r11d
+.Lsctr_16:
+	cmpq		$16, %r9
+	jb		.Lsctr_rem
+	movl		%r11d, %ecx
+	bswapl		%ecx
+	movdqa		STK_J0(%rbp), %xmm0
+	pinsrd		$3, %ecx, %xmm0
+	SSE_AES256_BLOCK
+	movdqu		(%r8), %xmm2
+	pxor		%xmm2, %xmm0
+	movdqu		%xmm0, (%r10)
+	addq		$16, %r8
+	addq		$16, %r10
+	incl		%r11d
+	subq		$16, %r9
+	jmp		.Lsctr_16
+.Lsctr_rem:
+	testq		%r9, %r9
+	jz		.Lsctr_done
+	movl		%r11d, %ecx
+	bswapl		%ecx
+	movdqa		STK_J0(%rbp), %xmm0
+	pinsrd		$3, %ecx, %xmm0
+	SSE_AES256_BLOCK
+	movdqa		%xmm0, STK_TMP(%rbp)
+	xorl		%ecx, %ecx
+.Lsctr_byte:
+	movzbl		(%r8, %rcx), %eax
+	xorb		STK_TMP(%rbp, %rcx), %al
+	movb		%al, (%r10, %rcx)
+	incq		%rcx
+	cmpq		%r9, %rcx
+	jb		.Lsctr_byte
+	pxor		%xmm0, %xmm0
+	movdqa		%xmm0, STK_TMP(%rbp)
+.Lsctr_done:
+	ret
+
+/* Internal SSE helper: finish GHASH(lens) and XOR E(J0|1) -> %xmm0. */
+.p2align 4
+.Lsse_finish_tag:
+	movdqa		STK_LENS(%rbp), %xmm0
+	pxor		%xmm15, %xmm0
+	movdqu		OFF256_H1(%rdi), %xmm1
+	call		.Lsse_gf_mul
+	pshufb		%xmm14, %xmm0
+	movdqa		%xmm0, %xmm15
+	movl		$0x01000000, %eax		/* be32(1) */
+	movdqa		STK_J0(%rbp), %xmm0
+	pinsrd		$3, %eax, %xmm0
+	SSE_AES256_BLOCK
+	pxor		%xmm15, %xmm0
+	ret
+
+/*
+ * void hw_gcm256_aesni_seal_asm(const hw_aes256gcm *g, const uint8_t nonce[12],
+ *                               const uint8_t *aad, size_t aad_len,
+ *                               const uint8_t *in, size_t len, uint8_t *out);
+ */
+.p2align 4
+.globl hw_gcm256_aesni_seal_asm
+.type hw_gcm256_aesni_seal_asm, @function
+hw_gcm256_aesni_seal_asm:
+	GCM256_ENTER
+	movq		STK_SIZE+56(%rsp), %r13		/* out */
+	movq		%r8, %r12			/* in */
+	movq		%r9, %r14			/* len */
+	movq		%rdx, %rbx			/* aad */
+	movq		%rcx, %r15			/* aad_len */
+	movq		%r13, STK_ORIG_OUT(%rbp)
+	movq		%r14, STK_ORIG_LEN(%rbp)
+
+	movq		0(%rsi), %rax
+	movl		8(%rsi), %edx
+	movq		%rax, STK_J0+0(%rbp)
+	movl		%edx, STK_J0+8(%rbp)
+	movl		$0, STK_J0+12(%rbp)
+	movq		%r14, %rax
+	shlq		$3, %rax
+	movq		%r15, %rdx
+	shlq		$3, %rdx
+	movq		%rax, STK_LENS+0(%rbp)
+	movq		%rdx, STK_LENS+8(%rbp)
+	movdqa		.Lgcm256_bswap(%rip), %xmm14
+	pxor		%xmm15, %xmm15
+
+	movq		%rbx, %r8
+	movq		%r15, %r9
+	call		.Lsse_ghash_buf
+
+	movq		%r12, %r8
+	movq		%r14, %r9
+	movq		%r13, %r10
+	movl		$2, %eax
+	call		.Lsse_ctr_run
+
+	movq		STK_ORIG_OUT(%rbp), %r8
+	movq		STK_ORIG_LEN(%rbp), %r9
+	call		.Lsse_ghash_buf
+
+	call		.Lsse_finish_tag
+	movq		STK_ORIG_OUT(%rbp), %r13
+	movq		STK_ORIG_LEN(%rbp), %r14
+	movdqu		%xmm0, (%r13, %r14)
+	GCM256_LEAVE_SSE
+.size hw_gcm256_aesni_seal_asm, .-hw_gcm256_aesni_seal_asm
+
+/*
+ * int hw_gcm256_aesni_open_asm(const hw_aes256gcm *g, const uint8_t nonce[12],
+ *                              const uint8_t *aad, size_t aad_len,
+ *                              const uint8_t *in, size_t len, uint8_t *out);
+ * Note: len excludes the 16-byte tag.
+ */
+.p2align 4
+.globl hw_gcm256_aesni_open_asm
+.type hw_gcm256_aesni_open_asm, @function
+hw_gcm256_aesni_open_asm:
+	GCM256_ENTER
+	movq		STK_SIZE+56(%rsp), %r13
+	movq		%r8, %r12
+	movq		%r9, %r14
+	movq		%rdx, %rbx
+	movq		%rcx, %r15
+	movq		%r12, STK_ORIG_IN(%rbp)
+	movq		%r13, STK_ORIG_OUT(%rbp)
+	movq		%r14, STK_ORIG_LEN(%rbp)
+
+	movq		0(%rsi), %rax
+	movl		8(%rsi), %edx
+	movq		%rax, STK_J0+0(%rbp)
+	movl		%edx, STK_J0+8(%rbp)
+	movl		$0, STK_J0+12(%rbp)
+	movq		%r14, %rax
+	shlq		$3, %rax
+	movq		%r15, %rdx
+	shlq		$3, %rdx
+	movq		%rax, STK_LENS+0(%rbp)
+	movq		%rdx, STK_LENS+8(%rbp)
+	movdqa		.Lgcm256_bswap(%rip), %xmm14
+	pxor		%xmm15, %xmm15
+
+	movq		%rbx, %r8
+	movq		%r15, %r9
+	call		.Lsse_ghash_buf
+
+	movq		%r12, %r8
+	movq		%r14, %r9
+	call		.Lsse_ghash_buf
+
+	call		.Lsse_finish_tag
+
+	movq		STK_ORIG_IN(%rbp), %r8
+	movq		STK_ORIG_LEN(%rbp), %rcx
+	movdqu		(%r8, %rcx), %xmm1
+	pxor		%xmm1, %xmm0
+	ptest		%xmm0, %xmm0
+	jz		.Lsse_open_ok
+
+	testq		%rcx, %rcx
+	jz		.Lsse_open_fail
+	pushq		%rdi
+	movq		STK_ORIG_OUT(%rbp), %rdi
+	xorl		%eax, %eax
+	rep		stosb
+	popq		%rdi
+.Lsse_open_fail:
+	movl		$-1, %eax
+	GCM256_LEAVE_SSE
+
+.Lsse_open_ok:
+	movq		STK_ORIG_IN(%rbp), %r8
+	movq		STK_ORIG_LEN(%rbp), %r9
+	movq		STK_ORIG_OUT(%rbp), %r10
+	movl		$2, %eax
+	call		.Lsse_ctr_run
+	xorl		%eax, %eax
+	GCM256_LEAVE_SSE
+.size hw_gcm256_aesni_open_asm, .-hw_gcm256_aesni_open_asm
+
+/*
+ * void hw_gcm256_aesni_seal_pieces_asm(const hw_aes256gcm *g, const uint8_t nonce[12],
+ *                                      const uint8_t *aad, size_t aad_len,
+ *                                      uint8_t *out, size_t len,
+ *                                      const hw_aead_piece *pieces, size_t npieces);
+ */
+.p2align 4
+.globl hw_gcm256_aesni_seal_pieces_asm
+.type hw_gcm256_aesni_seal_pieces_asm, @function
+hw_gcm256_aesni_seal_pieces_asm:
+	GCM256_ENTER
+	movq		STK_SIZE+56(%rsp), %r12		/* pieces */
+	movq		STK_SIZE+64(%rsp), %r15		/* npieces */
+	movq		%rdx, STK_AAD(%rbp)
+	movq		%rcx, STK_AAD_LEN(%rbp)
+	movq		%r8, STK_ORIG_OUT(%rbp)
+	movq		%r9, STK_ORIG_LEN(%rbp)
+
+	movq		0(%rsi), %rax
+	movl		8(%rsi), %edx
+	movq		%rax, STK_J0+0(%rbp)
+	movl		%edx, STK_J0+8(%rbp)
+	movl		$0, STK_J0+12(%rbp)
+	movq		%r9, %rax
+	shlq		$3, %rax
+	movq		%rcx, %rdx
+	shlq		$3, %rdx
+	movq		%rax, STK_LENS+0(%rbp)
+	movq		%rdx, STK_LENS+8(%rbp)
+	movdqa		.Lgcm256_bswap(%rip), %xmm14
+	pxor		%xmm15, %xmm15
+
+	/* First pass: materialize full ciphertext into out via CTR per gap/piece. */
+	movq		%r12, %rsi			/* piece ptr */
+	movq		%r15, %rbx			/* remaining pieces */
+	xorq		%r13, %r13			/* pos = 0 */
+	movq		STK_ORIG_OUT(%rbp), %r14	/* out */
+.Lsse_sp_loop:
+	testq		%rbx, %rbx
+	jz		.Lsse_sp_tail
+	movq		0(%rsi), %rax			/* p->at */
+	cmpq		%r13, %rax
+	jbe		.Lsse_sp_piece
+	/* Encrypt gap [pos, p->at) in place in out */
+	movq		%rax, %r9
+	subq		%r13, %r9
+	leaq		(%r14, %r13), %r8
+	movq		%r8, %r10
+	movq		%r13, %rax
+	call		.Lsse_ctr_from_pos
+	movq		0(%rsi), %r13
+.Lsse_sp_piece:
+	/* Encrypt piece [p->at, p->at + p->len) from p->src to out + p->at */
+	movq		16(%rsi), %r8
+	movq		8(%rsi), %r9
+	leaq		(%r14, %r13), %r10
+	movq		%r13, %rax
+	call		.Lsse_ctr_from_pos
+	addq		8(%rsi), %r13
+	addq		$24, %rsi
+	decq		%rbx
+	jmp		.Lsse_sp_loop
+
+.Lsse_sp_tail:
+	movq		STK_ORIG_LEN(%rbp), %rax
+	cmpq		%r13, %rax
+	jbe		.Lsse_sp_ghash
+	movq		%rax, %r9
+	subq		%r13, %r9
+	leaq		(%r14, %r13), %r8
+	movq		%r8, %r10
+	movq		%r13, %rax
+	call		.Lsse_ctr_from_pos
+
+.Lsse_sp_ghash:
+	movq		STK_AAD(%rbp), %r8
+	movq		STK_AAD_LEN(%rbp), %r9
+	call		.Lsse_ghash_buf
+	movq		STK_ORIG_OUT(%rbp), %r8
+	movq		STK_ORIG_LEN(%rbp), %r9
+	call		.Lsse_ghash_buf
+	call		.Lsse_finish_tag
+	movq		STK_ORIG_OUT(%rbp), %r10
+	movq		STK_ORIG_LEN(%rbp), %r11
+	movdqu		%xmm0, (%r10, %r11)
+	GCM256_LEAVE_SSE
+.size hw_gcm256_aesni_seal_pieces_asm, .-hw_gcm256_aesni_seal_pieces_asm
+
+/* Helper: CTR encrypt %r9 bytes from %r8 to %r10 starting at byte offset %rax.
+ * Handles arbitrary unaligned start offset %rax safely.
+ * Preserves %rdi, %rbp, %rsi, %rbx, %r13, %r14, %xmm14, %xmm15. */
+.p2align 4
+.Lsse_ctr_from_pos:
+	testq		%r9, %r9
+	jz		.Lcfp_done
+	movq		%rax, %rdx
+	shrq		$4, %rdx
+	addl		$2, %edx			/* block counter n = 2 + pos/16 */
+	andl		$15, %eax			/* intra-block offset 0..15 */
+	jz		.Lcfp_aligned
+	movl		%edx, %ecx
+	bswapl		%ecx
+	movdqa		STK_J0(%rbp), %xmm0
+	pinsrd		$3, %ecx, %xmm0
+	SSE_AES256_BLOCK
+	movdqa		%xmm0, STK_TMP(%rbp)
+	incl		%edx
+.Lcfp_head:
+	testq		%r9, %r9
+	jz		.Lcfp_head_wipe
+	cmpl		$16, %eax
+	jae		.Lcfp_head_wipe
+	movzbl		(%r8), %ecx
+	xorb		STK_TMP(%rbp, %rax), %cl
+	movb		%cl, (%r10)
+	incq		%r8
+	incq		%r10
+	incq		%rax
+	decq		%r9
+	jmp		.Lcfp_head
+.Lcfp_head_wipe:
+	pxor		%xmm0, %xmm0
+	movdqa		%xmm0, STK_TMP(%rbp)
+.Lcfp_aligned:
+	movl		%edx, %eax
+	jmp		.Lsse_ctr_run
+.Lcfp_done:
+	ret
+
+.section .rodata
+.p2align 4
+.Lgcm256_poly:
+	.quad 0, 0xc200000000000000
+
+.p2align 6
+.Lgcm256_bswap:
+	.rept 4
+	.byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
+	.endr
+
+.p2align 6
+.Lgcm256_ord:
+	.rept 4
+	.byte 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 14, 13, 12
+	.endr
+
+.p2align 6
+.Lgcm256_idx0123:
+	.long 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3
+
+.p2align 6
+.Lgcm256_step4:
+	.rept 4
+	.long 0, 0, 0, 4
+	.endr
+
+.p2align 6
+.Lgcm256_step8:
+	.rept 4
+	.long 0, 0, 0, 8
+	.endr
+
+.p2align 6
+.Lgcm256_step12:
+	.rept 4
+	.long 0, 0, 0, 12
+	.endr
+
+.p2align 6
+.Lgcm256_step16:
+	.rept 4
+	.long 0, 0, 0, 16
+	.endr
+
+#endif
+
+#if defined(__ELF__)
+.section .note.GNU-stack,"",@progbits
+#endif

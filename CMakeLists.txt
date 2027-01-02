@@ -228,6 +228,7 @@ if(HW_X64_LINUX_ASM)
   )
   set(HW_ASM_CRYPTO_SYM_SOURCES
     src/common/asm/aes_gcm_vaes_x64.S
+    src/common/asm/aes256_gcm_vaes_x64.S
     src/common/asm/chacha20_poly1305_x64.S
     src/common/asm/sha256_shani_x64.S
   )
@@ -292,7 +293,7 @@ target_link_libraries(holywisp PUBLIC hw_flags Threads::Threads ${HW_PLATFORM_LI
 # The WebTransport stack (docs/webtransport.md), one library per layer, each linking only the
 # ones below it, so that a unit test of one layer builds and runs whatever state the layers above
 # it are in. ----------------------------------------------------------------------------------
-add_library(hw_crypto_sym STATIC src/common/sha256.c src/common/aead.c ${HW_ASM_CRYPTO_SYM_SOURCES})
+add_library(hw_crypto_sym STATIC src/common/sha256.c src/common/aead.c src/common/aead_aes256.c ${HW_ASM_CRYPTO_SYM_SOURCES})
 target_link_libraries(hw_crypto_sym PUBLIC holywisp)
 add_library(hw_crypto_asym STATIC src/common/x25519.c src/common/p256.c src/common/cert.c ${HW_ASM_CRYPTO_ASYM_SOURCES})
 target_link_libraries(hw_crypto_asym PUBLIC hw_crypto_sym)

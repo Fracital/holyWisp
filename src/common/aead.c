@@ -3109,7 +3109,7 @@ void hw_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[HW_AEAD
 	uint32_t st[16];
 #if defined(__x86_64__)
 #if defined(__ELF__)
-	if (len >= 1024 && aead_avx512ifma()) {
+	if (aead_avx512ifma()) {
 		hw_chacha20poly1305_seal_avx512ifma_asm(key, nonce, aad, aad_len, in, len, out);
 		return;
 	}
@@ -3353,7 +3353,7 @@ int hw_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[HW_AEAD_
 	uint8_t tag[16];
 #if defined(__x86_64__)
 #if defined(__ELF__)
-	if (len >= 1024 && aead_avx512ifma()) {
+	if (aead_avx512ifma()) {
 		return hw_chacha20poly1305_open_avx512ifma_asm(key, nonce, aad, aad_len, in, len, out);
 	}
 #endif
