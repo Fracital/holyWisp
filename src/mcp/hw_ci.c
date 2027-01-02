@@ -2837,9 +2837,17 @@ static uint64_t ci_find_asset_id(const char *release_json, const char *filename)
 	const char *p = strchr(asec, '[');
 	if (!p) return 0;
 	char target[320];
-	snprintf(target, sizeof(target), "\"name\":\"%s\"", filename);
 	char target_sp[320];
-	snprintf(target_sp, sizeof(target_sp), "\"name\": \"%s\"", filename);
+	size_t flen = strlen(filename);
+	if (flen + 10u > sizeof(target) || flen + 11u > sizeof(target_sp)) return 0;
+	memcpy(target, "\"name\":\"", 8);
+	memcpy(target + 8, filename, flen);
+	target[8 + flen] = '"';
+	target[9 + flen] = '\0';
+	memcpy(target_sp, "\"name\": \"", 9);
+	memcpy(target_sp + 9, filename, flen);
+	target_sp[9 + flen] = '"';
+	target_sp[10 + flen] = '\0';
 	// Walk each object in the assets array and match both id and name within the same entry.
 	while (*p && *p != ']') {
 		const char *obj = strchr(p, '{');
@@ -5819,7 +5827,15 @@ static int build_runs_list_json(const char *qs, char **out_buf, size_t *out_len)
 		}
 		if (f_target[0]) {
 			char needle[96];
-			snprintf(needle, sizeof(needle), "\"name\":\"%s\"", f_target);
+			size_t ftl = strlen(f_target);
+			if (ftl + 10u > sizeof(needle)) {
+				free(tmp);
+				continue;
+			}
+			memcpy(needle, "\"name\":\"", 8);
+			memcpy(needle + 8, f_target, ftl);
+			needle[8 + ftl] = '"';
+			needle[9 + ftl] = '\0';
 			const char *tsec = strstr(tmp, "\"targets\"");
 			if (!tsec || !strstr(tsec, needle)) {
 				free(tmp);
@@ -5918,9 +5934,6 @@ static int build_repos_enriched_json(char **out_buf, size_t *out_len) {
 }
 
 static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
-	static const char *const tnames[] = {"linux-x64",   "linux-arm64", "windows-x64",
-	                                     "windows-arm64", "macos-x64", "macos-arm64",
-	                                     "ios-arm64",   "android-arm64", "android-x64", "arm64-s22"};
 	int tcounts[10] = {0};
 	run_file_entry entries[256];
 	size_t nent = collect_sorted_run_files(entries, 256);
@@ -5930,10 +5943,13 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 		if (!tmp) continue;
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
+			static const char *const tneedles[10] = {
+			    "\"name\":\"linux-x64\"",   "\"name\":\"linux-arm64\"",  "\"name\":\"windows-x64\"",
+			    "\"name\":\"windows-arm64\"", "\"name\":\"macos-x64\"", "\"name\":\"macos-arm64\"",
+			    "\"name\":\"ios-arm64\"",   "\"name\":\"android-arm64\"", "\"name\":\"android-x64\"",
+			    "\"name\":\"arm64-s22\""};
 			for (size_t k = 0; k < 10; k++) {
-				char needle[64];
-				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
-				if (strstr(tsec, needle)) tcounts[k]++;
+				if (strstr(tsec, tneedles[k])) tcounts[k]++;
 			}
 		}
 		free(tmp);
@@ -5960,9 +5976,6 @@ static int build_targets_enriched_json(char **out_buf, size_t *out_len) {
 }
 
 static size_t format_stats_json(char *out, size_t cap) {
-	static const char *const tnames[] = {"linux-x64",   "linux-arm64", "windows-x64",
-	                                     "windows-arm64", "macos-x64", "macos-arm64",
-	                                     "ios-arm64",   "android-arm64", "android-x64", "arm64-s22"};
 	int tcounts[10] = {0};
 	int rcounts[32] = {0};
 	long durs[256];
@@ -5992,10 +6005,13 @@ static size_t format_stats_json(char *out, size_t cap) {
 		}
 		const char *tsec = strstr(tmp, "\"targets\"");
 		if (tsec) {
+			static const char *const tneedles[10] = {
+			    "\"name\":\"linux-x64\"",   "\"name\":\"linux-arm64\"",  "\"name\":\"windows-x64\"",
+			    "\"name\":\"windows-arm64\"", "\"name\":\"macos-x64\"", "\"name\":\"macos-arm64\"",
+			    "\"name\":\"ios-arm64\"",   "\"name\":\"android-arm64\"", "\"name\":\"android-x64\"",
+			    "\"name\":\"arm64-s22\""};
 			for (size_t k = 0; k < 10; k++) {
-				char needle[64];
-				snprintf(needle, sizeof(needle), "\"name\":\"%s\"", tnames[k]);
-				if (strstr(tsec, needle)) tcounts[k]++;
+				if (strstr(tsec, tneedles[k])) tcounts[k]++;
 			}
 		}
 		free(tmp);
@@ -8331,7 +8347,11 @@ static void ci_print_targets_tui(int argc, char **argv, const char *json) {
 	size_t n = sizeof(tgts) / sizeof(tgts[0]);
 	for (size_t i = 0; i < n; i++) {
 		char key[64];
-		snprintf(key, sizeof(key), "\"%s\":{\"available\":true", tgts[i]);
+		size_t tl = strlen(tgts[i]);
+		if (tl + 21u > sizeof(key)) continue;
+		key[0] = '"';
+		memcpy(key + 1, tgts[i], tl);
+		memcpy(key + 1 + tl, "\":{\"available\":true", 20);
 		int ok = (json && strstr(json, key) != NULL);
 		hw_etui_paint_bold(&t, HW_ETUI_TONE_FRVR_CYAN, tgts[i], cells[i][0], sizeof(cells[i][0]));
 		hw_etui_badge(&t, ok ? "READY" : "MISSING", ok ? HW_ETUI_TONE_FRVR_EMERALD : HW_ETUI_TONE_FRVR_CRIMSON,

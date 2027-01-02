@@ -810,27 +810,32 @@ static void cap_strip_forbidden_inplace(cap_jval *v, int challenge_mode) {
 	v->obj_len = w;
 }
 
-static int cap_assert_privacy_walk(const cap_jval *v, int challenge_mode, const char *forbidden_secret) {
+static int cap_assert_privacy_walk_impl(const cap_jval *v, int challenge_mode, const char *forbidden_secret) {
 	if (!v) return 0;
 	if (v->type == CAP_J_STR) {
-		if (forbidden_secret && strlen(forbidden_secret) >= 6 && v->str && strstr(v->str, forbidden_secret)) {
+		if (forbidden_secret && v->str && strstr(v->str, forbidden_secret)) {
 			return -1;
 		}
 		return 0;
 	}
 	if (v->type == CAP_J_ARR) {
 		for (size_t i = 0; i < v->arr_len; i++) {
-			if (cap_assert_privacy_walk(v->arr[i], challenge_mode, forbidden_secret) != 0) return -1;
+			if (cap_assert_privacy_walk_impl(v->arr[i], challenge_mode, forbidden_secret) != 0) return -1;
 		}
 		return 0;
 	}
 	if (v->type == CAP_J_OBJ) {
 		for (size_t i = 0; i < v->obj_len; i++) {
 			if (cap_is_forbidden_key(v->obj[i].key, challenge_mode)) return -1;
-			if (cap_assert_privacy_walk(v->obj[i].val, challenge_mode, forbidden_secret) != 0) return -1;
+			if (cap_assert_privacy_walk_impl(v->obj[i].val, challenge_mode, forbidden_secret) != 0) return -1;
 		}
 	}
 	return 0;
+}
+
+static int cap_assert_privacy_walk(const cap_jval *v, int challenge_mode, const char *forbidden_secret) {
+	const char *needle = (forbidden_secret && strlen(forbidden_secret) >= 6) ? forbidden_secret : NULL;
+	return cap_assert_privacy_walk_impl(v, challenge_mode, needle);
 }
 
 // ---- Loopback HTTP / Unix socket client ------------------------------------------------------
