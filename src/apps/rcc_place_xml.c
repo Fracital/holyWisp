@@ -238,12 +238,15 @@ static inline int src_get(xml_src *s) {
 
 static void src_skip_ws(xml_src *s) {
 	for (;;) {
-		int ch = src_peek(s);
-		if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
-			(void)src_get(s);
-		} else {
-			break;
+		while (s->pos < s->len) {
+			uint8_t c = s->buf[s->pos];
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+				s->pos++;
+			} else {
+				return;
+			}
 		}
+		if (!src_refill(s)) return;
 	}
 }
 
@@ -449,12 +452,23 @@ static int read_cdata(xml_src *s, hw_buf *out) {
 				if (out && hw_buf_append_u8(out, ']') != 0) return -1;
 			}
 			brackets = 0;
-			if (out && hw_buf_avail(out) >= XML_MAX_PROP_BYTES) return -1;
 			if (ch == '\r') {
+				if (out && hw_buf_avail(out) >= XML_MAX_PROP_BYTES) return -1;
 				if (src_peek(s) == '\n') (void)src_get(s);
 				if (out && hw_buf_append_u8(out, '\n') != 0) return -1;
+			} else if (out) {
+				size_t avail = hw_buf_avail(out);
+				if (avail >= XML_MAX_PROP_BYTES) return -1;
+				size_t max_take = XML_MAX_PROP_BYTES - avail;
+				size_t start = s->pos - 1;
+				size_t cur = s->pos;
+				while (cur < s->len && (cur - start) < max_take && s->buf[cur] != ']' && s->buf[cur] != '\r') cur++;
+				if (hw_buf_append(out, s->buf + start, cur - start) != 0) return -1;
+				s->pos = cur;
 			} else {
-				if (out && hw_buf_append_u8(out, (uint8_t)ch) != 0) return -1;
+				size_t cur = s->pos;
+				while (cur < s->len && s->buf[cur] != ']' && s->buf[cur] != '\r') cur++;
+				s->pos = cur;
 			}
 		}
 	}
@@ -627,14 +641,25 @@ static int read_elem_text(xml_src *s, const char *close_tag, hw_buf *out, hw_buf
 				}
 			}
 		} else if (depth == 0) {
-			if (hw_buf_avail(out) >= XML_MAX_PROP_BYTES) return -1;
 			if (ch == '&') {
+				if (hw_buf_avail(out) >= XML_MAX_PROP_BYTES) return -1;
 				if (read_entity(s, out) != 0) return -1;
 			} else if (ch == '\r') {
+				if (hw_buf_avail(out) >= XML_MAX_PROP_BYTES) return -1;
 				if (src_peek(s) == '\n') (void)src_get(s);
 				if (hw_buf_append_u8(out, '\n') != 0) return -1;
 			} else {
-				if (hw_buf_append_u8(out, (uint8_t)ch) != 0) return -1;
+				size_t avail = hw_buf_avail(out);
+				if (avail >= XML_MAX_PROP_BYTES) return -1;
+				size_t max_take = XML_MAX_PROP_BYTES - avail;
+				size_t start = s->pos - 1;
+				size_t cur = s->pos;
+				while (cur < s->len && (cur - start) < max_take && s->buf[cur] != '<' && s->buf[cur] != '&' &&
+				       s->buf[cur] != '\r') {
+					cur++;
+				}
+				if (hw_buf_append(out, s->buf + start, cur - start) != 0) return -1;
+				s->pos = cur;
 			}
 		}
 	}
