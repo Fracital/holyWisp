@@ -27,6 +27,8 @@ int hw_accept_nb(int listen_fd, struct sockaddr_storage *addr, socklen_t *addr_l
 	return hw_sys_accept(listen_fd, (struct sockaddr *)addr, addr_len);
 }
 
+static inline char *fmt_u16(char *p, uint16_t v);
+
 int hw_listen_tcp(const char *host, uint16_t port, int reuseport, int backlog, uint16_t *bound_port) {
 	struct addrinfo hints;
 	memset(&hints, 0, sizeof(hints));
@@ -38,7 +40,8 @@ int hw_listen_tcp(const char *host, uint16_t port, int reuseport, int backlog, u
 		host = NULL;
 	}
 	char service[8];
-	snprintf(service, sizeof(service), "%u", port);
+	char *sp = fmt_u16(service, port);
+	*sp = '\0';
 	struct addrinfo *res = NULL;
 	int gai = getaddrinfo(host, service, &hints, &res);
 	if (gai != 0) {
@@ -197,7 +200,8 @@ int hw_connect_tcp(const char *host, uint16_t port, int timeout_ms) {
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_flags = AI_NUMERICSERV;
 	char service[8];
-	snprintf(service, sizeof(service), "%u", port);
+	char *sp = fmt_u16(service, port);
+	*sp = '\0';
 	struct addrinfo *res = NULL;
 	if (getaddrinfo(host, service, &hints, &res) != 0) {
 		errno = EHOSTUNREACH;

@@ -3432,7 +3432,7 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 
 		size_t obj_len = (size_t)(obj_end - p);
 		thumb_batch_item *it = &items[count];
-		snprintf(it->type, sizeof(it->type), "GameIcon");
+		memcpy(it->type, "GameIcon", sizeof("GameIcon"));
 		if (json_get_string(p, obj_len, "requestId", it->req_id, sizeof(it->req_id)) < 0 ||
 		    json_get_string(p, obj_len, "type", it->type, sizeof(it->type)) < 0) {
 			free(items);
@@ -3443,30 +3443,54 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 			return resp_err(resp, 400, "targetId must be positive");
 		}
 
-		if (strcmp(it->type, "GameIcon") == 0 || strcmp(it->type, "GameThumbnail") == 0 ||
-		    strcmp(it->type, "PlaceIcon") == 0 || strcmp(it->type, "UniverseIcon") == 0 ||
-		    strcmp(it->type, "UniverseThumbnail") == 0) {
-			it->kind = 1;
-			need_entries = 1;
-		} else if (strcmp(it->type, "Asset") == 0 || strcmp(it->type, "BundleThumbnail") == 0) {
-			it->kind = 2;
-			need_entries = 1;
-		} else if (strcmp(it->type, "BadgeIcon") == 0) {
-			it->kind = 3;
-			need_badges = 1;
-		} else if (strcmp(it->type, "GamePass") == 0) {
-			it->kind = 4;
-			need_passes = 1;
-		} else if (strcmp(it->type, "AvatarHeadShot") == 0) {
-			it->kind = 5;
-		} else if (strcmp(it->type, "Avatar") == 0) {
-			it->kind = 6;
-		} else if (strcmp(it->type, "AvatarBust") == 0) {
-			it->kind = 7;
-		} else if (strcmp(it->type, "GroupIcon") == 0) {
-			it->kind = 8;
-		} else {
-			it->kind = 9;
+		it->kind = 9;
+		switch (it->type[0]) {
+		case 'G':
+			if (strcmp(it->type, "GameIcon") == 0 || strcmp(it->type, "GameThumbnail") == 0) {
+				it->kind = 1;
+				need_entries = 1;
+			} else if (strcmp(it->type, "GamePass") == 0) {
+				it->kind = 4;
+				need_passes = 1;
+			} else if (strcmp(it->type, "GroupIcon") == 0) {
+				it->kind = 8;
+			}
+			break;
+		case 'P':
+			if (strcmp(it->type, "PlaceIcon") == 0) {
+				it->kind = 1;
+				need_entries = 1;
+			}
+			break;
+		case 'U':
+			if (strcmp(it->type, "UniverseIcon") == 0 || strcmp(it->type, "UniverseThumbnail") == 0) {
+				it->kind = 1;
+				need_entries = 1;
+			}
+			break;
+		case 'A':
+			if (strcmp(it->type, "Asset") == 0) {
+				it->kind = 2;
+				need_entries = 1;
+			} else if (strcmp(it->type, "AvatarHeadShot") == 0) {
+				it->kind = 5;
+			} else if (strcmp(it->type, "Avatar") == 0) {
+				it->kind = 6;
+			} else if (strcmp(it->type, "AvatarBust") == 0) {
+				it->kind = 7;
+			}
+			break;
+		case 'B':
+			if (strcmp(it->type, "BundleThumbnail") == 0) {
+				it->kind = 2;
+				need_entries = 1;
+			} else if (strcmp(it->type, "BadgeIcon") == 0) {
+				it->kind = 3;
+				need_badges = 1;
+			}
+			break;
+		default:
+			break;
 		}
 		count++;
 
