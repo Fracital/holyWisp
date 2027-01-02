@@ -3881,11 +3881,15 @@ int hw_hnpm_update_pkg_json(const char *pkg_name, const char *ver, int is_dev) {
 		return -1;
 	}
 	char key_pat[300];
-	int kn = snprintf(key_pat, sizeof(key_pat), "\"%s\"", pkg_name);
-	if (kn <= 0 || (size_t)kn >= sizeof(key_pat)) { /* a truncated key would match the wrong entry */
+	size_t pk_len = strlen(pkg_name);
+	if (pk_len + 3 > sizeof(key_pat)) { /* a truncated key would match the wrong entry */
 		free(raw);
 		return -1;
 	}
+	key_pat[0] = '"';
+	memcpy(key_pat + 1, pkg_name, pk_len);
+	key_pat[1 + pk_len] = '"';
+	key_pat[2 + pk_len] = '\0';
 	const char *sec = strstr(s, section);
 	char *out = NULL;
 	int bad = 0, rc = -1;
@@ -4576,7 +4580,12 @@ static int dlx_install_and_exec(const char *spec, int cmd_argc, char **cmd_argv)
 			return 1;
 		}
 		char vkey[140];
-		snprintf(vkey, sizeof(vkey), "\"%s\"", resolved_ver);
+		size_t vlen = strlen(resolved_ver);
+		if (vlen + 3 > sizeof(vkey)) vlen = sizeof(vkey) - 3;
+		vkey[0] = '"';
+		memcpy(vkey + 1, resolved_ver, vlen);
+		vkey[1 + vlen] = '"';
+		vkey[2 + vlen] = '\0';
 		const char *vs = strstr((const char *)pbody, vkey);
 		char tarball_url[640] = "";
 		if (vs) (void)extract_json_str(vs, "tarball", tarball_url, sizeof(tarball_url));
@@ -4953,17 +4962,23 @@ static int pm_extract_time_for_ver(const char *packument_json, const char *ver, 
 		return 0;
 	}
 	char needle[96];
-	snprintf(needle, sizeof(needle), "\"%s\"", ver);
-	const char *p = strstr(time_obj, needle);
-	if (p) {
-		p += strlen(needle);
-		while (*p == ' ' || *p == '\t' || *p == ':') p++;
-		if (*p >= '0' && *p <= '9') {
-			long long ep = strtoll(p, NULL, 10);
-			if (ep > 0) {
-				hw_tui_fmt_epoch_age((time_t)ep, now, out, cap);
-				free(time_obj);
-				return 0;
+	size_t vlen = strlen(ver);
+	if (vlen + 3 <= sizeof(needle)) {
+		needle[0] = '"';
+		memcpy(needle + 1, ver, vlen);
+		needle[1 + vlen] = '"';
+		needle[2 + vlen] = '\0';
+		const char *p = strstr(time_obj, needle);
+		if (p) {
+			p += vlen + 2;
+			while (*p == ' ' || *p == '\t' || *p == ':') p++;
+			if (*p >= '0' && *p <= '9') {
+				long long ep = strtoll(p, NULL, 10);
+				if (ep > 0) {
+					hw_tui_fmt_epoch_age((time_t)ep, now, out, cap);
+					free(time_obj);
+					return 0;
+				}
 			}
 		}
 	}
@@ -5063,7 +5078,12 @@ int hw_hnpm_format_pm_search(const char *json, size_t len, const char *query, co
 	const char *q = query ? query : "";
 
 	char sub[160];
-	snprintf(sub, sizeof(sub), "\"%s\"", q);
+	size_t qlen = strlen(q);
+	if (qlen + 3 > sizeof(sub)) qlen = sizeof(sub) - 3;
+	sub[0] = '"';
+	memcpy(sub + 1, q, qlen);
+	sub[1 + qlen] = '"';
+	sub[2 + qlen] = '\0';
 	hw_tui_section(ctx, "pm search", sub);
 
 	int name_w = pm_measure_name_width(json, q);

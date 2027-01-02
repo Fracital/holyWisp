@@ -488,16 +488,50 @@ static int orient24_decode(uint8_t code, float rot[9]) {
 // ---- Byte transposition & float column coding -------------------------------------------------
 
 static void byte_transpose(const uint8_t *src, uint8_t *dst, size_t count, size_t elem_size) {
-	for (size_t b = 0; b < elem_size; b++) {
-		uint8_t *plane = dst + b * count;
-		for (size_t i = 0; i < count; i++) plane[i] = src[i * elem_size + b];
+	if (elem_size == 4) {
+		uint8_t *p0 = dst;
+		uint8_t *p1 = dst + count;
+		uint8_t *p2 = dst + count * 2u;
+		uint8_t *p3 = dst + count * 3u;
+		for (size_t i = 0; i < count; i++) {
+			const uint8_t *e = src + i * 4u;
+			p0[i] = e[0];
+			p1[i] = e[1];
+			p2[i] = e[2];
+			p3[i] = e[3];
+		}
+		return;
+	}
+	for (size_t base = 0; base < count; base += 64u) {
+		size_t end = (count - base < 64u) ? count : base + 64u;
+		for (size_t b = 0; b < elem_size; b++) {
+			uint8_t *plane = dst + b * count;
+			for (size_t i = base; i < end; i++) plane[i] = src[i * elem_size + b];
+		}
 	}
 }
 
 static void byte_untranspose(const uint8_t *src, uint8_t *dst, size_t count, size_t elem_size) {
-	for (size_t b = 0; b < elem_size; b++) {
-		const uint8_t *plane = src + b * count;
-		for (size_t i = 0; i < count; i++) dst[i * elem_size + b] = plane[i];
+	if (elem_size == 4) {
+		const uint8_t *p0 = src;
+		const uint8_t *p1 = src + count;
+		const uint8_t *p2 = src + count * 2u;
+		const uint8_t *p3 = src + count * 3u;
+		for (size_t i = 0; i < count; i++) {
+			uint8_t *e = dst + i * 4u;
+			e[0] = p0[i];
+			e[1] = p1[i];
+			e[2] = p2[i];
+			e[3] = p3[i];
+		}
+		return;
+	}
+	for (size_t base = 0; base < count; base += 64u) {
+		size_t end = (count - base < 64u) ? count : base + 64u;
+		for (size_t b = 0; b < elem_size; b++) {
+			const uint8_t *plane = src + b * count;
+			for (size_t i = base; i < end; i++) dst[i * elem_size + b] = plane[i];
+		}
 	}
 }
 
