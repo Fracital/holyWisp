@@ -698,14 +698,14 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 	if (s->vlan) vlan_stream_gone(s, reason, send_close);
 	if (s->fd >= 0) {
 		hw_worker *w = c->w;
-		if (s->poolable && !s->bulk && !s->detached && stream_may_reset(s, send_close) &&
-		    w->tcp_close_n < HW_TCP_POOL_MAX &&
+		int reset = stream_may_reset(s, send_close);
+		if (s->poolable && !s->bulk && !s->detached && reset && w->tcp_close_n < HW_TCP_POOL_MAX &&
 		    w->tcp_pool_n + w->tcp_pool_ready_n + w->tcp_pool_wait_n + w->tcp_close_n < HW_TCP_POOL_MAX) {
 			hw_loop_park_fd(w->loop, s->fd);
 			w->tcp_close_batch[w->tcp_close_n++] = s->fd;
 		} else {
 			hw_loop_forget_fd(c->w->loop, s->fd);
-			if (stream_may_reset(s, send_close)) {
+			if (reset) {
 				hw_sys_close_reset(s->fd);
 			} else {
 				close(s->fd);
@@ -728,8 +728,12 @@ void stream_close(hw_stream *s, uint8_t reason, int send_close) {
 	if (s->up_held || s->up_epoch) conn_upload_forget(c, s);
 	if (s->pipe) conn_pipe_drop(s);
 	if (s->batched) { // bytes batched for a stream that is going away are dropped
+		uint8_t left = s->batched;
 		for (int i = 0; i < c->w->batch_n; i++) {
-			if (c->w->batch_of[i] == s) c->w->batch_of[i] = NULL;
+			if (c->w->batch_of[i] == s) {
+				c->w->batch_of[i] = NULL;
+				if (--left == 0) break;
+			}
 		}
 		s->batched = 0;
 	}
@@ -1065,7 +1069,24 @@ static void stream_dest_set(hw_stream *s, const struct sockaddr *sa) {
 	}
 	char ipbuf[HW_IP_STR_LEN];
 	hw_addr_ip_str(sa, ipbuf, sizeof(ipbuf));
-	snprintf(s->dial->dest, sizeof(s->dial->dest), "%s:%u", ipbuf, s->port);
+	size_t iplen = strlen(ipbuf);
+	char *dst = s->dial->dest;
+	size_t cap = sizeof(s->dial->dest);
+	if (iplen + 7 > cap) {
+		snprintf(dst, cap, "%s:%u", ipbuf, s->port);
+		return;
+	}
+	memcpy(dst, ipbuf, iplen);
+	dst[iplen++] = ':';
+	char num[6];
+	int nlen = 0;
+	unsigned p = s->port;
+	do {
+		num[nlen++] = (char)('0' + (p % 10u));
+		p /= 10u;
+	} while (p != 0);
+	while (nlen > 0) dst[iplen++] = num[--nlen];
+	dst[iplen] = '\0';
 }
 
 // WARP (udp-warp-marks): mark the socket for the tunnel the edge router sends this stream's site
@@ -1643,7 +1664,7 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	// Intercept before internal routes, filters, DNS, and egress so tokens never leak to DNS.
 	static const char handoff_base[] = "-handoff.stomp.internal";
 	const size_t handoff_base_len = sizeof(handoff_base) - 1;
-	if (host_len > handoff_base_len &&
+	if (host_len > handoff_base_len && (((unsigned char)host[host_len - 1] | 0x20u) == 'l') &&
 	    strncasecmp(host + host_len - handoff_base_len, handoff_base, handoff_base_len) == 0) {
 		uint32_t hkind = 0;
 		size_t kind_len = 0;

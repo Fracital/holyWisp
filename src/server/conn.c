@@ -527,7 +527,7 @@ static uint32_t conn_pick_egress_src(const hw_server *srv) {
 	if (!srv || srv->cfg.egress_source_count <= 0) return 0;
 	static _Atomic uint32_t rr;
 	uint32_t n = (uint32_t)srv->cfg.egress_source_count;
-	return srv->cfg.egress_sources[atomic_fetch_add(&rr, 1u) % n];
+	return srv->cfg.egress_sources[atomic_fetch_add_explicit(&rr, 1u, memory_order_relaxed) % n];
 }
 
 static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, int is_tls) {
@@ -608,8 +608,8 @@ static void conn_accept_impl(hw_worker *w, int fd, const struct sockaddr *peer, 
 	c->lnext = w->conns;
 	if (w->conns) w->conns->lprev = c;
 	w->conns = c;
-	atomic_fetch_add(&w->server->connections_total, 1);
-	atomic_fetch_add(&w->server->connections_active, 1);
+	atomic_fetch_add_explicit(&w->server->connections_total, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&w->server->connections_active, 1, memory_order_relaxed);
 	HW_DEBUG("conn", "%s: accepted on worker %d%s", c->peer, w->index, is_tls ? " (tls)" : "");
 }
 
@@ -746,8 +746,8 @@ void conn_close(hw_conn *c) {
 		hw_budget_give(c->w->server->queue_budget, c->ip, c->budget_held);
 		c->budget_held = 0;
 	}
-	atomic_fetch_sub(&c->w->server->connections_active, 1);
-	if (c->ws_counted) atomic_fetch_sub(&c->w->server->ws_connections_active, 1);
+	atomic_fetch_sub_explicit(&c->w->server->connections_active, 1, memory_order_relaxed);
+	if (c->ws_counted) atomic_fetch_sub_explicit(&c->w->server->ws_connections_active, 1, memory_order_relaxed);
 	if (c->wb_counted) {
 		if (c->wb_unflushed_bytes > 0) {
 			uint64_t flushed = c->wb_unflushed_bytes;
@@ -1106,7 +1106,7 @@ static hw_spipe *spipe_open(hw_worker *w, hw_stream *s) {
 		return NULL;
 	}
 	p->stream = s;
-	atomic_fetch_add(&w->server->relay_pipes, 1);
+	atomic_fetch_add_explicit(&w->server->relay_pipes, 1, memory_order_relaxed);
 	return p;
 }
 
@@ -1114,7 +1114,7 @@ static void spipe_free(hw_server *srv, hw_spipe *p) {
 	close(p->fd[0]);
 	close(p->fd[1]);
 	spipe_free_mem(p);
-	atomic_fetch_sub(&srv->relay_pipes, 1);
+	atomic_fetch_sub_explicit(&srv->relay_pipes, 1, memory_order_relaxed);
 }
 
 void conn_pipe_drop(hw_stream *s) {
@@ -3594,15 +3594,13 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	if (route && (route->action == HW_ACTION_WISP || route->action == HW_ACTION_KRUNK_RAW_UDP)) {
 		// On a Wisp root mount (`wisp /`), plain HTTP GET/HEAD / serves the built-in webclient demo
 		// when `serve-webclient = on` (e.g. https://holywisp.fracit.al/), while WS upgrades speak Wisp.
-		if (route->action == HW_ACTION_WISP && c->w->server->cfg.serve_webclient &&
-		    (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0) &&
+		if (route->action == HW_ACTION_WISP && c->w->server->cfg.serve_webclient && (is_get || is_head) &&
 		    (strcmp(req->path, "/") == 0 || strncmp(req->path, "/?", 2) == 0)) {
 			const hw_server *srv = c->w->server;
 			const uint8_t *page = srv->webclient_page ? srv->webclient_page : hw_webclient_html;
 			size_t page_len = srv->webclient_page ? srv->webclient_page_len : hw_webclient_html_len;
-			int is_head_wc = strcmp(req->method, "HEAD") == 0;
-			http_reply_x(c, 200, "OK", "text/html; charset=utf-8", sec_hdrs, is_head_wc ? "" : (const char *)page,
-			             is_head_wc ? 0 : page_len);
+			http_reply_x(c, 200, "OK", "text/html; charset=utf-8", sec_hdrs, is_head ? "" : (const char *)page,
+			             is_head ? 0 : page_len);
 			return;
 		}
 		http_reply_x(c, 426, "Upgrade Required", "text/plain; charset=utf-8", sec_hdrs, "websocket upgrade required\n",
@@ -3666,12 +3664,13 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				// Guard against CRLF response splitting or malformed header lines from app modules.
 				const char *hcolon = strchr(hline, ':');
 				if (!hcolon || hcolon == hline || strchr(hline, '\r') || strchr(hline, '\n')) continue;
-				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s\r\n", hline);
-				if (hn < 0 || pos + (size_t)hn >= sizeof(extra)) {
-					extra[pos] = '\0';
-					break;
-				}
-				pos += (size_t)hn;
+				size_t hlen = strlen(hline);
+				if (pos + hlen + 2 >= sizeof(extra)) break;
+				memcpy(extra + pos, hline, hlen);
+				pos += hlen;
+				extra[pos++] = '\r';
+				extra[pos++] = '\n';
+				extra[pos] = '\0';
 			}
 			// Append site-level security/CORS headers only when the app did not already emit them.
 			if (sec_hdrs[0]) {
@@ -3889,7 +3888,7 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 	}
 
 	// Full-site HMR endpoints (active only when `hmr = on` on this site).
-	if (site->hmr_enabled && site->hmr && strcmp(req->method, "GET") == 0) {
+	if (site->hmr_enabled && site->hmr && is_get) {
 		if (strcmp(req->path, "/__holywisp_hmr.js") == 0) {
 			size_t jlen = 0;
 			const char *js = hw_dev_hmr_client_js(&jlen);
@@ -4134,8 +4133,13 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 				size_t plen = route->pattern_len ? route->pattern_len : strlen(route->pattern);
 				if (strncmp(req->path, route->pattern, plen) == 0) {
 					const char *rest = req->path + plen;
-					int sn = snprintf(stripped_path, sizeof(stripped_path), "%s%s", rest[0] == '/' ? "" : "/", rest);
-					if (sn > 0 && (size_t)sn < sizeof(stripped_path)) req_path = stripped_path;
+					size_t rlen = strlen(rest);
+					size_t lead = rest[0] == '/' ? 0u : 1u;
+					if (lead + rlen < sizeof(stripped_path)) {
+						if (lead) stripped_path[0] = '/';
+						memcpy(stripped_path + lead, rest, rlen + 1);
+						req_path = stripped_path;
+					}
 				}
 			}
 			const char *cache_ov = route ? route->cache_control : NULL;
@@ -4533,18 +4537,29 @@ static int http_process(hw_conn *c) {
 		char target[HW_BYOD_SITE_MAX];
 		if (hw_byod_resolve(c->w->server->edge_byod, req->host, target, sizeof(target)) == 0) {
 			const char *mapped_host = NULL;
-			if (strcmp(target, "fracital") == 0) {
-				mapped_host = "fracit.al";
-			} else if (strcmp(target, "stomp") == 0) {
-				mapped_host = "stomp.fracit.al";
-			} else if (strcmp(target, "holy") == 0) {
-				mapped_host = "holyunb.locker";
-			} else if (strcmp(target, "abstract") == 0) {
-				mapped_host = "abstracteducation.loan";
-			} else if (strcmp(target, "splash") == 0) {
-				mapped_host = "splash.internal";
-			} else if (strcmp(target, "achroma") == 0) {
-				mapped_host = "achromaon.top";
+			switch (target[0]) {
+			case 'f':
+				if (strcmp(target, "fracital") == 0) mapped_host = "fracit.al";
+				break;
+			case 's':
+				if (strcmp(target, "stomp") == 0) {
+					mapped_host = "stomp.fracit.al";
+				} else if (strcmp(target, "splash") == 0) {
+					mapped_host = "splash.internal";
+				}
+				break;
+			case 'h':
+				if (strcmp(target, "holy") == 0) mapped_host = "holyunb.locker";
+				break;
+			case 'a':
+				if (strcmp(target, "abstract") == 0) {
+					mapped_host = "abstracteducation.loan";
+				} else if (strcmp(target, "achroma") == 0) {
+					mapped_host = "achromaon.top";
+				}
+				break;
+			default:
+				break;
 			}
 			char internal_fallback[80];
 			if (!mapped_host) {
@@ -5202,15 +5217,21 @@ static int http_process(hw_conn *c) {
 	char accept[HW_WS_ACCEPT_LEN + 1];
 	hw_ws_accept_key(req->ws_key, accept);
 	char head[512];
-	int n = snprintf(head, sizeof(head),
-	                 "HTTP/1.1 101 Switching Protocols\r\n"
-	                 "Upgrade: websocket\r\n"
-	                 "Connection: Upgrade\r\n"
-	                 "Sec-WebSocket-Accept: %s\r\n"
-	                 "%s%s%s"
-	                 "\r\n",
-	                 accept, v2 ? "Sec-WebSocket-Protocol: " : "", v2 ? req->ws_protocol : "", v2 ? "\r\n" : "");
-	if (n < 0 || hw_buf_append(&c->wbuf, head, (size_t)n) != 0) {
+	hdr_writer hw;
+	hw_w_init(&hw, head, sizeof(head));
+	HW_W_LIT(&hw, "HTTP/1.1 101 Switching Protocols\r\n"
+	              "Upgrade: websocket\r\n"
+	              "Connection: Upgrade\r\n"
+	              "Sec-WebSocket-Accept: ");
+	hw_w_bytes(&hw, accept, HW_WS_ACCEPT_LEN);
+	HW_W_LIT(&hw, "\r\n");
+	if (v2) {
+		HW_W_LIT(&hw, "Sec-WebSocket-Protocol: ");
+		hw_w_str(&hw, req->ws_protocol);
+		HW_W_LIT(&hw, "\r\n");
+	}
+	HW_W_LIT(&hw, "\r\n");
+	if (hw.err || hw_buf_append(&c->wbuf, head, hw.len) != 0) {
 		conn_close(c);
 		return 0;
 	}
@@ -5225,8 +5246,8 @@ static int http_process(hw_conn *c) {
 	c->is_v2 = v2;
 	// A WebSocket, as /stats counts them apart from the HTTP polls on the same port.
 	c->ws_counted = 1;
-	atomic_fetch_add(&srv->ws_connections_total, 1);
-	atomic_fetch_add(&srv->ws_connections_active, 1);
+	atomic_fetch_add_explicit(&srv->ws_connections_total, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&srv->ws_connections_active, 1, memory_order_relaxed);
 	c->wb_dom = (uint8_t)hw_wb_classify_host(c->w, req->host);
 	c->wb_counted = 1;
 	HW_WSTAT_ADD(c->w->st.wb_dom_sessions_opened[c->wb_dom], 1);
@@ -6164,8 +6185,8 @@ hw_conn *conn_wt_new(hw_worker *w, wt_session *s, const struct sockaddr *peer) {
 	if (w->conns) w->conns->lprev = c;
 	w->conns = c;
 	atomic_fetch_add(&w->placement, HW_WORKER_LOAD_ONE);
-	atomic_fetch_add(&w->server->connections_total, 1);
-	atomic_fetch_add(&w->server->connections_active, 1);
+	atomic_fetch_add_explicit(&w->server->connections_total, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&w->server->connections_active, 1, memory_order_relaxed);
 	return c;
 }
 
@@ -6240,7 +6261,7 @@ void conn_wt_packet(hw_conn *c, const uint8_t *data, size_t len, int lane) {
 			s = conn_find_stream(c, p.stream_id);
 		}
 		if (!s || s->type != HW_STREAM_UDP) {
-			atomic_fetch_add(&c->w->server->wt_dropped, 1);
+			atomic_fetch_add_explicit(&c->w->server->wt_dropped, 1, memory_order_relaxed);
 			return;
 		}
 	}
