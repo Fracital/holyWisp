@@ -66,6 +66,14 @@ extern unsigned hw_mlkem768_reject_sample_avx512_vbmi2_asm(int16_t dst[256], uns
 #endif
 extern void hw_mlkem768_ntt_arm64_asm(int16_t r[256], const int16_t zetas[128]);
 extern void hw_mlkem768_invntt_arm64_asm(int16_t r[256], const int16_t zetas[128]);
+extern void hw_mlkem768_basemul_acc_arm64_asm(int16_t r[256], const int16_t *a, const int16_t *b,
+                                              const int16_t zetas[128]);
+extern void hw_mlkem768_poly_reduce_arm64_asm(int16_t r[256]);
+extern void hw_mlkem768_poly_tomont_arm64_asm(int16_t r[256]);
+extern void hw_mlkem768_poly_csubq_arm64_asm(int16_t r[256]);
+extern void hw_mlkem768_poly_tomsg_arm64_asm(uint8_t msg[32], const int16_t a[256]);
+extern void hw_mlkem768_poly_compress4_arm64_asm(uint8_t r[128], const int16_t a[256]);
+extern void hw_mlkem768_poly_decompress4_arm64_asm(int16_t r[256], const uint8_t a[128]);
 extern int hw_keccak_f1600_arm64_has_sha3(void);
 extern void hw_keccak_f1600_arm64_asm(uint64_t state[25]);
 extern void hw_keccak_f1600_x2_arm64_asm(uint64_t state[50]);
@@ -641,6 +649,11 @@ static void poly_tomont(poly *r) {
 		hw_mlkem768_poly_tomont_avx2_asm(r->coeffs);
 		return;
 	}
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_neon_active()) {
+		hw_mlkem768_poly_tomont_arm64_asm(r->coeffs);
+		return;
+	}
 #endif
 	const int16_t f = 1353; // 2^32 mod 3329
 	for (unsigned i = 0; i < 256; i++) r->coeffs[i] = fqmul(r->coeffs[i], f);
@@ -654,6 +667,11 @@ static void poly_reduce(poly *r) {
 	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_poly_reduce_avx2_asm(r->coeffs);
+		return;
+	}
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_neon_active()) {
+		hw_mlkem768_poly_reduce_arm64_asm(r->coeffs);
 		return;
 	}
 #endif
@@ -674,6 +692,12 @@ static inline int16_t caddq(int16_t a) {
 }
 
 static void poly_csubq(poly *r) {
+#if defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_neon_active()) {
+		hw_mlkem768_poly_csubq_arm64_asm(r->coeffs);
+		return;
+	}
+#endif
 	for (unsigned i = 0; i < 256; i++) {
 		int16_t a = barrett_reduce(r->coeffs[i]);
 		r->coeffs[i] = caddq(a);
@@ -1595,6 +1619,11 @@ static void poly_tomsg(uint8_t msg[32], const poly *a) {
 		hw_mlkem768_poly_tomsg_avx512_asm(msg, a->coeffs);
 		return;
 	}
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_neon_active()) {
+		hw_mlkem768_poly_tomsg_arm64_asm(msg, a->coeffs);
+		return;
+	}
 #endif
 	poly t = *a;
 	poly_csubq(&t);
@@ -1613,6 +1642,11 @@ static void poly_compress4(uint8_t r[128], const poly *a) {
 #if defined(HW_MLKEM_X64_AVX2)
 	if (mlkem768_avx512_active()) {
 		hw_mlkem768_poly_compress4_avx512_asm(r, a->coeffs);
+		return;
+	}
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_neon_active()) {
+		hw_mlkem768_poly_compress4_arm64_asm(r, a->coeffs);
 		return;
 	}
 #endif
@@ -1635,6 +1669,11 @@ static void poly_decompress4(poly *r, const uint8_t a[128]) {
 #if defined(HW_MLKEM_X64_AVX2)
 	if (mlkem768_avx512_active()) {
 		hw_mlkem768_poly_decompress4_avx512_asm(r->coeffs, a);
+		return;
+	}
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_neon_active()) {
+		hw_mlkem768_poly_decompress4_arm64_asm(r->coeffs, a);
 		return;
 	}
 #endif
@@ -1712,6 +1751,11 @@ static void polyvec_basemul_acc(poly *r, const polyvec *a, const polyvec *b) {
 	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_basemul_acc_avx2_asm(r->coeffs, a->vec[0].coeffs, b->vec[0].coeffs, MLKEM_ZETAS);
+		return;
+	}
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_neon_active()) {
+		hw_mlkem768_basemul_acc_arm64_asm(r->coeffs, a->vec[0].coeffs, b->vec[0].coeffs, MLKEM_ZETAS);
 		return;
 	}
 #endif

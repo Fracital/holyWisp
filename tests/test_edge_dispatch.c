@@ -609,12 +609,84 @@ static void test_route_resolution_with_nginx_conf(void) {
 	hw_nginx_config_free(ncfg);
 }
 
+typedef struct route_race_ctx {
+	hw_edge_dispatcher disp;
+	_Atomic int stop;
+	_Atomic int bad;
+	_Atomic uint64_t lookups;
+} route_race_ctx;
+
+static void *route_race_reader(void *arg) {
+	route_race_ctx *ctx = (route_race_ctx *)arg;
+	uint64_t n = 0;
+	while (!atomic_load_explicit(&ctx->stop, memory_order_relaxed)) {
+		const char *host = (n & 1u) ? "a.example" : "b.example";
+		hw_edge_route_result res;
+		if (hw_edge_resolve_route(&ctx->disp, host, 443, "/api/health", &res) != 0) {
+			atomic_store_explicit(&ctx->bad, 1, memory_order_relaxed);
+			break;
+		}
+		if (res.is_byod && strcmp(res.byod_site, "fracital") != 0) {
+			atomic_store_explicit(&ctx->bad, 1, memory_order_relaxed);
+			break;
+		}
+		n++;
+	}
+	atomic_fetch_add_explicit(&ctx->lookups, n, memory_order_relaxed);
+	return NULL;
+}
+
+static void test_resolve_route_concurrent_set_sites(void) {
+	static const char *const confs[2] = {
+	    "server {\n"
+	    "    listen 443 ssl;\n"
+	    "    server_name a.example;\n"
+	    "    location /api/ { proxy_pass http://127.0.0.1:9080; }\n"
+	    "}\n",
+	    "server {\n"
+	    "    listen 443 ssl;\n"
+	    "    server_name b.example;\n"
+	    "    location /api/ { proxy_pass http://127.0.0.1:9081; }\n"
+	    "}\n",
+	};
+
+	route_race_ctx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	hw_edge_dispatcher_init(&ctx.disp);
+	atomic_init(&ctx.stop, 0);
+	atomic_init(&ctx.bad, 0);
+	atomic_init(&ctx.lookups, 0);
+
+	pthread_t readers[4];
+	for (int i = 0; i < 4; i++) {
+		CHECK_EQ(pthread_create(&readers[i], NULL, route_race_reader, &ctx), 0);
+	}
+
+	for (int i = 0; i < 400; i++) {
+		char err[256] = "";
+		hw_nginx_config *nc = hw_nginx_config_parse_str(confs[i & 1], "race.conf", NULL, err, sizeof(err));
+		CHECK(nc != NULL && nc->sites != NULL, "nginx parse race %d: %s", i, err);
+		hw_edge_dispatcher_set_sites(&ctx.disp, nc->sites);
+		// Drop nc's ref immediately so only disp (and any active resolver) keeps the old table alive.
+		hw_nginx_config_free(nc);
+	}
+
+	atomic_store_explicit(&ctx.stop, 1, memory_order_relaxed);
+	for (int i = 0; i < 4; i++) {
+		CHECK_EQ(pthread_join(readers[i], NULL), 0);
+	}
+	CHECK_EQ(atomic_load(&ctx.bad), 0);
+	CHECK(atomic_load(&ctx.lookups) > 0, "readers performed lookups");
+	hw_edge_dispatcher_destroy(&ctx.disp);
+}
+
 int main(void) {
 	RUN(test_http80_redirects_and_acme_forwards);
 	RUN(test_http80_acme_redis_lookup);
 	RUN(test_byod_resolution_and_fallback);
 	RUN(test_hdr_norm_and_cdn_cache_roundtrip);
 	RUN(test_route_resolution_with_nginx_conf);
+	RUN(test_resolve_route_concurrent_set_sites);
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

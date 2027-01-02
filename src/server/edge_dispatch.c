@@ -591,7 +591,19 @@ int hw_edge_resolve_route(hw_edge_dispatcher *disp, const char *host, uint16_t p
 		if (out->nginx_server) out->nginx_location = hw_nginx_match_location(out->nginx_server, target);
 	}
 
-	const hw_site_table *st = disp->sites ? disp->sites : (disp->nginx_cfg ? disp->nginx_cfg->sites : NULL);
+	hw_site_table *retained_sites = NULL;
+	int retained_owned = 0;
+	if (disp->sites_mu_init) pthread_mutex_lock(&disp->sites_mu);
+	if (disp->sites) {
+		retained_sites = disp->sites;
+		if (disp->owns_sites_ref) {
+			atomic_fetch_add(&retained_sites->refs, 1);
+			retained_owned = 1;
+		}
+	}
+	if (disp->sites_mu_init) pthread_mutex_unlock(&disp->sites_mu);
+
+	const hw_site_table *st = retained_sites ? retained_sites : (disp->nginx_cfg ? disp->nginx_cfg->sites : NULL);
 	if (st) {
 		out->site = hw_site_match_host(st, host);
 		if (out->site) out->site_route = hw_site_match_route(out->site, target);
@@ -601,6 +613,7 @@ int hw_edge_resolve_route(hw_edge_dispatcher *disp, const char *host, uint16_t p
 		if (hw_edge_resolve_byod(disp, host, out->byod_site, sizeof(out->byod_site)) == 0) out->is_byod = 1;
 	}
 
+	if (retained_sites && retained_owned) hw_site_table_unref(retained_sites);
 	return 0;
 }
 

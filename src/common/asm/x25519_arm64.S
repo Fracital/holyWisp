@@ -149,30 +149,31 @@
  * Inputs: a0..a3 in x3..x6, c38 in \c38.
  * Output: x7..x10. Clobbers x11..x17, x19, x21..x23. */
 .macro FE25519_SQR_REGS c38
-	mul	x8, x3, x4
-	umulh	x19, x3, x4
-	mul	x9, x3, x5
-	umulh	x21, x3, x5
-	mul	x10, x3, x6
-	umulh	x22, x3, x6
-	adds	x9, x9, x19
-	adcs	x10, x10, x21
-	adc	x11, x22, xzr
+	mul	x8, x3, x4		/* w1: lo(a0*a1) */
+	mul	x9, x3, x5		/* w2: lo(a0*a2) */
+	mul	x10, x3, x6		/* w3: lo(a0*a3) */
+	mul	x14, x4, x5		/* w3: lo(a1*a2) */
+	mul	x23, x4, x6		/* w4: lo(a1*a3) */
+	mul	x12, x5, x6		/* w5: lo(a2*a3) */
+	umulh	x19, x3, x4		/* w2: hi(a0*a1) */
+	umulh	x21, x3, x5		/* w3: hi(a0*a2) */
+	umulh	x22, x3, x6		/* w4: hi(a0*a3) */
+	umulh	x16, x4, x5		/* w4: hi(a1*a2) */
+	umulh	x17, x4, x6		/* w5: hi(a1*a3) */
+	umulh	x15, x5, x6		/* w6: hi(a2*a3) */
 
-	mul	x16, x4, x5
-	umulh	x19, x4, x5
-	mul	x17, x4, x6
-	umulh	x21, x4, x6
-	adds	x10, x10, x16
-	adcs	x11, x11, x17
-	adc	x12, xzr, xzr
-	adds	x11, x11, x19
-	adc	x12, x12, x21
+	adds	x9, x9, x19		/* w2 */
+	adcs	x10, x10, x21		/* w3 */
+	adc	x11, x22, xzr		/* w4 */
 
-	mul	x16, x5, x6
-	umulh	x19, x5, x6
-	adds	x12, x12, x16
-	adc	x13, x19, xzr
+	adds	x10, x10, x14		/* w3 */
+	adcs	x11, x11, x23		/* w4 */
+	adcs	x12, x12, x17		/* w5 */
+	adc	x13, x15, xzr		/* w6 */
+
+	adds	x11, x11, x16		/* w4 */
+	adcs	x12, x12, xzr		/* w5 */
+	adc	x13, x13, xzr		/* w6 */
 
 	adds	x8, x8, x8
 	adcs	x9, x9, x9
@@ -183,12 +184,12 @@
 	adc	x14, xzr, xzr
 
 	mul	x7, x3, x3
-	umulh	x19, x3, x3
 	mul	x16, x4, x4
-	umulh	x21, x4, x4
 	mul	x17, x5, x5
-	umulh	x22, x5, x5
 	mul	x15, x6, x6
+	umulh	x19, x3, x3
+	umulh	x21, x4, x4
+	umulh	x22, x5, x5
 	umulh	x23, x6, x6
 
 	adds	x8, x8, x19
@@ -439,6 +440,8 @@ FUNC_START SYM(hw_x25519_arm64), 4
 
 	mov	w25, #254		/* bit index i = 254..0 (public) */
 	mov	x26, #0			/* previous swap bit */
+	movz	x1, #0xdb42
+	movk	x1, #0x0001, lsl #16	/* 121666 pinned in x1 across ladder */
 
 	.p2align 4
 LSYM(x_ladder):
@@ -593,16 +596,14 @@ LSYM(x_ladder):
 	/* z2 = E * (BB + 121666 * E) */
 	ldp	x3, x4, [x28, #X_E]
 	ldp	x5, x6, [x28, #(X_E + 16)]
-	movz	x2, #0xdb42
-	movk	x2, #0x0001, lsl #16	/* 121666 */
-	mul	x7, x3, x2
-	umulh	x11, x3, x2
-	mul	x8, x4, x2
-	umulh	x12, x4, x2
-	mul	x9, x5, x2
-	umulh	x13, x5, x2
-	mul	x10, x6, x2
-	umulh	x14, x6, x2
+	mul	x7, x3, x1
+	mul	x8, x4, x1
+	mul	x9, x5, x1
+	mul	x10, x6, x1
+	umulh	x11, x3, x1
+	umulh	x12, x4, x1
+	umulh	x13, x5, x1
+	umulh	x14, x6, x1
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adcs	x10, x10, x13

@@ -535,10 +535,7 @@ HW_WASM_EXPORT("h2_encode_frame_header")
 uint32_t h2_encode_frame_header(uint32_t out_ptr, uint32_t payload_len, uint32_t type, uint32_t flags,
                                 uint32_t stream_id) {
 	uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
-	out[0] = (uint8_t)(payload_len >> 16);
-	out[1] = (uint8_t)(payload_len >> 8);
-	out[2] = (uint8_t)payload_len;
-	out[3] = (uint8_t)type;
+	hw_wasm_put_be32(out, (payload_len << 8) | (type & 0xffu));
 	out[4] = (uint8_t)flags;
 	hw_wasm_put_be32(out + 5, stream_id & 0x7fffffffu);
 	return 9u;
@@ -548,11 +545,11 @@ HW_WASM_EXPORT("h2_decode_frame_header")
 int32_t h2_decode_frame_header(uint32_t buf_ptr, uint32_t buf_len) {
 	if (buf_len < 9u) return 0;
 	const uint8_t *b = (const uint8_t *)(uintptr_t)buf_ptr;
-	uint32_t len = ((uint32_t)b[0] << 16) | ((uint32_t)b[1] << 8) | (uint32_t)b[2];
-	if (len > (16u * 1024u * 1024u - 1u)) return -1;
+	uint32_t w0 = hw_wasm_be32(b);
+	uint32_t len = w0 >> 8;
 	uint32_t *res = (uint32_t *)(uintptr_t)HW_WASM_RES_TLS_H2;
 	res[0] = len;
-	res[1] = b[3];
+	res[1] = w0 & 0xffu;
 	res[2] = b[4];
 	res[3] = hw_wasm_be32(b + 5) & 0x7fffffffu;
 	if (buf_len < 9u + len) return 0;
@@ -603,22 +600,23 @@ uint32_t h2_encode_headers(uint32_t out_ptr, uint32_t out_cap, uint32_t stream_i
 // Chrome HTTP/2 client connection preface: 24-byte magic + Chrome SETTINGS + connection WINDOW_UPDATE.
 HW_WASM_EXPORT("h2_encode_chrome_preface")
 uint32_t h2_encode_chrome_preface(uint32_t out_ptr, uint32_t out_cap) {
-	static const uint8_t magic[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-	// Chrome SETTINGS: HEADER_TABLE_SIZE=65536, ENABLE_PUSH=0, INITIAL_WINDOW_SIZE=6291456,
-	// MAX_HEADER_LIST_SIZE=262144 (exact Chrome H2 connection fingerprint values).
-	static const uint32_t chrome_settings[8] = {
-	    0x0001u, 65536u,   // HEADER_TABLE_SIZE
-	    0x0002u, 0u,       // ENABLE_PUSH
-	    0x0004u, 6291456u, // INITIAL_WINDOW_SIZE
-	    0x0006u, 262144u,  // MAX_HEADER_LIST_SIZE
+	// Pre-encoded: "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" (24 B) + SETTINGS(len=24, id=1:65536, 2:0, 4:6291456, 6:262144) (33 B)
+	// + WINDOW_UPDATE(stream=0, inc=15663105) (13 B) = 70 B exact.
+	static const uint8_t chrome_preface[70] = {
+	    'P',  'R',  'I',  ' ',  '*',  ' ',  'H',  'T',  'T',  'P',  '/',  '2',  '.',  '0',  '\r', '\n', '\r', '\n',
+	    'S',  'M',  '\r', '\n', '\r', '\n', 0x00, 0x00, 0x18, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+	    0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x60, 0x00, 0x00, 0x00, 0x06, 0x00,
+	    0x04, 0x00, 0x00, 0x00, 0x00, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xef, 0x00, 0x01,
 	};
-	uint32_t need = 24u + (9u + 4u * 6u) + 13u; // 70 bytes
-	if (out_cap < need) return 0;
-	__builtin_memcpy((uint8_t *)(uintptr_t)out_ptr, magic, 24u);
-	uint32_t off = 24u;
-	off += h2_encode_settings(out_ptr + off, out_cap - off, (uint32_t)(uintptr_t)chrome_settings, 4u);
-	off += h2_encode_window_update(out_ptr + off, out_cap - off, 0u, 15663105u);
-	return off;
+	if (out_cap < sizeof(chrome_preface)) return 0;
+	uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
+	// Inline 5 SIMD128 stores (covering 0..69 with overlap at 54..69) avoids V8's memory.copy builtin call.
+	wasm_v128_store(out, wasm_v128_load(chrome_preface));
+	wasm_v128_store(out + 16, wasm_v128_load(chrome_preface + 16));
+	wasm_v128_store(out + 32, wasm_v128_load(chrome_preface + 32));
+	wasm_v128_store(out + 48, wasm_v128_load(chrome_preface + 48));
+	wasm_v128_store(out + 54, wasm_v128_load(chrome_preface + 54));
+	return (uint32_t)sizeof(chrome_preface);
 }
 
 // ===========================================================================

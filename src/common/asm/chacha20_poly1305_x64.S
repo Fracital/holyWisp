@@ -2514,24 +2514,25 @@ hw_poly1305_ifma_asm:
 	vpor	\tmp, \reg, \reg
 .endm
 
-/* Advance XMM block 1 by one sub-step (1/4 of a round): \step in 0..3 */
+/* Advance block 1 by one sub-step (1/4 of a round): \step in 0..3.
+ * Uses ZMM vprold (pure AVX-512F, no VL needed): 1 op / 1 cyc vs 3-op shift/or / 2 cyc. */
 .macro XMM_SUBSTEP step, tmp
 	.if \step == 0
 	vpaddd	%xmm1, %xmm0, %xmm0
 	vpxor	%xmm0, %xmm3, %xmm3
-	XMM_ROT_SHOR %xmm3, $16, $16, \tmp
+	vprold	$16, %zmm3, %zmm3
 	.elseif \step == 1
 	vpaddd	%xmm3, %xmm2, %xmm2
 	vpxor	%xmm2, %xmm1, %xmm1
-	XMM_ROT_SHOR %xmm1, $12, $20, \tmp
+	vprold	$12, %zmm1, %zmm1
 	.elseif \step == 2
 	vpaddd	%xmm1, %xmm0, %xmm0
 	vpxor	%xmm0, %xmm3, %xmm3
-	XMM_ROT_SHOR %xmm3, $8, $24, \tmp
+	vprold	$8, %zmm3, %zmm3
 	.else
 	vpaddd	%xmm3, %xmm2, %xmm2
 	vpxor	%xmm2, %xmm1, %xmm1
-	XMM_ROT_SHOR %xmm1, $7, $25, \tmp
+	vprold	$7, %zmm1, %zmm1
 	.endif
 .endm
 
@@ -2952,9 +2953,44 @@ hw_poly1305_ifma_asm:
 	movq		120(%rsp), %rax		/* out (6*8 + 64 + 8 = 120) */
 	movq		%rax, 48(%rsp)
 
-	/* Preload AAD into xmm11 before storing any ciphertext (handles aad overlapping out!) */
+	/* Preload AAD (0..16B, fault-free & zero-padded, handles aad overlapping out!) */
 	testq		%rcx, %rcx
 	jz		.Lds64_no_aad_load
+	cmpq		$16, %rcx
+	je		.Lds64_aad16
+	xorl		%eax, %eax
+	movq		%rax, 0(%rsp)
+	movq		%rax, 8(%rsp)
+	cmpq		$8, %rcx
+	jb		.Lds64_aad_lt8
+	movq		0(%rdx), %rax
+	movq		%rax, 0(%rsp)
+	movq		-8(%rdx, %rcx), %rax
+	movq		%rax, -8(%rsp, %rcx)
+	jmp		.Lds64_aad_ld
+.Lds64_aad_lt8:
+	cmpq		$4, %rcx
+	jb		.Lds64_aad_lt4
+	movl		0(%rdx), %eax
+	movl		%eax, 0(%rsp)
+	movl		-4(%rdx, %rcx), %eax
+	movl		%eax, -4(%rsp, %rcx)
+	jmp		.Lds64_aad_ld
+.Lds64_aad_lt4:
+	movzbl		0(%rdx), %eax
+	movb		%al, 0(%rsp)
+	cmpq		$2, %rcx
+	jb		.Lds64_aad_ld
+	movzbl		1(%rdx), %eax
+	movb		%al, 1(%rsp)
+	cmpq		$3, %rcx
+	jb		.Lds64_aad_ld
+	movzbl		2(%rdx), %eax
+	movb		%al, 2(%rsp)
+.Lds64_aad_ld:
+	vmovdqu		0(%rsp), %xmm11
+	jmp		.Lds64_aad_ready
+.Lds64_aad16:
 	vmovdqu		0(%rdx), %xmm11
 	jmp		.Lds64_aad_ready
 .Lds64_no_aad_load:
@@ -3113,9 +3149,44 @@ hw_poly1305_ifma_asm:
 	movq		136(%rsp), %rax		/* out (6*8 + 80 + 8 = 136) */
 	movq		%rax, 48(%rsp)
 
-	/* Preload AAD (xmm11), ciphertext (xmm12..15 -> save tag at 56(%rsp)) */
+	/* Preload AAD (0..16B, fault-free & zero-padded), save received tag at 56(%rsp). */
 	testq		%rcx, %rcx
 	jz		.Ldo64_no_aad
+	cmpq		$16, %rcx
+	je		.Ldo64_aad16
+	xorl		%eax, %eax
+	movq		%rax, 0(%rsp)
+	movq		%rax, 8(%rsp)
+	cmpq		$8, %rcx
+	jb		.Ldo64_aad_lt8
+	movq		0(%rdx), %rax
+	movq		%rax, 0(%rsp)
+	movq		-8(%rdx, %rcx), %rax
+	movq		%rax, -8(%rsp, %rcx)
+	jmp		.Ldo64_aad_ld
+.Ldo64_aad_lt8:
+	cmpq		$4, %rcx
+	jb		.Ldo64_aad_lt4
+	movl		0(%rdx), %eax
+	movl		%eax, 0(%rsp)
+	movl		-4(%rdx, %rcx), %eax
+	movl		%eax, -4(%rsp, %rcx)
+	jmp		.Ldo64_aad_ld
+.Ldo64_aad_lt4:
+	movzbl		0(%rdx), %eax
+	movb		%al, 0(%rsp)
+	cmpq		$2, %rcx
+	jb		.Ldo64_aad_ld
+	movzbl		1(%rdx), %eax
+	movb		%al, 1(%rsp)
+	cmpq		$3, %rcx
+	jb		.Ldo64_aad_ld
+	movzbl		2(%rdx), %eax
+	movb		%al, 2(%rsp)
+.Ldo64_aad_ld:
+	vmovdqu		0(%rsp), %xmm11
+	jmp		.Ldo64_aad_ready
+.Ldo64_aad16:
 	vmovdqu		0(%rdx), %xmm11
 	jmp		.Ldo64_aad_ready
 .Ldo64_no_aad:
@@ -3294,13 +3365,11 @@ hw_poly1305_ifma_asm:
 .globl hw_chacha20poly1305_seal_avx512ifma_asm
 .type hw_chacha20poly1305_seal_avx512ifma_asm, @function
 hw_chacha20poly1305_seal_avx512ifma_asm:
-	/* Ultra-fast dual-domain path for 64B packets with aad_len 0 or 16 */
+	/* Ultra-fast dual-domain path for 64B packets with any aad_len <= 16 (TLS 1.3, QUIC, 0, 16) */
 	cmpq		$64, %r9
 	jne		.Lc5s_enter
 	cmpq		$16, %rcx
-	je		.Lc5s_dual64_exact
-	testq		%rcx, %rcx
-	jz		.Lc5s_dual64_exact
+	jbe		.Lc5s_dual64_exact
 
 .Lc5s_enter:
 	pushq		%rbp
@@ -3577,15 +3646,23 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	movq		%r15, %rax
 
 .Lc5s_tail_chacha:
-	/* Finish any remaining plaintext < 1024 B using C5_TMP (h4 ZMM for <= 256 B) */
+	/* Finish any remaining plaintext < 1024 B using C5_TMP (h4 <= 256 B, h8 <= 512 B) */
 	testq		%r14, %r14
 	jz		.Lc5s_mac_tail
 	pushq		%rax
-	cmpq		$256, %r14
+	cmpq		$512, %r14
 	ja		.Lc5s_tail_v16
+	cmpq		$256, %r14
+	ja		.Lc5s_tail_h8
 	leaq		C5_ST(%rbp), %rdi
 	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
 	CC_H4_STORE	C5_TMP, 0, 1, 2, 3
+	jmp		.Lc5s_tail_xor
+.Lc5s_tail_h8:
+	leaq		C5_ST(%rbp), %rdi
+	CC_H8_RUN	%rdi, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7, %zmm8, %zmm9, %zmm10, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15
+	CC_H4_STORE	C5_TMP,     0, 1, 2, 3
+	CC_H4_STORE	C5_TMP+256, 8, 9, 10, 11
 	jmp		.Lc5s_tail_xor
 .Lc5s_tail_v16:
 	leaq		C5_TMP(%rbp), %rdi
@@ -4532,13 +4609,11 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 .globl hw_chacha20poly1305_open_avx512ifma_asm
 .type hw_chacha20poly1305_open_avx512ifma_asm, @function
 hw_chacha20poly1305_open_avx512ifma_asm:
-	/* Ultra-fast dual-domain path for 64B packets with aad_len 0 or 16 */
+	/* Ultra-fast dual-domain path for 64B packets with any aad_len <= 16 (TLS 1.3, QUIC, 0, 16) */
 	cmpq		$64, %r9
 	jne		.Lc5o_enter
 	cmpq		$16, %rcx
-	je		.Lc5o_dual64_exact
-	testq		%rcx, %rcx
-	jz		.Lc5o_dual64_exact
+	jbe		.Lc5o_dual64_exact
 
 .Lc5o_enter:
 	pushq		%rbp
@@ -4873,11 +4948,20 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 .Lc5o_tail:
 	testq		%r14, %r14
 	jz		.Lc5o_ok
-	cmpq		$256, %r14
+	cmpq		$512, %r14
 	ja		.Lc5o_tail_v16
+	cmpq		$256, %r14
+	ja		.Lc5o_tail_h8
 	leaq		C5_ST(%rbp), %rdi
 	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
 	CC_H4_STORE	C5_TMP, 0, 1, 2, 3
+	jmp		.Lc5o_tail_xor
+.Lc5o_tail_h8:
+	leaq		C5_ST(%rbp), %rdi
+	CC_H8_RUN	%rdi, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7, %zmm8, %zmm9, %zmm10, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15
+	CC_H4_STORE	C5_TMP,     0, 1, 2, 3
+	CC_H4_STORE	C5_TMP+256, 8, 9, 10, 11
+.Lc5o_tail_xor:
 	movq		%r14, %rcx
 	leaq		C5_TMP(%rbp), %rsi
 	movq		%r12, %r8

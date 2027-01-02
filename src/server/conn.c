@@ -1509,16 +1509,22 @@ void conn_flush(hw_conn *c) {
 				}
 			} else {
 				// pri, and behind it in the same call what wbuf holds up to its head mark: what goes
-				// ahead costs no syscall of its own. (The casts: iovec is not const, sendmsg only reads.)
-				struct iovec iov[2] = {{.iov_base = (void *)(uintptr_t)hw_buf_head(&c->pri), .iov_len = ahead}};
+				// ahead costs no syscall of its own. When nothing follows, plain send() avoids
+				// msghdr/iovec setup in the kernel.
 				size_t more = avail;
 				if (m && m->at - c->wsent < more) more = (size_t)(m->at - c->wsent);
-				iov[1].iov_base = (void *)(uintptr_t)hw_buf_head(&c->wbuf);
-				iov[1].iov_len = more;
-				struct msghdr mh = {.msg_iov = iov, .msg_iovlen = more > 0 ? 2 : 1};
 				int flags = HW_MSG_NOSIGNAL | MSG_DONTWAIT;
-				if (more > 0 && m && m->at - c->wsent == more) flags |= HW_MSG_MORE;
-				n = hw_sys_sendmsg(c->fd, &mh, flags);
+				if (more == 0) {
+					n = hw_sys_send(c->fd, hw_buf_head(&c->pri), ahead, flags);
+				} else {
+					struct iovec iov[2] = {
+					    {.iov_base = (void *)(uintptr_t)hw_buf_head(&c->pri), .iov_len = ahead},
+					    {.iov_base = (void *)(uintptr_t)hw_buf_head(&c->wbuf), .iov_len = more},
+					};
+					struct msghdr mh = {.msg_iov = iov, .msg_iovlen = 2};
+					if (m && m->at - c->wsent == more) flags |= HW_MSG_MORE;
+					n = hw_sys_sendmsg(c->fd, &mh, flags);
+				}
 				if (n > 0) {
 					size_t took = (size_t)n < ahead ? (size_t)n : ahead;
 					hw_buf_consume(&c->pri, took);
@@ -2040,11 +2046,17 @@ int conn_send_data_batch(hw_conn *c, hw_stream *s, uint8_t *const *bufs, const s
 				total_wire += hlen + len;
 				total_payload += len;
 			}
-			struct msghdr mh = {.msg_iov = iov, .msg_iovlen = (size_t)count};
 			ssize_t r;
-			do {
-				r = hw_sys_sendmsg(c->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
-			} while (r < 0 && errno == EINTR);
+			if (count == 1) {
+				do {
+					r = hw_sys_send(c->fd, iov[0].iov_base, iov[0].iov_len, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+				} while (r < 0 && errno == EINTR);
+			} else {
+				struct msghdr mh = {.msg_iov = iov, .msg_iovlen = (size_t)count};
+				do {
+					r = hw_sys_sendmsg(c->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+				} while (r < 0 && errno == EINTR);
+			}
 			size_t sent = 0;
 			uint64_t start = c->wsent;
 			if (r > 0) {
@@ -2171,18 +2183,58 @@ static int conn_ahead(const hw_conn *c) {
 	return !c->wt && c->state == CONN_WS && c->handshake_done;
 }
 
-// Queue a frame on pri. It never waits behind the download that fills wbuf, only for the end of
-// the frame being sent (at most CONN_FRAME_MAX of payload): a refill CONTINUE behind 2 MiB of
-// queue cost that upload 2 MiB of the client's downlink per round trip.
+// Queue a frame on pri in a single reserve+commit. It never waits behind the download that fills
+// wbuf, only for the end of the frame being sent (at most CONN_FRAME_MAX of payload): a refill
+// CONTINUE behind 2 MiB of queue cost that upload 2 MiB of the client's downlink per round trip.
 static int conn_send_ahead(hw_conn *c, uint8_t opcode, const uint8_t *payload, size_t len) {
-	uint8_t hdr[HW_WS_MAX_HEADER];
-	size_t hlen = hw_ws_write_header(hdr, 1, opcode, len, NULL);
-	if (hw_buf_append(&c->pri, hdr, hlen) != 0 || hw_buf_append(&c->pri, payload, len) != 0) {
+	size_t hlen = hw_ws_header_len(len, 0);
+	if (hw_buf_reserve(&c->pri, hlen + len) != 0) {
 		conn_close(c);
 		return -1;
 	}
+	uint8_t *dst = hw_buf_tail(&c->pri);
+	hw_ws_write_header(dst, 1, opcode, len, NULL);
+	if (len > 0) memcpy(dst + hlen, payload, len);
+	hw_buf_commit(&c->pri, hlen + len);
 	conn_kick(c);
 	return c->closing ? -1 : 0;
+}
+
+// Zero-alloc direct send for small Wisp control frames (CONTINUE, UPLOAD_CREDIT) when the wire
+// is idle: writes straight from the stack via send(), falling back to c->pri only on partial
+// write or EAGAIN. Avoids buf.c slab alloc/free, conn_kick, conn_flush, and sendmsg setup.
+static int conn_send_small_direct(hw_conn *c, const uint8_t *pkt, size_t len) {
+	uint8_t frame[HW_WS_MAX_HEADER + HW_WISP_HEADER_LEN + 8];
+	size_t hlen = hw_ws_write_header(frame, 1, HW_WS_BINARY, len, NULL);
+	memcpy(frame + hlen, pkt, len);
+	size_t total = hlen + len;
+	size_t off = 0;
+	for (;;) {
+		ssize_t n = hw_sys_send(c->fd, frame + off, total - off, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+		if (n > 0) {
+			off += (size_t)n;
+			c->wrote = 1;
+			if (off == total) {
+				if (c->bp_paused || c->wr_stalled || c->budget_held) conn_backpressure(c);
+				return c->closing ? -1 : 0;
+			}
+			continue;
+		}
+		if (n < 0 && errno == EINTR) continue;
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			if (hw_buf_append(&c->pri, frame + off, total - off) != 0) {
+				conn_close(c);
+				return -1;
+			}
+			c->pri_mid = off > 0;
+			arm_write(c, 1);
+			conn_backpressure(c);
+			return c->closing ? -1 : 0;
+		}
+		HW_DEBUG("conn", "%s: send: %s", c->peer, strerror(errno));
+		conn_close(c);
+		return -1;
+	}
 }
 
 // A CONTINUE is the one small frame that does not wait for the end of the batch: the client has
@@ -2209,6 +2261,12 @@ int conn_send_continue_queued(hw_conn *c, uint32_t stream_id, uint32_t remaining
 }
 
 int conn_send_continue(hw_conn *c, uint32_t stream_id, uint32_t remaining) {
+	if (!c->closing && !c->wt && !c->tls && !c->write_armed && c->fd >= 0 && hw_buf_avail(&c->wbuf) == 0 &&
+	    hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
+		uint8_t pkt[HW_WISP_HEADER_LEN + 4];
+		size_t n = hw_wisp_build_continue(pkt, stream_id, remaining);
+		return conn_send_small_direct(c, pkt, n);
+	}
 	if (conn_send_continue_queued(c, stream_id, remaining) != 0) return -1;
 	if (!c->write_armed) conn_flush(c);
 	return c->closing ? -1 : 0;
@@ -2223,7 +2281,12 @@ void conn_flush_now(hw_conn *c) {
 
 int conn_send_upload_credit(hw_conn *c, uint32_t stream_id, uint64_t limit) {
 	uint8_t pkt[HW_WISP_HEADER_LEN + 8];
-	if (conn_send_packet(c, pkt, hw_wisp_build_upload_credit(pkt, stream_id, limit)) != 0) return -1;
+	size_t n = hw_wisp_build_upload_credit(pkt, stream_id, limit);
+	if (!c->closing && !c->wt && !c->tls && !c->write_armed && c->fd >= 0 && hw_buf_avail(&c->wbuf) == 0 &&
+	    hw_buf_avail(&c->pri) == 0 && c->mark_count == 0) {
+		return conn_send_small_direct(c, pkt, n);
+	}
+	if (conn_send_packet(c, pkt, n) != 0) return -1;
 	if (!c->write_armed) conn_flush(c);
 	return c->closing ? -1 : 0;
 }
@@ -2250,12 +2313,15 @@ static void send_control(hw_conn *c, uint8_t opcode, const uint8_t *payload, siz
 		conn_send_ahead(c, opcode, payload, len);
 		return;
 	}
-	uint8_t hdr[HW_WS_MAX_HEADER];
-	size_t hlen = hw_ws_write_header(hdr, 1, opcode, len, NULL);
-	if (hw_buf_append(&c->wbuf, hdr, hlen) != 0 || hw_buf_append(&c->wbuf, payload, len) != 0) {
+	size_t hlen = hw_ws_header_len(len, 0);
+	if (hw_buf_reserve(&c->wbuf, hlen + len) != 0) {
 		conn_close(c);
 		return;
 	}
+	uint8_t *dst = hw_buf_tail(&c->wbuf);
+	hw_ws_write_header(dst, 1, opcode, len, NULL);
+	if (len > 0) memcpy(dst + hlen, payload, len);
+	hw_buf_commit(&c->wbuf, hlen + len);
 	conn_kick(c);
 }
 

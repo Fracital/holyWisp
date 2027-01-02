@@ -76,26 +76,51 @@ static void fe_sub(fe h, const fe f, const fe g) {
 }
 
 static void fe_mul(fe h, const fe f, const fe g) {
-	uint32_t gr[2 * FE_LIMBS - 1];
-	uint32_t f2[FE_LIMBS];
-	for (unsigned j = 0; j < FE_LIMBS; j++) {
-		gr[FE_LIMBS - 1u - j] = g[j];
-		if (j) gr[2u * FE_LIMBS - 1u - j] = 19u * g[j];
-		f2[j] = f[j] << (j & 1u);
-	}
+	uint64_t f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5], f6 = f[6], f7 = f[7], f8 = f[8], f9 = f[9];
+	uint64_t g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3], g4 = g[4], g5 = g[5], g6 = g[6], g7 = g[7], g8 = g[8], g9 = g[9];
+	uint64_t g1_19 = 19u * g1, g2_19 = 19u * g2, g3_19 = 19u * g3, g4_19 = 19u * g4, g5_19 = 19u * g5;
+	uint64_t g6_19 = 19u * g6, g7_19 = 19u * g7, g8_19 = 19u * g8, g9_19 = 19u * g9;
+	uint64_t f1_2 = f1 << 1, f3_2 = f3 << 1, f5_2 = f5 << 1, f7_2 = f7 << 1, f9_2 = f9 << 1;
 	uint64_t t[FE_LIMBS];
-	for (unsigned k = 0; k < FE_LIMBS; k++) {
-		const uint32_t *ff = (k & 1u) ? f : f2;
-		const uint32_t *gk = gr + FE_LIMBS - 1u - k;
-		uint64_t sum = 0;
-		for (unsigned i = 0; i < FE_LIMBS; i++) sum += (uint64_t)ff[i] * gk[i];
-		t[k] = sum;
-	}
+	t[0] = f0 * g0 + f1_2 * g9_19 + f2 * g8_19 + f3_2 * g7_19 + f4 * g6_19 + f5_2 * g5_19 + f6 * g4_19 + f7_2 * g3_19 +
+	       f8 * g2_19 + f9_2 * g1_19;
+	t[1] = f0 * g1 + f1 * g0 + f2 * g9_19 + f3 * g8_19 + f4 * g7_19 + f5 * g6_19 + f6 * g5_19 + f7 * g4_19 +
+	       f8 * g3_19 + f9 * g2_19;
+	t[2] = f0 * g2 + f1_2 * g1 + f2 * g0 + f3_2 * g9_19 + f4 * g8_19 + f5_2 * g7_19 + f6 * g6_19 + f7_2 * g5_19 +
+	       f8 * g4_19 + f9_2 * g3_19;
+	t[3] = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9_19 + f5 * g8_19 + f6 * g7_19 + f7 * g6_19 + f8 * g5_19 +
+	       f9 * g4_19;
+	t[4] = f0 * g4 + f1_2 * g3 + f2 * g2 + f3_2 * g1 + f4 * g0 + f5_2 * g9_19 + f6 * g8_19 + f7_2 * g7_19 +
+	       f8 * g6_19 + f9_2 * g5_19;
+	t[5] = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9_19 + f7 * g8_19 + f8 * g7_19 +
+	       f9 * g6_19;
+	t[6] = f0 * g6 + f1_2 * g5 + f2 * g4 + f3_2 * g3 + f4 * g2 + f5_2 * g1 + f6 * g0 + f7_2 * g9_19 + f8 * g8_19 +
+	       f9_2 * g7_19;
+	t[7] = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9_19 + f9 * g8_19;
+	t[8] = f0 * g8 + f1_2 * g7 + f2 * g6 + f3_2 * g5 + f4 * g4 + f5_2 * g3 + f6 * g2 + f7_2 * g1 + f8 * g0 +
+	       f9_2 * g9_19;
+	t[9] = f0 * g9 + f1 * g8 + f2 * g7 + f3 * g6 + f4 * g5 + f5 * g4 + f6 * g3 + f7 * g2 + f8 * g1 + f9 * g0;
 	fe_carry(h, t);
 }
 
 static void fe_sq(fe h, const fe f) {
-	fe_mul(h, f, f);
+	uint64_t f0 = f[0], f1 = f[1], f2 = f[2], f3 = f[3], f4 = f[4], f5 = f[5], f6 = f[6], f7 = f[7], f8 = f[8], f9 = f[9];
+	uint64_t f0_2 = f0 << 1, f1_2 = f1 << 1, f2_2 = f2 << 1, f3_2 = f3 << 1;
+	uint64_t f4_2 = f4 << 1, f5_2 = f5 << 1, f7_2 = f7 << 1;
+	uint64_t f6_19 = 19u * f6, f8_19 = 19u * f8;
+	uint64_t f5_38 = 38u * f5, f6_38 = f6_19 << 1, f7_38 = 38u * f7, f8_38 = f8_19 << 1, f9_38 = 38u * f9;
+	uint64_t t[FE_LIMBS];
+	t[0] = f0 * f0 + f1_2 * f9_38 + f2 * f8_38 + f3_2 * f7_38 + f4 * f6_38 + f5 * f5_38;
+	t[1] = f0_2 * f1 + f2 * f9_38 + f3 * f8_38 + f4 * f7_38 + f5 * f6_38;
+	t[2] = f0_2 * f2 + f1_2 * f1 + f3_2 * f9_38 + f4 * f8_38 + f5_2 * f7_38 + f6 * f6_19;
+	t[3] = f0_2 * f3 + f1_2 * f2 + f4 * f9_38 + f5 * f8_38 + f6 * f7_38;
+	t[4] = f0_2 * f4 + f1_2 * f3_2 + f2 * f2 + f5_2 * f9_38 + f6 * f8_38 + f7 * f7_38;
+	t[5] = f0_2 * f5 + f1_2 * f4 + f2_2 * f3 + f6 * f9_38 + f7 * f8_38;
+	t[6] = f0_2 * f6 + f1_2 * f5_2 + f2_2 * f4 + f3_2 * f3 + f7_2 * f9_38 + f8 * f8_19;
+	t[7] = f0_2 * f7 + f1_2 * f6 + f2_2 * f5 + f3_2 * f4 + f8 * f9_38;
+	t[8] = f0_2 * f8 + f1_2 * f7_2 + f2_2 * f6 + f3_2 * f5_2 + f4 * f4 + f9 * f9_38;
+	t[9] = f0_2 * f9 + f1_2 * f8 + f2_2 * f7 + f3_2 * f6 + f4_2 * f5;
+	fe_carry(h, t);
 }
 
 static void fe_sq_n(fe h, const fe f, int n) {
@@ -899,194 +924,213 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 	uint16_t g_ver = grease_val(s->grease_r[3]);
 	// On HRR retry, keep the exact same extension order (RFC 8446 4.1.2).
 
-	// Build individual non-fixed extensions so they can be permuted (Chrome 110+ / 131+).
-	typedef struct {
-		uint16_t type;
-		uint16_t len;
-		uint8_t data[1400];
-	} ch_ext;
-	static ch_ext exts[16];
+	// Build individual non-fixed extensions packed inside s->pt_tmp (unused during ClientHello build)
+	// so they can be permuted (Chrome 110+ / 131+) with zero static .bss footprint.
+	uint8_t *pool = s->pt_tmp;
+	uint32_t pool_len = 0;
+	uint16_t ext_types[16];
+	uint16_t ext_offs[16];
+	uint16_t ext_lens[16];
 	uint32_t next = 0;
 
-	// Helper: start extension
+	// Helper: reserve extension slot in pool
 	// 0. SNI (0x0000)
 	if (s->host_len > 0 && s->host_len <= 253u) {
-		ch_ext *e = &exts[next++];
-		e->type = 0x0000u;
+		uint8_t *d = pool + pool_len;
 		uint32_t o = 0;
-		ext_put_u16(e->data, &o, (uint16_t)(s->host_len + 3u));
-		e->data[o++] = 0x00;
-		ext_put_u16(e->data, &o, (uint16_t)s->host_len);
-		__builtin_memcpy(e->data + o, s->host, s->host_len);
+		ext_put_u16(d, &o, (uint16_t)(s->host_len + 3u));
+		d[o++] = 0x00;
+		ext_put_u16(d, &o, (uint16_t)s->host_len);
+		__builtin_memcpy(d + o, s->host, s->host_len);
 		o += s->host_len;
-		e->len = (uint16_t)o;
+		ext_types[next] = 0x0000u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)o;
+		pool_len += o;
 	}
 	// 1. extended_master_secret (0x0017)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x0017u;
-		e->len = 0u;
+		ext_types[next] = 0x0017u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = 0u;
 	}
 	// 2. renegotiation_info (0xff01)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0xff01u;
-		e->data[0] = 0x00u;
-		e->len = 1u;
+		pool[pool_len] = 0x00u;
+		ext_types[next] = 0xff01u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = 1u;
+		pool_len += 1u;
 	}
 	// 3. supported_groups (0x000a): GREASE, X25519MLKEM768, x25519, secp256r1, secp384r1
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x000au;
+		uint8_t *d = pool + pool_len;
 		uint32_t o = 0;
-		ext_put_u16(e->data, &o, 10u);
-		ext_put_u16(e->data, &o, g_grp);
-		ext_put_u16(e->data, &o, TLS_GRP_X25519MLKEM);
-		ext_put_u16(e->data, &o, TLS_GRP_X25519);
-		ext_put_u16(e->data, &o, TLS_GRP_SECP256R1);
-		ext_put_u16(e->data, &o, TLS_GRP_SECP384R1);
-		e->len = (uint16_t)o;
+		ext_put_u16(d, &o, 10u);
+		ext_put_u16(d, &o, g_grp);
+		ext_put_u16(d, &o, TLS_GRP_X25519MLKEM);
+		ext_put_u16(d, &o, TLS_GRP_X25519);
+		ext_put_u16(d, &o, TLS_GRP_SECP256R1);
+		ext_put_u16(d, &o, TLS_GRP_SECP384R1);
+		ext_types[next] = 0x000au;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)o;
+		pool_len += o;
 	}
 	// 4. ec_point_formats (0x000b)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x000bu;
-		e->data[0] = 1u;
-		e->data[1] = 0u;
-		e->len = 2u;
+		uint8_t *d = pool + pool_len;
+		d[0] = 1u;
+		d[1] = 0u;
+		ext_types[next] = 0x000bu;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = 2u;
+		pool_len += 2u;
 	}
 	// 5. session_ticket (0x0023)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x0023u;
-		e->len = 0u;
+		ext_types[next] = 0x0023u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = 0u;
 	}
 	// 6. ALPN (0x0010)
 	uint32_t alpn_list_len = ((s->alpn_flags & 1u) ? 3u : 0u) + ((s->alpn_flags & 2u) ? 9u : 0u);
 	if (alpn_list_len > 0) {
-		ch_ext *e = &exts[next++];
-		e->type = 0x0010u;
+		uint8_t *d = pool + pool_len;
 		uint32_t o = 0;
-		ext_put_u16(e->data, &o, (uint16_t)alpn_list_len);
+		ext_put_u16(d, &o, (uint16_t)alpn_list_len);
 		if (s->alpn_flags & 1u) {
-			e->data[o++] = 2u;
-			e->data[o++] = 'h';
-			e->data[o++] = '2';
+			d[o++] = 2u;
+			d[o++] = 'h';
+			d[o++] = '2';
 		}
 		if (s->alpn_flags & 2u) {
 			static const uint8_t h1[] = {8u, 'h', 't', 't', 'p', '/', '1', '.', '1'};
-			__builtin_memcpy(e->data + o, h1, sizeof(h1));
+			__builtin_memcpy(d + o, h1, sizeof(h1));
 			o += sizeof(h1);
 		}
-		e->len = (uint16_t)o;
+		ext_types[next] = 0x0010u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)o;
+		pool_len += o;
 	}
 	// 7. status_request (0x0005, OCSP)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x0005u;
 		static const uint8_t d[] = {0x01, 0x00, 0x00, 0x00, 0x00};
-		__builtin_memcpy(e->data, d, sizeof(d));
-		e->len = (uint16_t)sizeof(d);
+		__builtin_memcpy(pool + pool_len, d, sizeof(d));
+		ext_types[next] = 0x0005u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)sizeof(d);
+		pool_len += (uint32_t)sizeof(d);
 	}
 	// 8. signature_algorithms (0x000d)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x000du;
 		static const uint8_t d[] = {0x00, 0x12, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01, 0x05, 0x03,
 		                            0x08, 0x05, 0x05, 0x01, 0x08, 0x06, 0x06, 0x01, 0x08, 0x07};
-		__builtin_memcpy(e->data, d, sizeof(d));
-		e->len = (uint16_t)sizeof(d);
+		__builtin_memcpy(pool + pool_len, d, sizeof(d));
+		ext_types[next] = 0x000du;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)sizeof(d);
+		pool_len += (uint32_t)sizeof(d);
 	}
 	// 9. signed_certificate_timestamp (0x0012)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x0012u;
-		e->len = 0u;
+		ext_types[next] = 0x0012u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = 0u;
 	}
 	// 10. key_share (0x0033): omit GREASE entry on HRR retry so CH2 strictly matches the server's chosen group.
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x0033u;
+		uint8_t *d = pool + pool_len;
 		uint32_t o = 2u; // placeholder for client_shares length
 		if (!is_hrr_retry) {
-			ext_put_u16(e->data, &o, g_grp);
-			ext_put_u16(e->data, &o, 1u);
-			e->data[o++] = 0x00u;
+			ext_put_u16(d, &o, g_grp);
+			ext_put_u16(d, &o, 1u);
+			d[o++] = 0x00u;
 		}
 		if (!is_hrr_retry && include_both_hybrid && s->has_mlkem) {
 			// Chrome 131+ sends X25519MLKEM768 (1216 B = ek(1184) || x25519_pub(32)) + X25519 (32 B).
-			ext_put_u16(e->data, &o, TLS_GRP_X25519MLKEM);
-			ext_put_u16(e->data, &o, 1216u);
-			__builtin_memcpy(e->data + o, s->mlkem_ek, 1184u);
+			ext_put_u16(d, &o, TLS_GRP_X25519MLKEM);
+			ext_put_u16(d, &o, 1216u);
+			__builtin_memcpy(d + o, s->mlkem_ek, 1184u);
 			o += 1184u;
-			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			__builtin_memcpy(d + o, s->client_pub, 32u);
 			o += 32u;
-			ext_put_u16(e->data, &o, TLS_GRP_X25519);
-			ext_put_u16(e->data, &o, 32u);
-			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			ext_put_u16(d, &o, TLS_GRP_X25519);
+			ext_put_u16(d, &o, 32u);
+			__builtin_memcpy(d + o, s->client_pub, 32u);
 			o += 32u;
 		} else if (ks_group == TLS_GRP_X25519MLKEM && s->has_mlkem) {
-			ext_put_u16(e->data, &o, TLS_GRP_X25519MLKEM);
-			ext_put_u16(e->data, &o, 1216u);
-			__builtin_memcpy(e->data + o, s->mlkem_ek, 1184u);
+			ext_put_u16(d, &o, TLS_GRP_X25519MLKEM);
+			ext_put_u16(d, &o, 1216u);
+			__builtin_memcpy(d + o, s->mlkem_ek, 1184u);
 			o += 1184u;
-			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			__builtin_memcpy(d + o, s->client_pub, 32u);
 			o += 32u;
 		} else if (ks_group == TLS_GRP_SECP256R1 && s->has_p256) {
-			ext_put_u16(e->data, &o, TLS_GRP_SECP256R1);
-			ext_put_u16(e->data, &o, 65u);
-			__builtin_memcpy(e->data + o, s->p256_pub, 65u);
+			ext_put_u16(d, &o, TLS_GRP_SECP256R1);
+			ext_put_u16(d, &o, 65u);
+			__builtin_memcpy(d + o, s->p256_pub, 65u);
 			o += 65u;
 		} else if (ks_group == TLS_GRP_SECP384R1 && s->has_p384) {
-			ext_put_u16(e->data, &o, TLS_GRP_SECP384R1);
-			ext_put_u16(e->data, &o, 97u);
-			__builtin_memcpy(e->data + o, s->p384_pub, 97u);
+			ext_put_u16(d, &o, TLS_GRP_SECP384R1);
+			ext_put_u16(d, &o, 97u);
+			__builtin_memcpy(d + o, s->p384_pub, 97u);
 			o += 97u;
 		} else {
-			ext_put_u16(e->data, &o, TLS_GRP_X25519);
-			ext_put_u16(e->data, &o, 32u);
-			__builtin_memcpy(e->data + o, s->client_pub, 32u);
+			ext_put_u16(d, &o, TLS_GRP_X25519);
+			ext_put_u16(d, &o, 32u);
+			__builtin_memcpy(d + o, s->client_pub, 32u);
 			o += 32u;
 		}
 		uint32_t list_len = o - 2u;
-		e->data[0] = (uint8_t)(list_len >> 8);
-		e->data[1] = (uint8_t)list_len;
-		e->len = (uint16_t)o;
+		d[0] = (uint8_t)(list_len >> 8);
+		d[1] = (uint8_t)list_len;
+		ext_types[next] = 0x0033u;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)o;
+		pool_len += o;
 	}
 	// 11. psk_key_exchange_modes (0x002d): psk_dhe_ke (1)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x002du;
-		e->data[0] = 1u;
-		e->data[1] = 1u;
-		e->len = 2u;
+		uint8_t *d = pool + pool_len;
+		d[0] = 1u;
+		d[1] = 1u;
+		ext_types[next] = 0x002du;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = 2u;
+		pool_len += 2u;
 	}
 	// 12. supported_versions (0x002b): GREASE, TLS 1.3 (0x0304), TLS 1.2 (0x0303)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x002bu;
-		e->data[0] = 6u;
+		uint8_t *d = pool + pool_len;
+		d[0] = 6u;
 		uint32_t o = 1u;
-		ext_put_u16(e->data, &o, g_ver);
-		ext_put_u16(e->data, &o, 0x0304u);
-		ext_put_u16(e->data, &o, 0x0303u);
-		e->len = (uint16_t)o;
+		ext_put_u16(d, &o, g_ver);
+		ext_put_u16(d, &o, 0x0304u);
+		ext_put_u16(d, &o, 0x0303u);
+		ext_types[next] = 0x002bu;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)o;
+		pool_len += o;
 	}
 	// 13. compress_certificate (0x001b, RFC 8879): brotli (0x0002), zlib (0x0001)
 	{
-		ch_ext *e = &exts[next++];
-		e->type = 0x001bu;
 		static const uint8_t d[] = {0x04, 0x00, 0x02, 0x00, 0x01};
-		__builtin_memcpy(e->data, d, sizeof(d));
-		e->len = (uint16_t)sizeof(d);
+		__builtin_memcpy(pool + pool_len, d, sizeof(d));
+		ext_types[next] = 0x001bu;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)sizeof(d);
+		pool_len += (uint32_t)sizeof(d);
 	}
 	// 14. ALPS (0x44cd, new Chrome 131+ codepoint) when ALPN includes h2
 	if (s->alpn_flags & 1u) {
-		ch_ext *e = &exts[next++];
-		e->type = 0x44cdu;
 		static const uint8_t d[] = {0x00, 0x03, 0x02, 'h', '2'};
-		__builtin_memcpy(e->data, d, sizeof(d));
-		e->len = (uint16_t)sizeof(d);
+		__builtin_memcpy(pool + pool_len, d, sizeof(d));
+		ext_types[next] = 0x44cdu;
+		ext_offs[next] = (uint16_t)pool_len;
+		ext_lens[next++] = (uint16_t)sizeof(d);
+		pool_len += (uint32_t)sizeof(d);
 	}
 
 	// Fisher-Yates permutation using perm_r (matching Chrome's extension shuffling; GREASE stays first & last,
@@ -1100,17 +1144,19 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 		order[j] = tmp;
 	}
 
-	static uint8_t ext[2560];
+	uint8_t *ext = s->pt_tmp + 2048u;
+	const uint32_t ext_cap = 2560u;
 	uint32_t ext_len = 0;
 	// In RFC 8446 section 4.6.1, NewSessionTicket arrives post-handshake on the same connection.
 	// Leading GREASE extension
 	ext_put_hdr(ext, &ext_len, g_ext1, 0u);
 	for (uint32_t i = 0; i < next; i++) {
-		const ch_ext *e = &exts[order[i]];
-		ext_put_hdr(ext, &ext_len, e->type, e->len);
-		if (e->len) {
-			__builtin_memcpy(ext + ext_len, e->data, e->len);
-			ext_len += e->len;
+		uint32_t idx = order[i];
+		uint16_t elen = ext_lens[idx];
+		ext_put_hdr(ext, &ext_len, ext_types[idx], elen);
+		if (elen) {
+			__builtin_memcpy(ext + ext_len, pool + ext_offs[idx], elen);
+			ext_len += elen;
 		}
 	}
 	// Trailing GREASE extension (1 byte)
@@ -1126,7 +1172,7 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 		uint32_t id_entry_len = 2u + tk->ticket_len + 4u;
 		uint32_t binder_entry_len = 1u + psk_hlen;
 		uint32_t psk_ext_len = 2u + id_entry_len + 2u + binder_entry_len;
-		if (ext_len + 4u + psk_ext_len <= sizeof(ext)) {
+		if (ext_len + 4u + psk_ext_len <= ext_cap) {
 			uint32_t obf_age = tk->age_add;
 			if (g_now_ms > 0 && tk->issued_ms > 0 && g_now_ms >= tk->issued_ms) {
 				obf_age = (uint32_t)((g_now_ms - tk->issued_ms) + (uint64_t)tk->age_add);
@@ -1155,7 +1201,7 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 	} else if (!is_hrr_retry) {
 		// Include padding (0x0015) before end so ClientHello is Chrome-sized (no PSK in this message).
 		// Keep total ClientHello >= 512 bytes when padding is needed (X25519MLKEM768 is already ~1750 B).
-		if (ext_len + 4u + 16u <= sizeof(ext)) {
+		if (ext_len + 4u + 16u <= ext_cap) {
 			ext_put_hdr(ext, &ext_len, 0x0015u, 16u);
 			hw_wasm_zero(ext + ext_len, 16u);
 			ext_len += 16u;
@@ -1168,7 +1214,7 @@ static int tls_build_client_hello(hw_tls_sess *s, uint16_t ks_group, int include
 	    0xc02bu, 0xc02fu, 0xc02cu, 0xc030u, 0xcca8u, 0x009cu, 0x009du,
 	};
 	uint32_t cs_len = (uint32_t)(2u + sizeof(suites));
-	static uint8_t msg[3072];
+	uint8_t *msg = s->pt_tmp + 4608u;
 	uint32_t body = 2u + 32u + 1u + 32u + 2u + cs_len + 2u + 2u + ext_len;
 	uint32_t pos = 0;
 	msg[pos++] = 0x01; // ClientHello
@@ -1301,18 +1347,9 @@ static int tls_save_and_verify_cert_list(hw_tls_sess *s, const uint8_t *list, ui
 			// Skip exact duplicate certs (some origins such as fid.agkn.com send [leaf, leaf, inter, root]).
 			int dup = 0;
 			for (uint32_t j = 0; j < count; j++) {
-				if (lens[j] == clen) {
-					int eq = 1;
-					for (uint32_t k = 0; k < clen; k++) {
-						if (ptrs[j][k] != list[pos + k]) {
-							eq = 0;
-							break;
-						}
-					}
-					if (eq) {
-						dup = 1;
-						break;
-					}
+				if (lens[j] == clen && hw_wasm_ct_equal(ptrs[j], list + pos, clen)) {
+					dup = 1;
+					break;
 				}
 			}
 			if (!dup) {
@@ -1680,10 +1717,8 @@ static int tls_handle_key_update(hw_tls_sess *s, const uint8_t *msg, uint32_t bo
 	return 0;
 }
 
-static uint8_t g_comp_cert_buf[HW_INFLATE_MAX_OUT + 4u];
-
-static int tls_handle_cert_ex(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len, int append_th) {
-	const uint8_t *b = msg + 4;
+static int tls_handle_cert_body_ex(hw_tls_sess *s, const uint8_t *b, uint32_t body_len, const uint8_t *raw_msg,
+                                   uint32_t raw_len) {
 	if (body_len < 4u) {
 		tls_set_err(s, "short Certificate");
 		return -1;
@@ -1701,13 +1736,13 @@ static int tls_handle_cert_ex(hw_tls_sess *s, const uint8_t *msg, uint32_t body_
 		return -1;
 	}
 	if (tls_save_and_verify_cert_list(s, b + pos, list_len, 1) != 0) return -1;
-	if (append_th && tls_th_append(s, msg, 4u + body_len) != 0) return -1;
+	if (raw_msg && tls_th_append(s, raw_msg, raw_len) != 0) return -1;
 	s->state = TS_WAIT_CV;
 	return 0;
 }
 
 static int tls_handle_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
-	return tls_handle_cert_ex(s, msg, body_len, 1);
+	return tls_handle_cert_body_ex(s, msg + 4, body_len, msg, 4u + body_len);
 }
 
 static int tls_handle_comp_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
@@ -1724,24 +1759,19 @@ static int tls_handle_comp_cert(hw_tls_sess *s, const uint8_t *msg, uint32_t bod
 		tls_set_err(s, "bad CompressedCertificate len");
 		return -1;
 	}
-	if (uncomp_len == 0u || uncomp_len > HW_INFLATE_MAX_OUT) {
+	if (uncomp_len == 0u || uncomp_len > HW_INFLATE_MAX_OUT || uncomp_len > TLS_APP_CAP) {
 		tls_set_err(s, "CompressedCertificate oversize");
 		return -1;
 	}
+	// s->app is empty and unused during TS_WAIT_CERT_OR_CR; reuse it instead of a 64 KiB static .bss buffer.
 	uint32_t got = 0;
-	int rc = hw_cert_decompress(alg, b + 8u, comp_len, uncomp_len, g_comp_cert_buf + 4u, HW_INFLATE_MAX_OUT, &got);
+	int rc = hw_cert_decompress(alg, b + 8u, comp_len, uncomp_len, s->app, TLS_APP_CAP, &got);
 	if (rc != HW_INFLATE_OK || got != uncomp_len) {
 		tls_set_err(s, rc == HW_INFLATE_ERR_ALG ? "unsupported cert compression" : "CompressedCertificate inflate failed");
 		return -1;
 	}
-	g_comp_cert_buf[0] = 0x0bu;
-	g_comp_cert_buf[1] = (uint8_t)(uncomp_len >> 16);
-	g_comp_cert_buf[2] = (uint8_t)(uncomp_len >> 8);
-	g_comp_cert_buf[3] = (uint8_t)uncomp_len;
 	// Verify decompressed Certificate body, but update transcript with the RAW 0x19 message (RFC 8879 section 4).
-	if (tls_handle_cert_ex(s, g_comp_cert_buf, uncomp_len, 0) != 0) return -1;
-	if (tls_th_append(s, msg, 4u + body_len) != 0) return -1;
-	return 0;
+	return tls_handle_cert_body_ex(s, s->app, uncomp_len, msg, 4u + body_len);
 }
 
 static int tls_handle_cv(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
@@ -2246,6 +2276,7 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 		s->rx_len += in_len;
 	}
 	uint32_t off = 0;
+	uint32_t max_pt_wipe = 0;
 	uint8_t *pt_buf = s->pt_tmp;
 	while (s->rx_len - off >= 5u && s->state != TS_ERR && s->state != TS_EOF) {
 		const uint8_t *rec = s->rx + off;
@@ -2286,6 +2317,8 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 			off += 5u + rlen;
 			continue;
 		}
+		uint32_t wipe_n = rlen <= sizeof(s->pt_tmp) ? rlen : (uint32_t)sizeof(s->pt_tmp);
+		if (wipe_n > max_pt_wipe) max_pt_wipe = wipe_n;
 		uint8_t ctype = 0;
 		uint32_t consumed = 0;
 		int32_t plen = s->is_tls12
@@ -2295,19 +2328,19 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 		                                            pt_buf, &ctype, &consumed);
 		if (plen < 0) {
 			tls_set_err(s, "record decrypt failed");
-			hw_wasm_wipe(pt_buf, sizeof(s->pt_tmp));
+			if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
 			return -1;
 		}
 		if (ctype == 0x16u) {
 			if (tls_process_hs(s, pt_buf, (uint32_t)plen) != 0) {
-				hw_wasm_wipe(pt_buf, sizeof(s->pt_tmp));
+				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
 				return -1;
 			}
 		} else if (ctype == 0x17u) {
 			if (s->app_off == s->app_len) s->app_off = s->app_len = 0;
 			if ((uint32_t)plen > TLS_APP_CAP - (s->app_len - s->app_off)) {
 				tls_set_err(s, "app buffer full");
-				hw_wasm_wipe(pt_buf, sizeof(s->pt_tmp));
+				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
 				return -1;
 			}
 			if (s->app_off && (uint32_t)plen > TLS_APP_CAP - s->app_len) {
@@ -2322,17 +2355,17 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 				s->state = TS_EOF;
 			} else {
 				tls_set_err(s, "fatal alert");
-				hw_wasm_wipe(pt_buf, sizeof(s->pt_tmp));
+				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
 				return -1;
 			}
 		} else {
 			tls_set_err(s, "bad inner content type");
-			hw_wasm_wipe(pt_buf, sizeof(s->pt_tmp));
+			if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
 			return -1;
 		}
 		off += consumed;
 	}
-	hw_wasm_wipe(pt_buf, sizeof(s->pt_tmp));
+	if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
 	if (off > 0) {
 		s->rx_len -= off;
 		if (s->rx_len) __builtin_memmove(s->rx, s->rx + off, s->rx_len);

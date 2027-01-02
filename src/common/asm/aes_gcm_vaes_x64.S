@@ -428,16 +428,12 @@
 .Lgh_rem:
 	testq		%r9, %r9
 	jz		.Lgh_done
-	vpxord		%xmm30, %xmm30, %xmm30
-	vmovdqa32	%xmm30, STK_TMP(%rbp)
-	xorl		%r10d, %r10d
-.Lgh_copy:
-	movzbl		(%r8, %r10), %r11d
-	movb		%r11b, STK_TMP(%rbp, %r10)
-	incq		%r10
-	cmpq		%r9, %r10
-	jb		.Lgh_copy
-	vmovdqa32	STK_TMP(%rbp), %xmm30
+	movl		$1, %eax
+	movl		%r9d, %ecx
+	shll		%cl, %eax
+	decl		%eax
+	kmovd		%eax, %k1
+	vmovdqu8	0(%r8), %xmm30{%k1}{z}
 	vpshufb		%xmm24, %xmm30, %xmm30
 	GF_MUL_H1_ADD_Y
 .Lgh_done:
@@ -1215,9 +1211,25 @@
 	SEAL_R_GHASH_ADD	%zmm27, %zmm4, STK_HP_S+256(%rbp), STK_HX_S+256(%rbp)
 	SEAL_R_GHASH_ADD	%zmm28, %zmm5, STK_HP_S+320(%rbp), STK_HX_S+320(%rbp)
 	SEAL_R_GHASH_ADD	%zmm29, %zmm6, STK_HP_S+384(%rbp), STK_HX_S+384(%rbp)
-	GHASH_REG512_ADD	%zmm7, STK_HP_S+448(%rbp), STK_HX_S+448(%rbp)
 	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
-	AES8_SEAL_ROUND		%zmm30
+	vpshufb			%zmm20, %zmm7, %zmm7
+	vaesenc			%zmm30, %zmm8,  %zmm8
+	vaesenc			%zmm30, %zmm9,  %zmm9
+	vpshufd			$0x4e, %zmm7, %zmm31
+	vpxord			%zmm7, %zmm31, %zmm31
+	vaesenc			%zmm30, %zmm10, %zmm10
+	vaesenc			%zmm30, %zmm11, %zmm11
+	vpclmulqdq		$0x00, STK_HP_S+448(%rbp), %zmm7, %zmm29
+	vpxord			%zmm29, %zmm16, %zmm16
+	vaesenc			%zmm30, %zmm12, %zmm12
+	vaesenc			%zmm30, %zmm13, %zmm13
+	vpclmulqdq		$0x11, STK_HP_S+448(%rbp), %zmm7, %zmm29
+	vpxord			%zmm29, %zmm18, %zmm18
+	vaesenc			%zmm30, %zmm14, %zmm14
+	vaesenc			%zmm30, %zmm15, %zmm15
+	vpclmulqdq		$0x00, STK_HX_S+448(%rbp), %zmm31, %zmm31
+	vpxord			%zmm31, %zmm17, %zmm17
+	vbroadcasti32x4		OFF_RK_SW+112(%rdi), %zmm29
 	vbroadcasti32x4		OFF_RK_SW+144(%rdi), %zmm31
 	AES8_SEAL_ROUND		%zmm31
 	vbroadcasti32x4		OFF_RK_SW+160(%rdi), %zmm30
@@ -1234,11 +1246,27 @@
 	SEAL_R_GHASH_ADD	%zmm27, %zmm4, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
 	SEAL_R_GHASH_ADD	%zmm28, %zmm5, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
 	SEAL_R_GHASH_ADD	%zmm29, %zmm6, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
-	GHASH_REG512_ADD	%zmm7, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
 
-	/* Interleave CLMUL_REG512_FINISH_NS across rounds 8, 9, 10! */
+	/* Interleave GHASH(%zmm7) with round 8, and CLMUL_REG512_FINISH_NS across rounds 9..10! */
 	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
-	AES8_SEAL_ROUND		%zmm30
+	vpshufb			%zmm20, %zmm7, %zmm7
+	vaesenc			%zmm30, %zmm8,  %zmm8
+	vaesenc			%zmm30, %zmm9,  %zmm9
+	vpshufd			$0x4e, %zmm7, %zmm31
+	vpxord			%zmm7, %zmm31, %zmm31
+	vaesenc			%zmm30, %zmm10, %zmm10
+	vaesenc			%zmm30, %zmm11, %zmm11
+	vpclmulqdq		$0x00, STK_HP_S+960(%rbp), %zmm7, %zmm29
+	vpxord			%zmm29, %zmm16, %zmm16
+	vaesenc			%zmm30, %zmm12, %zmm12
+	vaesenc			%zmm30, %zmm13, %zmm13
+	vpclmulqdq		$0x11, STK_HP_S+960(%rbp), %zmm7, %zmm29
+	vpxord			%zmm29, %zmm18, %zmm18
+	vaesenc			%zmm30, %zmm14, %zmm14
+	vaesenc			%zmm30, %zmm15, %zmm15
+	vpclmulqdq		$0x00, STK_HX_S+960(%rbp), %zmm31, %zmm31
+	vpxord			%zmm31, %zmm17, %zmm17
+	vbroadcasti32x4		OFF_RK_SW+112(%rdi), %zmm29
 	vextracti64x4		$1, %zmm16, %ymm30
 	vpxord			%ymm16, %ymm30, %ymm16
 	vextracti64x4		$1, %zmm18, %ymm30
@@ -1793,6 +1821,106 @@
 	jmp		.Los_loop
 
 .Los_tail:
+	/* Fast overlapped 1-ZMM (64B) tail for open() (zero STLF, in-place safe). */
+	cmpq		$64, %r14
+	jne		.Los_tail_128
+	vmovdqu64	0(%r12), %zmm26
+	vpshufb		%zmm24, %zmm26, %zmm28
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpxord		%zmm0, %zmm17, %zmm17
+	vmovdqu64	OFF_HP_REV+192(%rdi), %zmm29
+	GHASH_REG_INIT	%zmm28, %zmm29, 192
+	.irp rk, 1, 2, 3, 4, 5
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	.endr
+	CLMUL_FINISH_K
+	.irp rk, 6, 7, 8, 9
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	.endr
+	vaesenclast	%zmm10, %zmm17, %zmm17
+	vpxord		%zmm26, %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r13)
+	jmp		.Los_fin_lens
+
+.Los_tail_128:
+	/* Fast overlapped 2-ZMM (65..128B) tail for open() (covers 1400B QUIC tail = 120B!).
+	 * Reads all input ciphertext into %zmm26/%zmm27 BEFORE storing any plaintext (in-place safe). */
+	cmpq		$128, %r14
+	ja		.Los_tail_slow
+	cmpq		$64, %r14
+	jbe		.Los_tail_slow
+	movq		%r14, %r9
+	subq		$64, %r9			/* rem2 = 1..64 */
+	movl		$64, %ecx
+	subl		%r9d, %ecx
+	movq		$-1, %rax
+	shrq		%cl, %rax
+	kmovq		%rax, %k2			/* mask for tail bytes 64..rem */
+	vmovdqu64	0(%r12), %zmm26
+	vmovdqu8	64(%r12), %zmm27{%k2}{z}
+	vpshufb		%zmm24, %zmm26, %zmm28
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpaddd		.Lgcm_step4(%rip), %zmm16, %zmm18
+	vpshufb		%zmm25, %zmm18, %zmm18
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%zmm0, %zmm18, %zmm18
+	vmovdqu64	OFF_HP_REV+192(%rdi), %zmm29
+	GHASH_REG_INIT	%zmm28, %zmm29, 192
+	vaesenc		%zmm1, %zmm17, %zmm17
+	vaesenc		%zmm1, %zmm18, %zmm18
+	vaesenc		%zmm2, %zmm17, %zmm17
+	vaesenc		%zmm2, %zmm18, %zmm18
+	vaesenc		%zmm3, %zmm17, %zmm17
+	vaesenc		%zmm3, %zmm18, %zmm18
+	vaesenc		%zmm4, %zmm17, %zmm17
+	vaesenc		%zmm4, %zmm18, %zmm18
+	CLMUL_FINISH_K
+	cmpq		$49, %r9
+	jb		.Los_t128_short
+	/* 49..64B tail (includes 1400B = 56B!): 4-block GHASH overlapped with rounds 5..9! */
+	vpshufb		%zmm24, %zmm27, %zmm28
+	GHASH_REG_INIT	%zmm28, %zmm29, 192
+	.irp rk, 5, 6, 7, 8, 9
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%zmm\rk, %zmm18, %zmm18
+	.endr
+	CLMUL_FINISH_K
+	vaesenclast	%zmm10, %zmm17, %zmm17
+	vaesenclast	%zmm10, %zmm18, %zmm18
+	vpxord		%zmm26, %zmm17, %zmm17
+	vpxord		%zmm27, %zmm18, %zmm18
+	vmovdqu64	%zmm17, 0(%r13)
+	vmovdqu8	%zmm18, 64(%r13){%k2}
+	jmp		.Los_fin_lens
+
+.Los_t128_short:
+	/* 1..48B tail: finish AES rounds 5..10, then GHASH 1..3 XMM blocks from %zmm27 (in-reg). */
+	.irp rk, 5, 6, 7, 8, 9
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%zmm\rk, %zmm18, %zmm18
+	.endr
+	vaesenclast	%zmm10, %zmm17, %zmm17
+	vaesenclast	%zmm10, %zmm18, %zmm18
+	vpxord		%zmm26, %zmm17, %zmm17
+	vpxord		%zmm27, %zmm18, %zmm18
+	vmovdqu64	%zmm17, 0(%r13)
+	vmovdqu8	%zmm18, 64(%r13){%k2}
+	/* Hash 1..3 blocks from preserved zero-padded %zmm27 */
+	vpshufb		%xmm24, %xmm27, %xmm30
+	GF_MUL_H1_ADD_Y
+	cmpq		$16, %r9
+	jbe		.Los_fin_lens
+	vextracti32x4	$1, %zmm27, %xmm30
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF_MUL_H1_ADD_Y
+	cmpq		$32, %r9
+	jbe		.Los_fin_lens
+	vextracti32x4	$2, %zmm27, %xmm30
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF_MUL_H1_ADD_Y
+	jmp		.Los_fin_lens
+
+.Los_tail_slow:
 	movq		%r12, %r8
 	movq		%r14, %r9
 	call		.Lgcm_ghash_buf
@@ -1802,6 +1930,7 @@
 	movl		%r15d, %eax
 	call		.Lgcm_ctr_run
 
+.Los_fin_lens:
 	vmovdqa32	STK_LENS(%rbp), %xmm30
 	GF_MUL_H1_ADD_Y
 	vpshufb		%xmm24, %xmm15, %xmm15

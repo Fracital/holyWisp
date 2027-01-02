@@ -64,6 +64,7 @@
 #define TLS13_EXT_QUIC_TP            57
 
 #define TLS13_STD_CH_MAX    4096
+#define TLS13_TX_STACK_MAX  4096
 #define TLS13_TX_BATCH_MAX  (4u * HW_TLS13_TCP_MAX_PLAINTEXT)
 #define TLS13_STD_WAIT_CH   0
 #define TLS13_STD_WAIT_FIN  1
@@ -1970,6 +1971,9 @@ int hw_tls13_tcp_flush(hw_tls13_tcp *s) {
 		s->fatal = 1;
 		return -1;
 	}
+	// Return drained tx_wire backing slab to buf.c's thread-local freelist (0 B pinned on idle
+	// TLS connections, zero malloc/free on steady-state reuse).
+	if (s->tx_wire.cap > 0) hw_buf_shrink(&s->tx_wire, 0);
 	return 0;
 }
 
@@ -2440,6 +2444,41 @@ ssize_t hw_tls13_tcp_write(hw_tls13_tcp *s, const void *buf, size_t len) {
 	if (hw_buf_avail(&s->tx_wire) > 0) {
 		int frc = hw_tls13_tcp_flush(s);
 		if (frc != 0) return frc;
+	}
+
+	// Zero-alloc stack fast path for small/medium single-record writes when tx_wire is empty:
+	// seals and sends straight from the stack without touching tx_wire's slab allocator.
+	if (len <= TLS13_TX_STACK_MAX) {
+		uint8_t rec[HW_TLS13_TCP_HEADER_LEN + TLS13_TX_STACK_MAX + 1 + HW_AEAD_TAG];
+		size_t out_len = 0;
+		if (hw_tls13_record_seal(&s->app_tx, HW_TLS13_CT_APP, buf, len, rec, sizeof rec, &out_len) != 0) {
+			s->last_errno = EIO;
+			s->fatal = 1;
+			return -1;
+		}
+		size_t off = 0;
+		s->want_write = 0;
+		while (off < out_len) {
+			ssize_t n = hw_sys_send(s->fd, rec + off, out_len - off, HW_MSG_NOSIGNAL);
+			if (n > 0) {
+				off += (size_t)n;
+				continue;
+			}
+			if (n < 0 && errno == EINTR) continue;
+			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+				if (hw_buf_append(&s->tx_wire, rec + off, out_len - off) != 0) {
+					s->last_errno = ENOMEM;
+					s->fatal = 1;
+					return -1;
+				}
+				s->want_write = 1;
+				return (ssize_t)len;
+			}
+			s->last_errno = (n < 0) ? errno : EPIPE;
+			s->fatal = 1;
+			return -1;
+		}
+		return (ssize_t)len;
 	}
 
 	const uint8_t *p = buf;

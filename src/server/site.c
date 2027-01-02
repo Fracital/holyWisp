@@ -686,6 +686,11 @@ int hw_site_init_nextjs(hw_site *site, hw_site_table *st, char *err, size_t err_
 	return 0;
 }
 
+static void clear_stomp_redis_if_cb(hw_app_redis *r, void *ud) {
+	(void)ud;
+	hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), r);
+}
+
 static void site_table_destroy_now(hw_site_table *t) {
 	// Stop and destroy watchers/git_sync FIRST so no background thread touches nextjs/hmr during teardown.
 	if (t->watcher) hw_worktree_watch_free(t->watcher);
@@ -712,10 +717,7 @@ static void site_table_destroy_now(hw_site_table *t) {
 	if (ac) hw_asset_cache_free(ac);
 	if (t->js_host) hw_js_host_free(t->js_host);
 	if (t->shared_redis) {
-		if (hw_app_redis_adapter_is_last(t->shared_redis)) {
-			hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), t->shared_redis);
-		}
-		hw_app_redis_adapter_free(t->shared_redis);
+		hw_app_redis_adapter_release_with_cb(t->shared_redis, clear_stomp_redis_if_cb, NULL);
 	}
 	if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);
 	atomic_fetch_add_explicit(&g_site_epoch, 1, memory_order_release);

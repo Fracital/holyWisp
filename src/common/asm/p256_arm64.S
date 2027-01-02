@@ -57,13 +57,14 @@
 	adcs	\t3, \t3, \p3
 	adc	\t4, \t4, xzr
 
+	mul	\bi, \t0, \m0inv		/* q */
+
 	adds	\t1, \t1, \h0
 	adcs	\t2, \t2, \h1
 	adcs	\t3, \t3, \h2
 	adcs	\t4, \t4, \h3
 	adc	\c, xzr, xzr
 
-	mul	\bi, \t0, \m0inv		/* q */
 	mul	\p0, \bi, \m0
 	umulh	\h0, \bi, \m0
 	mul	\p1, \bi, \m1
@@ -89,21 +90,20 @@
 
 /* Multiply-free CIOS step for P-256 prime p = { -1, 0xffffffff, 0, 0xffffffff00000001 }:
  * Since m0inv = 1 and q = t0:
- *   q * (p + 1) / 2^64 = [ql, qh, q - ql, q - qh]
- * where ql = q << 32, qh = q >> 32.
- * Note (q - ql) + (q - qh)*2^64 = q*(2^64 - 2^32 + 1) >= 0, so the final
- * subtraction of ql at limb 2 never borrows out of t4.
+ *   q * (p + 1) / 2^64 = [ql, qh, t2, t3]
+ * where ql = q << 32, qh = q >> 32, (borrow, t2) = q - ql, t3 = q - qh - borrow.
+ * Verified exact for all 64-bit q: eliminates the trailing subs/sbcs/sbc chain.
  * Inputs:  a0..a3, bi, t0..t4
  * Output:  (t1, t2, t3, t4, t5) -> rotated into caller's accumulator order.
  * Scratch: p0..p3, h0..h3, t5. */
 .macro P256_CIOS_P_STEP a0, a1, a2, a3, bi, t0, t1, t2, t3, t4, t5, p0, p1, p2, p3, h0, h1, h2, h3
 	mul	\p0, \a0, \bi
-	umulh	\h0, \a0, \bi
 	mul	\p1, \a1, \bi
-	umulh	\h1, \a1, \bi
 	mul	\p2, \a2, \bi
-	umulh	\h2, \a2, \bi
 	mul	\p3, \a3, \bi
+	umulh	\h0, \a0, \bi
+	umulh	\h1, \a1, \bi
+	umulh	\h2, \a2, \bi
 	umulh	\h3, \a3, \bi
 
 	adds	\t0, \t0, \p0
@@ -112,44 +112,39 @@
 	adcs	\t3, \t3, \p3
 	adc	\t4, \t4, xzr
 
+	/* Compute q*(p+1)/2^64 limbs while h0..h3 finish accumulating into t1..t5 */
+	lsl	\p0, \t0, #32			/* ql = q << 32 */
+	lsr	\p1, \t0, #32			/* qh = q >> 32 */
+	subs	\p2, \t0, \p0			/* t2 = q - ql */
+	sbc	\p3, \t0, \p1			/* t3 = q - qh - borrow */
+
 	adds	\t1, \t1, \h0
 	adcs	\t2, \t2, \h1
 	adcs	\t3, \t3, \h2
 	adcs	\t4, \t4, \h3
 	adc	\t5, xzr, xzr
 
-	lsl	\p0, \t0, #32			/* ql = q << 32 */
-	lsr	\p1, \t0, #32			/* qh = q >> 32 */
-	sub	\p2, \t0, \p1			/* qd = q - qh */
-
 	adds	\t1, \t1, \p0
 	adcs	\t2, \t2, \p1
-	adcs	\t3, \t3, \t0
-	adcs	\t4, \t4, \p2
+	adcs	\t3, \t3, \p2
+	adcs	\t4, \t4, \p3
 	adc	\t5, \t5, xzr
-
-	subs	\t3, \t3, \p0
-	sbcs	\t4, \t4, xzr
-	sbc	\t5, \t5, xzr
 .endm
 
 /* Multiply-free reduction step for 512-bit SOS squaring mod P-256 prime p.
- * Adds q*(p+1)/2^64 (where q = r0) into (r1, r2, r3, r4), propagating carry into c.
- * Scratch: ql, qh, qd, cy. */
-.macro P256_REDUCE_P_LIMB r0, r1, r2, r3, r4, ql, qh, qd, cy
+ * Adds q*(p+1)/2^64 (where q = r0) into (r1, r2, r3, r4), carry into cy.
+ * Scratch: ql, qh, qd, qt, cy. */
+.macro P256_REDUCE_P_LIMB r0, r1, r2, r3, r4, ql, qh, qd, qt, cy
 	lsl	\ql, \r0, #32
 	lsr	\qh, \r0, #32
-	sub	\qd, \r0, \qh
+	subs	\qd, \r0, \ql
+	sbc	\qt, \r0, \qh
 
 	adds	\r1, \r1, \ql
 	adcs	\r2, \r2, \qh
-	adcs	\r3, \r3, \r0
-	adcs	\r4, \r4, \qd
+	adcs	\r3, \r3, \qd
+	adcs	\r4, \r4, \qt
 	adc	\cy, xzr, xzr
-
-	subs	\r3, \r3, \ql
-	sbcs	\r4, \r4, xzr
-	sbc	\cy, \cy, xzr
 .endm
 
 /* --------------------------------------------------------------------------
@@ -262,30 +257,29 @@ FUNC_START SYM(hw_p256_mont_mul_p_arm64), 4
 
 	/* i = 0 (accumulator starts at 0) */
 	mul	x9, x5, x1
-	umulh	x23, x5, x1
 	mul	x10, x6, x1
-	umulh	x24, x6, x1
 	mul	x11, x7, x1
-	umulh	x25, x7, x1
 	mul	x12, x8, x1
+	umulh	x23, x5, x1
+	umulh	x24, x6, x1
+	umulh	x25, x7, x1
 	umulh	x26, x8, x1
+
+	lsl	x15, x9, #32			/* ql0 */
+	lsr	x16, x9, #32			/* qh0 */
+	subs	x17, x9, x15			/* t2 = q0 - ql0 */
+	sbc	x1, x9, x16			/* t3 = q0 - qh0 - borrow */
 
 	adds	x10, x10, x23
 	adcs	x11, x11, x24
 	adcs	x12, x12, x25
 	adc	x13, x26, xzr
 
-	lsl	x15, x9, #32			/* ql0 */
-	lsr	x16, x9, #32			/* qh0 */
-	sub	x17, x9, x16			/* qd0 */
 	adds	x10, x10, x15
 	adcs	x11, x11, x16
-	adcs	x12, x12, x9
-	adcs	x13, x13, x17
+	adcs	x12, x12, x17
+	adcs	x13, x13, x1
 	adc	x14, xzr, xzr
-	subs	x12, x12, x15
-	sbcs	x13, x13, xzr
-	sbc	x14, x14, xzr
 	/* Live t = (x10, x11, x12, x13, x14) */
 
 	/* i = 1 -> live t = (x11, x12, x13, x14, x9) */
@@ -339,33 +333,38 @@ FUNC_START SYM(hw_p256_mont_sqr_p_arm64), 4
 	ldp	x2, x3, [x1, #0]		/* a0, a1 */
 	ldp	x4, x5, [x1, #16]		/* a2, a3 */
 
-	/* Cross products: a0*a1, a0*a2, a0*a3 */
+	/* Cross products: issue all 6 muls then all 6 umulhs for max pipe overlap
+	 * w1: lo(a0*a1) = x7
+	 * w2: lo(a0*a2) = x8  + hi(a0*a1) = x14
+	 * w3: lo(a0*a3) = x9  + hi(a0*a2) = x15 + lo(a1*a2) = x10
+	 * w4: hi(a0*a3) = x16 + lo(a1*a3) = x11 + hi(a1*a2) = x17
+	 * w5: hi(a1*a3) = x19 + lo(a2*a3) = x12
+	 * w6: hi(a2*a3) = x20 */
 	mul	x7, x2, x3
-	umulh	x14, x2, x3
 	mul	x8, x2, x4
-	umulh	x15, x2, x4
 	mul	x9, x2, x5
+	mul	x10, x3, x4
+	mul	x11, x3, x5
+	mul	x12, x4, x5
+	umulh	x14, x2, x3
+	umulh	x15, x2, x4
 	umulh	x16, x2, x5
-	adds	x8, x8, x14
-	adcs	x9, x9, x15
-	adc	x10, x16, xzr
+	umulh	x17, x3, x4
+	umulh	x19, x3, x5
+	umulh	x20, x4, x5
 
-	/* Add a1*a2, a1*a3 */
-	mul	x14, x3, x4
-	umulh	x15, x3, x4
-	mul	x16, x3, x5
-	umulh	x17, x3, x5
-	adds	x9, x9, x14
-	adcs	x10, x10, x16
-	adc	x11, xzr, xzr
-	adds	x10, x10, x15
-	adc	x11, x11, x17
+	adds	x8, x8, x14		/* w2 */
+	adcs	x9, x9, x15		/* w3 */
+	adc	x21, x16, xzr		/* w4: hi(a0*a3) + c */
 
-	/* Add a2*a3 */
-	mul	x14, x4, x5
-	umulh	x15, x4, x5
-	adds	x11, x11, x14
-	adc	x12, x15, xzr
+	adds	x9, x9, x10		/* w3: + lo(a1*a2) */
+	adcs	x10, x21, x11		/* w4: + lo(a1*a3) */
+	adcs	x11, x12, x19		/* w5: lo(a2*a3) + hi(a1*a3) */
+	adc	x12, x20, xzr		/* w6: hi(a2*a3) + c */
+
+	adds	x10, x10, x17		/* w4: + hi(a1*a2) */
+	adcs	x11, x11, xzr		/* w5 */
+	adc	x12, x12, xzr		/* w6 */
 
 	/* Double cross-product sum (x7..x12) -> (x7..x13) */
 	adds	x7, x7, x7
@@ -378,12 +377,12 @@ FUNC_START SYM(hw_p256_mont_sqr_p_arm64), 4
 
 	/* Add diagonals a0^2, a1^2, a2^2, a3^2 -> 512-bit product in x6..x13 */
 	mul	x6, x2, x2
-	umulh	x14, x2, x2
 	mul	x15, x3, x3
-	umulh	x16, x3, x3
 	mul	x17, x4, x4
-	umulh	x19, x4, x4
 	mul	x20, x5, x5
+	umulh	x14, x2, x2
+	umulh	x16, x3, x3
+	umulh	x19, x4, x4
 	umulh	x21, x5, x5
 
 	adds	x7, x7, x14
@@ -395,22 +394,22 @@ FUNC_START SYM(hw_p256_mont_sqr_p_arm64), 4
 	adc	x13, x13, x21
 
 	/* 4-step multiply-free Montgomery reduction mod p (result in x10..x13, carry in x14) */
-	P256_REDUCE_P_LIMB x6, x7, x8, x9, x10, x19, x20, x21, x22
+	P256_REDUCE_P_LIMB x6, x7, x8, x9, x10, x19, x20, x21, x23, x22
 	adds	x11, x11, x22
 	adcs	x12, x12, xzr
 	adcs	x13, x13, xzr
 	adc	x14, xzr, xzr
 
-	P256_REDUCE_P_LIMB x7, x8, x9, x10, x11, x19, x20, x21, x22
+	P256_REDUCE_P_LIMB x7, x8, x9, x10, x11, x19, x20, x21, x23, x22
 	adds	x12, x12, x22
 	adcs	x13, x13, xzr
 	adc	x14, x14, xzr
 
-	P256_REDUCE_P_LIMB x8, x9, x10, x11, x12, x19, x20, x21, x22
+	P256_REDUCE_P_LIMB x8, x9, x10, x11, x12, x19, x20, x21, x23, x22
 	adds	x13, x13, x22
 	adc	x14, x14, xzr
 
-	P256_REDUCE_P_LIMB x9, x10, x11, x12, x13, x19, x20, x21, x22
+	P256_REDUCE_P_LIMB x9, x10, x11, x12, x13, x19, x20, x21, x23, x22
 	add	x14, x14, x22
 
 	/* Constant-time conditional subtract p */

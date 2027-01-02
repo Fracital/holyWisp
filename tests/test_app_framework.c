@@ -12,7 +12,10 @@
 #include "../src/server/site.h"
 #include "test.h"
 
+#include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1346,6 +1349,289 @@ static void test_so_module_dedup_and_reload(void) {
 	(void)unlink(sym_dir);
 	(void)rmdir(dir);
 }
+
+typedef struct redis_cb_slot {
+	pthread_mutex_t mu;
+	hw_app_redis *ptr;
+	hw_app_redis *last_cleared;
+	hw_app_redis *held[4];
+	int cb_calls;
+	int saw_live_clear;
+} redis_cb_slot;
+
+static void redis_clear_slot_cb(hw_app_redis *r, void *ud) {
+	redis_cb_slot *slot = (redis_cb_slot *)ud;
+	pthread_mutex_lock(&slot->mu);
+	slot->cb_calls++;
+	slot->last_cleared = r;
+	for (int i = 0; i < 4; i++) {
+		if (slot->held[i] == r) slot->saw_live_clear = 1;
+	}
+	if (slot->ptr == r) slot->ptr = NULL;
+	pthread_mutex_unlock(&slot->mu);
+}
+
+typedef struct redis_race_arg {
+	redis_cb_slot *slot;
+	const char *url;
+	hw_app_redis *expected;
+	int tid;
+	_Atomic int bad;
+} redis_race_arg;
+
+static void *redis_held_worker(void *arg) {
+	redis_race_arg *a = (redis_race_arg *)arg;
+	for (int i = 0; i < 400; i++) {
+		hw_app_redis *r = hw_app_redis_adapter_new(a->url);
+		if (!r || r != a->expected) {
+			atomic_store(&a->bad, 1);
+			if (r) hw_app_redis_adapter_free(r);
+			break;
+		}
+		hw_app_redis_adapter_release_with_cb(r, redis_clear_slot_cb, a->slot);
+	}
+	return NULL;
+}
+
+static void *redis_last_ref_worker(void *arg) {
+	redis_race_arg *a = (redis_race_arg *)arg;
+	for (int i = 0; i < 400; i++) {
+		hw_app_redis *r = hw_app_redis_adapter_new(a->url);
+		if (!r) {
+			atomic_store(&a->bad, 1);
+			break;
+		}
+		pthread_mutex_lock(&a->slot->mu);
+		a->slot->held[a->tid] = r;
+		if (!a->slot->ptr) a->slot->ptr = r;
+		pthread_mutex_unlock(&a->slot->mu);
+		sched_yield();
+		pthread_mutex_lock(&a->slot->mu);
+		a->slot->held[a->tid] = NULL;
+		pthread_mutex_unlock(&a->slot->mu);
+		hw_app_redis_adapter_release_with_cb(r, redis_clear_slot_cb, a->slot);
+	}
+	return NULL;
+}
+
+static void test_redis_adapter_release_with_cb_race(void) {
+	// 1. Single-threaded exact semantics.
+	redis_cb_slot slot;
+	memset(&slot, 0, sizeof(slot));
+	pthread_mutex_init(&slot.mu, NULL);
+
+	hw_app_redis *r = hw_app_redis_adapter_new("redis://127.0.0.1:6379/11");
+	CHECK(r != NULL, "redis adapter alloc");
+	CHECK_EQ(hw_app_redis_adapter_retain(r), 1);
+	slot.ptr = r;
+	hw_app_redis_adapter_release_with_cb(r, redis_clear_slot_cb, &slot);
+	CHECK_EQ(slot.cb_calls, 0);
+	CHECK(slot.ptr == r, "ptr not cleared before last ref");
+	hw_app_redis_adapter_release_with_cb(r, redis_clear_slot_cb, &slot);
+	CHECK_EQ(slot.cb_calls, 1);
+	CHECK(slot.last_cleared == r, "on_last received expected ptr");
+	CHECK(slot.ptr == NULL, "ptr cleared on last ref");
+
+	// Unmanaged adapter still invokes on_last once.
+	hw_app_redis *unmanaged = calloc(1, sizeof(*unmanaged));
+	CHECK(unmanaged != NULL, "unmanaged alloc");
+	slot.cb_calls = 0;
+	slot.ptr = unmanaged;
+	hw_app_redis_adapter_release_with_cb(unmanaged, redis_clear_slot_cb, &slot);
+	CHECK_EQ(slot.cb_calls, 1);
+	CHECK(slot.ptr == NULL, "unmanaged ptr cleared");
+
+	// 2. Concurrent new/release while main holds a live ref: on_last must fire zero times until main drops it.
+	memset(&slot, 0, sizeof(slot));
+	pthread_mutex_init(&slot.mu, NULL);
+	const char *held_url = "redis://127.0.0.1:6379/12";
+	r = hw_app_redis_adapter_new(held_url);
+	CHECK(r != NULL, "redis held alloc");
+	slot.ptr = r;
+
+	pthread_t th[4];
+	redis_race_arg args[4];
+	for (int i = 0; i < 4; i++) {
+		memset(&args[i], 0, sizeof(args[i]));
+		args[i].slot = &slot;
+		args[i].url = held_url;
+		args[i].expected = r;
+		args[i].tid = i;
+		atomic_init(&args[i].bad, 0);
+		CHECK_EQ(pthread_create(&th[i], NULL, redis_held_worker, &args[i]), 0);
+	}
+	for (int i = 0; i < 4; i++) {
+		CHECK_EQ(pthread_join(th[i], NULL), 0);
+		CHECK_EQ(atomic_load(&args[i].bad), 0);
+	}
+	CHECK_EQ(slot.cb_calls, 0);
+	CHECK(slot.ptr == r, "held ref survived concurrent new/release");
+	hw_app_redis_adapter_release_with_cb(r, redis_clear_slot_cb, &slot);
+	CHECK_EQ(slot.cb_calls, 1);
+	CHECK(slot.ptr == NULL, "cleared once after final release");
+	pthread_mutex_destroy(&slot.mu);
+
+	// 3. Concurrent last-ref churn: on_last must never clear an adapter held by another thread.
+	memset(&slot, 0, sizeof(slot));
+	pthread_mutex_init(&slot.mu, NULL);
+	const char *race_url = "redis://127.0.0.1:6379/13";
+	for (int i = 0; i < 4; i++) {
+		memset(&args[i], 0, sizeof(args[i]));
+		args[i].slot = &slot;
+		args[i].url = race_url;
+		args[i].tid = i;
+		atomic_init(&args[i].bad, 0);
+		CHECK_EQ(pthread_create(&th[i], NULL, redis_last_ref_worker, &args[i]), 0);
+	}
+	for (int i = 0; i < 4; i++) {
+		CHECK_EQ(pthread_join(th[i], NULL), 0);
+		CHECK_EQ(atomic_load(&args[i].bad), 0);
+	}
+	CHECK_EQ(slot.saw_live_clear, 0);
+	CHECK(slot.cb_calls >= 1, "at least one last-ref clear fired");
+	CHECK(slot.ptr == NULL, "slot cleared when all workers exited");
+	pthread_mutex_destroy(&slot.mu);
+}
+
+static size_t read_file_bytes(const char *path, char *buf, size_t cap) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return 0;
+	size_t n = fread(buf, 1, cap, f);
+	fclose(f);
+	return n;
+}
+
+static void *free_reg_worker(void *arg) {
+	hw_app_registry_free((hw_app_registry *)arg);
+	return NULL;
+}
+
+static void test_so_module_destroying_serialization(void) {
+	char dir_tmpl[] = "/tmp/hw_app_drace_XXXXXX";
+	char *dir = mkdtemp(dir_tmpl);
+	CHECK(dir != NULL, "mkdtemp failed");
+
+	char src_path[PATH_MAX], so_path[PATH_MAX], log_path[PATH_MAX];
+	snprintf(src_path, sizeof(src_path), "%s/destroy_race.c", dir);
+	snprintf(so_path, sizeof(so_path), "%s/libhw_destroy_race.so", dir);
+	snprintf(log_path, sizeof(log_path), "%s/events.log", dir);
+
+	const char *plugin_src =
+	    "#include \"holywisp/app.h\"\n"
+	    "#include <fcntl.h>\n"
+	    "#include <stdlib.h>\n"
+	    "#include <time.h>\n"
+	    "#include <unistd.h>\n"
+	    "static void log_ev(char ch) {\n"
+	    "  const char *p = getenv(\"HW_DRACE_LOG\");\n"
+	    "  if (!p || !*p) return;\n"
+	    "  int fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0600);\n"
+	    "  if (fd >= 0) { (void)write(fd, &ch, 1); close(fd); }\n"
+	    "}\n"
+	    "static void *dr_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {\n"
+	    "  (void)host; (void)err; (void)err_cap;\n"
+	    "  log_ev('I');\n"
+	    "  return calloc(1, 8);\n"
+	    "}\n"
+	    "static void dr_destroy(void *state) {\n"
+	    "  log_ev('d');\n"
+	    "  struct timespec ts = {.tv_sec = 0, .tv_nsec = 15000000L};\n"
+	    "  nanosleep(&ts, NULL);\n"
+	    "  log_ev('D');\n"
+	    "  free(state);\n"
+	    "}\n"
+	    "static const hw_app_module K_MOD = {\n"
+	    "  .abi_version = HW_APP_ABI_VERSION,\n"
+	    "  .name = \"destroy_race\",\n"
+	    "  .default_mounts = {\"/_drace/\"},\n"
+	    "  .default_mount_count = 1,\n"
+	    "  .init = dr_init,\n"
+	    "  .destroy = dr_destroy,\n"
+	    "};\n"
+	    "const hw_app_module *hw_app_module_v1(void) { return &K_MOD; }\n";
+
+	CHECK_EQ(write_text_file(src_path, plugin_src), 0);
+	char cmd[PATH_MAX * 3];
+	const char *cc = getenv("CC");
+	if (!cc || !cc[0]) cc = "cc";
+	const char *inc = "include";
+	if (access("include/holywisp/app.h", R_OK) != 0) {
+		if (access("../include/holywisp/app.h", R_OK) == 0) {
+			inc = "../include";
+		} else if (access("../../include/holywisp/app.h", R_OK) == 0) {
+			inc = "../../include";
+		}
+	}
+	snprintf(cmd, sizeof(cmd), "%s -shared -fPIC -O2 -I'%s' -o '%s' '%s'", cc, inc, so_path, src_path);
+	CHECK_EQ(system(cmd), 0);
+
+	setenv("HW_DRACE_LOG", log_path, 1);
+	(void)unlink(log_path);
+
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	char err[256] = "";
+
+	const int cycles = 8;
+	hw_app_registry *cur = hw_app_registry_new();
+	CHECK(cur != NULL, "cur alloc");
+	CHECK_EQ(hw_app_registry_load_so(cur, dir, "destroy_race", &host, err, sizeof(err)), 0);
+
+	for (int c = 0; c < cycles; c++) {
+		char pre[256];
+		size_t want_len = (size_t)(c * 3 + 2); // prior c*(I,d,D) + current I + next 'd'
+		pthread_t ft;
+		CHECK_EQ(pthread_create(&ft, NULL, free_reg_worker, cur), 0);
+
+		// Wait until destroy() has started ('d' appended) and is mid-sleep.
+		struct timespec nap = {.tv_sec = 0, .tv_nsec = 500000L};
+		int saw_d = 0;
+		for (int w = 0; w < 200; w++) {
+			size_t n = read_file_bytes(log_path, pre, sizeof(pre));
+			if (n >= want_len && pre[want_len - 1] == 'd') {
+				saw_d = 1;
+				break;
+			}
+			nanosleep(&nap, NULL);
+		}
+		CHECK_EQ(saw_d, 1);
+
+		// Reload immediately while destroy() is still sleeping; must wait for 'D' + dlclose.
+		hw_app_registry *next = hw_app_registry_new();
+		CHECK(next != NULL, "next alloc");
+		CHECK_EQ(hw_app_registry_load_so(next, dir, "destroy_race", &host, err, sizeof(err)), 0);
+		CHECK_EQ(pthread_join(ft, NULL), 0);
+		cur = next;
+	}
+	hw_app_registry_free(cur);
+
+	char ev[256];
+	size_t n = read_file_bytes(log_path, ev, sizeof(ev));
+	CHECK_EQ(n, (size_t)((cycles + 1) * 3));
+	int state = 0;
+	for (size_t i = 0; i < n; i++) {
+		if (ev[i] == 'I') {
+			CHECK_EQ(state, 0);
+			state = 1;
+		} else if (ev[i] == 'd') {
+			CHECK_EQ(state, 1);
+			state = 2;
+		} else if (ev[i] == 'D') {
+			CHECK_EQ(state, 2);
+			state = 0;
+		} else {
+			CHECK(0, "unexpected event byte");
+		}
+	}
+	CHECK_EQ(state, 0);
+
+	unsetenv("HW_DRACE_LOG");
+	(void)unlink(log_path);
+	(void)unlink(so_path);
+	(void)unlink(src_path);
+	(void)rmdir(dir);
+}
 #endif
 
 int main(void) {
@@ -1360,6 +1646,8 @@ int main(void) {
 	RUN(test_app_ws_pre101_refusal_and_accept);
 #if defined(__linux__) || defined(__APPLE__)
 	RUN(test_so_module_dedup_and_reload);
+	RUN(test_redis_adapter_release_with_cb_race);
+	RUN(test_so_module_destroying_serialization);
 #endif
 	printf("all %d checks passed\n", g_checks);
 	return 0;

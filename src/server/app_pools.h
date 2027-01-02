@@ -17,7 +17,11 @@ hw_app_redis *hw_app_redis_adapter_new(const char *url);
 // Returns 1 if retained, 0 if `r` is NULL or caller-owned.
 int hw_app_redis_adapter_retain(hw_app_redis *r);
 // Returns 1 if `r` is unmanaged or has at most one remaining reference.
+// Prefer hw_app_redis_adapter_release_with_cb() to avoid TOCTOU races with concurrent new/retain.
 int hw_app_redis_adapter_is_last(const hw_app_redis *r);
+// Atomically release one reference to `r`. When `r` is unmanaged or this call drops the last
+// reference (while holding the cache lock), calls `on_last(r, ud)` before unlocking and freeing `r`.
+void hw_app_redis_adapter_release_with_cb(hw_app_redis *r, void (*on_last)(hw_app_redis *r, void *ud), void *ud);
 void hw_app_redis_adapter_free(hw_app_redis *r);
 
 // Create a shared thread-safe Postgres connection pool backed by runtime dlopen("libpq.so.5").

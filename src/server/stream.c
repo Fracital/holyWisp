@@ -2076,6 +2076,25 @@ static void stream_batch_flush_udp(hw_stream *s, const struct iovec *iov, int cn
 		if (i == cnt) return;
 	}
 	const hw_server_config *cfg = &c->w->server->cfg;
+	size_t rem_bytes = 0;
+	for (int j = i; j < cnt; j++) rem_bytes += iov[j].iov_len + 4;
+	if (hw_buf_avail(&s->out) + rem_bytes <= cfg->stream_queue_max) {
+		if (hw_buf_reserve(&s->out, rem_bytes) != 0) {
+			stream_close(s, HW_CLOSE_UNKNOWN, 1);
+			return;
+		}
+		uint8_t *dst = hw_buf_tail(&s->out);
+		for (; i < cnt; i++) {
+			size_t len = iov[i].iov_len;
+			hw_put_le32(dst, (uint32_t)len);
+			memcpy(dst + 4, iov[i].iov_base, len);
+			dst += 4 + len;
+		}
+		hw_buf_commit(&s->out, rem_bytes);
+		conn_queue_add(c, rem_bytes);
+		stream_update_events(s);
+		return;
+	}
 	for (; i < cnt; i++) {
 		size_t len = iov[i].iov_len;
 		if (hw_buf_avail(&s->out) + len + 4 > cfg->stream_queue_max) {
@@ -2083,12 +2102,14 @@ static void stream_batch_flush_udp(hw_stream *s, const struct iovec *iov, int cn
 			stream_close(s, HW_CLOSE_THROTTLED, 1);
 			return;
 		}
-		uint8_t prefix[4];
-		hw_put_le32(prefix, (uint32_t)len);
-		if (hw_buf_append(&s->out, prefix, 4) != 0 || hw_buf_append(&s->out, iov[i].iov_base, len) != 0) {
+		if (hw_buf_reserve(&s->out, 4 + len) != 0) {
 			stream_close(s, HW_CLOSE_UNKNOWN, 1);
 			return;
 		}
+		uint8_t *dst = hw_buf_tail(&s->out);
+		hw_put_le32(dst, (uint32_t)len);
+		if (len > 0) memcpy(dst + 4, iov[i].iov_base, len);
+		hw_buf_commit(&s->out, 4 + len);
 		conn_queue_add(c, len + 4);
 	}
 	stream_update_events(s);
@@ -2101,30 +2122,24 @@ static int stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int 
 
 	stream_ensure_nodelay(s);
 	size_t sent = 0;
+	int idx = 0;
+	size_t off = 0;
 	for (;;) {
 		ssize_t n;
-		if (cnt == 1) {
-			n = hw_sys_send(s->fd, (const uint8_t *)iov[0].iov_base + sent, iov[0].iov_len - sent,
+		int rem_cnt = cnt - idx;
+		if (rem_cnt == 1) {
+			n = hw_sys_send(s->fd, (const uint8_t *)iov[idx].iov_base + off, iov[idx].iov_len - off,
 			                HW_MSG_NOSIGNAL | MSG_DONTWAIT);
-		} else if (sent == 0) {
-			struct msghdr mh = {.msg_iov = iov, .msg_iovlen = (size_t)cnt};
+		} else if (off == 0) {
+			struct msghdr mh = {.msg_iov = iov + idx, .msg_iovlen = (size_t)rem_cnt};
 			n = hw_sys_sendmsg(s->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
 		} else {
-			struct iovec tmp[HW_BATCH_MAX];
-			size_t skip = sent;
-			int tc = 0;
-			for (int i = 0; i < cnt; i++) {
-				if (skip >= iov[i].iov_len) {
-					skip -= iov[i].iov_len;
-					continue;
-				}
-				tmp[tc].iov_base = (uint8_t *)iov[i].iov_base + skip;
-				tmp[tc].iov_len = iov[i].iov_len - skip;
-				tc++;
-				skip = 0;
-			}
-			struct msghdr mh = {.msg_iov = tmp, .msg_iovlen = (size_t)tc};
+			struct iovec saved = iov[idx];
+			iov[idx].iov_base = (uint8_t *)saved.iov_base + off;
+			iov[idx].iov_len = saved.iov_len - off;
+			struct msghdr mh = {.msg_iov = iov + idx, .msg_iovlen = (size_t)rem_cnt};
 			n = hw_sys_sendmsg(s->fd, &mh, HW_MSG_NOSIGNAL | MSG_DONTWAIT);
+			iov[idx] = saved;
 		}
 		if (n < 0) {
 			if (errno == EINTR) continue;
@@ -2134,7 +2149,19 @@ static int stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int 
 			}
 			break;
 		}
-		sent += (size_t)n;
+		size_t took = (size_t)n;
+		sent += took;
+		while (idx < cnt && took > 0) {
+			size_t avail = iov[idx].iov_len - off;
+			if (took >= avail) {
+				took -= avail;
+				idx++;
+				off = 0;
+			} else {
+				off += took;
+				took = 0;
+			}
+		}
 		// On edge-triggered sockets, keep writing until EAGAIN or drained so EPOLLOUT is armed.
 		if (sent == total || !s->edge || n == 0) break;
 	}
@@ -2146,20 +2173,20 @@ static int stream_batch_flush_tcp(hw_stream *s, struct iovec *iov, int cnt, int 
 			stream_close(s, HW_CLOSE_THROTTLED, 1);
 			return 0;
 		}
-		size_t skip = sent;
-		for (int i = 0; i < cnt; i++) {
-			const uint8_t *base = iov[i].iov_base;
-			size_t len = iov[i].iov_len;
-			if (skip >= len) {
-				skip -= len;
-				continue;
-			}
-			if (hw_buf_append(&s->out, base + skip, len - skip) != 0) {
-				stream_close(s, HW_CLOSE_UNKNOWN, 1);
-				return 0;
-			}
-			skip = 0;
+		if (hw_buf_reserve(&s->out, rest) != 0) {
+			stream_close(s, HW_CLOSE_UNKNOWN, 1);
+			return 0;
 		}
+		uint8_t *dst = hw_buf_tail(&s->out);
+		for (int i = idx; i < cnt; i++) {
+			size_t skip = (i == idx) ? off : 0;
+			size_t len = iov[i].iov_len - skip;
+			if (len > 0) {
+				memcpy(dst, (const uint8_t *)iov[i].iov_base + skip, len);
+				dst += len;
+			}
+		}
+		hw_buf_commit(&s->out, rest);
 		conn_queue_add(c, rest);
 		stream_update_events(s);
 	}
@@ -2325,14 +2352,16 @@ void stream_on_data_part(hw_stream *s, const uint8_t *data, size_t len, int fina
 			stream_close(s, HW_CLOSE_THROTTLED, 1);
 			return;
 		}
-		int r = 0;
 		if (s->type == HW_STREAM_UDP) {
-			uint8_t prefix[4];
-			hw_put_le32(prefix, (uint32_t)len);
-			r |= hw_buf_append(&s->out, prefix, 4);
-		}
-		r |= hw_buf_append(&s->out, data, len);
-		if (r != 0) {
+			if (hw_buf_reserve(&s->out, 4 + len) != 0) {
+				stream_close(s, HW_CLOSE_UNKNOWN, 1);
+				return;
+			}
+			uint8_t *dst = hw_buf_tail(&s->out);
+			hw_put_le32(dst, (uint32_t)len);
+			memcpy(dst + 4, data, len);
+			hw_buf_commit(&s->out, 4 + len);
+		} else if (hw_buf_append(&s->out, data, len) != 0) {
 			stream_close(s, HW_CLOSE_UNKNOWN, 1);
 			return;
 		}

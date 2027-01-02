@@ -43,6 +43,7 @@ typedef struct app_so_entry {
 	size_t refcount;
 	uint64_t last_reload_gen;
 	int initializing;
+	int destroying;
 } app_so_entry;
 
 static pthread_mutex_t g_so_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -78,8 +79,10 @@ static void so_entry_release(app_so_entry *entry) {
 		pthread_mutex_unlock(&g_so_mu);
 		return;
 	}
-	so_cache_remove_locked(entry);
-	pthread_cond_broadcast(&g_so_cv);
+	// Keep the entry in g_so_entries until destroy() and dlclose() finish so concurrent loaders
+	// wait on g_so_cv instead of overlapping teardown and re-initialization of singleton globals.
+	entry->refcount = 0;
+	entry->destroying = 1;
 	pthread_mutex_unlock(&g_so_mu);
 
 	uint64_t t0 = hw_now_ms();
@@ -89,6 +92,12 @@ static void so_entry_release(app_so_entry *entry) {
 	if (entry->retained_redis) hw_app_redis_adapter_free(entry->retained_redis);
 	if (entry->retained_pg) hw_app_pg_pool_free(entry->retained_pg);
 	if (entry->dl_handle) dlclose(entry->dl_handle);
+
+	pthread_mutex_lock(&g_so_mu);
+	so_cache_remove_locked(entry);
+	pthread_cond_broadcast(&g_so_cv);
+	pthread_mutex_unlock(&g_so_mu);
+
 	free(entry->key_arg);
 	free(entry);
 }
@@ -311,7 +320,7 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 	for (;;) {
 		app_so_entry *existing = so_cache_find_locked(key_path, name, key_arg);
 		if (existing) {
-			if (existing->initializing) {
+			if (existing->initializing || existing->destroying) {
 				pthread_cond_wait(&g_so_cv, &g_so_mu);
 				continue;
 			}

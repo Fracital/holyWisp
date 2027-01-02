@@ -15,14 +15,11 @@
 // ===========================================================================
 
 static void sig_zero(void *p, size_t n) {
-	uint8_t *d = (uint8_t *)p;
-	for (size_t i = 0; i < n; i++) d[i] = 0;
+	if (n) __builtin_memset(p, 0, n);
 }
 
 static void sig_copy(void *dst, const void *src, size_t n) {
-	uint8_t *d = (uint8_t *)dst;
-	const uint8_t *s = (const uint8_t *)src;
-	for (size_t i = 0; i < n; i++) d[i] = s[i];
+	if (n && dst != src) __builtin_memmove(dst, src, n);
 }
 
 static int sig_ct_eq(const uint8_t *a, const uint8_t *b, size_t n) {

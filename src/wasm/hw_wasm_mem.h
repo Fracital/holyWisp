@@ -59,19 +59,11 @@ static inline int hw_wasm_ensure_range(uint32_t ptr, uint32_t len) {
 }
 
 static inline void hw_wasm_copy(void *dst, const void *src, size_t n) {
-	if (n == 0 || dst == src) return;
-	uint8_t *d = (uint8_t *)dst;
-	const uint8_t *s = (const uint8_t *)src;
-	if (d > s && (size_t)(d - s) < n) {
-		for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
-	} else {
-		for (size_t i = 0; i < n; i++) d[i] = s[i];
-	}
+	if (n && dst != src) __builtin_memmove(dst, src, n);
 }
 
 static inline void hw_wasm_zero(void *dst, size_t n) {
-	uint8_t *d = (uint8_t *)dst;
-	for (size_t i = 0; i < n; i++) d[i] = 0;
+	if (n) __builtin_memset(dst, 0, n);
 }
 
 static inline int hw_wasm_ct_equal(const uint8_t *a, const uint8_t *b, size_t n) {
@@ -101,18 +93,20 @@ static inline void hw_wasm_put_le32(uint8_t *p, uint32_t v) {
 }
 
 static inline uint32_t hw_wasm_be32(const uint8_t *p) {
-	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+	uint32_t v;
+	__builtin_memcpy(&v, p, 4);
+	return __builtin_bswap32(v);
 }
 
 static inline uint64_t hw_wasm_be64(const uint8_t *p) {
-	return ((uint64_t)hw_wasm_be32(p) << 32) | (uint64_t)hw_wasm_be32(p + 4);
+	uint64_t v;
+	__builtin_memcpy(&v, p, 8);
+	return __builtin_bswap64(v);
 }
 
 static inline void hw_wasm_put_be32(uint8_t *p, uint32_t v) {
-	p[0] = (uint8_t)(v >> 24);
-	p[1] = (uint8_t)(v >> 16);
-	p[2] = (uint8_t)(v >> 8);
-	p[3] = (uint8_t)v;
+	uint32_t be = __builtin_bswap32(v);
+	__builtin_memcpy(p, &be, 4);
 }
 
 static inline void hw_wasm_put_be64(uint8_t *p, uint64_t v) {

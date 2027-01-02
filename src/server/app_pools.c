@@ -369,7 +369,7 @@ int hw_app_redis_adapter_is_last(const hw_app_redis *r) {
 	return 1;
 }
 
-void hw_app_redis_adapter_free(hw_app_redis *r) {
+void hw_app_redis_adapter_release_with_cb(hw_app_redis *r, void (*on_last)(hw_app_redis *r, void *ud), void *ud) {
 	if (!r) return;
 	char *url_free = NULL;
 	pthread_mutex_lock(&g_redis_cache_mu);
@@ -385,10 +385,15 @@ void hw_app_redis_adapter_free(hw_app_redis *r) {
 			break;
 		}
 	}
+	if (on_last) on_last(r, ud);
 	pthread_mutex_unlock(&g_redis_cache_mu);
 	free(url_free);
 	if (r->impl) ar_destroy(r->impl);
 	free(r);
+}
+
+void hw_app_redis_adapter_free(hw_app_redis *r) {
+	hw_app_redis_adapter_release_with_cb(r, NULL, NULL);
 }
 
 // ---- Shared Postgres pool adapter (runtime dlopen libpq) -------------------------------------

@@ -23,8 +23,8 @@
  *   v31.8h = 3329  (q)
  *   v30.8h = -3327 (qinv)
  *   v29.8h = 20159 (barrett v)
- *   v28.4s = 1 << 25
- *   v27.8h = 1441  (invntt scale f)
+ *   v28.8h = 1441  (invntt scale f)
+ *   v27.8h = 1441 * (-3327) mod 2^16 (invntt scale f_twisted)
  */
 .macro LOAD_MLKEM_CONSTS
 	movz	w16, #3329
@@ -33,49 +33,42 @@
 	dup	v30.8h, w16
 	movz	w16, #20159
 	dup	v29.8h, w16
-	movz	w16, #0x0200, lsl #16		/* 1 << 25 */
-	dup	v28.4s, w16
 	movz	w16, #1441
-	dup	v27.8h, w16
+	dup	v28.8h, w16
+	mul	v27.8h, v28.8h, v30.8h
 .endm
 
-/* Exact Montgomery multiply: out.8h = fqmul(a.8h, b.8h).
- * Equivalent to C montgomery_reduce((int32_t)a * b). Clobbers t0, t1, t2. */
-.macro FQMUL_NEON out, a, b, t0, t1, t2
-	smull	\t0\().4s, \a\().4h, \b\().4h
-	smull2	\t1\().4s, \a\().8h, \b\().8h
-	mul	\t2\().8h, \a\().8h, \b\().8h
-	mul	\t2\().8h, \t2\().8h, v30.8h
-	smlsl	\t0\().4s, \t2\().4h, v31.4h
-	smlsl2	\t1\().4s, \t2\().8h, v31.8h
-	uzp2	\out\().8h, \t0\().8h, \t1\().8h
+/* Exact Montgomery multiply using 16-bit sqdmulh: out.8h = fqmul(a.8h, b.8h).
+ * Requires bt.8h = b.8h * (-3327) mod 2^16 (precomputed once per zeta/scalar).
+ * Bit-identical to C montgomery_reduce((int32_t)a * b) when |b| < 32768. */
+.macro FQMUL_NEON out, a, b, bt, t0, t1
+	sqdmulh	\t0\().8h, \a\().8h, \b\().8h
+	mul	\t1\().8h, \a\().8h, \bt\().8h
+	sqdmulh	\t1\().8h, \t1\().8h, v31.8h
+	shsub	\out\().8h, \t0\().8h, \t1\().8h
 .endm
 
-/* Exact Barrett reduce: a.8h = barrett_reduce(a.8h). Clobbers t0, t1. */
-.macro BARRETT_NEON a, t0, t1
-	smull	\t0\().4s, \a\().4h, v29.4h
-	smull2	\t1\().4s, \a\().8h, v29.8h
-	add	\t0\().4s, \t0\().4s, v28.4s
-	add	\t1\().4s, \t1\().4s, v28.4s
-	sshr	\t0\().4s, \t0\().4s, #26
-	sshr	\t1\().4s, \t1\().4s, #26
-	uzp1	\t0\().8h, \t0\().8h, \t1\().8h
+/* Exact Barrett reduce: a.8h = barrett_reduce(a.8h).
+ * Bit-identical across all 65536 int16_t values. Clobbers t0. */
+.macro BARRETT_NEON a, t0
+	sqdmulh	\t0\().8h, \a\().8h, v29.8h
+	srshr	\t0\().8h, \t0\().8h, #11
 	mls	\a\().8h, \t0\().8h, v31.8h
 .endm
 
 /* Cooley-Tukey butterfly: (a, b) <- (a + fqmul(b, z), a - fqmul(b, z)). */
-.macro CT_BFLY_NEON a, b, z, t0, t1, t2, t3
-	FQMUL_NEON \t3, \b, \z, \t0, \t1, \t2
-	sub	\b\().8h, \a\().8h, \t3\().8h
-	add	\a\().8h, \a\().8h, \t3\().8h
+.macro CT_BFLY_NEON a, b, z, zt, t0, t1, t2
+	FQMUL_NEON \t2, \b, \z, \zt, \t0, \t1
+	sub	\b\().8h, \a\().8h, \t2\().8h
+	add	\a\().8h, \a\().8h, \t2\().8h
 .endm
 
 /* Gentleman-Sande butterfly: (a, b) <- (barrett(a + b), fqmul(b - a, z)). */
-.macro GS_BFLY_NEON a, b, z, t0, t1, t2, t3
-	sub	\t3\().8h, \b\().8h, \a\().8h
+.macro GS_BFLY_NEON a, b, z, zt, t0, t1, t2
+	sub	\t2\().8h, \b\().8h, \a\().8h
 	add	\a\().8h, \a\().8h, \b\().8h
-	BARRETT_NEON \a, \t0, \t1
-	FQMUL_NEON \b, \t3, \z, \t0, \t1, \t2
+	BARRETT_NEON \a, \t0
+	FQMUL_NEON \b, \t2, \z, \zt, \t0, \t1
 .endm
 
 /*
@@ -85,62 +78,67 @@
 FUNC_START SYM(hw_mlkem768_ntt_arm64_asm), 4
 	LOAD_MLKEM_CONSTS
 
-	/* Layer 1: len = 128, k = 1 */
+	/* Layer 1: len = 128, k = 1 (2x unrolled for dual-pipe ASIMD ILP) */
 	ldrh	w9, [x1, #2]
 	dup	v4.8h, w9
+	mul	v5.8h, v4.8h, v30.8h
 	mov	x2, #0
 LSYM(ntt_l1):
 	add	x3, x0, x2
-	ldr	q0, [x3]
-	ldr	q1, [x3, #256]
-	CT_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
-	str	q0, [x3]
-	str	q1, [x3, #256]
-	add	x2, x2, #16
+	ldp	q0, q2, [x3]
+	ldp	q1, q3, [x3, #256]
+	CT_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	CT_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
+	stp	q0, q2, [x3]
+	stp	q1, q3, [x3, #256]
+	add	x2, x2, #32
 	cmp	x2, #256
 	b.lo	LSYM(ntt_l1)
 
-	/* Layer 2: len = 64, k = 2, 3 */
+	/* Layer 2: len = 64, k = 2, 3 (2x unrolled across both sub-blocks) */
 	ldrh	w9, [x1, #4]
 	dup	v4.8h, w9
+	mul	v6.8h, v4.8h, v30.8h
 	ldrh	w10, [x1, #6]
 	dup	v5.8h, w10
+	mul	v7.8h, v5.8h, v30.8h
 	mov	x2, #0
 LSYM(ntt_l2):
 	add	x3, x0, x2
 	ldr	q0, [x3]
 	ldr	q1, [x3, #128]
-	CT_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
+	ldr	q2, [x3, #256]
+	ldr	q3, [x3, #384]
+	CT_BFLY_NEON v0, v1, v4, v6, v16, v17, v18
+	CT_BFLY_NEON v2, v3, v5, v7, v19, v20, v21
 	str	q0, [x3]
 	str	q1, [x3, #128]
-
-	ldr	q0, [x3, #256]
-	ldr	q1, [x3, #384]
-	CT_BFLY_NEON v0, v1, v5, v16, v17, v18, v19
-	str	q0, [x3, #256]
-	str	q1, [x3, #384]
+	str	q2, [x3, #256]
+	str	q3, [x3, #384]
 	add	x2, x2, #16
 	cmp	x2, #128
 	b.lo	LSYM(ntt_l2)
 
-	/* Layer 3: len = 32, k = 4..7 */
+	/* Layer 3: len = 32, k = 4..7 (unrolled 4 vectors = 32 coeffs per zeta) */
 	add	x3, x1, #8			/* &zetas[4] */
 	mov	x2, #0
 LSYM(ntt_l3):
 	ldrh	w9, [x3], #2
 	dup	v4.8h, w9
+	mul	v5.8h, v4.8h, v30.8h
 	add	x4, x0, x2
-	mov	x5, #0
-LSYM(ntt_l3_in):
-	add	x6, x4, x5
-	ldr	q0, [x6]
-	ldr	q1, [x6, #64]
-	CT_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
-	str	q0, [x6]
-	str	q1, [x6, #64]
-	add	x5, x5, #16
-	cmp	x5, #64
-	b.lo	LSYM(ntt_l3_in)
+	ldp	q0, q2, [x4]
+	ldp	q1, q3, [x4, #64]
+	CT_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	CT_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
+	stp	q0, q2, [x4]
+	stp	q1, q3, [x4, #64]
+	ldp	q0, q2, [x4, #32]
+	ldp	q1, q3, [x4, #96]
+	CT_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	CT_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
+	stp	q0, q2, [x4, #32]
+	stp	q1, q3, [x4, #96]
 	add	x2, x2, #128
 	cmp	x2, #512
 	b.lo	LSYM(ntt_l3)
@@ -151,11 +149,12 @@ LSYM(ntt_l3_in):
 LSYM(ntt_l4):
 	ldrh	w9, [x3], #2
 	dup	v4.8h, w9
+	mul	v5.8h, v4.8h, v30.8h
 	add	x4, x0, x2
 	ldp	q0, q2, [x4]
 	ldp	q1, q3, [x4, #32]
-	CT_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
-	CT_BFLY_NEON v2, v3, v4, v16, v17, v18, v19
+	CT_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	CT_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
 	stp	q0, q2, [x4]
 	stp	q1, q3, [x4, #32]
 	add	x2, x2, #64
@@ -174,7 +173,8 @@ LSYM(ntt_l567):
 	/* len = 8 */
 	ldrh	w9, [x3], #2
 	dup	v4.8h, w9
-	CT_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
+	mul	v6.8h, v4.8h, v30.8h
+	CT_BFLY_NEON v0, v1, v4, v6, v16, v17, v18
 
 	/* len = 4: v2=[g0,g2], v3=[g1,g3] */
 	ldrh	w9, [x4], #2
@@ -182,9 +182,10 @@ LSYM(ntt_l567):
 	dup	v4.8h, w9
 	dup	v5.8h, w10
 	ins	v4.d[1], v5.d[0]
+	mul	v6.8h, v4.8h, v30.8h
 	zip1	v2.2d, v0.2d, v1.2d
 	zip2	v3.2d, v0.2d, v1.2d
-	CT_BFLY_NEON v2, v3, v4, v16, v17, v18, v19
+	CT_BFLY_NEON v2, v3, v4, v6, v16, v17, v18
 	zip1	v0.2d, v2.2d, v3.2d
 	zip2	v1.2d, v2.2d, v3.2d
 
@@ -200,9 +201,10 @@ LSYM(ntt_l567):
 	ins	v4.h[5], w11
 	ins	v4.h[6], w12
 	ins	v4.h[7], w12
+	mul	v6.8h, v4.8h, v30.8h
 	uzp1	v2.4s, v0.4s, v1.4s
 	uzp2	v3.4s, v0.4s, v1.4s
-	CT_BFLY_NEON v2, v3, v4, v16, v17, v18, v19
+	CT_BFLY_NEON v2, v3, v4, v6, v16, v17, v18
 	zip1	v0.4s, v2.4s, v3.4s
 	zip2	v1.4s, v2.4s, v3.4s
 
@@ -242,9 +244,10 @@ LSYM(inv_l765):
 	ins	v4.h[5], w11
 	ins	v4.h[6], w12
 	ins	v4.h[7], w12
+	mul	v6.8h, v4.8h, v30.8h
 	uzp1	v2.4s, v0.4s, v1.4s
 	uzp2	v3.4s, v0.4s, v1.4s
-	GS_BFLY_NEON v2, v3, v4, v16, v17, v18, v19
+	GS_BFLY_NEON v2, v3, v4, v6, v16, v17, v18
 	zip1	v0.4s, v2.4s, v3.4s
 	zip2	v1.4s, v2.4s, v3.4s
 
@@ -254,16 +257,18 @@ LSYM(inv_l765):
 	dup	v4.8h, w9
 	dup	v5.8h, w10
 	ins	v4.d[1], v5.d[0]
+	mul	v6.8h, v4.8h, v30.8h
 	zip1	v2.2d, v0.2d, v1.2d
 	zip2	v3.2d, v0.2d, v1.2d
-	GS_BFLY_NEON v2, v3, v4, v16, v17, v18, v19
+	GS_BFLY_NEON v2, v3, v4, v6, v16, v17, v18
 	zip1	v0.2d, v2.2d, v3.2d
 	zip2	v1.2d, v2.2d, v3.2d
 
 	/* len = 8 */
 	ldrh	w9, [x3], #-2
 	dup	v4.8h, w9
-	GS_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
+	mul	v6.8h, v4.8h, v30.8h
+	GS_BFLY_NEON v0, v1, v4, v6, v16, v17, v18
 
 	stp	q0, q1, [x6]
 	add	x2, x2, #32
@@ -276,35 +281,38 @@ LSYM(inv_l765):
 LSYM(inv_l4):
 	ldrh	w9, [x3], #-2
 	dup	v4.8h, w9
+	mul	v5.8h, v4.8h, v30.8h
 	add	x4, x0, x2
 	ldp	q0, q2, [x4]
 	ldp	q1, q3, [x4, #32]
-	GS_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
-	GS_BFLY_NEON v2, v3, v4, v16, v17, v18, v19
+	GS_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	GS_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
 	stp	q0, q2, [x4]
 	stp	q1, q3, [x4, #32]
 	add	x2, x2, #64
 	cmp	x2, #512
 	b.lo	LSYM(inv_l4)
 
-	/* Layer 3: len = 32, k = 7..4 */
+	/* Layer 3: len = 32, k = 7..4 (unrolled) */
 	add	x3, x1, #14			/* &zetas[7] */
 	mov	x2, #0
 LSYM(inv_l3):
 	ldrh	w9, [x3], #-2
 	dup	v4.8h, w9
+	mul	v5.8h, v4.8h, v30.8h
 	add	x4, x0, x2
-	mov	x5, #0
-LSYM(inv_l3_in):
-	add	x6, x4, x5
-	ldr	q0, [x6]
-	ldr	q1, [x6, #64]
-	GS_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
-	str	q0, [x6]
-	str	q1, [x6, #64]
-	add	x5, x5, #16
-	cmp	x5, #64
-	b.lo	LSYM(inv_l3_in)
+	ldp	q0, q2, [x4]
+	ldp	q1, q3, [x4, #64]
+	GS_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	GS_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
+	stp	q0, q2, [x4]
+	stp	q1, q3, [x4, #64]
+	ldp	q0, q2, [x4, #32]
+	ldp	q1, q3, [x4, #96]
+	GS_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	GS_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
+	stp	q0, q2, [x4, #32]
+	stp	q1, q3, [x4, #96]
 	add	x2, x2, #128
 	cmp	x2, #512
 	b.lo	LSYM(inv_l3)
@@ -312,38 +320,41 @@ LSYM(inv_l3_in):
 	/* Layer 2: len = 64, k = 3, 2 */
 	ldrh	w9, [x1, #6]
 	dup	v4.8h, w9
+	mul	v6.8h, v4.8h, v30.8h
 	ldrh	w10, [x1, #4]
 	dup	v5.8h, w10
+	mul	v7.8h, v5.8h, v30.8h
 	mov	x2, #0
 LSYM(inv_l2):
 	add	x3, x0, x2
 	ldr	q0, [x3]
 	ldr	q1, [x3, #128]
-	GS_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
+	ldr	q2, [x3, #256]
+	ldr	q3, [x3, #384]
+	GS_BFLY_NEON v0, v1, v4, v6, v16, v17, v18
+	GS_BFLY_NEON v2, v3, v5, v7, v19, v20, v21
 	str	q0, [x3]
 	str	q1, [x3, #128]
-
-	ldr	q0, [x3, #256]
-	ldr	q1, [x3, #384]
-	GS_BFLY_NEON v0, v1, v5, v16, v17, v18, v19
-	str	q0, [x3, #256]
-	str	q1, [x3, #384]
+	str	q2, [x3, #256]
+	str	q3, [x3, #384]
 	add	x2, x2, #16
 	cmp	x2, #128
 	b.lo	LSYM(inv_l2)
 
-	/* Layer 1: len = 128, k = 1 */
+	/* Layer 1: len = 128, k = 1 (2x unrolled) */
 	ldrh	w9, [x1, #2]
 	dup	v4.8h, w9
+	mul	v5.8h, v4.8h, v30.8h
 	mov	x2, #0
 LSYM(inv_l1):
 	add	x3, x0, x2
-	ldr	q0, [x3]
-	ldr	q1, [x3, #256]
-	GS_BFLY_NEON v0, v1, v4, v16, v17, v18, v19
-	str	q0, [x3]
-	str	q1, [x3, #256]
-	add	x2, x2, #16
+	ldp	q0, q2, [x3]
+	ldp	q1, q3, [x3, #256]
+	GS_BFLY_NEON v0, v1, v4, v5, v16, v17, v18
+	GS_BFLY_NEON v2, v3, v4, v5, v19, v20, v21
+	stp	q0, q2, [x3]
+	stp	q1, q3, [x3, #256]
+	add	x2, x2, #32
 	cmp	x2, #256
 	b.lo	LSYM(inv_l1)
 
@@ -352,8 +363,8 @@ LSYM(inv_l1):
 LSYM(inv_scale):
 	add	x3, x0, x2
 	ldp	q0, q1, [x3]
-	FQMUL_NEON v0, v0, v27, v16, v17, v18
-	FQMUL_NEON v1, v1, v27, v16, v17, v18
+	FQMUL_NEON v0, v0, v28, v27, v16, v17
+	FQMUL_NEON v1, v1, v28, v27, v18, v19
 	stp	q0, q1, [x3]
 	add	x2, x2, #32
 	cmp	x2, #512
@@ -361,6 +372,296 @@ LSYM(inv_scale):
 
 	ret
 FUNC_END SYM(hw_mlkem768_invntt_arm64_asm)
+
+/*
+ * void hw_mlkem768_poly_reduce_arm64_asm(int16_t r[256]);
+ *   x0 = r
+ */
+FUNC_START SYM(hw_mlkem768_poly_reduce_arm64_asm), 4
+	movz	w16, #3329
+	dup	v31.8h, w16
+	movz	w16, #20159
+	dup	v29.8h, w16
+	mov	x2, #16
+LSYM(pred_loop):
+	ldp	q0, q1, [x0]
+	BARRETT_NEON v0, v16
+	BARRETT_NEON v1, v17
+	stp	q0, q1, [x0], #32
+	subs	x2, x2, #1
+	b.ne	LSYM(pred_loop)
+	ret
+FUNC_END SYM(hw_mlkem768_poly_reduce_arm64_asm)
+
+/*
+ * void hw_mlkem768_poly_tomont_arm64_asm(int16_t r[256]);
+ *   x0 = r  (multiplies each coeff by f = 1353 = 2^32 mod 3329)
+ */
+FUNC_START SYM(hw_mlkem768_poly_tomont_arm64_asm), 4
+	movz	w16, #3329
+	dup	v31.8h, w16
+	movn	w16, #3326
+	dup	v30.8h, w16
+	movz	w16, #1353
+	dup	v28.8h, w16
+	mul	v27.8h, v28.8h, v30.8h
+	mov	x2, #16
+LSYM(ptom_loop):
+	ldp	q0, q1, [x0]
+	FQMUL_NEON v0, v0, v28, v27, v16, v17
+	FQMUL_NEON v1, v1, v28, v27, v18, v19
+	stp	q0, q1, [x0], #32
+	subs	x2, x2, #1
+	b.ne	LSYM(ptom_loop)
+	ret
+FUNC_END SYM(hw_mlkem768_poly_tomont_arm64_asm)
+
+/*
+ * void hw_mlkem768_basemul_acc_arm64_asm(int16_t r[256], const int16_t *a,
+ *                                        const int16_t *b, const int16_t zetas[128]);
+ *   x0 = r, x1 = a (3*256 int16), x2 = b (3*256 int16), x3 = zetas
+ *   Computes r = barrett(sum_{k=0..2} basemul(a[k], b[k], zetas)) using NEON sqdmulh.
+ */
+FUNC_START SYM(hw_mlkem768_basemul_acc_arm64_asm), 4
+	LOAD_MLKEM_CONSTS
+	add	x4, x3, #128			/* &zetas[64] */
+	mov	x5, #0				/* byte offset within poly: 0..512 step 32 (16 coeffs = 4 pairs) */
+LSYM(bm_loop):
+	/* Load 4 zetas (z0, z1, z2, z3) -> vz = [z0, -z0, z1, -z1, z2, -z2, z3, -z3] */
+	ldr	d4, [x4], #8
+	neg	v5.4h, v4.4h
+	zip1	v4.8h, v4.8h, v5.8h
+	mul	v5.8h, v4.8h, v30.8h		/* zt */
+
+	movi	v24.8h, #0			/* acc even */
+	movi	v25.8h, #0			/* acc odd */
+
+	/* k = 0 */
+	add	x6, x1, x5
+	add	x7, x2, x5
+	ldp	q0, q1, [x6]
+	ldp	q2, q3, [x7]
+	uzp1	v6.8h, v0.8h, v1.8h		/* ae */
+	uzp2	v7.8h, v0.8h, v1.8h		/* ao */
+	uzp1	v16.8h, v2.8h, v3.8h		/* be */
+	uzp2	v17.8h, v2.8h, v3.8h		/* bo */
+	mul	v18.8h, v16.8h, v30.8h		/* be_t */
+	mul	v19.8h, v17.8h, v30.8h		/* bo_t */
+	FQMUL_NEON v20, v7, v17, v19, v21, v22	/* ao*bo */
+	FQMUL_NEON v20, v20, v4, v5, v21, v22	/* ao*bo*zeta */
+	FQMUL_NEON v23, v6, v16, v18, v21, v22	/* ae*be */
+	add	v20.8h, v20.8h, v23.8h
+	add	v24.8h, v24.8h, v20.8h
+	FQMUL_NEON v20, v6, v17, v19, v21, v22	/* ae*bo */
+	FQMUL_NEON v23, v7, v16, v18, v21, v22	/* ao*be */
+	add	v20.8h, v20.8h, v23.8h
+	add	v25.8h, v25.8h, v20.8h
+
+	/* k = 1 (+512 bytes) */
+	ldp	q0, q1, [x6, #512]
+	ldp	q2, q3, [x7, #512]
+	uzp1	v6.8h, v0.8h, v1.8h
+	uzp2	v7.8h, v0.8h, v1.8h
+	uzp1	v16.8h, v2.8h, v3.8h
+	uzp2	v17.8h, v2.8h, v3.8h
+	mul	v18.8h, v16.8h, v30.8h
+	mul	v19.8h, v17.8h, v30.8h
+	FQMUL_NEON v20, v7, v17, v19, v21, v22
+	FQMUL_NEON v20, v20, v4, v5, v21, v22
+	FQMUL_NEON v23, v6, v16, v18, v21, v22
+	add	v20.8h, v20.8h, v23.8h
+	add	v24.8h, v24.8h, v20.8h
+	FQMUL_NEON v20, v6, v17, v19, v21, v22
+	FQMUL_NEON v23, v7, v16, v18, v21, v22
+	add	v20.8h, v20.8h, v23.8h
+	add	v25.8h, v25.8h, v20.8h
+
+	/* k = 2 (+1024 bytes) */
+	add	x6, x6, #1024
+	add	x7, x7, #1024
+	ldp	q0, q1, [x6]
+	ldp	q2, q3, [x7]
+	uzp1	v6.8h, v0.8h, v1.8h
+	uzp2	v7.8h, v0.8h, v1.8h
+	uzp1	v16.8h, v2.8h, v3.8h
+	uzp2	v17.8h, v2.8h, v3.8h
+	mul	v18.8h, v16.8h, v30.8h
+	mul	v19.8h, v17.8h, v30.8h
+	FQMUL_NEON v20, v7, v17, v19, v21, v22
+	FQMUL_NEON v20, v20, v4, v5, v21, v22
+	FQMUL_NEON v23, v6, v16, v18, v21, v22
+	add	v20.8h, v20.8h, v23.8h
+	add	v24.8h, v24.8h, v20.8h
+	FQMUL_NEON v20, v6, v17, v19, v21, v22
+	FQMUL_NEON v23, v7, v16, v18, v21, v22
+	add	v20.8h, v20.8h, v23.8h
+	add	v25.8h, v25.8h, v20.8h
+
+	BARRETT_NEON v24, v16
+	BARRETT_NEON v25, v17
+	zip1	v0.8h, v24.8h, v25.8h
+	zip2	v1.8h, v24.8h, v25.8h
+	stp	q0, q1, [x0], #32
+
+	add	x5, x5, #32
+	cmp	x5, #512
+	b.lo	LSYM(bm_loop)
+	ret
+FUNC_END SYM(hw_mlkem768_basemul_acc_arm64_asm)
+
+/* Canonicalize a vector of 8 int16 coeffs into [0, q-1].
+ * Expects v31.8h = 3329, v29.8h = 20159. Clobbers t0. */
+.macro CSUBQ_NEON v, t0
+	BARRETT_NEON \v, \t0
+	sshr	\t0\().8h, \v\().8h, #15
+	and	\t0\().16b, \t0\().16b, v31.16b
+	add	\v\().8h, \v\().8h, \t0\().8h
+	cmge	\t0\().8h, \v\().8h, v31.8h
+	and	\t0\().16b, \t0\().16b, v31.16b
+	sub	\v\().8h, \v\().8h, \t0\().8h
+.endm
+
+/*
+ * void hw_mlkem768_poly_csubq_arm64_asm(int16_t r[256]);
+ *   x0 = r
+ */
+FUNC_START SYM(hw_mlkem768_poly_csubq_arm64_asm), 4
+	movz	w16, #3329
+	dup	v31.8h, w16
+	movz	w16, #20159
+	dup	v29.8h, w16
+	mov	x2, #16
+LSYM(csubq_loop):
+	ldp	q0, q1, [x0]
+	CSUBQ_NEON v0, v16
+	CSUBQ_NEON v1, v17
+	stp	q0, q1, [x0], #32
+	subs	x2, x2, #1
+	b.ne	LSYM(csubq_loop)
+	ret
+FUNC_END SYM(hw_mlkem768_poly_csubq_arm64_asm)
+
+/*
+ * void hw_mlkem768_poly_tomsg_arm64_asm(uint8_t msg[32], const int16_t a[256]);
+ *   x0 = msg, x1 = a
+ *   Bit is 1 iff canonical x in [833, 2496], i.e. (uint16_t)(x - 833) < 1664.
+ */
+FUNC_START SYM(hw_mlkem768_poly_tomsg_arm64_asm), 4
+	movz	w16, #3329
+	dup	v31.8h, w16
+	movz	w16, #20159
+	dup	v29.8h, w16
+	movz	w16, #833
+	dup	v28.8h, w16
+	movz	w16, #1664
+	dup	v27.8h, w16
+	/* v26.8h = [1, 2, 4, 8, 16, 32, 64, 128] */
+	movz	w16, #0x0001
+	mov	v26.h[0], w16
+	movz	w16, #0x0002
+	mov	v26.h[1], w16
+	movz	w16, #0x0004
+	mov	v26.h[2], w16
+	movz	w16, #0x0008
+	mov	v26.h[3], w16
+	movz	w16, #0x0010
+	mov	v26.h[4], w16
+	movz	w16, #0x0020
+	mov	v26.h[5], w16
+	movz	w16, #0x0040
+	mov	v26.h[6], w16
+	movz	w16, #0x0080
+	mov	v26.h[7], w16
+
+	mov	x2, #32
+LSYM(tomsg_loop):
+	ldr	q0, [x1], #16
+	CSUBQ_NEON v0, v16
+	sub	v0.8h, v0.8h, v28.8h
+	cmhi	v0.8h, v27.8h, v0.8h
+	and	v0.16b, v0.16b, v26.16b
+	addv	h1, v0.8h
+	str	b1, [x0], #1
+	subs	x2, x2, #1
+	b.ne	LSYM(tomsg_loop)
+	ret
+FUNC_END SYM(hw_mlkem768_poly_tomsg_arm64_asm)
+
+/*
+ * void hw_mlkem768_poly_compress4_arm64_asm(uint8_t r[128], const int16_t a[256]);
+ *   x0 = r, x1 = a
+ *   Exact across [0, q-1]: (((x << 4) + 1664) * 315 >> 20) & 0x0f (fits in uint32).
+ */
+FUNC_START SYM(hw_mlkem768_poly_compress4_arm64_asm), 4
+	movz	w16, #3329
+	dup	v31.8h, w16
+	movz	w16, #20159
+	dup	v29.8h, w16
+	movz	w16, #1664
+	dup	v28.4s, w16
+	movz	w16, #315
+	dup	v27.4s, w16
+	movi	v26.4s, #0x0f
+
+	mov	x2, #32
+LSYM(c4_loop):
+	ldr	q0, [x1], #16
+	CSUBQ_NEON v0, v16
+	uxtl	v2.4s, v0.4h
+	uxtl2	v3.4s, v0.8h
+	shl	v2.4s, v2.4s, #4
+	shl	v3.4s, v3.4s, #4
+	add	v2.4s, v2.4s, v28.4s
+	add	v3.4s, v3.4s, v28.4s
+	mul	v2.4s, v2.4s, v27.4s
+	mul	v3.4s, v3.4s, v27.4s
+	ushr	v2.4s, v2.4s, #20
+	ushr	v3.4s, v3.4s, #20
+	and	v2.16b, v2.16b, v26.16b
+	and	v3.16b, v3.16b, v26.16b
+	uzp1	v2.8h, v2.8h, v3.8h
+	xtn	v2.8b, v2.8h
+	uzp1	v4.8b, v2.8b, v2.8b
+	uzp2	v5.8b, v2.8b, v2.8b
+	shl	v5.8b, v5.8b, #4
+	orr	v4.8b, v4.8b, v5.8b
+	str	s4, [x0], #4
+	subs	x2, x2, #1
+	b.ne	LSYM(c4_loop)
+	ret
+FUNC_END SYM(hw_mlkem768_poly_compress4_arm64_asm)
+
+/*
+ * void hw_mlkem768_poly_decompress4_arm64_asm(int16_t r[256], const uint8_t a[128]);
+ *   x0 = r, x1 = a
+ *   Computes ((u * 3329 + 8) >> 4) using unsigned 16-bit math (max 49943 <= 65535).
+ */
+FUNC_START SYM(hw_mlkem768_poly_decompress4_arm64_asm), 4
+	movz	w16, #3329
+	dup	v31.8h, w16
+	movi	v29.8h, #8
+	movi	v28.8b, #0x0f
+
+	mov	x2, #16
+LSYM(d4_loop):
+	ldr	d0, [x1], #8
+	ushr	v1.8b, v0.8b, #4
+	and	v0.8b, v0.8b, v28.8b
+	zip1	v2.8b, v0.8b, v1.8b
+	zip2	v3.8b, v0.8b, v1.8b
+	uxtl	v2.8h, v2.8b
+	uxtl	v3.8h, v3.8b
+	mul	v2.8h, v2.8h, v31.8h
+	mul	v3.8h, v3.8h, v31.8h
+	add	v2.8h, v2.8h, v29.8h
+	add	v3.8h, v3.8h, v29.8h
+	ushr	v2.8h, v2.8h, #4
+	ushr	v3.8h, v3.8h, #4
+	stp	q2, q3, [x0], #32
+	subs	x2, x2, #1
+	b.ne	LSYM(d4_loop)
+	ret
+FUNC_END SYM(hw_mlkem768_poly_decompress4_arm64_asm)
 
 /*
  * ============================================================================
