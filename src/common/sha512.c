@@ -139,40 +139,61 @@ static void sha512_blocks(uint64_t h[8], const uint8_t *p, size_t blocks) {
 	}
 }
 #elif defined(__aarch64__) && !defined(HW_NO_ASM)
-#if defined(__linux__)
+#if defined(__linux__) || defined(__ANDROID__)
 #include <sys/auxv.h>
+#ifndef AT_HWCAP
+#define AT_HWCAP 16
+#endif
 #ifndef HWCAP_ASIMD
 #define HWCAP_ASIMD (1UL << 1)
+#endif
+#ifndef HWCAP_SHA512
+#define HWCAP_SHA512 (1UL << 21)
 #endif
 #elif defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
 
+extern void hw_sha512_blocks_arm64_sha512_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
 extern void hw_sha512_blocks_arm64_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
 
-static int cpu_has_arm_asimd(void) {
-#if defined(__linux__)
-	return (getauxval(AT_HWCAP) & HWCAP_ASIMD) != 0;
+static int detect_sha512_arm_level(void) {
+#if defined(__linux__) || defined(__ANDROID__)
+	unsigned long hwcap = getauxval(AT_HWCAP);
+	if (hwcap & HWCAP_SHA512) return 2;
+	if (hwcap & HWCAP_ASIMD) return 1;
+	return 0;
 #elif defined(__APPLE__)
+	int v = 0;
+	size_t n = sizeof(v);
+	if (sysctlbyname("hw.optional.armv8_2_sha512", &v, &n, NULL, 0) == 0 && v == 1) return 2;
+	v = 0;
+	n = sizeof(v);
+	if (sysctlbyname("hw.optional.arm.FEAT_SHA512", &v, &n, NULL, 0) == 0 && v == 1) return 2;
 	return 1;
 #else
 	return 0;
 #endif
 }
 
-static _Atomic int g_sha512_arm = -1;
+static _Atomic int g_sha512_arm_level = -1;
 
-static int use_sha512_arm(void) {
-	int v = atomic_load_explicit(&g_sha512_arm, memory_order_relaxed);
+static int sha512_arm_level(void) {
+	int v = atomic_load_explicit(&g_sha512_arm_level, memory_order_relaxed);
 	if (v < 0) {
-		v = cpu_has_arm_asimd();
-		atomic_store_explicit(&g_sha512_arm, v, memory_order_relaxed);
+		v = detect_sha512_arm_level();
+		atomic_store_explicit(&g_sha512_arm_level, v, memory_order_relaxed);
 	}
 	return v;
 }
 
 static void sha512_blocks(uint64_t h[8], const uint8_t *p, size_t blocks) {
-	if (use_sha512_arm()) {
+	int lvl = sha512_arm_level();
+	if (lvl == 2) {
+		hw_sha512_blocks_arm64_sha512_asm(h, p, blocks);
+		return;
+	}
+	if (lvl == 1) {
 		hw_sha512_blocks_arm64_asm(h, p, blocks);
 		return;
 	}

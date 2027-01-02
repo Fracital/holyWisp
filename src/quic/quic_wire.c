@@ -41,7 +41,17 @@ static const uint8_t RETRY_NONCE[HW_AEAD_NONCE] = {0x46, 0x15, 0x99, 0xd3, 0x5d,
 #define TOKEN_AAD    (1 + 16 + 2)
 
 static void wipe(void *p, size_t n) {
-	volatile uint8_t *v = p;
+	uint8_t *b = p;
+	while (n > 0 && ((uintptr_t)b & 7u) != 0) {
+		*(volatile uint8_t *)b++ = 0;
+		n--;
+	}
+	volatile uint64_t *q = (volatile uint64_t *)b;
+	while (n >= 8) {
+		*q++ = 0;
+		n -= 8;
+	}
+	volatile uint8_t *v = (volatile uint8_t *)q;
 	while (n--) *v++ = 0;
 }
 
@@ -285,7 +295,12 @@ void hw_qw_keys_from_secret(hw_qw_keys *k, uint16_t cipher, const uint8_t secret
 void hw_qw_keys_update(hw_qw_keys *next, const hw_qw_keys *cur) {
 	uint8_t s[32];
 	hw_hkdf_expand_label(cur->secret, "quic ku", NULL, 0, s, sizeof(s));
-	if (next != cur) *next = *cur; // carries hp and hp_aes over
+	if (next != cur) {
+		// Only cipher, hp and hp_aes survive; keys_derive_packet rewrites key, iv and gcm.
+		next->cipher = cur->cipher;
+		memcpy(next->hp, cur->hp, sizeof(next->hp));
+		if (cur->cipher == HW_TLS_CIPHER_AES128GCM) next->hp_aes = cur->hp_aes;
+	}
 	memcpy(next->secret, s, sizeof(s));
 	wipe(s, sizeof(s));
 	keys_derive_packet(next);
@@ -328,9 +343,20 @@ int hw_qw_hp_mask(const hw_qw_keys *k, const uint8_t sample[16], uint8_t mask[5]
 }
 
 // The AEAD nonce: the IV XOR the packet number, left-padded to its length (RFC 9001 5.3).
-static void keys_nonce(const hw_qw_keys *k, uint64_t pn, uint8_t nonce[HW_AEAD_NONCE]) {
-	memcpy(nonce, k->iv, HW_AEAD_NONCE);
-	for (size_t i = 0; i < 8; i++) nonce[HW_AEAD_NONCE - 1 - i] ^= (uint8_t)(pn >> (8 * i));
+static inline void keys_nonce(const hw_qw_keys *k, uint64_t pn, uint8_t nonce[HW_AEAD_NONCE]) {
+	uint32_t head;
+	uint64_t tail;
+	memcpy(&head, k->iv, 4);
+	memcpy(&tail, k->iv + 4, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	tail ^= __builtin_bswap64(pn);
+#else
+	for (size_t i = 0; i < 8; i++) nonce[HW_AEAD_NONCE - 1 - i] = (uint8_t)(k->iv[HW_AEAD_NONCE - 1 - i] ^ (pn >> (8 * i)));
+	memcpy(nonce, &head, 4);
+	return;
+#endif
+	memcpy(nonce, &head, 4);
+	memcpy(nonce + 4, &tail, 8);
 }
 
 size_t hw_qw_protect(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset, size_t pn_len, uint64_t pn,
@@ -343,7 +369,27 @@ size_t hw_qw_protect_pieces(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset,
 	if (pn_len < 1 || pn_len > PN_LEN_MAX || pn_offset < 1 || pn_len + payload_len < PN_LEN_MAX) return 0;
 	if (!cipher_key_len(k->cipher)) return 0;
 	pkt[0] = (uint8_t)((pkt[0] & ~3u) | (pn_len - 1));
-	for (size_t i = 0; i < pn_len; i++) pkt[pn_offset + i] = (uint8_t)(pn >> (8 * (pn_len - 1 - i)));
+	uint8_t *pnb = pkt + pn_offset;
+	switch (pn_len) {
+	case 1:
+		pnb[0] = (uint8_t)pn;
+		break;
+	case 2:
+		pnb[0] = (uint8_t)(pn >> 8);
+		pnb[1] = (uint8_t)pn;
+		break;
+	case 3:
+		pnb[0] = (uint8_t)(pn >> 16);
+		pnb[1] = (uint8_t)(pn >> 8);
+		pnb[2] = (uint8_t)pn;
+		break;
+	default:
+		pnb[0] = (uint8_t)(pn >> 24);
+		pnb[1] = (uint8_t)(pn >> 16);
+		pnb[2] = (uint8_t)(pn >> 8);
+		pnb[3] = (uint8_t)pn;
+		break;
+	}
 	size_t hdr_len = pn_offset + pn_len;
 	uint8_t nonce[HW_AEAD_NONCE];
 	keys_nonce(k, pn, nonce);
@@ -356,7 +402,20 @@ size_t hw_qw_protect_pieces(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset,
 	uint8_t mask[5];
 	hw_qw_hp_mask(k, pkt + pn_offset + PN_LEN_MAX, mask);
 	pkt[0] ^= mask[0] & ((pkt[0] & 0x80) ? 0x0f : 0x1f);
-	for (size_t i = 0; i < pn_len; i++) pkt[pn_offset + i] ^= mask[1 + i];
+	switch (pn_len) {
+	case 4:
+		pnb[3] ^= mask[4];
+		// fall through
+	case 3:
+		pnb[2] ^= mask[3];
+		// fall through
+	case 2:
+		pnb[1] ^= mask[2];
+		// fall through
+	default:
+		pnb[0] ^= mask[1];
+		break;
+	}
 	return hdr_len + payload_len + HW_AEAD_TAG;
 }
 
@@ -375,10 +434,31 @@ int hw_qw_unprotect_masked(const hw_qw_keys *k, const uint8_t mask[5], uint8_t *
 	int is_long = (pkt[0] & 0x80) != 0;
 	pkt[0] ^= mask[0] & (is_long ? 0x0f : 0x1f);
 	size_t pn_len = (size_t)(pkt[0] & 3) + 1;
-	uint64_t truncated = 0;
-	for (size_t i = 0; i < pn_len; i++) {
-		pkt[pn_offset + i] ^= mask[1 + i];
-		truncated = truncated << 8 | pkt[pn_offset + i];
+	uint8_t *pnb = pkt + pn_offset;
+	uint64_t truncated;
+	switch (pn_len) {
+	case 1:
+		pnb[0] ^= mask[1];
+		truncated = pnb[0];
+		break;
+	case 2:
+		pnb[0] ^= mask[1];
+		pnb[1] ^= mask[2];
+		truncated = ((uint64_t)pnb[0] << 8) | pnb[1];
+		break;
+	case 3:
+		pnb[0] ^= mask[1];
+		pnb[1] ^= mask[2];
+		pnb[2] ^= mask[3];
+		truncated = ((uint64_t)pnb[0] << 16) | ((uint64_t)pnb[1] << 8) | pnb[2];
+		break;
+	default:
+		pnb[0] ^= mask[1];
+		pnb[1] ^= mask[2];
+		pnb[2] ^= mask[3];
+		pnb[3] ^= mask[4];
+		truncated = ((uint64_t)pnb[0] << 24) | ((uint64_t)pnb[1] << 16) | ((uint64_t)pnb[2] << 8) | pnb[3];
+		break;
 	}
 	uint64_t full = hw_qw_pn_decode(largest, truncated, pn_len);
 	size_t hdr_len = pn_offset + pn_len;

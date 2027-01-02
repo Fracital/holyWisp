@@ -60,7 +60,7 @@ static void sha256_block_scalar(hw_sha256_ctx *c, const uint8_t *p) {
 	c->h[7] += h;
 }
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(HW_NO_ASM)
 #include <cpuid.h>
 #include <immintrin.h>
 
@@ -82,8 +82,9 @@ static int use_shani(void) {
 	return v;
 }
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 extern void hw_sha256_blocks_shani_asm(uint32_t h[8], const uint8_t *p, size_t blocks);
+extern void hw_sha256_shani_oneshot_asm(const uint8_t *data, size_t len, uint8_t out[HW_SHA256_LEN]);
 
 static void sha256_blocks_shani(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
 	hw_sha256_blocks_shani_asm(c->h, p, blocks);
@@ -197,8 +198,11 @@ static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
 	}
 }
 #elif defined(__aarch64__) && !defined(HW_NO_ASM)
-#if defined(__linux__)
+#if defined(__linux__) || defined(__ANDROID__)
 #include <sys/auxv.h>
+#ifndef AT_HWCAP
+#define AT_HWCAP 16
+#endif
 #ifndef HWCAP_SHA2
 #define HWCAP_SHA2 (1UL << 6)
 #endif
@@ -209,7 +213,7 @@ static void sha256_blocks(hw_sha256_ctx *c, const uint8_t *p, size_t blocks) {
 extern void hw_sha256_blocks_arm64_asm(uint32_t h[8], const uint8_t *p, size_t blocks);
 
 static int cpu_has_arm_sha2(void) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__ANDROID__)
 	return (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
 #elif defined(__APPLE__)
 	int v = 0;
@@ -288,20 +292,29 @@ void hw_sha256_update(hw_sha256_ctx *c, const void *data, size_t len) {
 
 void hw_sha256_final(hw_sha256_ctx *c, uint8_t out[HW_SHA256_LEN]) {
 	uint64_t bits = c->len * 8;
-	uint8_t pad[HW_SHA256_BLOCK + 8] = {0x80};
-	size_t padlen = (c->n < 56 ? 56 : 120) - c->n;
-	for (int i = 0; i < 8; i++) pad[padlen + (size_t)i] = (uint8_t)(bits >> (56 - 8 * i));
-	hw_sha256_update(c, pad, padlen + 8);
+	uint8_t pad[HW_SHA256_BLOCK * 2];
+	size_t n = c->n;
+	memcpy(pad, c->buf, n);
+	pad[n++] = 0x80;
+	size_t total = (n <= 56) ? HW_SHA256_BLOCK : HW_SHA256_BLOCK * 2;
+	memset(pad + n, 0, total - 8 - n);
+	uint64_t bits_be = __builtin_bswap64(bits);
+	memcpy(pad + total - 8, &bits_be, 8);
+	sha256_blocks(c, pad, total / HW_SHA256_BLOCK);
 	for (int i = 0; i < 8; i++) {
-		out[4 * i] = (uint8_t)(c->h[i] >> 24);
-		out[4 * i + 1] = (uint8_t)(c->h[i] >> 16);
-		out[4 * i + 2] = (uint8_t)(c->h[i] >> 8);
-		out[4 * i + 3] = (uint8_t)c->h[i];
+		uint32_t w = __builtin_bswap32(c->h[i]);
+		memcpy(out + 4 * i, &w, 4);
 	}
 	memset(c, 0, sizeof *c);
 }
 
 void hw_sha256(const void *data, size_t len, uint8_t out[HW_SHA256_LEN]) {
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+	if (use_shani()) {
+		hw_sha256_shani_oneshot_asm((const uint8_t *)data, len, out);
+		return;
+	}
+#endif
 	hw_sha256_ctx c;
 	hw_sha256_init(&c);
 	hw_sha256_update(&c, data, len);

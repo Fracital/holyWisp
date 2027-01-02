@@ -42,12 +42,17 @@
 .set STK_TAIL_REM,	112
 .set STK_PIECES_CUR,	120
 .set STK_NPIECES_CUR,	128
+.set STK_SP_TAIL_LEN,	136	/* 8B: trailing bytes at STK_SP_TAIL_OUT (0 for normal seal) */
+.set STK_SP_TAIL_OUT,	144	/* 8B: pointer to trailing bytes after aligned body */
+.set STK_SP_TAIL_COPY,	152	/* 8B: bytes saved in STK_SP_TAIL_BLK (0..15) */
+.set STK_SP_TAIL_BLK,	160	/* 16B: saved piece tail bytes when (at + plen) % 16 != 0 */
+.set STK_SP_TAIL_CTR,	176	/* 4B: block counter for trailing bytes */
 .set STK_Y,		192	/* 64B-aligned: running GHASH accumulator (low 16B active, high 48B zero) */
-.set STK_GATHER,	256	/* 256B scratch for boundary-spanning scatter-gather chunks */
-.set STK_HP32,		512	/* 256B: [H^32..H^29], [H^28..H^25], [H^24..H^21], [H^20..H^17] */
-.set STK_HX32,		768	/* 256B: STK_HP32 ^ swap64(STK_HP32) for Karatsuba */
-.set STK_CT,		1024	/* 512B: byte-swapped ciphertext scratch for 8-way seal */
-.set STK_SIZE,		1600	/* extra room so andq $-64, %rsp stays below saved regs */
+.set STK_GATHER,	256	/* 512B scratch for boundary-spanning scatter-gather chunks */
+.set STK_HP32,		768	/* 256B: [H^32..H^29], [H^28..H^25], [H^24..H^21], [H^20..H^17] */
+.set STK_HX32,		1024	/* 256B: STK_HP32 ^ swap64(STK_HP32) for Karatsuba */
+.set STK_CT,		1280	/* 512B: byte-swapped ciphertext scratch (unused by reg-resident seal) */
+.set STK_SIZE,		1856	/* extra room so andq $-64, %rsp stays below saved regs */
 
 .macro GCM256_ENTER
 	pushq		%rbp
@@ -1400,6 +1405,58 @@
 	call		.Lgcm256_ghash_buf
 
 .Lss256_finish:
+	movq		STK_SP_TAIL_LEN(%rbp), %r9
+	testq		%r9, %r9
+	jz		.Lss256_fin_lens
+	movq		STK_SP_TAIL_OUT(%rbp), %r10
+	movq		STK_SP_TAIL_COPY(%rbp), %rcx
+	testq		%rcx, %rcx
+	jz		.Lss256_ft_nocopy
+	xorl		%eax, %eax
+.Lss256_ft_cp:
+	movzbl		STK_SP_TAIL_BLK(%rbp, %rax), %edx
+	movb		%dl, (%r10, %rax)
+	incq		%rax
+	cmpq		%rcx, %rax
+	jb		.Lss256_ft_cp
+.Lss256_ft_nocopy:
+	movl		STK_SP_TAIL_CTR(%rbp), %r15d
+	cmpq		$16, %r9
+	ja		.Lss256_ft_long
+	/* Fast path: 1..16 trailing bytes (TLS 1.3 inner_type trailer is 1 byte!) */
+	AES1_256_CTR	%r15d
+	vpxord		%xmm29, %xmm29, %xmm29
+	vmovdqa32	%xmm29, STK_TMP(%rbp)
+	xorl		%ecx, %ecx
+.Lss256_ft_xor:
+	movzbl		(%r10, %rcx), %eax
+	vpextrb		$0, %xmm30, %edx
+	xorb		%dl, %al
+	vpsrldq		$1, %xmm30, %xmm30
+	movb		%al, (%r10, %rcx)
+	movb		%al, STK_TMP(%rbp, %rcx)
+	incq		%rcx
+	cmpq		%r9, %rcx
+	jb		.Lss256_ft_xor
+	vmovdqa32	STK_TMP(%rbp), %xmm30
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	jmp		.Lss256_fin_lens
+.Lss256_ft_long:
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vbroadcasti32x4	OFF256_RK_SW+(\rki*16)(%rdi), %zmm\rki
+	.endr
+	vmovdqa64	.Lgcm256_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm256_ord(%rip), %zmm25
+	movq		%r10, %r8
+	movl		%r15d, %eax
+	movq		%r10, STK_TAIL_OUT(%rbp)
+	movq		%r9, STK_TAIL_REM(%rbp)
+	call		.Lgcm256_ctr_run
+	movq		STK_TAIL_OUT(%rbp), %r8
+	movq		STK_TAIL_REM(%rbp), %r9
+	call		.Lgcm256_ghash_buf
+.Lss256_fin_lens:
 	vmovdqa32	STK_LENS(%rbp), %xmm30
 	GF256_MUL_H1_ADD_Y
 	vpshufb		%xmm24, %xmm15, %xmm15
@@ -1578,6 +1635,7 @@ hw_gcm256_vaes512_seal_asm:
 	movq		%r15, %r9
 	call		.Lgcm256_ghash_buf
 
+	movq		$0, STK_SP_TAIL_LEN(%rbp)
 	movl		$2, %r15d
 	call		.Lgcm256_seal_stitched
 
@@ -1685,11 +1743,14 @@ hw_gcm256_vaes512_seal_pieces_asm:
 	movq		STK_ORIG_OUT(%rbp), %r12
 	movq		%r12, %r13
 	movq		STK_ORIG_LEN(%rbp), %r14
+	movq		$0, STK_SP_TAIL_LEN(%rbp)
 	movl		$2, %r15d
 	call		.Lgcm256_seal_stitched
 	jmp		.Lsp256_store_tag
 
 .Lsp256_check1:
+	/* Fast path 1: any 1-piece layout with at + plen <= len (covers BOTH QUIC 1-RTT
+	 * [hdr, piece] AND TLS 1.3 record [piece, inner_type trailer]!). */
 	cmpq		$1, %r15
 	jne		.Lsp256_general
 	cmpq		$64, %r14
@@ -1698,16 +1759,50 @@ hw_gcm256_vaes512_seal_pieces_asm:
 	movq		8(%r12), %rax
 	leaq		(%r13, %rax), %rcx
 	cmpq		%r14, %rcx
-	jne		.Lsp256_general
-	leaq		15(%r13), %rbx
-	andq		$-16, %rbx
-	cmpq		%r14, %rbx
 	ja		.Lsp256_general
+	leaq		15(%r13), %rbx
+	andq		$-16, %rbx		/* head = (at + 15) & -16 */
+	movq		%rcx, %r8
+	andq		$-16, %r8		/* body_end = end & -16 */
+	cmpq		%r8, %rbx
+	jae		.Lsp256_general
+	movq		%r8, %r9
+	subq		%rbx, %r9		/* body_len = body_end - head */
+	cmpq		$64, %r9
+	jb		.Lsp256_general
+
+	movq		%r14, %r11
+	subq		%r8, %r11		/* tail_len = len - body_end */
+	movq		%r11, STK_SP_TAIL_LEN(%rbp)
+	movq		STK_ORIG_OUT(%rbp), %r10
+	leaq		(%r10, %r8), %r11
+	movq		%r11, STK_SP_TAIL_OUT(%rbp)
+	movq		%r8, %r11
+	shrq		$4, %r11
+	addl		$2, %r11d
+	movl		%r11d, STK_SP_TAIL_CTR(%rbp)
+	movq		%r14, STK_ORIG_LEN(%rbp)
+	movq		%r9, STK_NPIECES(%rbp)
 
 	movq		16(%r12), %r12
+	movq		%rcx, %r11
+	subq		%r8, %r11		/* tail_copy = end - body_end (0..15) */
+	movq		%r11, STK_SP_TAIL_COPY(%rbp)
+	testq		%r11, %r11
+	jz		.Lsp256_1_notailcp
+	movq		%r8, %rdx
+	subq		%r13, %rdx
+	xorl		%eax, %eax
+.Lsp256_1_tailcp:
+	leaq		(%rdx, %rax), %r9
+	movzbl		(%r12, %r9), %ecx
+	movb		%cl, STK_SP_TAIL_BLK(%rbp, %rax)
+	incq		%rax
+	cmpq		%r11, %rax
+	jb		.Lsp256_1_tailcp
+.Lsp256_1_notailcp:
 	movq		%rbx, %rcx
-	subq		%r13, %rcx
-	movq		STK_ORIG_OUT(%rbp), %r10
+	subq		%r13, %rcx		/* head_copy = head - at (0..15) */
 	jz		.Lsp256_1_nocopy
 	xorl		%eax, %eax
 .Lsp256_1_copy:
@@ -1720,7 +1815,7 @@ hw_gcm256_vaes512_seal_pieces_asm:
 	jb		.Lsp256_1_copy
 .Lsp256_1_nocopy:
 	addq		%rcx, %r12
-	movq		%rbx, STK_TAIL_OUT(%rbp)
+	movq		%rbx, STK_PIECES_CUR(%rbp)
 	movq		%r12, STK_TAIL_REM(%rbp)
 
 	testq		%rbx, %rbx
@@ -1734,7 +1829,7 @@ hw_gcm256_vaes512_seal_pieces_asm:
 	movq		STK_AAD(%rbp), %r8
 	movq		STK_AAD_LEN(%rbp), %r9
 	call		.Lgcm256_ghash_buf
-	movq		STK_TAIL_OUT(%rbp), %rbx
+	movq		STK_PIECES_CUR(%rbp), %rbx
 	testq		%rbx, %rbx
 	jz		.Lsp256_1_stitch
 	movq		STK_ORIG_OUT(%rbp), %r8
@@ -1745,14 +1840,14 @@ hw_gcm256_vaes512_seal_pieces_asm:
 	movq		STK_TAIL_REM(%rbp), %r12
 	movq		STK_ORIG_OUT(%rbp), %r13
 	addq		%rbx, %r13
-	movq		STK_ORIG_LEN(%rbp), %r14
-	subq		%rbx, %r14
+	movq		STK_NPIECES(%rbp), %r14
 	shrq		$4, %rbx
 	leal		2(%rbx), %r15d
 	call		.Lgcm256_seal_stitched
 	jmp		.Lsp256_store_tag
 
 .Lsp256_general:
+	movq		$0, STK_SP_TAIL_LEN(%rbp)
 	movq		STK_ORIG_IN(%rbp), %rax
 	movq		STK_NPIECES(%rbp), %rcx
 	movq		%rax, STK_PIECES_CUR(%rbp)
@@ -1766,6 +1861,162 @@ hw_gcm256_vaes512_seal_pieces_asm:
 	movq		STK_ORIG_LEN(%rbp), %r14
 	xorq		%rbx, %rbx
 	movl		$2, %r15d
+
+	cmpq		$4096, %r14
+	jb		.Lspg256_small
+
+	/* 8-way VAES-512 scatter-gather path (len >= 4096) */
+	call		.Lgcm256_build_hp32
+	vmovdqa32	%xmm15, STK_Y(%rbp)
+	vpxord		%zmm29, %zmm29, %zmm29
+	vmovdqu32	%xmm29, STK_Y+16(%rbp)
+	vmovdqu64	%ymm29, STK_Y+32(%rbp)
+	vmovdqa64	.Lgcm256_bswap(%rip), %zmm20
+	vmovdqa64	.Lgcm256_ord(%rip), %zmm21
+	vbroadcasti32x4	OFF256_RK_SW+0(%rdi),  %zmm22
+	vbroadcasti32x4	OFF256_RK_SW+16(%rdi), %zmm23
+	vbroadcasti32x4	OFF256_RK_SW+32(%rdi), %zmm24
+	vbroadcasti32x4	OFF256_RK_SW+48(%rdi), %zmm25
+	vbroadcasti32x4	OFF256_RK_SW+64(%rdi), %zmm26
+	vbroadcasti32x4	OFF256_RK_SW+80(%rdi), %zmm27
+	vbroadcasti32x4	OFF256_RK_SW+96(%rdi), %zmm28
+	vmovdqa32	STK_J0(%rbp), %xmm29
+	vpinsrd		$3, %r15d, %xmm29, %xmm19
+	vshufi32x4	$0x00, %zmm19, %zmm19, %zmm19
+	vpaddd		.Lgcm256_idx0123(%rip), %zmm19, %zmm19
+
+	AES8_REG_R0
+	AES8_REG_ROUND	%zmm23
+	AES8_REG_ROUND	%zmm24
+	AES8_REG_ROUND	%zmm25
+	AES8_REG_ROUND	%zmm26
+	AES8_REG_ROUND	%zmm27
+	AES8_REG_ROUND	%zmm28
+	.irp off, 112, 128, 144, 160, 176, 192, 208
+	vbroadcasti32x4	OFF256_RK_SW+\off(%rdi), %zmm31
+	AES8_REG_ROUND	%zmm31
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
+	AES8_REG_LAST	%zmm31
+	movl		$512, %r9d
+	call		.Lsp256_get_chunk
+	vpxord		0(%r12),   %zmm8,  %zmm8
+	vpxord		64(%r12),  %zmm9,  %zmm9
+	vpxord		128(%r12), %zmm10, %zmm10
+	vpxord		192(%r12), %zmm11, %zmm11
+	vpxord		256(%r12), %zmm12, %zmm12
+	vpxord		320(%r12), %zmm13, %zmm13
+	vpxord		384(%r12), %zmm14, %zmm14
+	vpxord		448(%r12), %zmm15, %zmm15
+	vmovdqu64	%zmm8,  0(%r13)
+	vmovdqu64	%zmm9,  64(%r13)
+	vmovdqu64	%zmm10, 128(%r13)
+	vmovdqu64	%zmm11, 192(%r13)
+	vmovdqu64	%zmm12, 256(%r13)
+	vmovdqu64	%zmm13, 320(%r13)
+	vmovdqu64	%zmm14, 384(%r13)
+	vmovdqu64	%zmm15, 448(%r13)
+	vpshufb		%zmm20, %zmm8,  %zmm0
+	vpshufb		%zmm20, %zmm9,  %zmm1
+	vpshufb		%zmm20, %zmm10, %zmm2
+	vpshufb		%zmm20, %zmm11, %zmm3
+	vpshufb		%zmm20, %zmm12, %zmm4
+	vpshufb		%zmm20, %zmm13, %zmm5
+	vpshufb		%zmm20, %zmm14, %zmm6
+	vpshufb		%zmm20, %zmm15, %zmm7
+	addq		$512, %rbx
+	addq		$512, %r13
+	addl		$32, %r15d
+	subq		$512, %r14
+
+.p2align 4
+.Lspg256_512_loop:
+	cmpq		$512, %r14
+	jb		.Lspg256_512_drain
+
+	AES8_REG_R0
+	GHASH256_REG512_INIT	%zmm0, STK_HP32+0(%rbp),       STK_HX32+0(%rbp)
+	AES8_REG_ROUND		%zmm23
+	GHASH256_REG512_ADD	%zmm1, STK_HP32+64(%rbp),      STK_HX32+64(%rbp)
+	AES8_REG_ROUND		%zmm24
+	GHASH256_REG512_ADD	%zmm2, STK_HP32+128(%rbp),     STK_HX32+128(%rbp)
+	AES8_REG_ROUND		%zmm25
+	GHASH256_REG512_ADD	%zmm3, STK_HP32+192(%rbp),     STK_HX32+192(%rbp)
+	AES8_REG_ROUND		%zmm26
+	GHASH256_REG512_ADD	%zmm4, OFF256_HP_REV+0(%rdi),  OFF256_HX_REV+0(%rdi)
+	AES8_REG_ROUND		%zmm27
+	GHASH256_REG512_ADD	%zmm5, OFF256_HP_REV+64(%rdi), OFF256_HX_REV+64(%rdi)
+	AES8_REG_ROUND		%zmm28
+	GHASH256_REG512_ADD	%zmm6, OFF256_HP_REV+128(%rdi),OFF256_HX_REV+128(%rdi)
+	vbroadcasti32x4		OFF256_RK_SW+112(%rdi), %zmm31
+	AES8_REG_ROUND		%zmm31
+	GHASH256_REG512_ADD	%zmm7, OFF256_HP_REV+192(%rdi),OFF256_HX_REV+192(%rdi)
+	vbroadcasti32x4		OFF256_RK_SW+128(%rdi), %zmm31
+	AES8_REG_ROUND		%zmm31
+	CLMUL256_REG512_FINISH
+	vbroadcasti32x4		OFF256_RK_SW+144(%rdi), %zmm30
+	AES8_REG_ROUND		%zmm30
+	vbroadcasti32x4		OFF256_RK_SW+160(%rdi), %zmm31
+	AES8_REG_ROUND		%zmm31
+	vbroadcasti32x4		OFF256_RK_SW+176(%rdi), %zmm30
+	AES8_REG_ROUND		%zmm30
+	vbroadcasti32x4		OFF256_RK_SW+192(%rdi), %zmm31
+	AES8_REG_ROUND		%zmm31
+	vbroadcasti32x4		OFF256_RK_SW+208(%rdi), %zmm30
+	AES8_REG_ROUND		%zmm30
+	vbroadcasti32x4		OFF256_RK_SW+224(%rdi), %zmm31
+	AES8_REG_LAST		%zmm31
+
+	movl		$512, %r9d
+	call		.Lsp256_get_chunk
+	vpxord		0(%r12),   %zmm8,  %zmm8
+	vpshufb		%zmm20, %zmm8,  %zmm0
+	vmovdqu64	%zmm8,  0(%r13)
+	vpxord		64(%r12),  %zmm9,  %zmm9
+	vpshufb		%zmm20, %zmm9,  %zmm1
+	vmovdqu64	%zmm9,  64(%r13)
+	vpxord		128(%r12), %zmm10, %zmm10
+	vpshufb		%zmm20, %zmm10, %zmm2
+	vmovdqu64	%zmm10, 128(%r13)
+	vpxord		192(%r12), %zmm11, %zmm11
+	vpshufb		%zmm20, %zmm11, %zmm3
+	vmovdqu64	%zmm11, 192(%r13)
+	vpxord		256(%r12), %zmm12, %zmm12
+	vpshufb		%zmm20, %zmm12, %zmm4
+	vmovdqu64	%zmm12, 256(%r13)
+	vpxord		320(%r12), %zmm13, %zmm13
+	vpshufb		%zmm20, %zmm13, %zmm5
+	vmovdqu64	%zmm13, 320(%r13)
+	vpxord		384(%r12), %zmm14, %zmm14
+	vpshufb		%zmm20, %zmm14, %zmm6
+	vmovdqu64	%zmm14, 384(%r13)
+	vpxord		448(%r12), %zmm15, %zmm15
+	vpshufb		%zmm20, %zmm15, %zmm7
+	vmovdqu64	%zmm15, 448(%r13)
+	addq		$512, %rbx
+	addq		$512, %r13
+	addl		$32, %r15d
+	subq		$512, %r14
+	jmp		.Lspg256_512_loop
+
+.Lspg256_512_drain:
+	GHASH256_REG512_INIT	%zmm0, STK_HP32+0(%rbp),       STK_HX32+0(%rbp)
+	GHASH256_REG512_ADD	%zmm1, STK_HP32+64(%rbp),      STK_HX32+64(%rbp)
+	GHASH256_REG512_ADD	%zmm2, STK_HP32+128(%rbp),     STK_HX32+128(%rbp)
+	GHASH256_REG512_ADD	%zmm3, STK_HP32+192(%rbp),     STK_HX32+192(%rbp)
+	GHASH256_REG512_ADD	%zmm4, OFF256_HP_REV+0(%rdi),  OFF256_HX_REV+0(%rdi)
+	GHASH256_REG512_ADD	%zmm5, OFF256_HP_REV+64(%rdi), OFF256_HX_REV+64(%rdi)
+	GHASH256_REG512_ADD	%zmm6, OFF256_HP_REV+128(%rdi),OFF256_HX_REV+128(%rdi)
+	GHASH256_REG512_ADD	%zmm7, OFF256_HP_REV+192(%rdi),OFF256_HX_REV+192(%rdi)
+	CLMUL256_REG512_FINISH
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vbroadcasti32x4	OFF256_RK_SW+(\rki*16)(%rdi), %zmm\rki
+	.endr
+	vmovdqa32	STK_Y(%rbp), %xmm15
+	vmovdqa64	.Lgcm256_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm256_ord(%rip), %zmm25
+
+.Lspg256_small:
 	LOAD_CTR256	%r15d
 
 	cmpq		$256, %r14
@@ -1778,7 +2029,7 @@ hw_gcm256_vaes512_seal_pieces_asm:
 	jmp		.Lsp256_store_tag
 
 .Lspg256_empty:
-	call		.Lss256_finish
+	call		.Lss256_fin_lens
 	jmp		.Lsp256_store_tag
 
 .Lspg256_256:

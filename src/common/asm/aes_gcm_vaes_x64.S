@@ -54,10 +54,15 @@
 .set STK_TAIL_REM,	112
 .set STK_PIECES_CUR,	120
 .set STK_NPIECES_CUR,	128
-.set STK_GATHER,	192	/* 256B scratch for boundary-spanning scatter-gather chunks */
-.set STK_HP_S,		448	/* 1024B: [H^64..H^1] shifted left by 1 mod R */
-.set STK_HX_S,		1472	/* 1024B: STK_HP_S ^ swap64(STK_HP_S) for Karatsuba */
-.set STK_SIZE,		2560	/* room so andq $-64, %rsp stays below saved regs */
+.set STK_SP_TAIL_LEN,	136	/* 8B: trailing bytes at STK_SP_TAIL_OUT (0 for normal seal) */
+.set STK_SP_TAIL_OUT,	144	/* 8B: pointer to trailing bytes after aligned body */
+.set STK_SP_TAIL_COPY,	152	/* 8B: bytes saved in STK_SP_TAIL_BLK (0..15) */
+.set STK_SP_TAIL_BLK,	160	/* 16B: saved piece tail bytes when (at + plen) % 16 != 0 */
+.set STK_SP_TAIL_CTR,	176	/* 4B: block counter for trailing bytes */
+.set STK_GATHER,	192	/* 512B scratch for boundary-spanning scatter-gather chunks */
+.set STK_HP_S,		704	/* 1024B: [H^64..H^1] shifted left by 1 mod R */
+.set STK_HX_S,		1728	/* 1024B: STK_HP_S ^ swap64(STK_HP_S) for Karatsuba */
+.set STK_SIZE,		2816	/* room so andq $-64, %rsp stays below saved regs */
 
 .macro GCM_ENTER
 	pushq		%rbp
@@ -1586,6 +1591,58 @@
 	call		.Lgcm_ghash_buf
 
 .Lss_finish:
+	movq		STK_SP_TAIL_LEN(%rbp), %r9
+	testq		%r9, %r9
+	jz		.Lss_fin_lens
+	movq		STK_SP_TAIL_OUT(%rbp), %r10
+	movq		STK_SP_TAIL_COPY(%rbp), %rcx
+	testq		%rcx, %rcx
+	jz		.Lss_ft_nocopy
+	xorl		%eax, %eax
+.Lss_ft_cp:
+	movzbl		STK_SP_TAIL_BLK(%rbp, %rax), %edx
+	movb		%dl, (%r10, %rax)
+	incq		%rax
+	cmpq		%rcx, %rax
+	jb		.Lss_ft_cp
+.Lss_ft_nocopy:
+	movl		STK_SP_TAIL_CTR(%rbp), %r15d
+	cmpq		$16, %r9
+	ja		.Lss_ft_long
+	/* Fast path: 1..16 trailing bytes (TLS 1.3 inner_type trailer is 1 byte!) */
+	AES1_CTR	%r15d
+	vpxord		%xmm29, %xmm29, %xmm29
+	vmovdqa32	%xmm29, STK_TMP(%rbp)
+	xorl		%ecx, %ecx
+.Lss_ft_xor:
+	movzbl		(%r10, %rcx), %eax
+	vpextrb		$0, %xmm30, %edx
+	xorb		%dl, %al
+	vpsrldq		$1, %xmm30, %xmm30
+	movb		%al, (%r10, %rcx)
+	movb		%al, STK_TMP(%rbp, %rcx)
+	incq		%rcx
+	cmpq		%r9, %rcx
+	jb		.Lss_ft_xor
+	vmovdqa32	STK_TMP(%rbp), %xmm30
+	vpshufb		%xmm24, %xmm30, %xmm30
+	GF_MUL_H1_ADD_Y
+	jmp		.Lss_fin_lens
+.Lss_ft_long:
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vbroadcasti32x4	OFF_RK_SW+(\rki*16)(%rdi), %zmm\rki
+	.endr
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm_ord(%rip), %zmm25
+	movq		%r10, %r8
+	movl		%r15d, %eax
+	movq		%r10, STK_TAIL_OUT(%rbp)
+	movq		%r9, STK_TAIL_REM(%rbp)
+	call		.Lgcm_ctr_run
+	movq		STK_TAIL_OUT(%rbp), %r8
+	movq		STK_TAIL_REM(%rbp), %r9
+	call		.Lgcm_ghash_buf
+.Lss_fin_lens:
 	vmovdqa32	STK_LENS(%rbp), %xmm30
 	GF_MUL_H1_ADD_Y
 	vpshufb		%xmm24, %xmm15, %xmm15
@@ -1784,6 +1841,7 @@ hw_gcm_vaes512_seal_asm:
 	movq		%r15, %r9
 	call		.Lgcm_ghash_buf
 
+	movq		$0, STK_SP_TAIL_LEN(%rbp)
 	movl		$2, %r15d
 	call		.Lgcm_seal_stitched
 
@@ -1891,32 +1949,72 @@ hw_gcm_vaes512_seal_pieces_asm:
 	movq		STK_ORIG_OUT(%rbp), %r12
 	movq		%r12, %r13
 	movq		STK_ORIG_LEN(%rbp), %r14
+	movq		$0, STK_SP_TAIL_LEN(%rbp)
 	movl		$2, %r15d
 	call		.Lgcm_seal_stitched
 	jmp		.Lsp_store_tag
 
 .Lsp_check1:
-	/* Fast path 1: QUIC 1-RTT packet (npieces == 1 && at + plen == len && len >= 64).
-	 * With register-stitched ct0..ct3 there is zero reload from `out`, so simple 16B
-	 * head alignment copies at most 15 bytes instead of up to 63. */
+	/* Fast path 1: any 1-piece layout with at + plen <= len (covers BOTH QUIC 1-RTT
+	 * [hdr, piece] AND TLS 1.3 record [piece, inner_type trailer]!). Aligns head up to 16B
+	 * and body_end down to 16B, then runs the full 8-way shifted-H VAES-512 pipeline over
+	 * the aligned body with zero intermediate copy. */
 	cmpq		$1, %r15
 	jne		.Lsp_general
 	cmpq		$64, %r14
 	jb		.Lsp_general
 	movq		0(%r12), %r13		/* at */
 	movq		8(%r12), %rax		/* plen */
-	leaq		(%r13, %rax), %rcx
+	leaq		(%r13, %rax), %rcx	/* end = at + plen */
 	cmpq		%r14, %rcx
-	jne		.Lsp_general
+	ja		.Lsp_general
 	leaq		15(%r13), %rbx
 	andq		$-16, %rbx		/* head = (at + 15) & -16 */
-	cmpq		%r14, %rbx
-	ja		.Lsp_general
+	movq		%rcx, %r8
+	andq		$-16, %r8		/* body_end = end & -16 */
+	cmpq		%r8, %rbx
+	jae		.Lsp_general
+	movq		%r8, %r9
+	subq		%rbx, %r9		/* body_len = body_end - head */
+	cmpq		$64, %r9
+	jb		.Lsp_general
+
+	/* Save tail metadata & copy up to 15 piece-tail bytes into STK_SP_TAIL_BLK. */
+	movq		%r14, %r11
+	subq		%r8, %r11		/* tail_len = len - body_end */
+	movq		%r11, STK_SP_TAIL_LEN(%rbp)
+	movq		STK_ORIG_OUT(%rbp), %r10
+	leaq		(%r10, %r8), %r11
+	movq		%r11, STK_SP_TAIL_OUT(%rbp)
+	movq		%r8, %r11
+	shrq		$4, %r11
+	addl		$2, %r11d
+	movl		%r11d, STK_SP_TAIL_CTR(%rbp)
+	movq		%r8, STK_TAIL_OUT(%rbp)	/* save body_end */
+	movq		%r9, STK_ORIG_LEN(%rbp)	/* temporarily wait - preserve total len! */
+	/* Keep total len in STK_ORIG_LEN! Save body_len in STK_NPIECES. */
+	movq		%r14, STK_ORIG_LEN(%rbp)
+	movq		%r9, STK_NPIECES(%rbp)
 
 	movq		16(%r12), %r12		/* src */
+	movq		%rcx, %r11
+	subq		%r8, %r11		/* tail_copy = end - body_end (0..15) */
+	movq		%r11, STK_SP_TAIL_COPY(%rbp)
+	testq		%r11, %r11
+	jz		.Lsp1_notailcp
+	movq		%r8, %rdx
+	subq		%r13, %rdx		/* body_end - at */
+	xorl		%eax, %eax
+.Lsp1_tailcp:
+	leaq		(%rdx, %rax), %r9
+	movzbl		(%r12, %r9), %ecx
+	movb		%cl, STK_SP_TAIL_BLK(%rbp, %rax)
+	incq		%rax
+	cmpq		%r11, %rax
+	jb		.Lsp1_tailcp
+.Lsp1_notailcp:
 	movq		%rbx, %rcx
-	subq		%r13, %rcx		/* copy = head - at (0..15 bytes) */
-	movq		STK_ORIG_OUT(%rbp), %r10
+	subq		%r13, %rcx		/* head_copy = head - at (0..15) */
 	jz		.Lsp1_nocopy
 	xorl		%eax, %eax
 .Lsp1_copy:
@@ -1928,9 +2026,9 @@ hw_gcm_vaes512_seal_pieces_asm:
 	cmpq		%rcx, %rax
 	jb		.Lsp1_copy
 .Lsp1_nocopy:
-	addq		%rcx, %r12		/* src + copy */
-	movq		%rbx, STK_TAIL_OUT(%rbp)
-	movq		%r12, STK_TAIL_REM(%rbp)
+	addq		%rcx, %r12		/* src + head_copy */
+	movq		%rbx, STK_PIECES_CUR(%rbp)	/* save head */
+	movq		%r12, STK_TAIL_REM(%rbp)	/* save src + head_copy */
 
 	testq		%rbx, %rbx
 	jz		.Lsp1_ghash
@@ -1943,7 +2041,7 @@ hw_gcm_vaes512_seal_pieces_asm:
 	movq		STK_AAD(%rbp), %r8
 	movq		STK_AAD_LEN(%rbp), %r9
 	call		.Lgcm_ghash_buf
-	movq		STK_TAIL_OUT(%rbp), %rbx
+	movq		STK_PIECES_CUR(%rbp), %rbx	/* head */
 	testq		%rbx, %rbx
 	jz		.Lsp1_stitch
 	movq		STK_ORIG_OUT(%rbp), %r8
@@ -1951,11 +2049,10 @@ hw_gcm_vaes512_seal_pieces_asm:
 	call		.Lgcm_ghash_buf
 
 .Lsp1_stitch:
-	movq		STK_TAIL_REM(%rbp), %r12
+	movq		STK_TAIL_REM(%rbp), %r12	/* src + head_copy */
 	movq		STK_ORIG_OUT(%rbp), %r13
-	addq		%rbx, %r13
-	movq		STK_ORIG_LEN(%rbp), %r14
-	subq		%rbx, %r14
+	addq		%rbx, %r13			/* out + head */
+	movq		STK_NPIECES(%rbp), %r14		/* body_len */
 	shrq		$4, %rbx
 	leal		2(%rbx), %r15d
 	call		.Lgcm_seal_stitched
@@ -1963,8 +2060,10 @@ hw_gcm_vaes512_seal_pieces_asm:
 
 .Lsp_general:
 	/* Single-pass register-stitched scatter-gather SEAL for arbitrary piece layouts:
-	 * zero-copy for contiguous 256B chunks, small 256B stack gather only on piece boundaries,
-	 * `out` strictly write-only inside the hot loop, and 100% overlapped Karatsuba VPCLMULQDQ. */
+	 * zero-copy for contiguous chunks, small stack gather only on piece boundaries,
+	 * `out` strictly write-only inside the hot loop, and 100% overlapped Karatsuba VPCLMULQDQ.
+	 * Uses 8-way shifted-H VAES-512 (1024B/reduction) when len >= 4096. */
+	movq		$0, STK_SP_TAIL_LEN(%rbp)
 	movq		STK_ORIG_IN(%rbp), %rax
 	movq		STK_NPIECES(%rbp), %rcx
 	movq		%rax, STK_PIECES_CUR(%rbp)
@@ -1978,6 +2077,192 @@ hw_gcm_vaes512_seal_pieces_asm:
 	movq		STK_ORIG_LEN(%rbp), %r14
 	xorq		%rbx, %rbx		/* pos = 0 */
 	movl		$2, %r15d		/* n = 2 */
+
+	cmpq		$4096, %r14
+	jb		.Lspg_small
+
+	/* 8-way shifted-H VAES-512 scatter-gather path (len >= 4096) */
+	call		.Lgcm_build_hp64_sh
+	vmovdqa32	%xmm15, %xmm16
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm20
+	vmovdqa64	.Lgcm_ord(%rip), %zmm21
+	vbroadcasti32x4	OFF_RK_SW+0(%rdi),   %zmm22
+	vbroadcasti32x4	OFF_RK_SW+16(%rdi),  %zmm23
+	vbroadcasti32x4	OFF_RK_SW+32(%rdi),  %zmm24
+	vbroadcasti32x4	OFF_RK_SW+48(%rdi),  %zmm25
+	vbroadcasti32x4	OFF_RK_SW+64(%rdi),  %zmm26
+	vbroadcasti32x4	OFF_RK_SW+80(%rdi),  %zmm27
+	vbroadcasti32x4	OFF_RK_SW+96(%rdi),  %zmm28
+	vbroadcasti32x4	OFF_RK_SW+112(%rdi), %zmm29
+	vmovdqa32	STK_J0(%rbp), %xmm30
+	vpinsrd		$3, %r15d, %xmm30, %xmm19
+	vshufi32x4	$0x00, %zmm19, %zmm19, %zmm19
+	vpaddd		.Lgcm_idx0123(%rip), %zmm19, %zmm19
+
+	AES8_SEAL_R0
+	AES8_SEAL_ROUND	%zmm23
+	AES8_SEAL_ROUND	%zmm24
+	AES8_SEAL_ROUND	%zmm25
+	AES8_SEAL_ROUND	%zmm26
+	AES8_SEAL_ROUND	%zmm27
+	AES8_SEAL_ROUND	%zmm28
+	AES8_SEAL_ROUND	%zmm29
+	vbroadcasti32x4	OFF_RK_SW+128(%rdi), %zmm30
+	vbroadcasti32x4	OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND	%zmm30
+	AES8_SEAL_ROUND	%zmm31
+	vbroadcasti32x4	OFF_RK_SW+160(%rdi), %zmm31
+	AES8_SEAL_LAST	%zmm31
+	movl		$512, %r9d
+	call		.Lsp_get_chunk
+	AES8_SEAL_EMIT
+	addq		$512, %rbx
+
+.p2align 4
+.Lspg_1024_loop:
+	cmpq		$1024, %r14
+	jb		.Lspg_1024_tail
+
+	AES8_SEAL_R0
+	SEAL_R_GHASH_INIT	%zmm23, %zmm0, STK_HP_S+0(%rbp),   STK_HX_S+0(%rbp)
+	SEAL_R_GHASH_ADD	%zmm24, %zmm1, STK_HP_S+64(%rbp),  STK_HX_S+64(%rbp)
+	SEAL_R_GHASH_ADD	%zmm25, %zmm2, STK_HP_S+128(%rbp), STK_HX_S+128(%rbp)
+	SEAL_R_GHASH_ADD	%zmm26, %zmm3, STK_HP_S+192(%rbp), STK_HX_S+192(%rbp)
+	SEAL_R_GHASH_ADD	%zmm27, %zmm4, STK_HP_S+256(%rbp), STK_HX_S+256(%rbp)
+	SEAL_R_GHASH_ADD	%zmm28, %zmm5, STK_HP_S+320(%rbp), STK_HX_S+320(%rbp)
+	SEAL_R_GHASH_ADD	%zmm29, %zmm6, STK_HP_S+384(%rbp), STK_HX_S+384(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+448(%rbp), STK_HX_S+448(%rbp)
+	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
+	AES8_SEAL_ROUND		%zmm30
+	vbroadcasti32x4		OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND		%zmm31
+	vbroadcasti32x4		OFF_RK_SW+160(%rdi), %zmm30
+	AES8_SEAL_LAST		%zmm30
+	movl			$512, %r9d
+	call			.Lsp_get_chunk
+	AES8_SEAL_EMIT
+	addq			$512, %rbx
+
+	AES8_SEAL_R0
+	SEAL_R_GHASH_ADD	%zmm23, %zmm0, STK_HP_S+512(%rbp), STK_HX_S+512(%rbp)
+	SEAL_R_GHASH_ADD	%zmm24, %zmm1, STK_HP_S+576(%rbp), STK_HX_S+576(%rbp)
+	SEAL_R_GHASH_ADD	%zmm25, %zmm2, STK_HP_S+640(%rbp), STK_HX_S+640(%rbp)
+	SEAL_R_GHASH_ADD	%zmm26, %zmm3, STK_HP_S+704(%rbp), STK_HX_S+704(%rbp)
+	SEAL_R_GHASH_ADD	%zmm27, %zmm4, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
+	SEAL_R_GHASH_ADD	%zmm28, %zmm5, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
+	SEAL_R_GHASH_ADD	%zmm29, %zmm6, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
+
+	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
+	AES8_SEAL_ROUND		%zmm30
+	vextracti64x4		$1, %zmm16, %ymm30
+	vpxord			%ymm16, %ymm30, %ymm16
+	vextracti64x4		$1, %zmm18, %ymm30
+	vpxord			%ymm18, %ymm30, %ymm18
+	vextracti64x4		$1, %zmm17, %ymm30
+	vpxord			%ymm17, %ymm30, %ymm17
+
+	vbroadcasti32x4		OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND		%zmm31
+	vextracti32x4		$1, %ymm16, %xmm30
+	vpxord			%xmm16, %xmm30, %xmm16
+	vextracti32x4		$1, %ymm18, %xmm30
+	vpxord			%xmm18, %xmm30, %xmm18
+	vextracti32x4		$1, %ymm17, %xmm30
+	vpxord			%xmm17, %xmm30, %xmm17
+	vpternlogd		$0x96, %xmm18, %xmm16, %xmm17
+	vpslldq			$8, %xmm17, %xmm30
+	vpsrldq			$8, %xmm17, %xmm31
+	vpxord			%xmm30, %xmm16, %xmm16
+	vpxord			%xmm31, %xmm18, %xmm18
+
+	vbroadcasti32x4		OFF_RK_SW+160(%rdi), %zmm30
+	AES8_SEAL_LAST		%zmm30
+	vmovdqa32		.Lgcm_poly(%rip), %xmm31
+	vpclmulqdq		$0x10, %xmm31, %xmm16, %xmm30
+	vpshufd			$0x4e, %xmm16, %xmm16
+	vpxord			%xmm30, %xmm16, %xmm16
+	vpclmulqdq		$0x10, %xmm31, %xmm16, %xmm30
+	vpshufd			$0x4e, %xmm16, %xmm16
+	vpternlogd		$0x96, %xmm30, %xmm18, %xmm16
+	movl			$512, %r9d
+	call			.Lsp_get_chunk
+	AES8_SEAL_EMIT
+	addq			$512, %rbx
+	jmp			.Lspg_1024_loop
+
+.Lspg_1024_tail:
+	cmpq		$512, %r14
+	jb		.Lspg_1024_drain_single
+
+	AES8_SEAL_R0
+	GHASH_REG512_INIT	%zmm0, STK_HP_S+0(%rbp),   STK_HX_S+0(%rbp)
+	AES8_SEAL_ROUND		%zmm23
+	GHASH_REG512_ADD	%zmm1, STK_HP_S+64(%rbp),  STK_HX_S+64(%rbp)
+	AES8_SEAL_ROUND		%zmm24
+	GHASH_REG512_ADD	%zmm2, STK_HP_S+128(%rbp), STK_HX_S+128(%rbp)
+	AES8_SEAL_ROUND		%zmm25
+	GHASH_REG512_ADD	%zmm3, STK_HP_S+192(%rbp), STK_HX_S+192(%rbp)
+	AES8_SEAL_ROUND		%zmm26
+	GHASH_REG512_ADD	%zmm4, STK_HP_S+256(%rbp), STK_HX_S+256(%rbp)
+	AES8_SEAL_ROUND		%zmm27
+	GHASH_REG512_ADD	%zmm5, STK_HP_S+320(%rbp), STK_HX_S+320(%rbp)
+	AES8_SEAL_ROUND		%zmm28
+	GHASH_REG512_ADD	%zmm6, STK_HP_S+384(%rbp), STK_HX_S+384(%rbp)
+	AES8_SEAL_ROUND		%zmm29
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+448(%rbp), STK_HX_S+448(%rbp)
+	vbroadcasti32x4		OFF_RK_SW+128(%rdi), %zmm30
+	AES8_SEAL_ROUND		%zmm30
+	vbroadcasti32x4		OFF_RK_SW+144(%rdi), %zmm31
+	AES8_SEAL_ROUND		%zmm31
+	vbroadcasti32x4		OFF_RK_SW+160(%rdi), %zmm30
+	AES8_SEAL_LAST		%zmm30
+	movl			$512, %r9d
+	call			.Lsp_get_chunk
+	AES8_SEAL_EMIT
+	addq			$512, %rbx
+
+	GHASH_REG512_ADD	%zmm0, STK_HP_S+512(%rbp), STK_HX_S+512(%rbp)
+	GHASH_REG512_ADD	%zmm1, STK_HP_S+576(%rbp), STK_HX_S+576(%rbp)
+	GHASH_REG512_ADD	%zmm2, STK_HP_S+640(%rbp), STK_HX_S+640(%rbp)
+	GHASH_REG512_ADD	%zmm3, STK_HP_S+704(%rbp), STK_HX_S+704(%rbp)
+	GHASH_REG512_ADD	%zmm4, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
+	GHASH_REG512_ADD	%zmm5, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
+	GHASH_REG512_ADD	%zmm6, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
+	jmp			.Lspg_1024_drain_fin
+
+.Lspg_1024_drain_single:
+	GHASH_REG512_INIT	%zmm0, STK_HP_S+512(%rbp), STK_HX_S+512(%rbp)
+	GHASH_REG512_ADD	%zmm1, STK_HP_S+576(%rbp), STK_HX_S+576(%rbp)
+	GHASH_REG512_ADD	%zmm2, STK_HP_S+640(%rbp), STK_HX_S+640(%rbp)
+	GHASH_REG512_ADD	%zmm3, STK_HP_S+704(%rbp), STK_HX_S+704(%rbp)
+	GHASH_REG512_ADD	%zmm4, STK_HP_S+768(%rbp), STK_HX_S+768(%rbp)
+	GHASH_REG512_ADD	%zmm5, STK_HP_S+832(%rbp), STK_HX_S+832(%rbp)
+	GHASH_REG512_ADD	%zmm6, STK_HP_S+896(%rbp), STK_HX_S+896(%rbp)
+	GHASH_REG512_ADD	%zmm7, STK_HP_S+960(%rbp), STK_HX_S+960(%rbp)
+
+.Lspg_1024_drain_fin:
+	CLMUL_REG512_FINISH_NS
+	vmovdqa32	%xmm16, %xmm15
+	testq		%r14, %r14
+	jz		.Lspg_1024_zero
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vbroadcasti32x4	OFF_RK_SW+(\rki*16)(%rdi), %zmm\rki
+	.endr
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm_ord(%rip), %zmm25
+	jmp		.Lspg_small
+
+.Lspg_1024_zero:
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vmovdqu32	OFF_RK_SW+(\rki*16)(%rdi), %xmm\rki
+	.endr
+	vmovdqa32	.Lgcm_bswap(%rip), %xmm24
+	call		.Lss_fin_lens
+	jmp		.Lsp_store_tag
+
+.Lspg_small:
 	LOAD_CTR	%r15d
 
 	cmpq		$256, %r14
@@ -1990,7 +2275,7 @@ hw_gcm_vaes512_seal_pieces_asm:
 	jmp		.Lsp_store_tag
 
 .Lspg_empty:
-	call		.Lss_finish
+	call		.Lss_fin_lens
 	jmp		.Lsp_store_tag
 
 .Lspg_256:

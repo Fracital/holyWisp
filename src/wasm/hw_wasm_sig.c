@@ -6,6 +6,10 @@
  */
 #include "hw_wasm_sig.h"
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 // ===========================================================================
 // Small freestanding helpers
 // ===========================================================================
@@ -94,6 +98,66 @@ typedef struct sha256_ctx {
 	size_t buf_len;
 } sha256_ctx;
 
+#if defined(__wasm_simd128__)
+static inline v128_t sig_rotr32_v4(v128_t x, int r) {
+	return wasm_v128_or(wasm_u32x4_shr(x, r), wasm_i32x4_shl(x, 32 - r));
+}
+
+static inline v128_t sig_sched4_v4(v128_t w0, v128_t w1, v128_t w2, v128_t w3) {
+	v128_t t1 = wasm_i32x4_shuffle(w0, w1, 1, 2, 3, 4);
+	v128_t s0 = wasm_v128_xor(wasm_v128_xor(sig_rotr32_v4(t1, 7), sig_rotr32_v4(t1, 18)), wasm_u32x4_shr(t1, 3));
+	v128_t t2 = wasm_i32x4_shuffle(w2, w3, 1, 2, 3, 4);
+	v128_t sum = wasm_i32x4_add(wasm_i32x4_add(w0, s0), t2);
+	v128_t d0 = wasm_i32x4_shuffle(w3, w3, 2, 3, 0, 0);
+	v128_t s1_lo = wasm_v128_xor(wasm_v128_xor(sig_rotr32_v4(d0, 17), sig_rotr32_v4(d0, 19)), wasm_u32x4_shr(d0, 10));
+	v128_t lo = wasm_i32x4_add(sum, s1_lo);
+	v128_t d1 = wasm_i32x4_shuffle(lo, lo, 0, 0, 0, 1);
+	v128_t s1_hi = wasm_v128_xor(wasm_v128_xor(sig_rotr32_v4(d1, 17), sig_rotr32_v4(d1, 19)), wasm_u32x4_shr(d1, 10));
+	v128_t hi = wasm_i32x4_add(sum, s1_hi);
+	return wasm_i32x4_shuffle(lo, hi, 0, 1, 6, 7);
+}
+
+static void sha256_compress(uint32_t h[8], const uint8_t block[64]) {
+	v128_t w[16];
+	for (size_t i = 0; i < 4; i++) {
+		v128_t x = wasm_v128_load(block + i * 16);
+		w[i] = wasm_i8x16_shuffle(x, x, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+	}
+	for (size_t i = 4; i < 16; i++) {
+		w[i] = sig_sched4_v4(w[i - 4], w[i - 3], w[i - 2], w[i - 1]);
+	}
+	uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+	uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+	for (size_t i = 0; i < 16; i++) {
+		uint32_t wt[4];
+		wasm_v128_store(wt, wasm_i32x4_add(w[i], wasm_v128_load(sig_k256 + i * 4)));
+		for (size_t j = 0; j < 4; j++) {
+			uint32_t s1 = sig_rotr32(e, 6) ^ sig_rotr32(e, 11) ^ sig_rotr32(e, 25);
+			uint32_t ch = g ^ (e & (f ^ g));
+			uint32_t t1 = hh + s1 + ch + wt[j];
+			uint32_t s0 = sig_rotr32(a, 2) ^ sig_rotr32(a, 13) ^ sig_rotr32(a, 22);
+			uint32_t maj = (a & (b | c)) | (b & c);
+			uint32_t t2 = s0 + maj;
+			hh = g;
+			g = f;
+			f = e;
+			e = d + t1;
+			d = c;
+			c = b;
+			b = a;
+			a = t1 + t2;
+		}
+	}
+	h[0] += a;
+	h[1] += b;
+	h[2] += c;
+	h[3] += d;
+	h[4] += e;
+	h[5] += f;
+	h[6] += g;
+	h[7] += hh;
+}
+#else
 static void sha256_compress(uint32_t h[8], const uint8_t block[64]) {
 	uint32_t w[64];
 	for (size_t i = 0; i < 16; i++) w[i] = sig_be32(block + i * 4);
@@ -129,6 +193,7 @@ static void sha256_compress(uint32_t h[8], const uint8_t block[64]) {
 	h[6] += g;
 	h[7] += hh;
 }
+#endif
 
 static void sha256_init(sha256_ctx *ctx) {
 	ctx->h[0] = 0x6a09e667u;

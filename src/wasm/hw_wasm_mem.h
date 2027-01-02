@@ -253,6 +253,13 @@ int32_t hw_zlib_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len);
 int32_t hw_zlib_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap);
 void hw_zlib_stream_free(uint32_t id);
 
+// Wave 8: streaming / capped RFC 8878 Zstd HTTP body decoder (0 imports).
+int32_t hw_inflate_zstd(uint32_t src_ptr, uint32_t src_len, uint32_t dst_ptr, uint32_t dst_cap);
+uint32_t hw_zstd_stream_new(void);
+int32_t hw_zstd_stream_feed(uint32_t id, uint32_t in_ptr, uint32_t in_len);
+int32_t hw_zstd_stream_pull(uint32_t id, uint32_t dst_ptr, uint32_t dst_cap);
+void hw_zstd_stream_free(uint32_t id);
+
 // Wave 5: SHA3/SHAKE, FIPS 203 ML-KEM-768, P-256 & P-384 ECDHE exports (0 imports).
 int32_t sha3_256_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);
 int32_t sha3_512_hash(uint32_t in_ptr, uint32_t in_len, uint32_t out_ptr);

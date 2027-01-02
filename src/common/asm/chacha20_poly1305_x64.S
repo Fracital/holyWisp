@@ -1447,6 +1447,32 @@ hw_chacha20poly1305_open_avx2_asm:
 .set C5_TMP,		704	/* 1024B scratch (64B aligned) */
 .set C5_SIZE,		1728
 
+.set C5P_ST,		0	/* 64B: st[16] */
+.set C5P_H,		64	/* 24B: h[3] u64 (radix 44,44,42) */
+.set C5P_PAD,		88	/* 16B: pad[2] u64 */
+.set C5P_R,		104	/* 24B: r[3] u64 */
+.set C5P_RPOW,		128	/* 192B: r^1..r^8 */
+.set C5P_RK8,		320	/* 192B: 3 * 64B */
+.set C5P_POLYKEY,	512	/* 64B */
+.set C5P_LENS,		576	/* 16B */
+.set C5P_TAG,		592	/* 16B */
+.set C5P_OLD_RSP,	608	/* 8B */
+.set C5P_AAD,		616	/* 8B */
+.set C5P_AAD_LEN,	624	/* 8B */
+.set C5P_IN,		632	/* 8B (saved pieces ptr) */
+.set C5P_LEN,		640	/* 8B (total len) */
+.set C5P_OUT,		648	/* 8B (out) */
+.set C5P_HAVE_RK8,	656	/* 4B */
+.set C5P_NPIECES,	664	/* 8B */
+.set C5P_TAIL_LEN,	672	/* 8B */
+.set C5P_TAIL_SRC,	680	/* 8B */
+.set C5P_TAIL_DST,	688	/* 8B */
+.set C5P_CUR_PIECES,	696	/* 8B */
+.set C5P_CUR_NPIECES,	704	/* 8B */
+.set C5P_TAIL_SAVED,	712	/* 64B: saved bytes past piece end (0..63) */
+.set C5P_TMP,		832	/* 1024B scratch (64B aligned) */
+.set C5P_SIZE,		1856
+
 .macro CC_QR512 a, b, c, d
 	vpaddd		\b, \a, \a
 	vpxorq		\a, \d, \d
@@ -3625,6 +3651,875 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	popq		%rbp
 	ret
 .size hw_chacha20poly1305_seal_avx512ifma_asm, .-hw_chacha20poly1305_seal_avx512ifma_asm
+
+/*
+ * void hw_chacha20poly1305_seal_pieces_avx512ifma_asm(const uint8_t key[32], const uint8_t nonce[12],
+ *                                                     const uint8_t *aad, size_t aad_len,
+ *                                                     uint8_t *out, size_t len,
+ *                                                     const hw_aead_piece *pieces, size_t npieces);
+ *
+ * Fast path 1 (TLS 1.3 record: npieces==1, at==0, plen<=len, len>=960):
+ *   Zero-copy 16-block AVX-512F head + stitched 1024B ChaCha20/8x128B Poly1305 IFMA loop
+ *   straight from piece[0].src into out, plus 1-block/tail handling for the trailing bytes
+ *   (e.g. 1-byte TLS 1.3 inner_type) with zero extra copy.
+ * General path (arbitrary scatter pieces, npieces >= 1):
+ *   Uses zero-copy when a 1024B chunk lies inside a single gap/piece, otherwise gathers only
+ *   the boundary chunk into C5P_TMP, then runs the stitched ChaCha20 + IFMA Poly1305 pipeline.
+ */
+.p2align 5
+.globl hw_chacha20poly1305_seal_pieces_avx512ifma_asm
+.type hw_chacha20poly1305_seal_pieces_avx512ifma_asm, @function
+hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
+	pushq		%rbp
+	pushq		%rbx
+	pushq		%r12
+	pushq		%r13
+	pushq		%r14
+	pushq		%r15
+	movq		%rsp, %rax
+	andq		$-64, %rsp
+	subq		$C5P_SIZE, %rsp
+	movq		%rsp, %rbp
+	movq		%rax, C5P_OLD_RSP(%rbp)
+
+	movq		%rdx, C5P_AAD(%rbp)
+	movq		%rcx, C5P_AAD_LEN(%rbp)
+	movq		%r8,  C5P_OUT(%rbp)
+	movq		%r9,  C5P_LEN(%rbp)
+	movq		56(%rax), %r12		/* pieces */
+	movq		64(%rax), %r15		/* npieces */
+	movq		%r12, C5P_IN(%rbp)
+	movq		%r15, C5P_NPIECES(%rbp)
+
+	/* Fast path 0: npieces == 0 -> seal out in place */
+	testq		%r15, %r15
+	jnz		.Lc5sp_check1
+	movq		C5P_OUT(%rbp), %r8
+	movq		C5P_LEN(%rbp), %r9
+	movq		C5P_AAD(%rbp), %rdx
+	movq		C5P_AAD_LEN(%rbp), %rcx
+	movq		C5P_OLD_RSP(%rbp), %rsp
+	popq		%r15
+	popq		%r14
+	popq		%r13
+	popq		%r12
+	popq		%rbx
+	popq		%rbp
+	movq		%r8, 8(%rsp)		/* out = in */
+	jmp		hw_chacha20poly1305_seal_avx512ifma_asm
+
+.Lc5sp_check1:
+	/* Fast path 1: npieces == 1, at == 0, plen <= len, len >= 960 (TLS 1.3 record!). */
+	cmpq		$1, %r15
+	jne		.Lc5sp_general
+	cmpq		$960, %r9
+	jb		.Lc5sp_general
+	cmpq		$0, 0(%r12)		/* at == 0 */
+	jne		.Lc5sp_general
+	movq		8(%r12), %rax		/* plen */
+	cmpq		%r9, %rax
+	ja		.Lc5sp_general
+	cmpq		$960, %rax
+	jb		.Lc5sp_general
+
+	/* Compute body_end = plen & -64, guard overlap between piece.src and out[0..len). */
+	movq		16(%r12), %r12		/* src */
+	movq		%r8, %r13		/* out */
+	movq		%rax, %r14		/* plen */
+	movq		%r12, C5P_TAIL_SRC(%rbp)
+	movq		%r13, C5P_TAIL_DST(%rbp)
+	/* If src overlaps out[0..plen) and src != out, fall back to general path (safe copy). */
+	cmpq		%r12, %r13
+	je		.Lc5sp1_init
+	leaq		(%r13, %r9), %r10
+	cmpq		%r12, %r10
+	jbe		.Lc5sp1_init
+	leaq		(%r12, %r14), %r10
+	cmpq		%r13, %r10
+	ja		.Lc5sp_general
+
+.Lc5sp1_init:
+	/* Initialize ChaCha20 state and copy up to 63 bytes of src tail into out[body_end..plen). */
+	call		.Lc5_init_st
+	/* Note: C5_ST..C5_HAVE_RK8 offsets (0..656) are IDENTICAL to C5P_ST..C5P_HAVE_RK8! */
+	/* Copy tail bytes from src[body_end..plen) -> out[body_end..plen) up front (at most 63 B). */
+	movq		%r14, %rax
+	andq		$-64, %rax		/* body_end = plen & -64 */
+	movq		%rax, C5P_TAIL_LEN(%rbp) /* reuse temporarily as body_end */
+	movq		%r14, %rcx
+	subq		%rax, %rcx		/* src_tail = plen - body_end (0..63) */
+	testq		%rcx, %rcx
+	jz		.Lc5sp1_notail
+	xorl		%edx, %edx
+.Lc5sp1_cp:
+	leaq		(%rax, %rdx), %r10
+	movzbl		(%r12, %r10), %r11d
+	movb		%r11b, (%r13, %r10)
+	incq		%rdx
+	cmpq		%rcx, %rdx
+	jb		.Lc5sp1_cp
+.Lc5sp1_notail:
+	/* Run zero-copy 16-block head from src[0..960) -> out[0..960) */
+	movq		%r14, %r15
+	movl		$960, %r14d
+	pushq		%rax
+	call		.Lc5_head_16		/* uses C5_ST, sets C5_POLYKEY, encrypts 960B, sets %r15=960 */
+	popq		%rax			/* body_end */
+
+	/* Init Poly1305 IFMA and absorb AAD */
+	pushq		%rax
+	leaq		C5_POLYKEY(%rbp), %rsi
+	call		.Lp44_init
+	movq		C5P_AAD(%rbp), %r8
+	movq		C5P_AAD_LEN(%rbp), %r9
+	call		.Lp44_padded
+	popq		%rax			/* body_end */
+
+	/* Setup stitched loop over [960..body_end) reading straight from src! */
+	movq		C5P_TAIL_SRC(%rbp), %r12
+	addq		$960, %r12		/* cur_in = src + 960 */
+	movq		C5P_OUT(%rbp), %r13
+	addq		$960, %r13		/* cur_out = out + 960 */
+	movq		%rax, %r14
+	subq		$960, %r14		/* rem = body_end - 960 */
+	movq		C5P_OUT(%rbp), %rbx	/* mac_ptr = out */
+	movl		$960, %eax		/* mac_avail = 960 */
+
+	cmpq		$1024, %r14
+	jb		.Lc5sp1_tail_body
+
+	pushq		%rax
+	call		.Lp44_build_rk8
+	popq		%rax
+
+	/* Prime 1st v16 un-stitched so mac_avail becomes 1984 B */
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	movl		$10, %ecx
+.p2align 4
+.Lc5sp1_pre_loop:
+	CC_DROUND512
+	decl		%ecx
+	jnz		.Lc5sp1_pre_loop
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r12
+	addq		$1024, %r13
+	subq		$1024, %r14
+	addq		$1024, %rax
+
+	cmpq		$1024, %r14
+	jb		.Lc5sp1_tail_body
+
+	vpxorq		%zmm16, %zmm16, %zmm16
+	vpxorq		%zmm17, %zmm17, %zmm17
+	vpxorq		%zmm18, %zmm18, %zmm18
+	vmovq		C5_H+0(%rbp),  %xmm16
+	vmovq		C5_H+8(%rbp),  %xmm17
+	vmovq		C5_H+16(%rbp), %xmm18
+	vpbroadcastq	C5_RK8+0(%rbp),   %zmm19
+	vpbroadcastq	C5_RK8+64(%rbp),  %zmm20
+	vpbroadcastq	C5_RK8+128(%rbp), %zmm21
+	vpsllq		$2, %zmm20, %zmm22
+	vpsllq		$4, %zmm20, %zmm31
+	vpaddq		%zmm31, %zmm22, %zmm22
+	vpsllq		$2, %zmm21, %zmm23
+	vpsllq		$4, %zmm21, %zmm31
+	vpaddq		%zmm31, %zmm23, %zmm23
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	movq		%rax, %r15		/* mac_avail */
+
+.p2align 5
+.Lc5sp1_stitched_loop:
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 0
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 128
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 256
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 384
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 512
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 640
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 768
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 896
+	CC_DROUND512
+	CC_DROUND512
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r12
+	addq		$1024, %r13
+	addq		$1024, %rbx
+	subq		$1024, %r14
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	cmpq		$1024, %r14
+	jae		.Lc5sp1_stitched_loop
+
+	/* Drain buffered ciphertext from %zmm16..%zmm18 back to C5_H */
+	cmpq		$256, %r15
+	jb		.Lc5sp1_last_128
+.p2align 4
+.Lc5sp1_drain_loop:
+	POLY_IFMA_STEP	%rbx, 0
+	addq		$128, %rbx
+	subq		$128, %r15
+	cmpq		$256, %r15
+	jae		.Lc5sp1_drain_loop
+.Lc5sp1_last_128:
+	cmpq		$128, %r15
+	jb		.Lc5sp1_reduce_only
+	vmovdqa64	C5_RK8+0(%rbp),   %zmm19
+	vmovdqa64	C5_RK8+64(%rbp),  %zmm20
+	vmovdqa64	C5_RK8+128(%rbp), %zmm21
+	vpsllq		$2, %zmm20, %zmm22
+	vpsllq		$4, %zmm20, %zmm31
+	vpaddq		%zmm31, %zmm22, %zmm22
+	vpsllq		$2, %zmm21, %zmm23
+	vpsllq		$4, %zmm21, %zmm31
+	vpaddq		%zmm31, %zmm23, %zmm23
+	POLY_IFMA_STEP	%rbx, 0
+	addq		$128, %rbx
+	subq		$128, %r15
+.Lc5sp1_reduce_only:
+	call		.Lp44_reduce_vec
+	movq		%r15, %rax
+
+.Lc5sp1_tail_body:
+	/* Finish remaining body bytes [body_end - r14, body_end) from src (%r12) -> out (%r13). */
+	testq		%r14, %r14
+	jz		.Lc5sp1_tail_after
+	pushq		%rax
+	cmpq		$256, %r14
+	ja		.Lc5sp1_tb_v16
+	leaq		C5_ST(%rbp), %rdi
+	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
+	CC_H4_STORE	C5P_TMP, 0, 1, 2, 3
+	movq		%r14, %rcx
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%r12, %r8
+	movq		%r13, %rdi
+	XOR_KS_SAFE	.Lc5sp1_tbx
+	movq		%r14, %rcx
+	shrq		$6, %rcx
+	addl		%ecx, C5_ST+48(%rbp)
+	addq		%r14, %r13
+	popq		%rax
+	addq		%r14, %rax
+	jmp		.Lc5sp1_tail_after
+.Lc5sp1_tb_v16:
+	leaq		C5P_TMP(%rbp), %rdi
+	movq		%r12, %rsi
+	movq		%r14, %rcx
+	rep		movsb
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	movl		$10, %ecx
+.p2align 4
+.Lc5sp1_tb_loop:
+	CC_DROUND512
+	decl		%ecx
+	jnz		.Lc5sp1_tb_loop
+	CC_ADD_ST512	%rdi
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%rsi, %rdx
+	CC_TRANSPOSE_STORE512 %rsi, %rdx
+	movq		%r13, %rdi
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%r14, %rcx
+	rep		movsb
+	movq		%r14, %rcx
+	shrq		$6, %rcx
+	addl		%ecx, C5_ST+48(%rbp)
+	addq		%r14, %r13
+	popq		%rax
+	addq		%r14, %rax
+
+.Lc5sp1_tail_after:
+	/* Encrypt trailing bytes in out[body_end..len) (e.g. 1-byte TLS 1.3 inner_type!). */
+	movq		C5P_LEN(%rbp), %r14
+	subq		C5P_TAIL_LEN(%rbp), %r14 /* total_tail = len - body_end */
+	testq		%r14, %r14
+	jz		.Lc5sp1_mac_fin
+	cmpq		$64, %r14
+	ja		.Lc5sp1_tr_loop
+	/* Fast single-block GPR/XMM path for 1..64 trailing bytes (avoids full 4-block H4 + 256B store!). */
+	pushq		%rax
+	movq		%r14, %r15
+	leaq		C5_ST(%rbp), %rdi
+	vmovdqu		0(%rdi), %xmm0
+	vmovdqu		16(%rdi), %xmm1
+	vmovdqu		32(%rdi), %xmm2
+	vmovdqu		48(%rdi), %xmm3
+	vmovdqa		%xmm0, %xmm4
+	vmovdqa		%xmm1, %xmm5
+	vmovdqa		%xmm2, %xmm6
+	vmovdqa		%xmm3, %xmm7
+	movl		$10, %ecx
+.p2align 4
+.Lc5sp1_tr1_loop:
+	XMM_FULL_ROUND	0, %xmm8
+	XMM_FULL_ROUND	1, %xmm8
+	decl		%ecx
+	jnz		.Lc5sp1_tr1_loop
+	vpaddd		%xmm4, %xmm0, %xmm0
+	vpaddd		%xmm5, %xmm1, %xmm1
+	vpaddd		%xmm6, %xmm2, %xmm2
+	vpaddd		%xmm7, %xmm3, %xmm3
+	vmovdqa		%xmm0, C5P_TMP+0(%rbp)
+	vmovdqa		%xmm1, C5P_TMP+16(%rbp)
+	vmovdqa		%xmm2, C5P_TMP+32(%rbp)
+	vmovdqa		%xmm3, C5P_TMP+48(%rbp)
+	movq		%r15, %rcx
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%r13, %r8
+	movq		%r13, %rdi
+	XOR_KS_SAFE	.Lc5sp1_tx1
+	popq		%rax
+	addq		%r15, %rax
+	jmp		.Lc5sp1_mac_fin
+.Lc5sp1_tr_loop:
+	movq		%r14, %r15
+	cmpq		$256, %r15
+	jbe		.Lc5sp1_tr_h4
+	movl		$256, %r15d
+.Lc5sp1_tr_h4:
+	pushq		%rax
+	leaq		C5_ST(%rbp), %rdi
+	CC_H4_RUN	%rdi, .Lcc512_ctr4, %zmm0, %zmm1, %zmm2, %zmm3, %zmm4, %zmm5, %zmm6, %zmm7
+	CC_H4_STORE	C5P_TMP, 0, 1, 2, 3
+	movq		%r15, %rcx
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%r13, %r8
+	movq		%r13, %rdi
+	XOR_KS_SAFE	.Lc5sp1_tx
+	addl		$4, C5_ST+48(%rbp)
+	addq		%r15, %r13
+	subq		%r15, %r14
+	popq		%rax
+	addq		%r15, %rax
+	testq		%r14, %r14
+	jnz		.Lc5sp1_tr_loop
+
+.Lc5sp1_mac_fin:
+	movq		%rbx, %r8
+	movq		%rax, %r9
+	call		.Lp44_padded
+
+	movq		C5P_AAD_LEN(%rbp), %rax
+	movq		C5P_LEN(%rbp), %rcx
+	movq		%rax, C5_LENS+0(%rbp)
+	movq		%rcx, C5_LENS+8(%rbp)
+	leaq		C5_LENS(%rbp), %r8
+	movl		$16, %r9d
+	movabsq		$(1 << 40), %r10
+	call		.Lp44_blocks_scalar
+
+	movq		C5P_OUT(%rbp), %rdi
+	addq		C5P_LEN(%rbp), %rdi
+	call		.Lp44_finish
+	call		.Lc5_wipe
+
+	vzeroupper
+	movq		C5P_OLD_RSP(%rbp), %rsp
+	popq		%r15
+	popq		%r14
+	popq		%r13
+	popq		%r12
+	popq		%rbx
+	popq		%rbp
+	ret
+
+/*
+ * Helper: .Lc5sp_get_chunk
+ * Returns %r12 pointing to %r9 readable plaintext bytes covering [pos=%r10, pos+%r9).
+ * Zero-copy if wholly inside one gap (out+pos) or one piece (p->src+off), else gathers into C5P_TMP.
+ * Preserves %r10, %r13, %r14, %rbx, %rbp, %zmm16..%zmm31.
+ */
+.p2align 4
+.Lc5sp_get_chunk:
+	movq		C5P_CUR_PIECES(%rbp), %rsi
+	movq		C5P_CUR_NPIECES(%rbp), %rcx
+.Lc5gc_skip:
+	testq		%rcx, %rcx
+	jz		.Lc5gc_out
+	movq		0(%rsi), %rax
+	addq		8(%rsi), %rax
+	cmpq		%r10, %rax
+	ja		.Lc5gc_chk
+	addq		$24, %rsi
+	decq		%rcx
+	jmp		.Lc5gc_skip
+.Lc5gc_chk:
+	movq		%rsi, C5P_CUR_PIECES(%rbp)
+	movq		%rcx, C5P_CUR_NPIECES(%rbp)
+	leaq		(%r10, %r9), %r11
+	movq		0(%rsi), %rdx
+	cmpq		%r11, %rdx
+	jae		.Lc5gc_out
+	cmpq		%r10, %rdx
+	ja		.Lc5gc_gather
+	cmpq		%r11, %rax
+	jb		.Lc5gc_gather
+	movq		16(%rsi), %r12
+	addq		%r10, %r12
+	subq		%rdx, %r12
+	ret
+.Lc5gc_out:
+	movq		%rsi, C5P_CUR_PIECES(%rbp)
+	movq		%rcx, C5P_CUR_NPIECES(%rbp)
+	movq		C5P_OUT(%rbp), %r12
+	addq		%r10, %r12
+	ret
+.Lc5gc_gather:
+	pushq		%r10
+	pushq		%rbx
+	movq		%r10, %rbx		/* cur = pos */
+	leaq		C5P_TMP(%rbp), %rdi
+.Lc5gc_gl:
+	cmpq		%r11, %rbx
+	jae		.Lc5gc_gd
+	testq		%rcx, %rcx
+	jz		.Lc5gc_g_tail
+	movq		0(%rsi), %rdx
+	cmpq		%r11, %rdx
+	jae		.Lc5gc_g_tail
+	cmpq		%rbx, %rdx
+	jbe		.Lc5gc_g_pc
+	pushq		%rsi
+	pushq		%rcx
+	movq		C5P_OUT(%rbp), %rsi
+	addq		%rbx, %rsi
+	movq		%rdx, %rcx
+	subq		%rbx, %rcx
+	movq		%rdx, %rbx
+	rep		movsb
+	popq		%rcx
+	popq		%rsi
+.Lc5gc_g_pc:
+	movq		0(%rsi), %rdx
+	movq		8(%rsi), %rax
+	addq		%rdx, %rax
+	movq		%rax, %r8
+	cmpq		%r11, %r8
+	cmovaq		%r11, %r8
+	pushq		%rsi
+	pushq		%rcx
+	pushq		%rax
+	movq		16(%rsi), %rsi
+	addq		%rbx, %rsi
+	subq		%rdx, %rsi
+	movq		%r8, %rcx
+	subq		%rbx, %rcx
+	movq		%r8, %rbx
+	rep		movsb
+	popq		%rax
+	popq		%rcx
+	popq		%rsi
+	cmpq		%rbx, %rax
+	ja		.Lc5gc_gl
+	addq		$24, %rsi
+	decq		%rcx
+	jmp		.Lc5gc_gl
+.Lc5gc_g_tail:
+	pushq		%rsi
+	pushq		%rcx
+	movq		C5P_OUT(%rbp), %rsi
+	addq		%rbx, %rsi
+	movq		%r11, %rcx
+	subq		%rbx, %rcx
+	rep		movsb
+	popq		%rcx
+	popq		%rsi
+.Lc5gc_gd:
+	movq		%rsi, C5P_CUR_PIECES(%rbp)
+	movq		%rcx, C5P_CUR_NPIECES(%rbp)
+	leaq		C5P_TMP(%rbp), %r12
+	popq		%rbx
+	popq		%r10
+	ret
+
+.Lc5sp_general:
+	/* General AVX-512F + IFMA scatter seal for arbitrary pieces:
+	 * generates Poly1305 key + first 960B (or 448B/192B) keystream, scatters into out,
+	 * then loops in 1024B chunks using .Lc5sp_get_chunk (zero-copy when contiguous)
+	 * stitched with 8x128B Poly1305 IFMA! */
+	movq		C5P_IN(%rbp), %rax
+	movq		C5P_NPIECES(%rbp), %rcx
+	movq		%rax, C5P_CUR_PIECES(%rbp)
+	movq		%rcx, C5P_CUR_NPIECES(%rbp)
+	call		.Lc5_init_st
+
+	/* Run 16-block head keystream into C5P_TMP (blocks 0..15 = 1024 B) */
+	vpxorq		%zmm0, %zmm0, %zmm0
+	xorl		%eax, %eax
+.Lc5spg_z:
+	vmovdqa64	%zmm0, C5P_TMP(%rbp, %rax)
+	addq		$64, %rax
+	cmpq		$1024, %rax
+	jb		.Lc5spg_z
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	movl		$10, %ecx
+.p2align 4
+.Lc5spg_hloop:
+	CC_DROUND512
+	decl		%ecx
+	jnz		.Lc5spg_hloop
+	CC_ADD_ST512	%rdi
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%rsi, %rdx
+	CC_TRANSPOSE_STORE512 %rsi, %rdx
+	vmovdqa64	C5P_TMP(%rbp), %zmm0
+	vmovdqa64	%zmm0, C5_POLYKEY(%rbp)
+	movl		$16, C5_ST+48(%rbp)
+
+	/* Scatter-XOR first min(len, 960) bytes from C5P_TMP+64 into out */
+	movq		C5P_LEN(%rbp), %r9
+	cmpq		$960, %r9
+	jbe		.Lc5spg_h_take
+	movl		$960, %r9d
+.Lc5spg_h_take:
+	pushq		%r9
+	testq		%r9, %r9
+	jz		.Lc5spg_h_done
+	xorl		%r10d, %r10d		/* cur = 0 */
+	movq		%r9, %r11		/* limit = take */
+	movq		C5P_CUR_PIECES(%rbp), %rsi
+	movq		C5P_CUR_NPIECES(%rbp), %rcx
+	movq		C5P_OUT(%rbp), %rdi
+	leaq		C5P_TMP+64(%rbp), %rbx
+.Lc5spg_sc_loop:
+	cmpq		%r11, %r10
+	jae		.Lc5spg_sc_done
+	testq		%rcx, %rcx
+	jz		.Lc5spg_sc_gap_tail
+	movq		0(%rsi), %rdx		/* p->at */
+	cmpq		%r11, %rdx
+	jae		.Lc5spg_sc_gap_tail
+	cmpq		%r10, %rdx
+	jbe		.Lc5spg_sc_pc
+	/* Gap [cur, p->at) */
+	movq		%rdx, %r8
+	subq		%r10, %r8
+.Lc5spg_sc_gl64:
+	cmpq		$64, %r8
+	jb		.Lc5spg_sc_gl8
+	vmovdqu64	(%rdi, %r10), %zmm0
+	vpxorq		(%rbx, %r10), %zmm0, %zmm0
+	vmovdqu64	%zmm0, (%rdi, %r10)
+	addq		$64, %r10
+	subq		$64, %r8
+	jmp		.Lc5spg_sc_gl64
+.Lc5spg_sc_gl8:
+	cmpq		$8, %r8
+	jb		.Lc5spg_sc_gl1
+	movq		(%rdi, %r10), %rax
+	xorq		(%rbx, %r10), %rax
+	movq		%rax, (%rdi, %r10)
+	addq		$8, %r10
+	subq		$8, %r8
+	jmp		.Lc5spg_sc_gl8
+.Lc5spg_sc_gl1:
+	testq		%r8, %r8
+	jz		.Lc5spg_sc_loop
+.Lc5spg_sc_gl:
+	movb		(%rdi, %r10), %al
+	xorb		(%rbx, %r10), %al
+	movb		%al, (%rdi, %r10)
+	incq		%r10
+	decq		%r8
+	jnz		.Lc5spg_sc_gl
+	jmp		.Lc5spg_sc_loop
+.Lc5spg_sc_pc:
+	movq		8(%rsi), %rax
+	addq		%rdx, %rax		/* p->end */
+	movq		%rax, %r8
+	cmpq		%r11, %r8
+	cmovaq		%r11, %r8		/* take_end */
+	movq		16(%rsi), %r12
+	subq		%rdx, %r12		/* src - p->at */
+	movq		%r8, %r9
+	subq		%r10, %r9		/* n = take_end - cur */
+.Lc5spg_sc_pl64:
+	cmpq		$64, %r9
+	jb		.Lc5spg_sc_pl8
+	vmovdqu64	(%r12, %r10), %zmm0
+	vpxorq		(%rbx, %r10), %zmm0, %zmm0
+	vmovdqu64	%zmm0, (%rdi, %r10)
+	addq		$64, %r10
+	subq		$64, %r9
+	jmp		.Lc5spg_sc_pl64
+.Lc5spg_sc_pl8:
+	cmpq		$8, %r9
+	jb		.Lc5spg_sc_pl1
+	movq		(%r12, %r10), %rdx
+	xorq		(%rbx, %r10), %rdx
+	movq		%rdx, (%rdi, %r10)
+	addq		$8, %r10
+	subq		$8, %r9
+	jmp		.Lc5spg_sc_pl8
+.Lc5spg_sc_pl1:
+	testq		%r9, %r9
+	jz		.Lc5spg_sc_pn
+.Lc5spg_sc_pl:
+	movb		(%r12, %r10), %dl
+	xorb		(%rbx, %r10), %dl
+	movb		%dl, (%rdi, %r10)
+	incq		%r10
+	decq		%r9
+	jnz		.Lc5spg_sc_pl
+.Lc5spg_sc_pn:
+	cmpq		%r10, %rax
+	ja		.Lc5spg_sc_loop
+	addq		$24, %rsi
+	decq		%rcx
+	jmp		.Lc5spg_sc_loop
+.Lc5spg_sc_gap_tail:
+	movq		%r11, %r8
+	subq		%r10, %r8
+.Lc5spg_sc_gt64:
+	cmpq		$64, %r8
+	jb		.Lc5spg_sc_gt8
+	vmovdqu64	(%rdi, %r10), %zmm0
+	vpxorq		(%rbx, %r10), %zmm0, %zmm0
+	vmovdqu64	%zmm0, (%rdi, %r10)
+	addq		$64, %r10
+	subq		$64, %r8
+	jmp		.Lc5spg_sc_gt64
+.Lc5spg_sc_gt8:
+	cmpq		$8, %r8
+	jb		.Lc5spg_sc_gt1
+	movq		(%rdi, %r10), %rax
+	xorq		(%rbx, %r10), %rax
+	movq		%rax, (%rdi, %r10)
+	addq		$8, %r10
+	subq		$8, %r8
+	jmp		.Lc5spg_sc_gt8
+.Lc5spg_sc_gt1:
+	testq		%r8, %r8
+	jz		.Lc5spg_sc_done
+.Lc5spg_sc_gtb:
+	movb		(%rdi, %r10), %al
+	xorb		(%rbx, %r10), %al
+	movb		%al, (%rdi, %r10)
+	incq		%r10
+	decq		%r8
+	jnz		.Lc5spg_sc_gtb
+.Lc5spg_sc_done:
+	movq		%rsi, C5P_CUR_PIECES(%rbp)
+	movq		%rcx, C5P_CUR_NPIECES(%rbp)
+.Lc5spg_h_done:
+	popq		%r15			/* pos = take (960 or len) */
+
+	/* Init Poly1305 IFMA and absorb AAD */
+	pushq		%r15
+	leaq		C5_POLYKEY(%rbp), %rsi
+	call		.Lp44_init
+	movq		C5P_AAD(%rbp), %r8
+	movq		C5P_AAD_LEN(%rbp), %r9
+	call		.Lp44_padded
+	popq		%r15
+
+	movq		%r15, %r10		/* pos */
+	movq		C5P_LEN(%rbp), %r14
+	subq		%r15, %r14		/* rem */
+	movq		C5P_OUT(%rbp), %r13
+	addq		%r15, %r13		/* cur_out */
+	movq		C5P_OUT(%rbp), %rbx	/* mac_ptr */
+	movq		%r15, %rax		/* mac_avail */
+
+	cmpq		$1024, %r14
+	jb		.Lc5spg_tail
+
+	pushq		%rax
+	pushq		%r10
+	call		.Lp44_build_rk8
+	popq		%r10
+	popq		%rax
+
+	/* Prime 1st 1024B chunk */
+	pushq		%rax
+	pushq		%r10
+	movl		$1024, %r9d
+	call		.Lc5sp_get_chunk
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	movl		$10, %ecx
+.p2align 4
+.Lc5spg_pre_loop:
+	CC_DROUND512
+	decl		%ecx
+	jnz		.Lc5spg_pre_loop
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+	popq		%r10
+	popq		%rax
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r10
+	addq		$1024, %r13
+	subq		$1024, %r14
+	addq		$1024, %rax
+
+	cmpq		$1024, %r14
+	jb		.Lc5spg_tail
+
+	/* Load Poly1305 IFMA state into %zmm16..%zmm23, %zmm30 (stays live across entire loop!) */
+	pushq		%rax
+	vpxorq		%zmm16, %zmm16, %zmm16
+	vpxorq		%zmm17, %zmm17, %zmm17
+	vpxorq		%zmm18, %zmm18, %zmm18
+	vmovq		C5_H+0(%rbp),  %xmm16
+	vmovq		C5_H+8(%rbp),  %xmm17
+	vmovq		C5_H+16(%rbp), %xmm18
+	vpbroadcastq	C5_RK8+0(%rbp),   %zmm19
+	vpbroadcastq	C5_RK8+64(%rbp),  %zmm20
+	vpbroadcastq	C5_RK8+128(%rbp), %zmm21
+	vpsllq		$2, %zmm20, %zmm22
+	vpsllq		$4, %zmm20, %zmm31
+	vpaddq		%zmm31, %zmm22, %zmm22
+	vpsllq		$2, %zmm21, %zmm23
+	vpsllq		$4, %zmm21, %zmm31
+	vpaddq		%zmm31, %zmm23, %zmm23
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	popq		%r15
+
+.p2align 5
+.Lc5spg_stitched:
+	movl		$1024, %r9d
+	call		.Lc5sp_get_chunk
+	pushq		%r10
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 0
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 128
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 256
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 384
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 512
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 640
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 768
+	CC_DROUND512
+	POLY_IFMA_STEP	%rbx, 896
+	CC_DROUND512
+	CC_DROUND512
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+	popq		%r10
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r10
+	addq		$1024, %r13
+	addq		$1024, %rbx
+	subq		$1024, %r14
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	cmpq		$1024, %r14
+	jae		.Lc5spg_stitched
+
+	cmpq		$256, %r15
+	jb		.Lc5spg_last_128
+.p2align 4
+.Lc5spg_drain:
+	POLY_IFMA_STEP	%rbx, 0
+	addq		$128, %rbx
+	subq		$128, %r15
+	cmpq		$256, %r15
+	jae		.Lc5spg_drain
+.Lc5spg_last_128:
+	cmpq		$128, %r15
+	jb		.Lc5spg_red
+	vmovdqa64	C5_RK8+0(%rbp),   %zmm19
+	vmovdqa64	C5_RK8+64(%rbp),  %zmm20
+	vmovdqa64	C5_RK8+128(%rbp), %zmm21
+	vpsllq		$2, %zmm20, %zmm22
+	vpsllq		$4, %zmm20, %zmm31
+	vpaddq		%zmm31, %zmm22, %zmm22
+	vpsllq		$2, %zmm21, %zmm23
+	vpsllq		$4, %zmm21, %zmm31
+	vpaddq		%zmm31, %zmm23, %zmm23
+	POLY_IFMA_STEP	%rbx, 0
+	addq		$128, %rbx
+	subq		$128, %r15
+.Lc5spg_red:
+	pushq		%r10
+	call		.Lp44_reduce_vec
+	popq		%r10
+	movq		%r15, %rax
+
+.Lc5spg_tail:
+	testq		%r14, %r14
+	jz		.Lc5spg_mac_fin
+	pushq		%rax
+	movq		%r14, %r9
+	call		.Lc5sp_get_chunk
+	leaq		C5P_TMP(%rbp), %rdi
+	movq		%r12, %rsi
+	movq		%r14, %rcx
+	cmpq		%rdi, %rsi
+	je		.Lc5spg_t_nocp
+	rep		movsb
+.Lc5spg_t_nocp:
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	movl		$10, %ecx
+.p2align 4
+.Lc5spg_tloop:
+	CC_DROUND512
+	decl		%ecx
+	jnz		.Lc5spg_tloop
+	CC_ADD_ST512	%rdi
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%rsi, %rdx
+	CC_TRANSPOSE_STORE512 %rsi, %rdx
+	movq		%r13, %rdi
+	leaq		C5P_TMP(%rbp), %rsi
+	movq		%r14, %rcx
+	rep		movsb
+	popq		%rax
+	addq		%r14, %rax
+
+.Lc5spg_mac_fin:
+	movq		%rbx, %r8
+	movq		%rax, %r9
+	call		.Lp44_padded
+
+	movq		C5P_AAD_LEN(%rbp), %rax
+	movq		C5P_LEN(%rbp), %rcx
+	movq		%rax, C5_LENS+0(%rbp)
+	movq		%rcx, C5_LENS+8(%rbp)
+	leaq		C5_LENS(%rbp), %r8
+	movl		$16, %r9d
+	movabsq		$(1 << 40), %r10
+	call		.Lp44_blocks_scalar
+
+	movq		C5P_OUT(%rbp), %rdi
+	addq		C5P_LEN(%rbp), %rdi
+	call		.Lp44_finish
+	call		.Lc5_wipe
+
+	vzeroupper
+	movq		C5P_OLD_RSP(%rbp), %rsp
+	popq		%r15
+	popq		%r14
+	popq		%r13
+	popq		%r12
+	popq		%rbx
+	popq		%rbp
+	ret
+.size hw_chacha20poly1305_seal_pieces_avx512ifma_asm, .-hw_chacha20poly1305_seal_pieces_avx512ifma_asm
 
 /*
  * int hw_chacha20poly1305_open_avx512ifma_asm(const uint8_t key[32], const uint8_t nonce[12],

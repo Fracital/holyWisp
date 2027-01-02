@@ -31,7 +31,9 @@ extern void hw_p256_mont_mul_bmi2_adx(uint64_t r[4], const uint64_t a[4], const 
 extern void hw_p256_mont_mul_p_bmi2_adx(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]);
 extern void hw_p256_mont_sqr_p_bmi2_adx(uint64_t r[4], const uint64_t a[4]);
 extern void hw_p256_mont_inv_p_bmi2_adx(uint64_t r[4], const uint64_t a[4]);
+extern void hw_p256_mont_inv_p_pub_bmi2_adx(uint64_t r[4], const uint64_t a[4]);
 extern void hw_p256_mont_inv_n_bmi2_adx(uint64_t r[4], const uint64_t a[4]);
+extern void hw_p256_mont_inv_n_pub_bmi2_adx(uint64_t r[4], const uint64_t a[4]);
 extern void hw_p256_mont_add_bmi2_adx(uint64_t r[4], const uint64_t a[4], const uint64_t b[4], const uint64_t m[4]);
 extern void hw_p256_mont_sub_bmi2_adx(uint64_t r[4], const uint64_t a[4], const uint64_t b[4], const uint64_t m[4]);
 extern void hw_p256_mont_neg_bmi2_adx(uint64_t r[4], const uint64_t a[4], const uint64_t m[4]);
@@ -61,7 +63,7 @@ static int p256_get_impl(void) {
 	unsigned a = 0, b = 0, c = 0, d = 0;
 	int impl = 0;
 	if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
-		if (((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0)) {
+		if (((b & bit_BMI) != 0) && ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0)) {
 			impl = 1;
 			if (((b & (1u << 16)) != 0) && ((b & (1u << 31)) != 0) &&
 			    __get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27)) != 0) {
@@ -1862,6 +1864,16 @@ static void fn_inv(u256 r, const u256 a) {
 	wipe(tab, sizeof(tab));
 }
 
+static void fn_inv_pub(u256 r, const u256 a) {
+#if defined(HW_P256_X64_ASM)
+	if (p256_has_bmi2_adx()) {
+		hw_p256_mont_inv_n_pub_bmi2_adx(r, a);
+		return;
+	}
+#endif
+	fn_inv(r, a);
+}
+
 typedef struct {
 	u256 x, y, z;
 } point_jac;
@@ -2424,7 +2436,7 @@ int hw_p256_verify(const uint8_t pub[HW_P256_PUB_LEN], const uint8_t digest[32],
 	u256_reduce_once(z, t, MOD_N_M);
 	u256 w, u1, u2;
 	fn_to_mont(w, s);
-	fn_inv(w, w);
+	fn_inv_pub(w, w);
 	fn_to_mont(t, z);
 	fn_mul(t, t, w);
 	fn_from_mont(u1, t);
@@ -2435,8 +2447,28 @@ int hw_p256_verify(const uint8_t pub[HW_P256_PUB_LEN], const uint8_t digest[32],
 	point_jac res;
 	point_mul_shamir_pub(&res, u1, u2, q_aff);
 	if (u256_is_zero(res.z)) return 0;
-	u256 x;
-	point_jac_affine(x, NULL, &res);
-	u256_reduce_once(x, x, MOD_N_M);
-	return memcmp(x, r, sizeof(u256)) == 0;
+	/* Verify x(res) mod n == r without a field inversion: check Z^2 * r == X (mod p),
+	 * and in the ~2^-128 case r < p - n, also check Z^2 * (r + n) == X (mod p). */
+	u256 z2, rm, lhs;
+	fp_sqr(z2, res.z);
+	fp_to_mont(rm, r);
+	fp_mul(lhs, z2, rm);
+	if (memcmp(lhs, res.x, sizeof(u256)) == 0) return 1;
+	static const u256 p_minus_n = {0x0c46353d039cdaaeULL, 0x4319055358e8617bULL, 0ULL, 0ULL};
+	if (u256_sub(t, r, p_minus_n) != 0) {
+		u256 rn;
+		uint64_t c = 0;
+		for (unsigned i = 0; i < 4; i++) {
+			uint64_t s1 = r[i] + MOD_N_M[i];
+			uint64_t c1 = s1 < r[i];
+			uint64_t s2 = s1 + c;
+			uint64_t c2 = s2 < s1;
+			rn[i] = s2;
+			c = c1 | c2;
+		}
+		fp_to_mont(rm, rn);
+		fp_mul(lhs, z2, rm);
+		if (memcmp(lhs, res.x, sizeof(u256)) == 0) return 1;
+	}
+	return 0;
 }

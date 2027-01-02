@@ -558,10 +558,7 @@ static int tls_secret(void *ud, hw_tls_level level, int write, uint16_t cipher, 
 int hw_qc_key_update(hw_quic_conn *q) {
 	if (!q->handshake_confirmed || !q->tx_phase_acked || q->tx_phase != q->rx_phase) return -1;
 	if (q->state != HW_QC_ST_ACTIVE) return -1;
-	hw_qw_keys next;
-	hw_qw_keys_update(&next, &q->sp[HW_QC_SP_APP].tx);
-	q->sp[HW_QC_SP_APP].tx = next;
-	hw_qw_keys_clear(&next);
+	hw_qw_keys_update(&q->sp[HW_QC_SP_APP].tx, &q->sp[HW_QC_SP_APP].tx);
 	q->tx_phase ^= 1;
 	q->tx_phase_first_pn = q->sp[HW_QC_SP_APP].ring.next;
 	q->tx_phase_acked = 0;
@@ -1698,12 +1695,7 @@ static void handle_retry(hw_quic_conn *q, const hw_qw_hdr *h, const uint8_t *pkt
 	q->peers[0].len = h->scid_len;
 	memcpy(q->peers[0].cid, h->scid, h->scid_len);
 	hw_qc_space *sp = &q->sp[HW_QC_SP_INITIAL];
-	hw_qw_keys client, server;
-	hw_qw_initial_keys(h->scid, h->scid_len, &client, &server);
-	sp->tx = client;
-	sp->rx = server;
-	hw_qw_keys_clear(&client);
-	hw_qw_keys_clear(&server);
+	hw_qw_initial_keys(h->scid, h->scid_len, &sp->tx, &sp->rx);
 	// Everything sent so far went nowhere: send it again under the new keys.
 	space_forget_flight(q, sp);
 	if (sp->crypto_tx.sent) hw_qc_sendbuf_lost(&sp->crypto_tx, 0, (size_t)sp->crypto_tx.sent, 0);
@@ -1732,16 +1724,20 @@ static int open_short(hw_quic_conn *q, uint8_t *pkt, size_t plen, size_t pn_offs
 	if (hw_qw_hp_mask(&sp->rx, pkt + pn_offset + 4, mask) < 0) return -1;
 	uint8_t first = pkt[0] ^ (mask[0] & 0x1f);
 	int phase = (first >> 2) & 1;
-	size_t pnl = (size_t)(first & 3) + 1;
-	uint64_t trunc = 0;
-	for (size_t i = 0; i < pnl; i++) trunc = (trunc << 8) | (uint8_t)(pkt[pn_offset + i] ^ mask[1 + i]);
-	uint64_t guess = hw_qw_pn_decode(sp->largest_rx, trunc, pnl);
 	const hw_qw_keys *k = &sp->rx;
 	*which = 0;
-	if (phase != q->rx_phase) {
-		if (q->has_rx_prev && guess < q->rx_phase_first_pn) {
-			k = &q->rx_prev;
-			*which = 1;
+	if (HW_UNLIKELY(phase != q->rx_phase)) {
+		if (q->has_rx_prev) {
+			size_t pnl = (size_t)(first & 3) + 1;
+			uint64_t trunc = 0;
+			for (size_t i = 0; i < pnl; i++) trunc = (trunc << 8) | (uint8_t)(pkt[pn_offset + i] ^ mask[1 + i]);
+			if (hw_qw_pn_decode(sp->largest_rx, trunc, pnl) < q->rx_phase_first_pn) {
+				k = &q->rx_prev;
+				*which = 1;
+			} else {
+				k = &q->rx_next;
+				*which = 2;
+			}
 		} else {
 			k = &q->rx_next;
 			*which = 2;
@@ -1762,10 +1758,7 @@ static void rx_phase_advance(hw_quic_conn *q, uint64_t pn) {
 	q->rx_prev_discard = q->now + 3 * pto_base(q);
 	if (q->tx_phase != q->rx_phase) {
 		// The peer started it: answer with ours (RFC 9001 6.2).
-		hw_qw_keys next;
-		hw_qw_keys_update(&next, &sp->tx);
-		sp->tx = next;
-		hw_qw_keys_clear(&next);
+		hw_qw_keys_update(&sp->tx, &sp->tx);
 		q->tx_phase = q->rx_phase;
 		q->tx_phase_first_pn = sp->ring.next;
 		q->tx_phase_acked = 0;
@@ -1835,7 +1828,10 @@ static int packet_input(hw_quic_conn *q, const hw_qw_hdr *h, uint8_t *pkt, size_
 		q->path_validated = 1;
 	}
 	rx_info ri;
-	memset(&ri, 0, sizeof(ri));
+	ri.ae = 0;
+	ri.nonprobing = 0;
+	ri.challenge = 0;
+	ri.refused = 0;
 	ri.dcid = h->dcid;
 	ri.dcid_len = h->dcid_len;
 	frames_process(q, spi, payload, payload_len, &ri);
@@ -1973,7 +1969,7 @@ int hw_quic_input_us(hw_quic_conn *q, uint8_t *dgram, size_t len, const struct s
                      uint64_t now_us) {
 	int any = 0, migrate = 0, new_addr = 0;
 	rx_info ri;
-	memset(&ri, 0, sizeof(ri));
+	ri.challenge = 0;
 	q->now = now_us;
 	fire_cid_initial(q);
 	if (q->state >= HW_QC_ST_DRAINING) goto done;
@@ -2942,14 +2938,9 @@ static int conn_tls(hw_quic_conn *q) {
 }
 
 static void initial_keys(hw_quic_conn *q, const uint8_t *dcid, size_t len) {
-	hw_qw_keys client, server;
-	hw_qw_initial_keys(dcid, len, &client, &server);
 	hw_qc_space *sp = &q->sp[HW_QC_SP_INITIAL];
-	sp->tx = q->is_server ? server : client;
-	sp->rx = q->is_server ? client : server;
+	hw_qw_initial_keys(dcid, len, q->is_server ? &sp->rx : &sp->tx, q->is_server ? &sp->tx : &sp->rx);
 	sp->has_tx = sp->has_rx = 1;
-	hw_qw_keys_clear(&client);
-	hw_qw_keys_clear(&server);
 }
 
 hw_quic_conn *hw_quic_accept(const hw_quic_config *cfg, const hw_quic_callbacks *cb, const hw_quic_header *h,

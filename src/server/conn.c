@@ -1491,7 +1491,6 @@ void conn_flush(hw_conn *c) {
 		conn_backpressure(c);
 		return;
 	}
-	int ktls_send = -1;
 	for (;;) {
 		size_t avail = hw_buf_avail(&c->wbuf);
 		hw_pipe_mark *m = c->mark_count ? &c->marks[c->mark_head] : NULL;
@@ -1591,38 +1590,25 @@ void conn_flush(hw_conn *c) {
 			}
 		} else if (c->file_fd >= 0 && c->file_rem > 0) {
 			if (c->tls) {
-				int use_pread = 1;
-				if (ktls_send < 0) ktls_send = hw_tls_tcp_ktls_send(c->tls);
-				if (ktls_send) {
-					off_t off = (off_t)c->file_off;
-					n = hw_tls_tcp_sendfile(c->tls, c->file_fd, &off, (size_t)c->file_rem);
-					if (n > 0) {
-						c->file_off = (uint64_t)off;
-						use_pread = 0;
-					} else if (n == 0 || (errno != EOPNOTSUPP && errno != ENOSYS)) {
-						use_pread = 0;
-					} else {
-						ktls_send = 0;
+				// Avoid sendfile() on kTLS sockets: on Linux 6.12 txconf: sw, sendfile()
+				// passes MSG_MORE per 16 KiB record and stalls ~208 ms whenever 16406 B < MSS
+				// (0.1 MB/s vs 65.3 MB/s pread + write on frvr loopback).
+				if (!c->w->scratch) {
+					c->w->scratch = malloc(HW_READ_CHUNK);
+					if (!c->w->scratch) {
+						conn_close(c);
+						return;
 					}
 				}
-				if (use_pread) {
-					if (!c->w->scratch) {
-						c->w->scratch = malloc(HW_READ_CHUNK);
-						if (!c->w->scratch) {
-							conn_close(c);
-							return;
-						}
-					}
-					size_t chunk = c->file_rem > HW_READ_CHUNK ? HW_READ_CHUNK : (size_t)c->file_rem;
-					ssize_t nr = pread(c->file_fd, c->w->scratch, chunk, (off_t)c->file_off);
-					if (nr > 0) {
-						n = hw_tls_tcp_write(c->tls, c->w->scratch, (size_t)nr);
-						if (n > 0) c->file_off += (uint64_t)n;
-					} else if (nr < 0 && errno == EINTR) {
-						continue;
-					} else {
-						n = 0;
-					}
+				size_t chunk = c->file_rem > HW_READ_CHUNK ? HW_READ_CHUNK : (size_t)c->file_rem;
+				ssize_t nr = pread(c->file_fd, c->w->scratch, chunk, (off_t)c->file_off);
+				if (nr > 0) {
+					n = hw_tls_tcp_write(c->tls, c->w->scratch, (size_t)nr);
+					if (n > 0) c->file_off += (uint64_t)n;
+				} else if (nr < 0 && errno == EINTR) {
+					continue;
+				} else {
+					n = 0;
 				}
 			} else {
 				n = hw_sys_sendfile(c->fd, c->file_fd, &c->file_off, (size_t)c->file_rem);
@@ -5953,7 +5939,7 @@ static void conn_read(hw_conn *c, unsigned events) {
 		int head = c->state == CONN_HTTP; // a head is small: no room for frames until it is in
 		size_t reserve = head ? ((c->head_scanned > 0 || hw_buf_avail(&c->rbuf) >= CONN_HEAD_CHUNK) ? (64u * 1024u)
 		                                                                                            : CONN_HEAD_CHUNK)
-		                      : c->read_chunk;
+		                      : ((c->tls && c->read_chunk < 65536u) ? 65536u : c->read_chunk);
 		if (hw_buf_reserve(&c->rbuf, reserve) != 0) {
 			conn_close(c);
 			return;

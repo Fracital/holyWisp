@@ -31,6 +31,17 @@ extern void hw_mlkem768_poly_reduce_avx2_asm(int16_t r[256]);
 extern void hw_mlkem768_poly_tomont_avx2_asm(int16_t r[256]);
 extern void hw_mlkem768_poly_tobytes_avx2_asm(uint8_t r[384], const int16_t a[256]);
 extern void hw_keccak_f1600_x4_avx2_asm(uint64_t state[25 * 4]);
+extern void hw_mlkem768_ntt_avx512_asm(int16_t r[256], const int16_t zetas[128]);
+extern void hw_mlkem768_invntt_avx512_asm(int16_t r[256], const int16_t zetas[128]);
+extern void hw_mlkem768_basemul_acc_avx512_asm(int16_t r[256], const int16_t *a, const int16_t *b,
+                                               const int16_t zetas[128]);
+extern void hw_mlkem768_poly_reduce_avx512_asm(int16_t r[256]);
+extern void hw_mlkem768_poly_tomont_avx512_asm(int16_t r[256]);
+extern void hw_mlkem768_poly_tobytes_avx512_asm(uint8_t r[384], const int16_t a[256]);
+extern void hw_mlkem768_poly_compress4_avx512_asm(uint8_t r[128], const int16_t a[256]);
+extern void hw_mlkem768_polyvec_compress10_avx512_asm(uint8_t r[960], const int16_t *a);
+extern void hw_keccak_f1600_x4_avx512_asm(uint64_t state[25 * 4]);
+extern void hw_keccak_f1600_x8_avx512_asm(uint64_t state[25 * 8]);
 #elif defined(__aarch64__) && !defined(HW_NO_ASM)
 #define HW_MLKEM_ARM64_NEON 1
 #if defined(__linux__) || defined(__ANDROID__)
@@ -49,6 +60,9 @@ extern void hw_mlkem768_invntt_arm64_asm(int16_t r[256], const int16_t zetas[128
 #endif
 
 static _Atomic int g_mlkem_avx2 = -1;
+#if defined(HW_MLKEM_X64_AVX2)
+static _Atomic int g_mlkem_avx512 = -1;
+#endif
 #if defined(HW_MLKEM_ARM64_NEON)
 static _Atomic int g_mlkem_neon = -1;
 #endif
@@ -68,6 +82,31 @@ static int detect_mlkem_avx2(void) {
 	return 0;
 #endif
 }
+
+#if defined(HW_MLKEM_X64_AVX2)
+static int detect_mlkem_avx512(void) {
+	unsigned a = 0, b = 0, c = 0, d = 0;
+	if (!__get_cpuid(1, &a, &b, &c, &d)) return 0;
+	if (!(c & bit_OSXSAVE) || !(c & bit_AVX)) return 0;
+	unsigned lo = 0, hi = 0;
+	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+	/* Require SSE (0x02), AVX (0x04), opmask (0x20), ZMM_Hi256 (0x40), Hi16_ZMM (0x80). */
+	if ((lo & 0xe6) != 0xe6) return 0;
+	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
+	const unsigned need = bit_AVX512F | bit_AVX512BW | bit_AVX512VL;
+	return ((b & need) == need) ? 1 : 0;
+}
+
+static int mlkem768_avx512_active(void) {
+	if (atomic_load_explicit(&g_mlkem_force_portable, memory_order_relaxed)) return 0;
+	int v = atomic_load_explicit(&g_mlkem_avx512, memory_order_relaxed);
+	if (v < 0) {
+		v = detect_mlkem_avx512();
+		atomic_store_explicit(&g_mlkem_avx512, v, memory_order_relaxed);
+	}
+	return v;
+}
+#endif
 
 #if defined(HW_MLKEM_ARM64_NEON)
 static int detect_mlkem_neon(void) {
@@ -478,6 +517,10 @@ static void poly_invntt_c(int16_t r[256]) {
 
 static void poly_ntt(poly *r) {
 #if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_ntt_avx512_asm(r->coeffs, MLKEM_ZETAS);
+		return;
+	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_ntt_avx2_asm(r->coeffs, MLKEM_ZETAS);
 		return;
@@ -493,6 +536,10 @@ static void poly_ntt(poly *r) {
 
 static void poly_invntt_tomont(poly *r) {
 #if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_invntt_avx512_asm(r->coeffs, MLKEM_ZETAS);
+		return;
+	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_invntt_avx2_asm(r->coeffs, MLKEM_ZETAS);
 		return;
@@ -520,6 +567,10 @@ static void poly_basemul_mont(poly *r, const poly *a, const poly *b) {
 
 static void poly_tomont(poly *r) {
 #if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_poly_tomont_avx512_asm(r->coeffs);
+		return;
+	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_poly_tomont_avx2_asm(r->coeffs);
 		return;
@@ -531,6 +582,10 @@ static void poly_tomont(poly *r) {
 
 static void poly_reduce(poly *r) {
 #if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_poly_reduce_avx512_asm(r->coeffs);
+		return;
+	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_poly_reduce_avx2_asm(r->coeffs);
 		return;
@@ -665,8 +720,10 @@ static void x4_sample_ntt_4(poly *p[4], const uint8_t rho[32], const uint8_t js[
 
 	unsigned ctr[4] = {0, 0, 0, 0};
 	uint8_t buf[168];
+	int use_512 = mlkem768_avx512_active();
 	for (unsigned blk = 0; blk < 3; blk++) {
-		hw_keccak_f1600_x4_avx2_asm(s);
+		if (use_512) hw_keccak_f1600_x4_avx512_asm(s);
+		else hw_keccak_f1600_x4_avx2_asm(s);
 		for (unsigned l = 0; l < 4; l++) {
 			if (ctr[l] < 256) {
 				x4_extract_168(s, l, buf);
@@ -675,6 +732,121 @@ static void x4_sample_ntt_4(poly *p[4], const uint8_t rho[32], const uint8_t js[
 		}
 	}
 	for (unsigned l = 0; l < 4; l++) x4_finish_ntt_lane(p[l], ctr[l], s, l);
+}
+
+static inline void x8_absorb_seed_shake128(uint64_t s[25 * 8], unsigned lane, const uint8_t rho[32], uint8_t j,
+                                           uint8_t i) {
+	for (unsigned w = 0; w < 4; w++) s[w * 8 + lane] = load_le64(rho + 8u * w);
+	uint64_t tail = (uint64_t)j | ((uint64_t)i << 8) | ((uint64_t)0x1fu << 16);
+	s[4 * 8 + lane] = tail;
+	s[20 * 8 + lane] = (uint64_t)0x80u << 56;
+}
+
+static inline void x8_absorb_seed_shake256(uint64_t s[25 * 8], unsigned lane, const uint8_t seed[32], uint8_t nonce) {
+	for (unsigned w = 0; w < 4; w++) s[w * 8 + lane] = load_le64(seed + 8u * w);
+	uint64_t tail = (uint64_t)nonce | ((uint64_t)0x1fu << 8);
+	s[4 * 8 + lane] = tail;
+	s[16 * 8 + lane] = (uint64_t)0x80u << 56;
+}
+
+static inline void x8_extract_168(const uint64_t s[25 * 8], unsigned lane, uint8_t out[168]) {
+	for (unsigned w = 0; w < 21; w++) store_le64(out + 8u * w, s[w * 8 + lane]);
+}
+
+static inline void x8_extract_128(const uint64_t s[25 * 8], unsigned lane, uint8_t out[128]) {
+	for (unsigned w = 0; w < 16; w++) store_le64(out + 8u * w, s[w * 8 + lane]);
+}
+
+static unsigned x8_finish_ntt_lane(poly *dst, unsigned ctr, const uint64_t s[25 * 8], unsigned lane) {
+	if (ctr >= 256) return ctr;
+	keccak_ctx kc;
+	for (unsigned k = 0; k < 25; k++) kc.s[k] = s[k * 8 + lane];
+	kc.rate = 168;
+	kc.pos = 168;
+	uint8_t extra[168];
+	while (ctr < 256) {
+		keccak_squeeze(&kc, extra, sizeof extra);
+		ctr = reject_sample_buf(dst, ctr, extra, sizeof extra);
+	}
+	return ctr;
+}
+
+/* Batch 9 matrix A SHAKE128 calls + 6 or 7 CBD SHAKE256 calls using 8-way AVX-512 Keccak.
+ * Only 4 x8 permutations for all 8+1 matrix A blocks and all 6 or 7 CBD polynomials. */
+static void gen_matrix_and_cbd_x8_avx512(polyvec a[MLKEM_K], const uint8_t rho[32], int transposed,
+                                         const uint8_t seed[32], poly *p0, poly *p1, poly *p2, poly *q0, poly *q1,
+                                         poly *q2, poly *e2) {
+	poly *b[8] = {&a[0].vec[0], &a[0].vec[1], &a[0].vec[2], &a[1].vec[0],
+	              &a[1].vec[1], &a[1].vec[2], &a[2].vec[0], &a[2].vec[1]};
+	uint8_t js[8], is[8];
+	if (transposed) {
+		js[0] = 0; is[0] = 0; js[1] = 0; is[1] = 1; js[2] = 0; is[2] = 2; js[3] = 1; is[3] = 0;
+		js[4] = 1; is[4] = 1; js[5] = 1; is[5] = 2; js[6] = 2; is[6] = 0; js[7] = 2; is[7] = 1;
+	} else {
+		js[0] = 0; is[0] = 0; js[1] = 1; is[1] = 0; js[2] = 2; is[2] = 0; js[3] = 0; is[3] = 1;
+		js[4] = 1; is[4] = 1; js[5] = 2; is[5] = 1; js[6] = 0; is[6] = 2; js[7] = 1; is[7] = 2;
+	}
+
+	_Alignas(64) uint64_t s[25 * 8];
+	memset(s, 0, sizeof s);
+	for (unsigned l = 0; l < 8; l++) x8_absorb_seed_shake128(s, l, rho, js[l], is[l]);
+
+	unsigned ctr[8] = {0};
+	uint8_t buf168[168];
+	for (unsigned blk = 0; blk < 3; blk++) {
+		hw_keccak_f1600_x8_avx512_asm(s);
+		for (unsigned l = 0; l < 8; l++) {
+			if (ctr[l] < 256) {
+				x8_extract_168(s, l, buf168);
+				ctr[l] = reject_sample_buf(b[l], ctr[l], buf168, sizeof buf168);
+			}
+		}
+	}
+	for (unsigned l = 0; l < 8; l++) x8_finish_ntt_lane(b[l], ctr[l], s, l);
+
+	/* Pack A[2,2] (lane 0) + all 6 or 7 CBD calls (lanes 1..7) into one 8-way perm. */
+	memset(s, 0, sizeof s);
+	x8_absorb_seed_shake128(s, 0, rho, 2, 2);
+	x8_absorb_seed_shake256(s, 1, seed, 0);
+	x8_absorb_seed_shake256(s, 2, seed, 1);
+	x8_absorb_seed_shake256(s, 3, seed, 2);
+	x8_absorb_seed_shake256(s, 4, seed, 3);
+	x8_absorb_seed_shake256(s, 5, seed, 4);
+	x8_absorb_seed_shake256(s, 6, seed, 5);
+	if (e2 != NULL) x8_absorb_seed_shake256(s, 7, seed, 6);
+	hw_keccak_f1600_x8_avx512_asm(s);
+
+	uint8_t buf128[128];
+	x8_extract_128(s, 1, buf128); cbd_eta2_from_buf(p0, buf128);
+	x8_extract_128(s, 2, buf128); cbd_eta2_from_buf(p1, buf128);
+	x8_extract_128(s, 3, buf128); cbd_eta2_from_buf(p2, buf128);
+	x8_extract_128(s, 4, buf128); cbd_eta2_from_buf(q0, buf128);
+	x8_extract_128(s, 5, buf128); cbd_eta2_from_buf(q1, buf128);
+	x8_extract_128(s, 6, buf128); cbd_eta2_from_buf(q2, buf128);
+	if (e2 != NULL) {
+		x8_extract_128(s, 7, buf128);
+		cbd_eta2_from_buf(e2, buf128);
+	}
+
+	/* Finish A[2,2] (already squeezed block 0 above). */
+	uint64_t a8_state[25];
+	for (unsigned k = 0; k < 25; k++) a8_state[k] = s[k * 8 + 0];
+	keccak_ctx kc;
+	memcpy(kc.s, a8_state, sizeof a8_state);
+	kc.rate = 168;
+	kc.pos = 0;
+	unsigned ctr8 = 0;
+	x8_extract_168(s, 0, buf168);
+	ctr8 = reject_sample_buf(&a[2].vec[2], ctr8, buf168, sizeof buf168);
+	kc.pos = 168;
+	while (ctr8 < 256) {
+		keccak_squeeze(&kc, buf168, sizeof buf168);
+		ctr8 = reject_sample_buf(&a[2].vec[2], ctr8, buf168, sizeof buf168);
+	}
+
+	mlkem_wipe(s, sizeof s);
+	mlkem_wipe(buf128, sizeof buf128);
+	mlkem_wipe(a8_state, sizeof a8_state);
 }
 
 /* Batch 9 matrix A SHAKE128 calls + 6 or 7 CBD SHAKE256 calls using 4-way AVX2 Keccak.
@@ -769,6 +941,7 @@ static void decaps_h_and_j_x2_avx2(uint8_t h_chk[32], uint8_t kbar[32], const ui
 	_Alignas(32) uint64_t s[25 * 4];
 	memset(s, 0, sizeof s);
 
+	int use_512 = mlkem768_avx512_active();
 	/* 8 full 136-byte blocks (1088 bytes) */
 	for (unsigned blk = 0; blk < 8; blk++) {
 		const uint8_t *e_ptr = ek + 136u * blk;
@@ -783,7 +956,8 @@ static void decaps_h_and_j_x2_avx2(uint8_t h_chk[32], uint8_t kbar[32], const ui
 			}
 			s[w * 4 + 1] ^= jw;
 		}
-		hw_keccak_f1600_x4_avx2_asm(s);
+		if (use_512) hw_keccak_f1600_x4_avx512_asm(s);
+		else hw_keccak_f1600_x4_avx2_asm(s);
 	}
 
 	/* Block 8 (final): ek has 96 bytes left (1184 - 1088), jbuf has 32 bytes left (1120 - 1088). */
@@ -797,7 +971,8 @@ static void decaps_h_and_j_x2_avx2(uint8_t h_chk[32], uint8_t kbar[32], const ui
 	s[4 * 4 + 1] ^= 0x1fULL;
 	s[16 * 4 + 1] ^= (uint64_t)0x80u << 56;
 
-	hw_keccak_f1600_x4_avx2_asm(s);
+	if (use_512) hw_keccak_f1600_x4_avx512_asm(s);
+	else hw_keccak_f1600_x4_avx2_asm(s);
 
 	x4_extract_32(s, 0, h_chk);
 	x4_extract_32(s, 1, kbar);
@@ -809,6 +984,10 @@ static void decaps_h_and_j_x2_avx2(uint8_t h_chk[32], uint8_t kbar[32], const ui
 
 static void poly_tobytes(uint8_t r[384], const poly *a) {
 #if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_poly_tobytes_avx512_asm(r, a->coeffs);
+		return;
+	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_poly_tobytes_avx2_asm(r, a->coeffs);
 		return;
@@ -862,6 +1041,12 @@ static void poly_tomsg(uint8_t msg[32], const poly *a) {
 }
 
 static void poly_compress4(uint8_t r[128], const poly *a) {
+#if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_poly_compress4_avx512_asm(r, a->coeffs);
+		return;
+	}
+#endif
 	poly t = *a;
 	poly_csubq(&t);
 	uint8_t tmp[8];
@@ -885,6 +1070,12 @@ static void poly_decompress4(poly *r, const uint8_t a[128]) {
 }
 
 static void polyvec_compress10(uint8_t r[960], const polyvec *a) {
+#if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_polyvec_compress10_avx512_asm(r, a->vec[0].coeffs);
+		return;
+	}
+#endif
 	uint16_t t[4];
 	unsigned out = 0;
 	for (unsigned i = 0; i < MLKEM_K; i++) {
@@ -930,6 +1121,10 @@ static void polyvec_ntt(polyvec *r) {
 
 static void polyvec_basemul_acc(poly *r, const polyvec *a, const polyvec *b) {
 #if defined(HW_MLKEM_X64_AVX2)
+	if (mlkem768_avx512_active()) {
+		hw_mlkem768_basemul_acc_avx512_asm(r->coeffs, a->vec[0].coeffs, b->vec[0].coeffs, MLKEM_ZETAS);
+		return;
+	}
 	if (hw_mlkem768_avx2_active()) {
 		hw_mlkem768_basemul_acc_avx2_asm(r->coeffs, a->vec[0].coeffs, b->vec[0].coeffs, MLKEM_ZETAS);
 		return;
@@ -965,7 +1160,10 @@ static void kpke_keygen(uint8_t ek[HW_MLKEM768_EK_LEN], uint8_t dkpke[1152], con
 
 	polyvec a[MLKEM_K], s, e, t;
 #if defined(HW_MLKEM_X64_AVX2)
-	if (hw_mlkem768_avx2_active()) {
+	if (mlkem768_avx512_active()) {
+		gen_matrix_and_cbd_x8_avx512(a, rho, 0, sigma, &s.vec[0], &s.vec[1], &s.vec[2], &e.vec[0], &e.vec[1],
+		                             &e.vec[2], NULL);
+	} else if (hw_mlkem768_avx2_active()) {
 		gen_matrix_and_cbd_x4(a, rho, 0, sigma, &s.vec[0], &s.vec[1], &s.vec[2], &e.vec[0], &e.vec[1], &e.vec[2],
 		                      NULL);
 	} else
@@ -1003,7 +1201,10 @@ static void kpke_encrypt(uint8_t ct[HW_MLKEM768_CT_LEN], const uint8_t ek[HW_MLK
 	poly e2, mu, v;
 	for (unsigned i = 0; i < MLKEM_K; i++) (void)poly_frombytes_check(&t.vec[i], ek + 384 * i, 0);
 #if defined(HW_MLKEM_X64_AVX2)
-	if (hw_mlkem768_avx2_active()) {
+	if (mlkem768_avx512_active()) {
+		gen_matrix_and_cbd_x8_avx512(at, ek + 1152, 1, coins, &y.vec[0], &y.vec[1], &y.vec[2], &e1.vec[0],
+		                             &e1.vec[1], &e1.vec[2], &e2);
+	} else if (hw_mlkem768_avx2_active()) {
 		gen_matrix_and_cbd_x4(at, ek + 1152, 1, coins, &y.vec[0], &y.vec[1], &y.vec[2], &e1.vec[0], &e1.vec[1],
 		                      &e1.vec[2], &e2);
 	} else

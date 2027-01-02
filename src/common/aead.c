@@ -667,7 +667,7 @@ static void poly_v4_base(poly1305 *p, const uint8_t *m, size_t n) {
 
 typedef int32_t i32x8 __attribute__((vector_size(32)));
 
-#if !(defined(__x86_64__) && defined(__ELF__))
+#if !(defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM))
 // Eight blocks of keystream XORed from in to out (512 bytes each), lane j of x[i] being word i
 // of block j. The words leave as 16-byte pieces: a 4x4 transpose within each half of four
 // vectors gives four consecutive words of one block per half.
@@ -721,7 +721,7 @@ __attribute__((target("avx2"), always_inline)) static inline void poly_mul_avx2(
 	       mul32_avx2(a[4], k[0]);
 }
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 #include <stddef.h>
 
 extern void hw_chacha20_v8_avx2_asm(const uint32_t st[16], const uint8_t *in, uint8_t *out);
@@ -733,6 +733,9 @@ extern int hw_chacha20poly1305_open_avx2_asm(const uint8_t key[32], const uint8_
                                              size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
 extern void hw_chacha20poly1305_seal_avx512ifma_asm(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad,
                                                     size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
+extern void hw_chacha20poly1305_seal_pieces_avx512ifma_asm(const uint8_t key[32], const uint8_t nonce[12],
+                                                           const uint8_t *aad, size_t aad_len, uint8_t *out,
+                                                           size_t len, const hw_aead_piece *pieces, size_t npieces);
 extern int hw_chacha20poly1305_open_avx512ifma_asm(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad,
                                                    size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
 extern void hw_gcm_vaes512_seal_asm(const hw_aes128gcm *g, const uint8_t nonce[12], const uint8_t *aad, size_t aad_len,
@@ -1664,7 +1667,7 @@ VAES_FN int gcm_vaes_open(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NON
 	return 0;
 }
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 static void gcm_vaes512_seal_pieces(const hw_aes128gcm *g, const uint8_t nonce[HW_AEAD_NONCE], const uint8_t *aad,
                                     size_t aad_len, uint8_t *out, size_t len, const hw_aead_piece *pieces,
                                     size_t npieces) {
@@ -2221,6 +2224,12 @@ extern int hw_gcm_arm64_open_asm(const hw_aes128gcm *g, const uint8_t nonce[12],
 extern void hw_chacha20_xor_neon_asm(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12],
                                      const uint8_t *in, uint8_t *out, size_t len);
 extern void hw_poly1305_neon_asm(const uint8_t key[32], const uint8_t *msg, size_t len, uint8_t tag[16]);
+extern void hw_poly1305_aead_neon_asm(const uint8_t poly_key[32], const uint8_t *aad, size_t aad_len, const uint8_t *ct,
+                                      size_t len, uint8_t tag[16]);
+extern void hw_chacha20poly1305_seal_neon_asm(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad,
+                                              size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
+extern int hw_chacha20poly1305_open_neon_asm(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad,
+                                             size_t aad_len, const uint8_t *in, size_t len, uint8_t *out);
 
 _Static_assert(offsetof(hw_aes128gcm, aes.rk) == 0, "aes_gcm_arm64.S expects aes.rk at offset 0");
 _Static_assert(offsetof(hw_aes128gcm, htable[4]) == 208, "aes_gcm_arm64.S expects htable[4] at offset 208");
@@ -3052,7 +3061,7 @@ static void poly_finish(poly1305 *p, uint8_t tag[16]) {
 }
 
 void hw_poly1305(const uint8_t key[32], const uint8_t *msg, size_t len, uint8_t tag[HW_AEAD_TAG]) {
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 	if (len >= 128 && aead_avx512ifma()) {
 		hw_poly1305_ifma_asm(key, msg, len, tag);
 		return;
@@ -3108,7 +3117,7 @@ void hw_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[HW_AEAD
                               size_t aad_len, const uint8_t *in, size_t len, uint8_t *out) {
 	uint32_t st[16];
 #if defined(__x86_64__)
-#if defined(__ELF__)
+#if defined(__ELF__) && !defined(HW_NO_ASM)
 	if (aead_avx512ifma()) {
 		hw_chacha20poly1305_seal_avx512ifma_asm(key, nonce, aad, aad_len, in, len, out);
 		return;
@@ -3141,12 +3150,17 @@ void hw_chacha20poly1305_seal(const uint8_t key[32], const uint8_t nonce[HW_AEAD
 		wipe(st, sizeof st);
 		return;
 	}
-#if defined(__ELF__)
+#if defined(__ELF__) && !defined(HW_NO_ASM)
 	if (aead_avx2()) {
 		hw_chacha20poly1305_seal_avx2_asm(key, nonce, aad, aad_len, in, len, out);
 		return;
 	}
 #endif
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+	if (arm_neon()) {
+		hw_chacha20poly1305_seal_neon_asm(key, nonce, aad, aad_len, in, len, out);
+		return;
+	}
 #endif
 	uint8_t buf[CHACHA_V8_BYTES];
 	size_t n = HW_MIN(len, (size_t)AEAD_HEAD);
@@ -3236,6 +3250,44 @@ void hw_chacha20poly1305_seal_pieces(const uint8_t key[32], const uint8_t nonce[
 		hw_chacha20poly1305_seal(key, nonce, aad, aad_len, pieces[0].src, len, out);
 		return;
 	}
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+	if (aead_avx512ifma()) {
+		hw_chacha20poly1305_seal_pieces_avx512ifma_asm(key, nonce, aad, aad_len, out, len, pieces, npieces);
+		return;
+	}
+#endif
+#if defined(__aarch64__) && !defined(HW_NO_ASM)
+	if (arm_neon()) {
+		// Derive one-time Poly1305 key (block 0) and first 192B keystream (blocks 1..3) in one call.
+		uint8_t poly_key[32], ks[256];
+		memset(ks, 0, sizeof ks);
+		hw_chacha20_xor_neon_asm(key, 0, nonce, ks, ks, sizeof ks);
+		memcpy(poly_key, ks, sizeof poly_key);
+		size_t pi = 0;
+		size_t take = HW_MIN(len, (size_t)192);
+		if (take) aead_scatter_xor(out, 0, take, ks + 64, pieces, npieces, &pi);
+		size_t off = take;
+		uint32_t ctr = 4;
+		while (off < len) {
+			size_t rem = len - off;
+			size_t chunk = rem >= 256 ? 256 : rem;
+			const uint8_t *src = NULL;
+			if (aead_chunk_contig(out, off, chunk, pieces, npieces, &pi, &src)) {
+				hw_chacha20_xor_neon_asm(key, ctr, nonce, src, out + off, chunk);
+			} else {
+				memset(ks, 0, chunk);
+				hw_chacha20_xor_neon_asm(key, ctr, nonce, ks, ks, chunk);
+				aead_scatter_xor(out, off, chunk, ks, pieces, npieces, &pi);
+			}
+			ctr += (uint32_t)((chunk + 63) / 64);
+			off += chunk;
+		}
+		hw_poly1305_aead_neon_asm(poly_key, aad, aad_len, out, len, out + len);
+		wipe(poly_key, sizeof poly_key);
+		wipe(ks, sizeof ks);
+		return;
+	}
+#endif
 	uint32_t st[16];
 	poly1305 p;
 	poly_rk_cache rk = {0};
@@ -3256,14 +3308,14 @@ void hw_chacha20poly1305_seal_pieces(const uint8_t key[32], const uint8_t nonce[
 		while (len - off >= CHACHA_V16_BYTES) {
 			const uint8_t *src = NULL;
 			if (aead_chunk_contig(out, off, CHACHA_V16_BYTES, pieces, npieces, &pi, &src)) {
-#if defined(__ELF__)
+#if defined(__ELF__) && !defined(HW_NO_ASM)
 				hw_chacha20_v16_avx512_asm(st, src, out + off);
 #else
 				chacha_v16_avx512(st, src, out + off);
 #endif
 			} else {
 				memset(ks, 0, sizeof ks);
-#if defined(__ELF__)
+#if defined(__ELF__) && !defined(HW_NO_ASM)
 				hw_chacha20_v16_avx512_asm(st, ks, ks);
 #else
 				chacha_v16_avx512(st, ks, ks);
@@ -3352,7 +3404,7 @@ int hw_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[HW_AEAD_
 	uint32_t st[16];
 	uint8_t tag[16];
 #if defined(__x86_64__)
-#if defined(__ELF__)
+#if defined(__ELF__) && !defined(HW_NO_ASM)
 	if (aead_avx512ifma()) {
 		return hw_chacha20poly1305_open_avx512ifma_asm(key, nonce, aad, aad_len, in, len, out);
 	}
@@ -3394,9 +3446,13 @@ int hw_chacha20poly1305_open(const uint8_t key[32], const uint8_t nonce[HW_AEAD_
 		wipe(st, sizeof st);
 		return ok ? 0 : -1;
 	}
-#if defined(__ELF__)
+#if defined(__ELF__) && !defined(HW_NO_ASM)
 	if (aead_avx2()) return hw_chacha20poly1305_open_avx2_asm(key, nonce, aad, aad_len, in, len, out);
 #endif
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+	if (arm_neon()) {
+		return hw_chacha20poly1305_open_neon_asm(key, nonce, aad, aad_len, in, len, out);
+	}
 #endif
 	uint8_t buf[CHACHA_V8_BYTES];
 	size_t n = HW_MIN(len, (size_t)AEAD_HEAD);

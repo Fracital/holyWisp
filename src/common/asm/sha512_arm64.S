@@ -1,25 +1,141 @@
 /*
- * src/common/asm/sha512_arm64.S - AArch64 ARMv8-A SHA-512 multi-block compression kernel.
+ * src/common/asm/sha512_arm64.S - AArch64 SHA-512 multi-block compression kernels.
  *
  * Supports both Linux ELF (aarch64-linux-gnu/musl) and macOS Mach-O (aarch64-macos).
- * Uses baseline ARMv8-A fused barrel-shifter ops (ror + eor/lsl/lsr) and NEON rev64
- * byte-swap so it runs fast on every ARMv8-A+ CPU (including older Cortex/Graviton cores
- * without FEAT_SHA512 and Apple Silicon).
+ * Exports two entry points selected at runtime in sha512.c:
+ *   1. hw_sha512_blocks_arm64_sha512_asm (ARMv8.2-A FEAT_SHA512: sha512h/h2/su0/su1)
+ *      Gated by getauxval(AT_HWCAP) & HWCAP_SHA512 (Linux) or
+ *      hw.optional.armv8_2_sha512 / FEAT_SHA512 (macOS).
+ *   2. hw_sha512_blocks_arm64_asm (baseline ARMv8-A barrel-shifter + NEON rev64)
+ *      Used on older ARM64 CPUs without FEAT_SHA512 (e.g. Snapdragon 835 / MSM8998).
  *
- * C declaration:
+ * C declarations:
+ *   void hw_sha512_blocks_arm64_sha512_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
  *   void hw_sha512_blocks_arm64_asm(uint64_t h[8], const uint8_t *data, size_t blocks);
  *     x0 = h[8]
  *     x1 = data pointer
  *     x2 = number of 128-byte blocks
  *
- * Stack frame: 640 bytes for message schedule W[80] + saved callee-saved registers.
- * Register x18 is never touched (reserved on Darwin). Stack stays 16-byte aligned.
+ * Register x18/w18 is never touched (reserved on Darwin). Stack stays 16-byte aligned.
  */
 #if defined(__aarch64__) && !defined(HW_NO_ASM)
 
 #include "asm_macros.h"
 
-.arch armv8-a
+.arch armv8.2-a+sha3
+
+/*
+ * Two SHA-512 rounds using ARMv8.2-A FEAT_SHA512 instructions.
+ * Verified on S22 (Cortex-X2) silicon:
+ *   SHA512SU0 Vd.2D, Vn.2D:         d[0] = d[0] + sig0(d[1]), d[1] = d[1] + sig0(n[0])
+ *   SHA512SU1 Vd.2D, Vn.2D, Vm.2D:  d[0] = d[0] + sig1(n[0]) + m[0], d[1] = d[1] + sig1(n[1]) + m[1]
+ *   SHA512H   Qd, Qn, Vm.2D:        t0 = Ch(y[1],x[0],x[1])+S1(y[1])+w[1]; tmp=t0+y[0];
+ *                                   t1 = Ch(tmp,y[1],x[0])+S1(tmp)+w[0];   d = [t1, t0]
+ *   SHA512H2  Qd, Qn, Vm.2D:        a0 = Maj(y[0],y[1],x[0])+S0(y[0])+w[1];
+ *                                   a1 = Maj(a0,y[0],y[1])+S0(a0)+w[0];    d = [a1, a0]
+ *
+ * State layout (lane0 = [63:0], lane1 = [127:64]):
+ *   ab = [a, b], cd = [c, d], ef = [e, f], gh = [g, h]
+ * Writes new_ab = [a_new1, a_new0] into gh and new_ef = [e_new1, e_new0] into cd.
+ * Rotating (ab, cd, ef, gh) across 4 calls uses zero state copies.
+ * Wait: H2 takes q-register name (q24..q27), so pass q-prefix or copy cd -> q21.
+ */
+.macro SHA512_HW_PAIR_Q vab, qab, vcd, qcd, vef, qef, vhg, qhg, m, k, m1, m4, m5, m7, do_sched
+	add	v16.2d, \m\().2d, \k\().2d
+	ext	v18.16b, \vef\().16b, \vhg\().16b, #8	/* x = [f, g] */
+	ext	v19.16b, \vcd\().16b, \vef\().16b, #8	/* y = [d, e] */
+	ext	v17.16b, v16.16b, v16.16b, #8		/* [W[t+1]+K[t+1], W[t]+K[t]] */
+	add	\vhg\().2d, \vhg\().2d, v17.2d		/* w = [g+W[t+1]+K[t+1], h+W[t]+K[t]] */
+.if \do_sched
+	sha512su0 \m\().2d, \m1\().2d
+.endif
+	sha512h	\qhg, q18, v19.2d			/* qhg = [t1_1, t1_0] */
+.if \do_sched
+	ext	v17.16b, \m4\().16b, \m5\().16b, #8
+.endif
+	add	v20.2d, \vhg\().2d, \vcd\().2d		/* new ef = [c+t1_1, d+t1_0] */
+	sha512h2 \qhg, \qcd, \vab\().2d			/* qhg = [a_new1, a_new0] */
+.if \do_sched
+	sha512su1 \m\().2d, \m7\().2d, v17.2d
+.endif
+	mov	\vcd\().16b, v20.16b
+.endm
+
+FUNC_START SYM(hw_sha512_blocks_arm64_sha512_asm), 4
+	cbz	x2, LSYM(s512hw_ret)
+
+	/* Save callee-saved SIMD registers? Only caller-saved v0..v7 and v16..v31 used. */
+	ldp	q0, q1, [x0]
+	ldp	q2, q3, [x0, #32]
+	LOAD_ADDR x3, LSYM(sha512_k)
+
+	.p2align 4
+LSYM(s512hw_loop):
+	mov	v24.16b, v0.16b
+	mov	v25.16b, v1.16b
+	mov	v26.16b, v2.16b
+	mov	v27.16b, v3.16b
+
+	ldp	q4, q5, [x1, #0]
+	ldp	q6, q7, [x1, #32]
+	ldp	q16, q17, [x1, #64]
+	ldp	q18, q19, [x1, #96]
+	rev64	v4.16b, v4.16b			/* m0 = W[0..1] */
+	rev64	v5.16b, v5.16b			/* m1 = W[2..3] */
+	rev64	v6.16b, v6.16b			/* m2 = W[4..5] */
+	rev64	v7.16b, v7.16b			/* m3 = W[6..7] */
+	rev64	v28.16b, v16.16b		/* m4 = W[8..9] */
+	rev64	v29.16b, v17.16b		/* m5 = W[10..11] */
+	rev64	v30.16b, v18.16b		/* m6 = W[12..13] */
+	rev64	v31.16b, v19.16b		/* m7 = W[14..15] */
+	add	x1, x1, #128
+
+	mov	x4, x3
+	mov	x5, #4
+	.p2align 4
+LSYM(s512hw_mid):
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v4,  v22, v5,  v28, v29, v31, 1
+	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v5,  v23, v6,  v29, v30, v4,  1
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v6,  v22, v7,  v30, v31, v5,  1
+	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v7,  v23, v28, v31, v4,  v6,  1
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v28, v22, v29, v4,  v5,  v7,  1
+	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v29, v23, v30, v5,  v6,  v28, 1
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v30, v22, v31, v6,  v7,  v29, 1
+	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v31, v23, v4,  v7,  v28, v30, 1
+	subs	x5, x5, #1
+	b.ne	LSYM(s512hw_mid)
+
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v4,  v22, v5,  v28, v29, v31, 0
+	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v5,  v23, v6,  v29, v30, v4,  0
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v6,  v22, v7,  v30, v31, v5,  0
+	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v7,  v23, v28, v31, v4,  v6,  0
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v28, v22, v29, v4,  v5,  v7,  0
+	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v29, v23, v30, v5,  v6,  v28, 0
+	ldp	q22, q23, [x4], #32
+	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v30, v22, v31, v6,  v7,  v29, 0
+	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v31, v23, v4,  v7,  v28, v30, 0
+
+	add	v0.2d, v0.2d, v24.2d
+	add	v1.2d, v1.2d, v25.2d
+	add	v2.2d, v2.2d, v26.2d
+	add	v3.2d, v3.2d, v27.2d
+
+	subs	x2, x2, #1
+	b.ne	LSYM(s512hw_loop)
+
+	stp	q0, q1, [x0]
+	stp	q2, q3, [x0, #32]
+
+LSYM(s512hw_ret):
+	ret
+FUNC_END SYM(hw_sha512_blocks_arm64_sha512_asm)
 
 /* One SHA-512 round using fused ARM64 barrel-shifter rotations.
  * Scratch: x15, x16, x17, x19, x20. K ptr: x21. W base: sp. */

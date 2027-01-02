@@ -23,6 +23,11 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(__linux__) || defined(__APPLE__)
+#include <dlfcn.h>
+#define HW_BENCH_HAVE_DLOPEN 1
+#endif
+
 #define MAX_BUF (1024u * 1024u + 64u)
 
 static volatile uint64_t g_sink = 0;
@@ -437,30 +442,189 @@ static void bench_chacha(const bench_cfg *cfg, uint8_t *pt, uint8_t *ct, uint8_t
 	}
 }
 
+/* ---------- Optional runtime OpenSSL (libcrypto) loader ---------- */
+
+#if defined(HW_BENCH_HAVE_DLOPEN)
+typedef struct ossl_md ossl_md;
+typedef struct ossl_md_ctx ossl_md_ctx;
+typedef struct ossl_pkey ossl_pkey;
+typedef struct ossl_pkey_ctx ossl_pkey_ctx;
+typedef struct ossl_cipher ossl_cipher;
+typedef struct ossl_cipher_ctx ossl_cipher_ctx;
+
+#define OSSL_VERSION_STRING      6
+#define OSSL_EVP_PKEY_ED25519    1087
+#define OSSL_CTRL_AEAD_SET_IVLEN 0x9
+#define OSSL_CTRL_AEAD_GET_TAG   0x10
+#define OSSL_CTRL_AEAD_SET_TAG   0x11
+
+typedef struct ossl_api {
+	void *dl;
+	int ok;
+	const char *(*version)(int);
+	const ossl_md *(*sha256)(void);
+	int (*digest)(const void *, size_t, unsigned char *, unsigned int *, const ossl_md *, void *);
+	ossl_md_ctx *(*md_ctx_new)(void);
+	void (*md_ctx_free)(ossl_md_ctx *);
+	ossl_pkey *(*pkey_raw_pub)(int, void *, const unsigned char *, size_t);
+	void (*pkey_free)(ossl_pkey *);
+	int (*dv_init)(ossl_md_ctx *, ossl_pkey_ctx **, const ossl_md *, void *, ossl_pkey *);
+	int (*dv)(ossl_md_ctx *, const unsigned char *, size_t, const unsigned char *, size_t);
+	ossl_cipher_ctx *(*c_ctx_new)(void);
+	void (*c_ctx_free)(ossl_cipher_ctx *);
+	int (*c_ctx_ctrl)(ossl_cipher_ctx *, int, int, void *);
+	const ossl_cipher *(*aes_128_gcm)(void);
+	const ossl_cipher *(*aes_256_gcm)(void);
+	const ossl_cipher *(*chacha20_poly1305)(void);
+	int (*enc_init)(ossl_cipher_ctx *, const ossl_cipher *, void *, const unsigned char *, const unsigned char *);
+	int (*enc_upd)(ossl_cipher_ctx *, unsigned char *, int *, const unsigned char *, int);
+	int (*enc_fin)(ossl_cipher_ctx *, unsigned char *, int *);
+	int (*dec_init)(ossl_cipher_ctx *, const ossl_cipher *, void *, const unsigned char *, const unsigned char *);
+	int (*dec_upd)(ossl_cipher_ctx *, unsigned char *, int *, const unsigned char *, int);
+	int (*dec_fin)(ossl_cipher_ctx *, unsigned char *, int *);
+} ossl_api;
+
+static int ossl_sym(void *dl, const char *name, void *dst_fn) {
+	void *p = dlsym(dl, name);
+	if (!p) return -1;
+	memcpy(dst_fn, &p, sizeof(p));
+	return 0;
+}
+
+static void ossl_load(ossl_api *o) {
+	memset(o, 0, sizeof(*o));
+	static const char *const libs[] = {
+		"libcrypto.so.4",
+		"libcrypto.so.3",
+		"libcrypto.so",
+		"libcrypto.dylib",
+	};
+	for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
+		o->dl = dlopen(libs[i], RTLD_LAZY);
+		if (o->dl) break;
+	}
+	if (!o->dl) return;
+	if (ossl_sym(o->dl, "OpenSSL_version", &o->version) != 0 ||
+	    ossl_sym(o->dl, "EVP_sha256", &o->sha256) != 0 ||
+	    ossl_sym(o->dl, "EVP_Digest", &o->digest) != 0 ||
+	    ossl_sym(o->dl, "EVP_MD_CTX_new", &o->md_ctx_new) != 0 ||
+	    ossl_sym(o->dl, "EVP_MD_CTX_free", &o->md_ctx_free) != 0 ||
+	    ossl_sym(o->dl, "EVP_PKEY_new_raw_public_key", &o->pkey_raw_pub) != 0 ||
+	    ossl_sym(o->dl, "EVP_PKEY_free", &o->pkey_free) != 0 ||
+	    ossl_sym(o->dl, "EVP_DigestVerifyInit", &o->dv_init) != 0 ||
+	    ossl_sym(o->dl, "EVP_DigestVerify", &o->dv) != 0 ||
+	    ossl_sym(o->dl, "EVP_CIPHER_CTX_new", &o->c_ctx_new) != 0 ||
+	    ossl_sym(o->dl, "EVP_CIPHER_CTX_free", &o->c_ctx_free) != 0 ||
+	    ossl_sym(o->dl, "EVP_CIPHER_CTX_ctrl", &o->c_ctx_ctrl) != 0 ||
+	    ossl_sym(o->dl, "EVP_aes_128_gcm", &o->aes_128_gcm) != 0 ||
+	    ossl_sym(o->dl, "EVP_aes_256_gcm", &o->aes_256_gcm) != 0 ||
+	    ossl_sym(o->dl, "EVP_chacha20_poly1305", &o->chacha20_poly1305) != 0 ||
+	    ossl_sym(o->dl, "EVP_EncryptInit_ex", &o->enc_init) != 0 ||
+	    ossl_sym(o->dl, "EVP_EncryptUpdate", &o->enc_upd) != 0 ||
+	    ossl_sym(o->dl, "EVP_EncryptFinal_ex", &o->enc_fin) != 0 ||
+	    ossl_sym(o->dl, "EVP_DecryptInit_ex", &o->dec_init) != 0 ||
+	    ossl_sym(o->dl, "EVP_DecryptUpdate", &o->dec_upd) != 0 ||
+	    ossl_sym(o->dl, "EVP_DecryptFinal_ex", &o->dec_fin) != 0) {
+		dlclose(o->dl);
+		memset(o, 0, sizeof(*o));
+		return;
+	}
+	o->ok = 1;
+}
+
+static void ossl_close(ossl_api *o) {
+	if (o->dl) dlclose(o->dl);
+	memset(o, 0, sizeof(*o));
+}
+#else
+typedef struct ossl_api {
+	int ok;
+} ossl_api;
+static void ossl_load(ossl_api *o) {
+	o->ok = 0;
+}
+static void ossl_close(ossl_api *o) {
+	(void)o;
+}
+#endif
+
+static inline void bench_build_nonce(const uint8_t iv[HW_AEAD_NONCE], uint64_t seq, uint8_t out[HW_AEAD_NONCE]) {
+	uint32_t head;
+	uint64_t tail;
+	memcpy(&head, iv, 4);
+	memcpy(&tail, iv + 4, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	tail ^= __builtin_bswap64(seq);
+#else
+	for (size_t i = 0; i < 8; i++) {
+		out[11 - i] = (uint8_t)(iv[11 - i] ^ (seq >> (8 * i)));
+	}
+	memcpy(out, &head, 4);
+	return;
+#endif
+	memcpy(out, &head, 4);
+	memcpy(out + 4, &tail, 8);
+}
+
 /* ---------- SHA-256 benchmark ---------- */
 
-static void bench_sha256(const bench_cfg *cfg, const uint8_t *pt) {
-	static const size_t sizes[] = {64, 1024, 65536};
+static void bench_sha256(const bench_cfg *cfg, const uint8_t *pt, const ossl_api *ossl) {
+	static const size_t sizes[] = {64, 1024, 1400, 16384, 65536, 1048576};
 	uint8_t digest[HW_SHA256_LEN];
 	for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
 		size_t sz = sizes[si];
 		char name[64];
 		snprintf(name, sizeof(name), "sha256_%zuB", sz);
-		if (!want_bench(cfg, name))
-			continue;
-		uint64_t batch = batch_for_size(sz);
-		uint64_t iters = 0;
-		uint64_t t0 = now_ns();
-		do {
-			for (uint64_t i = 0; i < batch; i++) {
+		if (want_bench(cfg, name)) {
+			uint64_t batch = batch_for_size(sz);
+			uint64_t iters = 0;
+			uint64_t t0 = now_ns();
+			do {
+				for (uint64_t i = 0; i < batch; i++) {
+					hw_sha256(pt, sz, digest);
+					g_sink += digest[0];
+				}
+				iters += batch;
+			} while (now_ns() - t0 < cfg->target_ns);
+			uint64_t dt = now_ns() - t0;
+			double gbs = ((double)iters * (double)sz) / (double)dt;
+			report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+		}
+#if defined(HW_BENCH_HAVE_DLOPEN)
+		if (ossl->ok) {
+			snprintf(name, sizeof(name), "openssl_sha256_%zuB", sz);
+			if (want_bench(cfg, name)) {
+				const ossl_md *md = ossl->sha256();
+				uint8_t o_digest[32];
+				unsigned int o_len = 0;
 				hw_sha256(pt, sz, digest);
-				g_sink += digest[0];
+				if (ossl->digest(pt, sz, o_digest, &o_len, md, NULL) != 1 || o_len != 32 ||
+				    memcmp(digest, o_digest, 32) != 0) {
+					fprintf(stderr, "bench: openssl sha256 mismatch at %zu\n", sz);
+					exit(1);
+				}
+				uint64_t batch = batch_for_size(sz);
+				uint64_t iters = 0;
+				uint64_t t0 = now_ns();
+				do {
+					for (uint64_t i = 0; i < batch; i++) {
+						unsigned int dl = 0;
+						if (ossl->digest(pt, sz, o_digest, &dl, md, NULL) != 1) {
+							fprintf(stderr, "bench: openssl EVP_Digest failed at %zu\n", sz);
+							exit(1);
+						}
+						g_sink += o_digest[0];
+					}
+					iters += batch;
+				} while (now_ns() - t0 < cfg->target_ns);
+				uint64_t dt = now_ns() - t0;
+				double gbs = ((double)iters * (double)sz) / (double)dt;
+				report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
 			}
-			iters += batch;
-		} while (now_ns() - t0 < cfg->target_ns);
-		uint64_t dt = now_ns() - t0;
-		double gbs = ((double)iters * (double)sz) / (double)dt;
-		report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+		}
+#else
+		(void)ossl;
+#endif
 	}
 }
 
@@ -612,9 +776,7 @@ static void bench_base64_decode(const bench_cfg *cfg, const uint8_t *pt) {
 	free(dec);
 }
 
-static void bench_ed25519_verify(const bench_cfg *cfg) {
-	if (!want_bench(cfg, "ed25519_verify"))
-		return;
+static void bench_ed25519_verify(const bench_cfg *cfg, const ossl_api *ossl) {
 	static const uint8_t pub[32] = {
 		0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
 		0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
@@ -625,23 +787,362 @@ static void bench_ed25519_verify(const bench_cfg *cfg) {
 		0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e, 0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b,
 		0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24, 0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
 	};
-	if (hw_ed25519_verify(sig, (const uint8_t *)"", 0, pub) != 0) {
-		fprintf(stderr, "bench: hw_ed25519_verify RFC 8032 check failed\n");
-		exit(1);
-	}
-	uint64_t iters = 0, batch = 16;
-	uint64_t t0 = now_ns();
-	do {
-		for (uint64_t i = 0; i < batch; i++) {
-			int rc = hw_ed25519_verify(sig, (const uint8_t *)"", 0, pub);
-			g_sink += (uint64_t)(rc == 0);
+	if (want_bench(cfg, "ed25519_verify")) {
+		if (hw_ed25519_verify(sig, (const uint8_t *)"", 0, pub) != 0) {
+			fprintf(stderr, "bench: hw_ed25519_verify RFC 8032 check failed\n");
+			exit(1);
 		}
-		iters += batch;
-	} while (now_ns() - t0 < cfg->target_ns);
-	uint64_t dt = now_ns() - t0;
-	double ops_s = (double)iters / ((double)dt * 1e-9);
-	double us_op = (double)dt * 1e-3 / (double)iters;
-	report_result(cfg, "ed25519_verify", "ops/s", ops_s, us_op, "us/op");
+		uint64_t iters = 0, batch = 16;
+		uint64_t t0 = now_ns();
+		do {
+			for (uint64_t i = 0; i < batch; i++) {
+				int rc = hw_ed25519_verify(sig, (const uint8_t *)"", 0, pub);
+				g_sink += (uint64_t)(rc == 0);
+			}
+			iters += batch;
+		} while (now_ns() - t0 < cfg->target_ns);
+		uint64_t dt = now_ns() - t0;
+		double ops_s = (double)iters / ((double)dt * 1e-9);
+		double us_op = (double)dt * 1e-3 / (double)iters;
+		report_result(cfg, "ed25519_verify", "ops/s", ops_s, us_op, "us/op");
+	}
+#if defined(HW_BENCH_HAVE_DLOPEN)
+	if (ossl->ok && want_bench(cfg, "openssl_ed25519_verify")) {
+		ossl_pkey *pk = ossl->pkey_raw_pub(OSSL_EVP_PKEY_ED25519, NULL, pub, sizeof(pub));
+		ossl_md_ctx *mctx = ossl->md_ctx_new();
+		if (!pk || !mctx || ossl->dv_init(mctx, NULL, NULL, NULL, pk) != 1 ||
+		    ossl->dv(mctx, sig, sizeof(sig), (const unsigned char *)"", 0) != 1) {
+			fprintf(stderr, "bench: openssl ed25519_verify setup failed\n");
+			if (mctx) ossl->md_ctx_free(mctx);
+			if (pk) ossl->pkey_free(pk);
+			exit(1);
+		}
+		uint64_t iters = 0, batch = 16;
+		uint64_t t0 = now_ns();
+		do {
+			for (uint64_t i = 0; i < batch; i++) {
+				if (ossl->dv_init(mctx, NULL, NULL, NULL, pk) != 1 ||
+				    ossl->dv(mctx, sig, sizeof(sig), (const unsigned char *)"", 0) != 1) {
+					fprintf(stderr, "bench: openssl ed25519_verify failed\n");
+					exit(1);
+				}
+				g_sink += 1;
+			}
+			iters += batch;
+		} while (now_ns() - t0 < cfg->target_ns);
+		uint64_t dt = now_ns() - t0;
+		double ops_s = (double)iters / ((double)dt * 1e-9);
+		double us_op = (double)dt * 1e-3 / (double)iters;
+		report_result(cfg, "openssl_ed25519_verify", "ops/s", ops_s, us_op, "us/op");
+		ossl->md_ctx_free(mctx);
+		ossl->pkey_free(pk);
+	}
+#else
+	(void)ossl;
+#endif
+}
+
+/* ---------- TLS 1.3 16 KiB record framing + seal/open benchmark ---------- */
+
+static void bench_tls13_record_16k(const bench_cfg *cfg, const uint8_t *pt, uint8_t *rec, uint8_t *dec,
+                                   const ossl_api *ossl) {
+	static const size_t pt_len = 16384u;
+	static const size_t inner_len = 16384u + 1u;
+	static const size_t ct_len = 16384u + 1u + HW_AEAD_TAG;
+	uint8_t key[32], iv[HW_AEAD_NONCE], nonce[HW_AEAD_NONCE];
+	fill_pattern(key, sizeof(key), 0x31415926u);
+	fill_pattern(iv, sizeof(iv), 0x27182818u);
+
+	hw_aes128gcm g128;
+	hw_aes256gcm g256;
+	hw_aes128gcm_init(&g128, key);
+	hw_aes256gcm_init(&g256, key);
+
+	static const char *const cnames[3] = {"aes128gcm", "aes256gcm", "chacha20"};
+	for (int ci = 0; ci < 3; ci++) {
+		char name[80];
+		uint64_t seq = 0;
+		uint64_t batch = 64;
+
+		snprintf(name, sizeof(name), "tls13_record_16k_seal_%s", cnames[ci]);
+		if (want_bench(cfg, name)) {
+			uint64_t iters = 0;
+			uint64_t t0 = now_ns();
+			do {
+				for (uint64_t i = 0; i < batch; i++) {
+					rec[0] = 23u;
+					rec[1] = 0x03u;
+					rec[2] = 0x03u;
+					rec[3] = (uint8_t)(ct_len >> 8);
+					rec[4] = (uint8_t)(ct_len & 0xffu);
+					rec[5 + pt_len] = 23u;
+					bench_build_nonce(iv, seq++, nonce);
+					hw_aead_piece piece = {.at = 0, .len = pt_len, .src = pt};
+					if (ci == 0) {
+						hw_aes128gcm_seal_pieces(&g128, nonce, rec, 5, rec + 5, inner_len, &piece, 1);
+					} else if (ci == 1) {
+						hw_aes256gcm_seal_pieces(&g256, nonce, rec, 5, rec + 5, inner_len, &piece, 1);
+					} else {
+						hw_chacha20poly1305_seal_pieces(key, nonce, rec, 5, rec + 5, inner_len, &piece, 1);
+					}
+					g_sink += rec[5 + pt_len + 1];
+				}
+				iters += batch;
+			} while (now_ns() - t0 < cfg->target_ns);
+			uint64_t dt = now_ns() - t0;
+			double gbs = ((double)iters * (double)pt_len) / (double)dt;
+			report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+		}
+
+		/* Prepare valid record for open verification + benchmark. */
+		rec[0] = 23u;
+		rec[1] = 0x03u;
+		rec[2] = 0x03u;
+		rec[3] = (uint8_t)(ct_len >> 8);
+		rec[4] = (uint8_t)(ct_len & 0xffu);
+		rec[5 + pt_len] = 23u;
+		uint64_t open_seq = 42u;
+		bench_build_nonce(iv, open_seq, nonce);
+		hw_aead_piece piece = {.at = 0, .len = pt_len, .src = pt};
+		if (ci == 0) {
+			hw_aes128gcm_seal_pieces(&g128, nonce, rec, 5, rec + 5, inner_len, &piece, 1);
+		} else if (ci == 1) {
+			hw_aes256gcm_seal_pieces(&g256, nonce, rec, 5, rec + 5, inner_len, &piece, 1);
+		} else {
+			hw_chacha20poly1305_seal_pieces(key, nonce, rec, 5, rec + 5, inner_len, &piece, 1);
+		}
+
+		snprintf(name, sizeof(name), "tls13_record_16k_open_%s", cnames[ci]);
+		if (want_bench(cfg, name)) {
+			uint64_t iters = 0;
+			uint64_t t0 = now_ns();
+			do {
+				for (uint64_t i = 0; i < batch; i++) {
+					bench_build_nonce(iv, open_seq, nonce);
+					int rc = -1;
+					if (ci == 0) {
+						rc = hw_aes128gcm_open(&g128, nonce, rec, 5, rec + 5, ct_len, dec);
+					} else if (ci == 1) {
+						rc = hw_aes256gcm_open(&g256, nonce, rec, 5, rec + 5, ct_len, dec);
+					} else {
+						rc = hw_chacha20poly1305_open(key, nonce, rec, 5, rec + 5, ct_len, dec);
+					}
+					if (rc != 0 || dec[pt_len] != 23u) {
+						fprintf(stderr, "bench: tls13_record_16k_open_%s failed\n", cnames[ci]);
+						exit(1);
+					}
+					size_t end = inner_len;
+					while (end > 0 && dec[end - 1] == 0) end--;
+					g_sink += end + dec[0];
+				}
+				iters += batch;
+			} while (now_ns() - t0 < cfg->target_ns);
+			uint64_t dt = now_ns() - t0;
+			double gbs = ((double)iters * (double)pt_len) / (double)dt;
+			report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+		}
+
+#if defined(HW_BENCH_HAVE_DLOPEN)
+		if (ossl->ok) {
+			const ossl_cipher *cipher = (ci == 0) ? ossl->aes_128_gcm()
+			                                      : (ci == 1 ? ossl->aes_256_gcm() : ossl->chacha20_poly1305());
+			ossl_cipher_ctx *ctx = ossl->c_ctx_new();
+			if (!ctx || !cipher) {
+				fprintf(stderr, "bench: openssl cipher ctx init failed\n");
+				exit(1);
+			}
+			uint8_t *ossl_pt = dec + inner_len + 64u;
+			memcpy(ossl_pt, pt, pt_len);
+			ossl_pt[pt_len] = 23u;
+
+			snprintf(name, sizeof(name), "openssl_tls13_record_16k_seal_%s", cnames[ci]);
+			if (want_bench(cfg, name)) {
+				if (ossl->enc_init(ctx, cipher, NULL, key, NULL) != 1 ||
+				    ossl->c_ctx_ctrl(ctx, OSSL_CTRL_AEAD_SET_IVLEN, HW_AEAD_NONCE, NULL) != 1) {
+					fprintf(stderr, "bench: openssl enc_init failed for %s\n", cnames[ci]);
+					exit(1);
+				}
+				uint64_t oseq = 0;
+				uint64_t iters = 0;
+				uint64_t t0 = now_ns();
+				do {
+					for (uint64_t i = 0; i < batch; i++) {
+						int outl = 0, finl = 0;
+						rec[0] = 23u;
+						rec[1] = 0x03u;
+						rec[2] = 0x03u;
+						rec[3] = (uint8_t)(ct_len >> 8);
+						rec[4] = (uint8_t)(ct_len & 0xffu);
+						bench_build_nonce(iv, oseq++, nonce);
+						if (ossl->enc_init(ctx, NULL, NULL, NULL, nonce) != 1 ||
+						    ossl->enc_upd(ctx, NULL, &outl, rec, 5) != 1 ||
+						    ossl->enc_upd(ctx, rec + 5, &outl, ossl_pt, (int)inner_len) != 1 ||
+						    ossl->enc_fin(ctx, rec + 5 + outl, &finl) != 1 ||
+						    ossl->c_ctx_ctrl(ctx, OSSL_CTRL_AEAD_GET_TAG, HW_AEAD_TAG,
+						                     rec + 5 + inner_len) != 1) {
+							fprintf(stderr, "bench: openssl seal failed for %s\n", cnames[ci]);
+							exit(1);
+						}
+						g_sink += rec[5 + pt_len + 1];
+					}
+					iters += batch;
+				} while (now_ns() - t0 < cfg->target_ns);
+				uint64_t dt = now_ns() - t0;
+				double gbs = ((double)iters * (double)pt_len) / (double)dt;
+				report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+			}
+
+			/* Seal one record with OpenSSL for open benchmark. */
+			{
+				int outl = 0, finl = 0;
+				rec[0] = 23u;
+				rec[1] = 0x03u;
+				rec[2] = 0x03u;
+				rec[3] = (uint8_t)(ct_len >> 8);
+				rec[4] = (uint8_t)(ct_len & 0xffu);
+				bench_build_nonce(iv, open_seq, nonce);
+				if (ossl->enc_init(ctx, cipher, NULL, key, nonce) != 1 ||
+				    ossl->c_ctx_ctrl(ctx, OSSL_CTRL_AEAD_SET_IVLEN, HW_AEAD_NONCE, NULL) != 1 ||
+				    ossl->enc_init(ctx, NULL, NULL, NULL, nonce) != 1 ||
+				    ossl->enc_upd(ctx, NULL, &outl, rec, 5) != 1 ||
+				    ossl->enc_upd(ctx, rec + 5, &outl, ossl_pt, (int)inner_len) != 1 ||
+				    ossl->enc_fin(ctx, rec + 5 + outl, &finl) != 1 ||
+				    ossl->c_ctx_ctrl(ctx, OSSL_CTRL_AEAD_GET_TAG, HW_AEAD_TAG, rec + 5 + inner_len) != 1) {
+					fprintf(stderr, "bench: openssl setup seal failed for %s\n", cnames[ci]);
+					exit(1);
+				}
+			}
+
+			snprintf(name, sizeof(name), "openssl_tls13_record_16k_open_%s", cnames[ci]);
+			if (want_bench(cfg, name)) {
+				if (ossl->dec_init(ctx, cipher, NULL, key, NULL) != 1 ||
+				    ossl->c_ctx_ctrl(ctx, OSSL_CTRL_AEAD_SET_IVLEN, HW_AEAD_NONCE, NULL) != 1) {
+					fprintf(stderr, "bench: openssl dec_init failed for %s\n", cnames[ci]);
+					exit(1);
+				}
+				uint64_t iters = 0;
+				uint64_t t0 = now_ns();
+				do {
+					for (uint64_t i = 0; i < batch; i++) {
+						int outl = 0, finl = 0;
+						bench_build_nonce(iv, open_seq, nonce);
+						if (ossl->dec_init(ctx, NULL, NULL, NULL, nonce) != 1 ||
+						    ossl->dec_upd(ctx, NULL, &outl, rec, 5) != 1 ||
+						    ossl->dec_upd(ctx, dec, &outl, rec + 5, (int)inner_len) != 1 ||
+						    ossl->c_ctx_ctrl(ctx, OSSL_CTRL_AEAD_SET_TAG, HW_AEAD_TAG,
+						                     rec + 5 + inner_len) != 1 ||
+						    ossl->dec_fin(ctx, dec + outl, &finl) != 1) {
+							fprintf(stderr, "bench: openssl open failed for %s\n", cnames[ci]);
+							exit(1);
+						}
+						size_t end = inner_len;
+						while (end > 0 && dec[end - 1] == 0) end--;
+						g_sink += end + dec[0];
+					}
+					iters += batch;
+				} while (now_ns() - t0 < cfg->target_ns);
+				uint64_t dt = now_ns() - t0;
+				double gbs = ((double)iters * (double)pt_len) / (double)dt;
+				report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+			}
+			ossl->c_ctx_free(ctx);
+		}
+#else
+		(void)ossl;
+#endif
+	}
+}
+
+/* ---------- QUIC 1-RTT protect/unprotect/HP/key-update benchmark ---------- */
+
+static void bench_quic_1rtt(const bench_cfg *cfg, const uint8_t *pt, uint8_t *pkt, uint8_t *work) {
+	static const size_t payload_len = 1200u;
+	static const size_t pn_offset = 1u + 8u; /* 1B short header + 8B DCID */
+	static const size_t pn_len = 2u;
+	uint8_t secret[32];
+	fill_pattern(secret, sizeof(secret), 0xfeedfaceu);
+
+	static const uint16_t ciphers[2] = {HW_TLS_CIPHER_AES128GCM, HW_TLS_CIPHER_CHACHA20};
+	static const char *const cnames[2] = {"aes128gcm", "chacha20"};
+
+	for (int ci = 0; ci < 2; ci++) {
+		hw_qw_keys k;
+		hw_qw_keys_from_secret(&k, ciphers[ci], secret);
+		char name[80];
+		uint64_t batch = 256;
+
+		snprintf(name, sizeof(name), "quic_1rtt_protect_1200B_%s", cnames[ci]);
+		if (want_bench(cfg, name)) {
+			uint64_t pn = 1;
+			uint64_t iters = 0;
+			uint64_t t0 = now_ns();
+			do {
+				for (uint64_t i = 0; i < batch; i++) {
+					pkt[0] = 0x40u;
+					memset(pkt + 1, 0xaa, 8);
+					hw_aead_piece piece = {.at = 0, .len = payload_len, .src = pt};
+					size_t n = hw_qw_protect_pieces(&k, pkt, pn_offset, pn_len, pn++, payload_len, &piece, 1);
+					g_sink += n + pkt[0];
+				}
+				iters += batch;
+			} while (now_ns() - t0 < cfg->target_ns);
+			uint64_t dt = now_ns() - t0;
+			double gbs = ((double)iters * (double)payload_len) / (double)dt;
+			report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+		}
+
+		/* Build one valid protected packet for unprotect benchmark. */
+		pkt[0] = 0x40u;
+		memset(pkt + 1, 0xaa, 8);
+		hw_aead_piece piece = {.at = 0, .len = payload_len, .src = pt};
+		size_t plen = hw_qw_protect_pieces(&k, pkt, pn_offset, pn_len, 100u, payload_len, &piece, 1);
+
+		snprintf(name, sizeof(name), "quic_1rtt_unprotect_1200B_%s", cnames[ci]);
+		if (want_bench(cfg, name)) {
+			uint64_t iters = 0;
+			uint64_t t0 = now_ns();
+			do {
+				for (uint64_t i = 0; i < batch; i++) {
+					memcpy(work, pkt, plen);
+					uint64_t out_pn = 0;
+					uint8_t *out_pl = NULL;
+					size_t out_len = 0;
+					int kp = 0;
+					if (hw_qw_unprotect(&k, work, plen, pn_offset, 99, &out_pn, &out_pl, &out_len, &kp) != 0) {
+						fprintf(stderr, "bench: hw_qw_unprotect_%s failed\n", cnames[ci]);
+						exit(1);
+					}
+					g_sink += out_pn + out_len + out_pl[0];
+				}
+				iters += batch;
+			} while (now_ns() - t0 < cfg->target_ns);
+			uint64_t dt = now_ns() - t0;
+			double gbs = ((double)iters * (double)payload_len) / (double)dt;
+			report_result(cfg, name, "GB/s", gbs, 0.0, NULL);
+		}
+
+		snprintf(name, sizeof(name), "quic_keys_update_%s", cnames[ci]);
+		if (want_bench(cfg, name)) {
+			hw_qw_keys next;
+			uint64_t iters = 0;
+			uint64_t kb = 128;
+			uint64_t t0 = now_ns();
+			do {
+				for (uint64_t i = 0; i < kb; i++) {
+					hw_qw_keys_update(&next, &k);
+					g_sink += next.iv[0];
+				}
+				iters += kb;
+			} while (now_ns() - t0 < cfg->target_ns);
+			uint64_t dt = now_ns() - t0;
+			double ops_s = (double)iters / ((double)dt * 1e-9);
+			double us_op = (double)dt * 1e-3 / (double)iters;
+			report_result(cfg, name, "ops/s", ops_s, us_op, "us/op");
+			hw_qw_keys_clear(&next);
+		}
+
+		hw_qw_keys_clear(&k);
+	}
 }
 
 /* ---------- WebSocket unmask benchmark ---------- */
@@ -882,13 +1383,21 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	ossl_api ossl;
+	ossl_load(&ossl);
 	char cpu[256], load[128];
 	read_cpu_model(cpu, sizeof(cpu));
 	read_loadavg(load, sizeof(load));
+	const char *ossl_ver = "unavailable";
+#if defined(HW_BENCH_HAVE_DLOPEN)
+	if (ossl.ok) ossl_ver = ossl.version(OSSL_VERSION_STRING);
+#endif
 	if (cfg.csv) {
-		printf("# cpu=%s\n# loadavg_start=%s\n# aes128gcm_hw=%d\n", cpu, load, hw_aes128gcm_hw());
+		printf("# cpu=%s\n# loadavg_start=%s\n# aes128gcm_hw=%d\n# openssl=%s\n", cpu, load, hw_aes128gcm_hw(),
+		       ossl_ver);
 	} else {
-		printf("CPU: %s\nLoadavg (start): %s\nhw_aes128gcm_hw: %d\n", cpu, load, hw_aes128gcm_hw());
+		printf("CPU: %s\nLoadavg (start): %s\nhw_aes128gcm_hw: %d\nOpenSSL: %s\n", cpu, load, hw_aes128gcm_hw(),
+		       ossl_ver);
 		printf("---------------------------------------------------------------------\n");
 	}
 
@@ -910,17 +1419,20 @@ int main(int argc, char **argv) {
 	bench_p256(&cfg);
 	bench_aes_gcm(&cfg, pt, ct, dec);
 	bench_chacha(&cfg, pt, ct, dec);
-	bench_sha256(&cfg, pt);
+	bench_sha256(&cfg, pt, &ossl);
 	bench_sha1(&cfg, pt);
 	bench_sha512(&cfg, pt);
 	bench_blake2b(&cfg, pt);
 	bench_base64(&cfg, pt);
 	bench_base64_decode(&cfg, pt);
-	bench_ed25519_verify(&cfg);
+	bench_ed25519_verify(&cfg, &ossl);
+	bench_tls13_record_16k(&cfg, pt, ct, dec, &ossl);
+	bench_quic_1rtt(&cfg, pt, ct, dec);
 	bench_ws_mask(&cfg, pt);
 	bench_http_head_end(&cfg);
 	bench_quic_varint(&cfg);
 	bench_buf_churn(&cfg, pt);
+	ossl_close(&ossl);
 
 	read_loadavg(load, sizeof(load));
 	if (cfg.csv)

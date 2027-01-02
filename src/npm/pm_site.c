@@ -252,11 +252,6 @@ static const pm_pkg_meta PM_META[] = {
      "Highly sophisticated web proxy for evading internet censorship using service workers",
      "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg",
      "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg", NULL, NULL},
-    {"@sysce/ultraviolet", "/home/dev/src/Ultraviolet2", "https://github.com/Fracital/UltravioletV4",
-     "https://www.npmjs.com/package/@sysce/ultraviolet", NULL,
-     "Zero-dependency WebAssembly JS/CSS/HTML rewriter and web proxy.",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg",
-     "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg", NULL, NULL},
     {"@mercuryworkshop/bare-mux", NULL, "https://github.com/MercuryWorkshop/bare-mux",
      "https://www.npmjs.com/package/@mercuryworkshop/bare-mux", NULL,
      "Multiplexed Bare transport interface for web proxies",
@@ -3467,6 +3462,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		json_get_str(slice, "latest", latest, sizeof(latest));
 		json_get_str(slice, "visibility", vis, sizeof(vis));
 		if (strcmp(vis, "public") != 0) continue;
+		if (strcmp(name, "@sysce/ultraviolet") == 0) continue;
 
 		const pm_pkg_meta *meta = find_meta(name);
 		char repo_dir_buf[PATH_MAX];
@@ -4467,6 +4463,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	    "ultraviolet/index.html",
 	    "pkg/@titaniumnetwork-dev/ultraviolet/index.html",
 	    "pkg/@sysce/ultraviolet/index.html",
+	    "pkg/sysce-ultraviolet/index.html",
 	};
 	for (size_t i = 0; i < sizeof(ub_stubs) / sizeof(ub_stubs[0]); i++) {
 		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, ub_stubs[i]);
@@ -4478,7 +4475,9 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	    "/pkg/@titaniumnetwork-dev/ultraviolet /pkg/ultrablue 301\n"
 	    "/pkg/@titaniumnetwork-dev/ultraviolet/ /pkg/ultrablue 301\n"
 	    "/pkg/@sysce/ultraviolet /pkg/ultrablue 301\n"
-	    "/pkg/@sysce/ultraviolet/ /pkg/ultrablue 301\n";
+	    "/pkg/@sysce/ultraviolet/ /pkg/ultrablue 301\n"
+	    "/pkg/sysce-ultraviolet /pkg/ultrablue 301\n"
+	    "/pkg/sysce-ultraviolet/ /pkg/ultrablue 301\n";
 	snprintf(pbuf, sizeof(pbuf), "%s/_redirects", out_dir);
 	write_file_bytes(pbuf, cf_redirects, sizeof(cf_redirects) - 1);
 

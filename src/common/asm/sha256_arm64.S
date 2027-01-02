@@ -1,8 +1,10 @@
 /*
- * src/common/asm/sha256_arm64.S - ARMv8 Crypto (SHA2) SHA-256 multi-block compression kernel.
+ * src/common/asm/sha256_arm64.S - ARMv8 Crypto (SHA2) pipelined SHA-256 multi-block kernel.
  *
- * Supports both Linux ELF (aarch64-linux-gnu) and macOS Mach-O (aarch64-macos).
+ * Supports both Linux ELF (aarch64-linux-gnu/musl) and macOS Mach-O (aarch64-macos).
  * Uses ARMv8-A Cryptography Extension instructions: sha256h, sha256h2, sha256su0, sha256su1.
+ * Pipelines message schedule updates (sha256su0/sha256su1) ahead of the sha256h/sha256h2
+ * chain and avoids preloading unused K constants on 1-block calls.
  *
  * C declaration:
  *   void hw_sha256_blocks_arm64_asm(uint32_t h[8], const uint8_t *data, size_t blocks);
@@ -10,30 +12,13 @@
  *     x1 = data pointer
  *     x2 = number of 64-byte blocks
  *
- * Runtime feature detection:
- *   Linux:  getauxval(AT_HWCAP) & HWCAP_SHA2
- *   macOS:  sysctlbyname("hw.optional.arm.FEAT_SHA256", &v, &n, NULL, 0) (v == 1)
- *
- * Only caller-saved registers are used (v0..v7, v16..v21); no stack frame; x18 is never touched.
+ * Only caller-saved registers are used (v0..v7, v16..v31); no stack frame; x18 is never touched.
  */
 #if defined(__aarch64__) && !defined(HW_NO_ASM)
 
 #include "asm_macros.h"
 
 .arch armv8-a+crypto
-
-/* Perform 4 SHA-256 rounds using message vector m and round-constant vector k.
- * Optionally updates m using (m_next, m_plus2, m_plus3) via sha256su0/sha256su1. */
-.macro SHA256_STEP4 m, k, m1, m2, m3, do_sched
-	add	v16.4s, \m\().4s, \k\().4s
-	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
-.if \do_sched
-	sha256su0 \m\().4s, \m1\().4s
-	sha256su1 \m\().4s, \m2\().4s, \m3\().4s
-.endif
-.endm
 
 /* --------------------------------------------------------------------------
  * void hw_sha256_blocks_arm64_asm(uint32_t h[8], const uint8_t *data, size_t blocks)
@@ -43,51 +28,137 @@ FUNC_START SYM(hw_sha256_blocks_arm64_asm), 4
 
 	ldp	q0, q1, [x0]		/* v0 = state0 (h[0..3]), v1 = state1 (h[4..7]) */
 	LOAD_ADDR x3, LSYM(sha256_k)
-
-	.p2align 4
-LSYM(sha_block_loop):
-	mov	v2.16b, v0.16b		/* abcd = state0 */
-	mov	v3.16b, v1.16b		/* efgh = state1 */
-
-	ldp	q4, q5, [x1]		/* m0, m1 */
-	ldp	q6, q7, [x1, #32]	/* m2, m3 */
+	ldp	q18, q19, [x3, #0]
+	ldp	q20, q21, [x3, #32]
+	ldp	q4, q5, [x1, #0]
+	ldp	q6, q7, [x1, #32]
 	add	x1, x1, #64
+	subs	x2, x2, #1
 	rev32	v4.16b, v4.16b
 	rev32	v5.16b, v5.16b
 	rev32	v6.16b, v6.16b
 	rev32	v7.16b, v7.16b
+	b.eq	LSYM(sha_single_block)
 
-	/* Rounds 0..15 */
-	ldp	q18, q19, [x3, #0]
-	ldp	q20, q21, [x3, #32]
-	SHA256_STEP4 v4, v18, v5, v6, v7, 1
-	SHA256_STEP4 v5, v19, v6, v7, v4, 1
-	SHA256_STEP4 v6, v20, v7, v4, v5, 1
-	SHA256_STEP4 v7, v21, v4, v5, v6, 1
+	/* Multi-block fast path: keep K[0..47] resident in v18..v29 */
+	ldp	q22, q23, [x3, #64]
+	ldp	q24, q25, [x3, #96]
+	ldp	q26, q27, [x3, #128]
+	ldp	q28, q29, [x3, #160]
+	ldp	q30, q31, [x3, #192]
+
+	.p2align 4
+LSYM(sha_block_loop):
+	mov	v2.16b, v0.16b
+	mov	v3.16b, v1.16b
+
+	/* Rounds 0..15 with interleaved message schedule */
+	add	v16.4s, v4.4s, v18.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v5.4s, v19.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v6.4s, v20.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v7.4s, v21.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
 
 	/* Rounds 16..31 */
-	ldp	q18, q19, [x3, #64]
-	ldp	q20, q21, [x3, #96]
-	SHA256_STEP4 v4, v18, v5, v6, v7, 1
-	SHA256_STEP4 v5, v19, v6, v7, v4, 1
-	SHA256_STEP4 v6, v20, v7, v4, v5, 1
-	SHA256_STEP4 v7, v21, v4, v5, v6, 1
+	add	v16.4s, v4.4s, v22.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v5.4s, v23.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v6.4s, v24.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v7.4s, v25.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
 
 	/* Rounds 32..47 */
-	ldp	q18, q19, [x3, #128]
-	ldp	q20, q21, [x3, #160]
-	SHA256_STEP4 v4, v18, v5, v6, v7, 1
-	SHA256_STEP4 v5, v19, v6, v7, v4, 1
-	SHA256_STEP4 v6, v20, v7, v4, v5, 1
-	SHA256_STEP4 v7, v21, v4, v5, v6, 1
+	add	v16.4s, v4.4s, v26.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v5.4s, v27.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v6.4s, v28.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v7.4s, v29.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
 
-	/* Rounds 48..63 (no message schedule update needed) */
-	ldp	q18, q19, [x3, #192]
-	ldp	q20, q21, [x3, #224]
-	SHA256_STEP4 v4, v18, v5, v6, v7, 0
-	SHA256_STEP4 v5, v19, v6, v7, v4, 0
-	SHA256_STEP4 v6, v20, v7, v4, v5, 0
-	SHA256_STEP4 v7, v21, v4, v5, v6, 0
+	/* Rounds 48..63 — overlap load of K[56..63] and next block message words */
+	add	v16.4s, v4.4s, v30.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+
+	add	v16.4s, v5.4s, v31.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	ldp	q30, q31, [x3, #224]
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+
+	add	v16.4s, v6.4s, v30.4s
+	ldp	q4, q5, [x1, #0]
+	rev32	v4.16b, v4.16b
+	rev32	v5.16b, v5.16b
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+
+	add	v16.4s, v7.4s, v31.4s
+	ldp	q6, q7, [x1, #32]
+	add	x1, x1, #64
+	rev32	v6.16b, v6.16b
+	rev32	v7.16b, v7.16b
+	ldp	q30, q31, [x3, #192]
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
 
 	add	v0.4s, v0.4s, v2.4s
 	add	v1.4s, v1.4s, v3.4s
@@ -95,6 +166,119 @@ LSYM(sha_block_loop):
 	subs	x2, x2, #1
 	b.ne	LSYM(sha_block_loop)
 
+	mov	v2.16b, v0.16b
+	mov	v3.16b, v1.16b
+	b	LSYM(sha_last_body)
+
+LSYM(sha_single_block):
+	ldp	q22, q23, [x3, #64]
+	ldp	q24, q25, [x3, #96]
+	ldp	q26, q27, [x3, #128]
+	ldp	q28, q29, [x3, #160]
+	ldp	q30, q31, [x3, #192]
+	mov	v2.16b, v0.16b
+	mov	v3.16b, v1.16b
+
+LSYM(sha_last_body):
+	/* Rounds 0..15 */
+	add	v16.4s, v4.4s, v18.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v5.4s, v19.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v6.4s, v20.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v7.4s, v21.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+
+	/* Rounds 16..31 */
+	add	v16.4s, v4.4s, v22.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v5.4s, v23.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v6.4s, v24.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v7.4s, v25.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+
+	/* Rounds 32..47 */
+	add	v16.4s, v4.4s, v26.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v5.4s, v27.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v6.4s, v28.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v7.4s, v29.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+
+	/* Rounds 48..63 */
+	add	v16.4s, v4.4s, v30.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v5.4s, v31.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	ldp	q30, q31, [x3, #224]
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v6.4s, v30.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v7.4s, v31.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+
+	add	v0.4s, v0.4s, v2.4s
+	add	v1.4s, v1.4s, v3.4s
 	stp	q0, q1, [x0]
 
 LSYM(sha_done):

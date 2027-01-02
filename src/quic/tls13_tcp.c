@@ -132,7 +132,17 @@ static _Atomic int g_ktls_ulp_ok = -1; // -1 = unprobed, 0 = unavailable, 1 = av
 static _Atomic int g_ktls_ulp_errno = 0;
 
 static void wipe_bytes(void *p, size_t n) {
-	volatile uint8_t *v = p;
+	uint8_t *b = p;
+	while (n > 0 && ((uintptr_t)b & 7u) != 0) {
+		*(volatile uint8_t *)b++ = 0;
+		n--;
+	}
+	volatile uint64_t *q = (volatile uint64_t *)b;
+	while (n >= 8) {
+		*q++ = 0;
+		n -= 8;
+	}
+	volatile uint8_t *v = (volatile uint8_t *)q;
 	while (n--) *v++ = 0;
 }
 
@@ -155,15 +165,21 @@ static inline void be64_put(uint8_t out[8], uint64_t v) {
 }
 
 static inline void build_nonce(const uint8_t iv[HW_AEAD_NONCE], uint64_t seq, uint8_t out[HW_AEAD_NONCE]) {
-	memcpy(out, iv, HW_AEAD_NONCE);
-	out[4] ^= (uint8_t)(seq >> 56);
-	out[5] ^= (uint8_t)(seq >> 48);
-	out[6] ^= (uint8_t)(seq >> 40);
-	out[7] ^= (uint8_t)(seq >> 32);
-	out[8] ^= (uint8_t)(seq >> 24);
-	out[9] ^= (uint8_t)(seq >> 16);
-	out[10] ^= (uint8_t)(seq >> 8);
-	out[11] ^= (uint8_t)seq;
+	uint32_t head;
+	uint64_t tail;
+	memcpy(&head, iv, 4);
+	memcpy(&tail, iv + 4, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	tail ^= __builtin_bswap64(seq);
+#else
+	uint8_t s[8];
+	be64_put(s, seq);
+	uint64_t sv;
+	memcpy(&sv, s, 8);
+	tail ^= sv;
+#endif
+	memcpy(out, &head, 4);
+	memcpy(out + 4, &tail, 8);
 }
 
 static inline int ranges_overlap(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen) {
@@ -800,11 +816,18 @@ static int queue_plaintext_record(hw_tls13_tcp *s, uint8_t content_type, uint16_
 
 static int queue_encrypted_record(hw_tls13_tcp *s, hw_tls13_keys *k, uint8_t inner_type, const uint8_t *data,
                                   size_t len) {
+	if (len > 0) {
+		// Pre-reserve for the whole multi-record batch once to avoid geometric realloc/memmove of
+		// already-encrypted ciphertext between 16 KiB records.
+		size_t nrecs = (len + HW_TLS13_TCP_MAX_PLAINTEXT - 1) / HW_TLS13_TCP_MAX_PLAINTEXT;
+		size_t total_need = len + nrecs * (HW_TLS13_TCP_HEADER_LEN + 1 + HW_AEAD_TAG);
+		if (hw_buf_room(&s->tx_wire) < total_need && hw_buf_reserve(&s->tx_wire, total_need) != 0) return -1;
+	}
 	size_t off = 0;
 	while (off < len || (len == 0 && off == 0)) {
 		size_t chunk = HW_MIN(len - off, (size_t)HW_TLS13_TCP_MAX_PLAINTEXT);
 		size_t need = HW_TLS13_TCP_HEADER_LEN + chunk + 1 + HW_AEAD_TAG;
-		if (hw_buf_reserve(&s->tx_wire, need) != 0) return -1;
+		if (hw_buf_room(&s->tx_wire) < need && hw_buf_reserve(&s->tx_wire, need) != 0) return -1;
 		size_t out_len = 0;
 		if (hw_tls13_record_seal(k, inner_type, data + off, chunk, hw_buf_tail(&s->tx_wire), hw_buf_room(&s->tx_wire),
 		                         &out_len) != 0) {
@@ -2107,6 +2130,10 @@ static int process_one_record_to(hw_tls13_tcp *s, uint8_t *direct_buf, size_t di
 	if (direct_buf && s->done && hw_buf_avail(&s->rx_plain) == 0 && direct_cap >= inner_len) {
 		dst = direct_buf;
 		used_direct = 1;
+	} else if (!s->done) {
+		// Handshake/alert records before app data decrypt in place inside rx_wire so
+		// handshake-only or direct-read connections never allocate rx_plain.
+		dst = s->rx_wire.data + s->rx_wire.off + HW_TLS13_TCP_HEADER_LEN;
 	} else {
 		if (hw_buf_reserve(&s->rx_plain, inner_len) != 0) {
 			s->last_errno = ENOMEM;
@@ -2124,11 +2151,11 @@ static int process_one_record_to(hw_tls13_tcp *s, uint8_t *direct_buf, size_t di
 		s->fatal = 1;
 		return -1;
 	}
-	hw_buf_consume(&s->rx_wire, total);
 
 	if (inner_ct == HW_TLS13_CT_APP) {
 		if (!s->done) {
 			wipe_bytes(dst, pt_len);
+			hw_buf_consume(&s->rx_wire, total);
 			s->local_alert = HW_TLS_ALERT_UNEXPECTED_MESSAGE;
 			s->fatal = 1;
 			return -1;
@@ -2139,12 +2166,14 @@ static int process_one_record_to(hw_tls13_tcp *s, uint8_t *direct_buf, size_t di
 		} else if (pt_len > 0) {
 			hw_buf_commit(&s->rx_plain, pt_len);
 		}
+		hw_buf_consume(&s->rx_wire, total);
 		return 1;
 	}
 
 	if (inner_ct == HW_TLS13_CT_ALERT) {
 		int rc = handle_alert_payload(s, dst, pt_len);
 		wipe_bytes(dst, pt_len);
+		hw_buf_consume(&s->rx_wire, total);
 		return (rc == 0) ? 1 : -1;
 	}
 
@@ -2153,10 +2182,12 @@ static int process_one_record_to(hw_tls13_tcp *s, uint8_t *direct_buf, size_t di
 		if (s->standard_tcp) {
 			rc = std_handle_hs_payload(s, dst, pt_len);
 			wipe_bytes(dst, pt_len);
+			hw_buf_consume(&s->rx_wire, total);
 			return (rc == 0) ? 1 : -1;
 		}
 		rc = hw_tls_input(s->tls, s->rx_level, dst, pt_len);
 		wipe_bytes(dst, pt_len);
+		hw_buf_consume(&s->rx_wire, total);
 		if (rc != 0) {
 			s->local_alert = hw_tls_alert(s->tls);
 			s->fatal = 1;
@@ -2173,6 +2204,7 @@ static int process_one_record_to(hw_tls13_tcp *s, uint8_t *direct_buf, size_t di
 	}
 
 	wipe_bytes(dst, pt_len);
+	hw_buf_consume(&s->rx_wire, total);
 	s->local_alert = HW_TLS_ALERT_UNEXPECTED_MESSAGE;
 	s->fatal = 1;
 	return -1;

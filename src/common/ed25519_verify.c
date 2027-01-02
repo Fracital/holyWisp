@@ -32,6 +32,7 @@ static int le32_lt(const uint8_t a[32], const uint8_t b[32]) {
 	return 0;
 }
 
+#if !defined(__SIZEOF_INT128__)
 static void scalar_mod_l(uint8_t r[32], int64_t x[64]) {
 	for (int i = 63; i >= 32; i--) {
 		int64_t carry = 0;
@@ -58,7 +59,88 @@ static void scalar_mod_l(uint8_t r[32], int64_t x[64]) {
 		r[i] = (uint8_t)(x[i] & 255);
 	}
 }
+#endif
 
+/* Fast Barrett reduction of 64-byte LE integer mod L (proven exact for all 512-bit inputs). */
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef unsigned __int128 ed_sc_u128;
+
+static void scalar_reduce(uint8_t r[64]) {
+	static const uint64_t MU[4] = {0x7ed9ce5a30a2c131ULL, 0xb2106215d086329aULL, 0xfffffffffffffffeULL,
+	                               0xffffffffffffffffULL};
+	static const uint64_t LL[4] = {0x5812631a5cf5d3edULL, 0x14def9dea2f79cd6ULL, 0ULL, 0x1000000000000000ULL};
+	uint64_t h[8];
+	memcpy(h, r, 64);
+
+	/* p = u * MU (4x4 -> 8 limbs), where u = h >> 256. */
+	uint64_t p[8] = {0};
+	for (int i = 0; i < 4; i++) {
+		ed_sc_u128 carry = 0;
+		for (int j = 0; j < 4; j++) {
+			ed_sc_u128 cur = (ed_sc_u128)h[4 + i] * MU[j] + p[i + j] + carry;
+			p[i + j] = (uint64_t)cur;
+			carry = cur >> 64;
+		}
+		p[i + 4] = (uint64_t)carry;
+	}
+
+	/* q = p >> 252 (5 limbs: q[0..4]). */
+	uint64_t q[5];
+	q[0] = (p[3] >> 60) | (p[4] << 4);
+	q[1] = (p[4] >> 60) | (p[5] << 4);
+	q[2] = (p[5] >> 60) | (p[6] << 4);
+	q[3] = (p[6] >> 60) | (p[7] << 4);
+	q[4] = p[7] >> 60;
+
+	/* ql = q * L mod 2^320 (5 limbs). */
+	uint64_t ql[5] = {0};
+	for (int i = 0; i < 5; i++) {
+		ed_sc_u128 carry = 0;
+		for (int j = 0; j < 4 && i + j < 5; j++) {
+			ed_sc_u128 cur = (ed_sc_u128)q[i] * LL[j] + ql[i + j] + carry;
+			ql[i + j] = (uint64_t)cur;
+			carry = cur >> 64;
+		}
+		if (i + 4 < 5) ql[i + 4] = (uint64_t)carry;
+	}
+
+	/* res = h[0..4] - ql[0..4] in [0, 33*L). */
+	uint64_t res[5];
+	uint64_t bw = 0;
+	for (int i = 0; i < 5; i++) {
+		ed_sc_u128 d = (ed_sc_u128)h[i] - ql[i] - bw;
+		res[i] = (uint64_t)d;
+		bw = (uint64_t)(d >> 127);
+	}
+
+	/* q2 = res >> 252 in [0, 33]. */
+	uint64_t q2 = (res[3] >> 60) | (res[4] << 4);
+	uint64_t q2l[4] = {0};
+	ed_sc_u128 c = 0;
+	for (int j = 0; j < 4; j++) {
+		ed_sc_u128 cur = (ed_sc_u128)q2 * LL[j] + c;
+		q2l[j] = (uint64_t)cur;
+		c = cur >> 64;
+	}
+	uint64_t out[4];
+	bw = 0;
+	for (int i = 0; i < 4; i++) {
+		ed_sc_u128 d = (ed_sc_u128)res[i] - q2l[i] - bw;
+		out[i] = (uint64_t)d;
+		bw = (uint64_t)(d >> 127);
+	}
+	uint64_t borrow = (uint64_t)((ed_sc_u128)res[4] - c - bw) >> 63;
+	if (borrow) {
+		ed_sc_u128 s = 0;
+		for (int i = 0; i < 4; i++) {
+			s = (ed_sc_u128)out[i] + LL[i] + (s >> 64);
+			out[i] = (uint64_t)s;
+		}
+	}
+	memcpy(r, out, 32);
+	memset(r + 32, 0, 32);
+}
+#else
 static void scalar_reduce(uint8_t r[64]) {
 	int64_t x[64];
 	for (int i = 0; i < 64; i++) {
@@ -67,6 +149,7 @@ static void scalar_reduce(uint8_t r[64]) {
 	memset(r, 0, 64);
 	scalar_mod_l(r, x);
 }
+#endif
 
 /* ==========================================================================
  * Fast x86-64 BMI2+ADX path: 4x64-bit limbs mod 2^256 - 38 (= 2p) + wNAF-5
@@ -78,6 +161,7 @@ static void scalar_reduce(uint8_t r[64]) {
 #include <stdatomic.h>
 
 static _Atomic int g_ed_bmi2_adx = -1;
+static _Atomic int g_ed_avx512_ifma = -1;
 
 static int ed_has_bmi2_adx(void) {
 	int v = atomic_load_explicit(&g_ed_bmi2_adx, memory_order_relaxed);
@@ -89,6 +173,54 @@ static int ed_has_bmi2_adx(void) {
 	}
 	atomic_store_explicit(&g_ed_bmi2_adx, ok, memory_order_relaxed);
 	return ok;
+}
+
+static int ed_has_avx512_ifma(void) {
+	int v = atomic_load_explicit(&g_ed_avx512_ifma, memory_order_relaxed);
+	if (v >= 0) return v;
+	int ok = 0;
+	unsigned a = 0, b = 0, c = 0, d = 0;
+	if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27))) {
+		uint32_t xlo = 0, xhi = 0;
+		__asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
+		if ((xlo & 0xe6u) == 0xe6u && __get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+			const unsigned need = (1u << 16) | (1u << 17) | (1u << 21) | (1u << 31);
+			ok = (b & need) == need;
+		}
+	}
+	atomic_store_explicit(&g_ed_avx512_ifma, ok, memory_order_relaxed);
+	return ok;
+}
+
+extern int hw_ed25519_verify_ifma_core(const uint8_t sig[64], const uint8_t pub[32], const int8_t ws[257],
+                                       const int8_t wh[257], int top);
+
+/* Compute wNAF with window width w=8 (digits in {0, +/-1, +/-3, ..., +/-127}). */
+static void compute_wnaf8(int8_t out[257], const uint8_t s[32]) {
+	uint8_t bits[257];
+	memset(bits, 0, sizeof(bits));
+	for (int i = 0; i < 256; i++) bits[i] = (uint8_t)((s[i >> 3] >> (i & 7)) & 1);
+	memset(out, 0, 257);
+	for (int i = 0; i < 256;) {
+		if (bits[i] == 0) {
+			i++;
+			continue;
+		}
+		int val = 0;
+		for (int j = 0; j < 8 && (i + j) <= 256; j++) val |= (int)bits[i + j] << j;
+		if (val >= 128) {
+			val -= 256;
+			int p = i + 8;
+			while (p <= 256 && bits[p] == 1) {
+				bits[p] = 0;
+				p++;
+			}
+			if (p <= 256) bits[p] = 1;
+		}
+		out[i] = (int8_t)val;
+		i += 8;
+	}
+	if (bits[256]) out[256] = 1;
 }
 
 typedef uint64_t fe4[4];
@@ -1025,6 +1157,31 @@ int hw_ed25519_verify(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg,
 	if (msg_len > 0 && !msg) return -1;
 
 #if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM)
+	if (ed_has_avx512_ifma()) {
+		if (!le32_lt(sig + 32, ED_L)) return -1;
+		uint8_t ya[32], yr[32];
+		memcpy(ya, pub, 32);
+		ya[31] &= 0x7fu;
+		memcpy(yr, sig, 32);
+		yr[31] &= 0x7fu;
+		if (!le32_lt(ya, ED_P) || !le32_lt(yr, ED_P)) return -1;
+
+		uint8_t h[HW_SHA512_LEN];
+		hw_sha512_ctx ctx;
+		hw_sha512_init(&ctx);
+		hw_sha512_update(&ctx, sig, 32);
+		hw_sha512_update(&ctx, pub, 32);
+		if (msg_len > 0) hw_sha512_update(&ctx, msg, msg_len);
+		hw_sha512_final(&ctx, h);
+		scalar_reduce(h);
+
+		int8_t ws[257], wh[257];
+		compute_wnaf8(ws, sig + 32);
+		compute_wnaf5(wh, h);
+		int top = 256;
+		while (top >= 0 && ws[top] == 0 && wh[top] == 0) top--;
+		return hw_ed25519_verify_ifma_core(sig, pub, ws, wh, top);
+	}
 	if (ed_has_bmi2_adx()) return ed25519_verify_bmi2(sig, msg, msg_len, pub);
 #endif
 
