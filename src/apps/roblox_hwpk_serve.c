@@ -1917,15 +1917,21 @@ static void jb_fmt(jbuf *j, const char *fmt, ...) {
 }
 
 static void jb_str(jbuf *j, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	jb_append(j, "\"", 1);
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		if (*p == '"' || *p == '\\') {
-			char esc[2] = {'\\', (char)*p};
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p >= 0x20u && *p != '"' && *p != '\\') p++;
+		if (p > run) jb_append(j, (const char *)run, (size_t)(p - run));
+		if (!*p) break;
+		unsigned char c = *p++;
+		if (c == '"' || c == '\\') {
+			char esc[2] = {'\\', (char)c};
 			jb_append(j, esc, 2);
-		} else if (*p < 0x20) {
-			jb_fmt(j, "\\u%04x", (unsigned)*p);
 		} else {
-			jb_append(j, (const char *)p, 1);
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+			jb_append(j, esc, 6);
 		}
 	}
 	jb_append(j, "\"", 1);

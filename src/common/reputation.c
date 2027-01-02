@@ -545,6 +545,7 @@ static void out_fmt(writer *o, const char *fmt, ...) {
 }
 
 static void json_string(writer *o, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	out_put(o, "\"", 1);
 	const char *run = s;
 	for (; *s; s++) {
@@ -555,7 +556,8 @@ static void json_string(writer *o, const char *s) {
 				char esc[2] = {'\\', (char)c};
 				out_put(o, esc, 2);
 			} else {
-				out_fmt(o, "\\u%04x", c);
+				char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+				out_put(o, esc, 6);
 			}
 			run = s + 1;
 		}
