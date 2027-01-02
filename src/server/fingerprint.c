@@ -1310,38 +1310,44 @@ int hw_fp_mimic_select_ua(hw_fp_mimic_mode mode, uint32_t seed, const char **ua_
 static int chrome_slot_index(const char *name, size_t nlen, int include_sec_fetch) {
 	switch (nlen) {
 	case 4:
-		if (strncasecmp(name, "host", 4) == 0) return 0;
+		if (((unsigned char)name[0] | 0x20u) == 'h' && strncasecmp(name, "host", 4) == 0) return 0;
 		break;
 	case 6:
-		if (strncasecmp(name, "accept", 6) == 0) return 7;
+		if (((unsigned char)name[0] | 0x20u) == 'a' && strncasecmp(name, "accept", 6) == 0) return 7;
 		break;
 	case 9:
-		if (strncasecmp(name, "sec-ch-ua", 9) == 0) return 2;
+		if (((unsigned char)name[0] | 0x20u) == 's' && strncasecmp(name, "sec-ch-ua", 9) == 0) return 2;
 		break;
-	case 10:
-		if (strncasecmp(name, "connection", 10) == 0) return 1;
-		if (strncasecmp(name, "user-agent", 10) == 0) return 6;
+	case 10: {
+		unsigned char c0 = (unsigned char)name[0] | 0x20u;
+		if (c0 == 'c' && strncasecmp(name, "connection", 10) == 0) return 1;
+		if (c0 == 'u' && strncasecmp(name, "user-agent", 10) == 0) return 6;
 		break;
+	}
 	case 14:
-		if (include_sec_fetch) {
-			if (strncasecmp(name, "sec-fetch-site", 14) == 0) return 8;
-			if (strncasecmp(name, "sec-fetch-mode", 14) == 0) return 9;
-			if (strncasecmp(name, "sec-fetch-user", 14) == 0) return 10;
-			if (strncasecmp(name, "sec-fetch-dest", 14) == 0) return 11;
+		if (include_sec_fetch && ((unsigned char)name[0] | 0x20u) == 's') {
+			unsigned char c10 = (unsigned char)name[10] | 0x20u;
+			if (c10 == 's' && strncasecmp(name, "sec-fetch-site", 14) == 0) return 8;
+			if (c10 == 'm' && strncasecmp(name, "sec-fetch-mode", 14) == 0) return 9;
+			if (c10 == 'u' && strncasecmp(name, "sec-fetch-user", 14) == 0) return 10;
+			if (c10 == 'd' && strncasecmp(name, "sec-fetch-dest", 14) == 0) return 11;
 		}
 		break;
 	case 15:
-		if (strncasecmp(name, "accept-encoding", 15) == 0) return 12;
-		if (strncasecmp(name, "accept-language", 15) == 0) return 13;
+		if (((unsigned char)name[0] | 0x20u) == 'a') {
+			unsigned char c7 = (unsigned char)name[7] | 0x20u;
+			if (c7 == 'e' && strncasecmp(name, "accept-encoding", 15) == 0) return 12;
+			if (c7 == 'l' && strncasecmp(name, "accept-language", 15) == 0) return 13;
+		}
 		break;
 	case 16:
-		if (strncasecmp(name, "sec-ch-ua-mobile", 16) == 0) return 3;
+		if (((unsigned char)name[0] | 0x20u) == 's' && strncasecmp(name, "sec-ch-ua-mobile", 16) == 0) return 3;
 		break;
 	case 18:
-		if (strncasecmp(name, "sec-ch-ua-platform", 18) == 0) return 4;
+		if (((unsigned char)name[0] | 0x20u) == 's' && strncasecmp(name, "sec-ch-ua-platform", 18) == 0) return 4;
 		break;
 	case 25:
-		if (strncasecmp(name, "upgrade-insecure-requests", 25) == 0) return 5;
+		if (((unsigned char)name[0] | 0x20u) == 'u' && strncasecmp(name, "upgrade-insecure-requests", 25) == 0) return 5;
 		break;
 	default:
 		break;

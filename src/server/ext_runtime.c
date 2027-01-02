@@ -1805,7 +1805,7 @@ size_t hw_ext_extract_page_scripts(const char *html, hw_ext_page_script *out, si
 			p = cend + 3;
 			continue;
 		}
-		if ((size_t)(html_end - lt) < 8 || strncasecmp(lt + 1, "script", 6) != 0 ||
+		if ((size_t)(html_end - lt) < 8 || ((unsigned char)lt[1] | 0x20u) != 's' || strncasecmp(lt + 1, "script", 6) != 0 ||
 		    is_ident_char((unsigned char)lt[7])) {
 			p = lt + 1;
 			continue;
@@ -1832,7 +1832,8 @@ size_t hw_ext_extract_page_scripts(const char *html, hw_ext_page_script *out, si
 		while (scan < html_end) {
 			const char *cand = memchr(scan, '<', (size_t)(html_end - scan));
 			if (!cand) break;
-			if ((size_t)(html_end - cand) >= 9 && cand[1] == '/' && strncasecmp(cand + 2, "script", 6) == 0) {
+			if ((size_t)(html_end - cand) >= 9 && cand[1] == '/' && ((unsigned char)cand[2] | 0x20u) == 's' &&
+			    strncasecmp(cand + 2, "script", 6) == 0) {
 				const char *end = cand + 8;
 				while (end < html_end && isspace((unsigned char)*end)) end++;
 				if (end < html_end && *end == '>') {

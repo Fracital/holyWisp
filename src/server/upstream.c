@@ -586,8 +586,10 @@ static inline int is_protected_end_to_end(const char *name, size_t nlen) {
 
 // Check whether `name` is nominated as a hop-by-hop header in any Connection header of `req` (RFC 9110 Section 7.6.1).
 static int is_connection_nominated(const hw_http_request *req, const char *name, size_t nlen) {
+	unsigned char n0 = nlen ? ((unsigned char)name[0] | 0x20u) : 0u;
 	for (int i = 0; i < req->header_count; i++) {
-		if (strcasecmp(req->headers[i].name, "Connection") != 0) continue;
+		const char *hn = req->headers[i].name;
+		if (((unsigned char)hn[0] | 0x20u) != 'c' || strcasecmp(hn, "Connection") != 0) continue;
 		const char *p = req->headers[i].value;
 		while (*p) {
 			while (*p == ' ' || *p == '\t' || *p == ',') p++;
@@ -595,7 +597,10 @@ static int is_connection_nominated(const hw_http_request *req, const char *name,
 			while (*p && *p != ',') p++;
 			const char *end = p;
 			while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
-			if ((size_t)(end - start) == nlen && strncasecmp(start, name, nlen) == 0) return 1;
+			if ((size_t)(end - start) == nlen && (nlen == 0 || ((unsigned char)start[0] | 0x20u) == n0) &&
+			    strncasecmp(start, name, nlen) == 0) {
+				return 1;
+			}
 		}
 	}
 	return 0;
@@ -633,9 +638,13 @@ static inline int has_override_fast(const hw_proxy_header *set_headers, const si
                                     uint32_t set_len_mask, const char *name, size_t nlen) {
 	if (count == 0) return 0;
 	if (nlen < 32 && !(set_len_mask & (1u << nlen))) return 0;
+	unsigned char n0 = nlen ? ((unsigned char)name[0] | 0x20u) : 0u;
 	for (int i = 0; i < count; i++) {
 		size_t slen = set_lens ? set_lens[i] : strlen(set_headers[i].name);
-		if (slen == nlen && strncasecmp(set_headers[i].name, name, nlen) == 0) return 1;
+		if (slen == nlen && (nlen == 0 || ((unsigned char)set_headers[i].name[0] | 0x20u) == n0) &&
+		    strncasecmp(set_headers[i].name, name, nlen) == 0) {
+			return 1;
+		}
 	}
 	return 0;
 }

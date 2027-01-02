@@ -751,7 +751,7 @@ void vlan_free(hw_vlan *v) {
 }
 
 void vlan_shutdown(hw_server *srv) {
-	if (srv->vlan) atomic_store(&srv->vlan->stopping, 1);
+	if (srv->vlan) atomic_store_explicit(&srv->vlan->stopping, 1, memory_order_release);
 }
 
 void vlan_info_meta(const hw_server *srv, uint8_t meta[7]) {
@@ -854,7 +854,7 @@ static void op_join(hw_conn *c, rd *r) {
 		refuse(c, HW_VLAN_JOIN, HW_CLOSE_INVALID_INFO);
 		return;
 	}
-	if (atomic_load(&c->w->server->draining)) {
+	if (atomic_load_explicit(&c->w->server->draining, memory_order_relaxed)) {
 		refuse(c, HW_VLAN_JOIN, HW_CLOSE_BLOCKED);
 		return;
 	}
@@ -872,7 +872,7 @@ static void op_join(hw_conn *c, rd *r) {
 		refuse(c, HW_VLAN_JOIN, HW_CLOSE_THROTTLED);
 		return;
 	}
-	atomic_store(&m->refs, 2); // the room's and the connection's
+	atomic_store_explicit(&m->refs, 2, memory_order_relaxed); // the room's and the connection's
 	m->keyed = keyed;
 	memcpy(m->key, key, 16);
 	memcpy(m->player_id, player_id, 8);
@@ -1464,7 +1464,8 @@ int vlan_connect(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		}
 		return 1;
 	}
-	atomic_store(&b->refs, 2); // side 0's end, and side 1 (held by the OPEN until it has an end)
+	atomic_store_explicit(&b->refs, 2,
+	                      memory_order_relaxed); // side 0's end, and side 1 (held by the OPEN until it has an end)
 	b->udp = type == HW_STREAM_UDP;
 	b->w[0] = c->w;
 	b->w[1] = t->w;
@@ -1479,7 +1480,7 @@ int vlan_connect(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 	e->dst_port = port;
 	e->src_port = pick_port(m);
 	e->confirm = type == HW_STREAM_TCP && c->stream_confirm;
-	atomic_fetch_add(&v->streams, 1);
+	atomic_fetch_add_explicit(&v->streams, 1, memory_order_relaxed);
 	vlan_msg *msg = msg_new(c->w->server, MSG_OPEN, 0);
 	if (!msg) {
 		member_unref(t);
@@ -1534,7 +1535,7 @@ static void end_send_datagram(vlan_end *e, const uint8_t *data, size_t len, cons
 	hw_conn *c = s->conn;
 	hw_vlan *v = c->w->server->vlan;
 	if (conn_queued_bytes(c) > c->w->server->cfg.ws_write_high_water) {
-		atomic_fetch_add(&v->dropped, 1);
+		atomic_fetch_add_explicit(&v->dropped, 1, memory_order_relaxed);
 		return;
 	}
 	if (!addr) {
@@ -1564,7 +1565,7 @@ static vlan_bridge *fan_bridge(hw_vlan *v, vlan_end *e, vlan_member *self, vlan_
 	}
 	vlan_bridge *b = calloc(1, sizeof(*b));
 	if (!b) return NULL;
-	atomic_store(&b->refs, 2);
+	atomic_store_explicit(&b->refs, 2, memory_order_relaxed);
 	b->udp = 1;
 	b->bcast = 1;
 	b->w[0] = e->s->conn->w;
@@ -1727,7 +1728,7 @@ static void msg_open(vlan_msg *msg) {
 	if (!c || c->closing || !c->vlan || c->vlan->m != t) {
 		reason = msg->proto == HW_STREAM_TCP ? HW_CLOSE_REFUSED : HW_CLOSE_UNREACHABLE;
 	} else if ((c->stream_cap > 0 && hw_map_count(&c->streams) >= (size_t)c->stream_cap) ||
-	           atomic_load(&t->accepted) >= srv->cfg.vlan_accepts_per_listener) {
+	           atomic_load_explicit(&t->accepted, memory_order_relaxed) >= srv->cfg.vlan_accepts_per_listener) {
 		reason = HW_CLOSE_THROTTLED;
 	}
 	hw_stream *s = NULL;
@@ -1754,9 +1755,9 @@ static void msg_open(vlan_msg *msg) {
 	e->side = 1;
 	e->accepted_by = t;
 	member_ref(t);
-	atomic_fetch_add(&t->accepted, 1);
+	atomic_fetch_add_explicit(&t->accepted, 1, memory_order_relaxed);
 	b->end[1] = e;
-	atomic_fetch_add(&v->streams, 1);
+	atomic_fetch_add_explicit(&v->streams, 1, memory_order_relaxed);
 	uint8_t body[1 + 4 + 2 + 4 + 2];
 	body[0] = msg->proto;
 	put_be32(body + 1, msg->src_vip);
@@ -1915,7 +1916,7 @@ void vlan_stats(const hw_server *srv, uint64_t *rooms, uint64_t *members, uint64
 	pthread_mutex_lock(&v->lock);
 	*rooms = (uint64_t)v->nrooms;
 	pthread_mutex_unlock(&v->lock);
-	*members = atomic_load(&v->members);
-	*streams = atomic_load(&v->streams);
-	*dropped = atomic_load(&v->dropped);
+	*members = atomic_load_explicit(&v->members, memory_order_relaxed);
+	*streams = atomic_load_explicit(&v->streams, memory_order_relaxed);
+	*dropped = atomic_load_explicit(&v->dropped, memory_order_relaxed);
 }

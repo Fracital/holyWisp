@@ -1030,7 +1030,7 @@ static void accept_cb_impl(hw_loop *loop, int fd, hw_worker *w, int is_tls) {
 		// is spread and not sent to whichever worker was idle when the pass began.
 		// Draining, this is the last of a listener's backlog: kept here, never handed to a worker
 		// that may have drained already.
-		hw_worker *to = atomic_load(&w->server->draining) ? w : least_loaded(w);
+		hw_worker *to = atomic_load_explicit(&w->server->draining, memory_order_relaxed) ? w : least_loaded(w);
 		atomic_fetch_add(&to->placement, HW_WORKER_LOAD_ONE);
 		if (to != w && hand_off(to, cfd, &ss, is_tls)) continue;
 		if (to != w) {
@@ -1065,16 +1065,16 @@ static void *worker_main(void *arg) {
 	w->busy_cpu_us = hw_sys_thread_cpu_us();
 	w->busy_wall_us = hw_now_us();
 	atomic_store_explicit(&w->beat_ms, hw_now_ms(), memory_order_relaxed);
-	atomic_store(&w->state, HW_WORKER_RUNNING);
+	atomic_store_explicit(&w->state, HW_WORKER_RUNNING, memory_order_release);
 	// A loop that gives up takes its connections with it; never silently, and never alone: its
 	// listener would stay in the group, and every connection the kernel dealt it would wait for
 	// nobody. So the server stops, and hw_server_run says it failed.
 	if (hw_loop_run(w->loop) != 0) {
 		HW_ERROR("worker", "worker %d: event loop failed: %s; stopping the server", w->index, strerror(errno));
-		atomic_store(&w->server->failed, 1);
+		atomic_store_explicit(&w->server->failed, 1, memory_order_release);
 		hw_server_stop(w->server);
 	}
-	atomic_store(&w->state, HW_WORKER_STOPPED);
+	atomic_store_explicit(&w->state, HW_WORKER_STOPPED, memory_order_release);
 	conn_worker_stop(w); // send WS 1012 Service Restart at once so /knet/ clients migrate cleanly
 	wt_worker_stop(w);   // the clients learn of it now, not at their idle timeout
 	HW_DEBUG("worker", "worker %d stopped", w->index);
@@ -1161,7 +1161,7 @@ static int worker_init(hw_server *s, hw_worker *w, int index, uint16_t port) {
 static void drain_tick(hw_loop *loop, void *ud) {
 	hw_worker *w = ud;
 	hw_server *s = w->server;
-	conn_drain(w, hw_now_ms() >= atomic_load(&s->drain_deadline_ms));
+	conn_drain(w, hw_now_ms() >= atomic_load_explicit(&s->drain_deadline_ms, memory_order_relaxed));
 	pthread_mutex_lock(&w->inbox_lock);
 	int pending = w->inbox != NULL; // handed over before the other worker's listener closed
 	pthread_mutex_unlock(&w->inbox_lock);
@@ -1172,7 +1172,7 @@ static void drain_tick(hw_loop *loop, void *ud) {
 	if (!worker_drain_mark(w, pending)) return;
 	hw_loop_cancel_timer(loop, w->drain_tmr);
 	w->drain_tmr = NULL;
-	atomic_store(&w->state, HW_WORKER_DRAINED);
+	atomic_store_explicit(&w->state, HW_WORKER_DRAINED, memory_order_release);
 	if (atomic_fetch_add(&s->drained, 1) + 1 == s->nworkers) {
 		HW_INFO("server", "drained: no connection is left");
 		hw_server_stop(s);
@@ -1181,7 +1181,7 @@ static void drain_tick(hw_loop *loop, void *ud) {
 
 static void drain_task(hw_loop *loop, void *ud) {
 	hw_worker *w = ud;
-	if (atomic_load(&w->state) != HW_WORKER_RUNNING) return;
+	if (atomic_load_explicit(&w->state, memory_order_relaxed) != HW_WORKER_RUNNING) return;
 	if (w->listen_fd >= 0) {
 		accept_cb(loop, w->listen_fd, HW_EV_READ, w);
 		hw_loop_del_fd(loop, w->listen_fd);
@@ -1194,7 +1194,7 @@ static void drain_task(hw_loop *loop, void *ud) {
 		close(w->tls_listen_fd);
 		w->tls_listen_fd = -1;
 	}
-	atomic_store(&w->state, HW_WORKER_DRAINING);
+	atomic_store_explicit(&w->state, HW_WORKER_DRAINING, memory_order_release);
 	w->drain_tmr = hw_loop_add_timer(loop, DRAIN_TICK_MS, DRAIN_TICK_MS, drain_tick, w);
 	if (!w->drain_tmr) {
 		HW_ERROR("server", "worker %d: no memory for the drain's timer; stopping now", w->index);
@@ -1205,7 +1205,7 @@ static void drain_task(hw_loop *loop, void *ud) {
 }
 
 void hw_server_drain(hw_server *s, uint64_t timeout_ms) {
-	if (timeout_ms == 0 || atomic_load(&s->stopped)) {
+	if (timeout_ms == 0 || atomic_load_explicit(&s->stopped, memory_order_relaxed)) {
 		hw_server_stop(s);
 		return;
 	}
@@ -1225,7 +1225,8 @@ void hw_server_drain(hw_server *s, uint64_t timeout_ms) {
 		s->edge_bridge = NULL;
 	}
 	HW_INFO("server", "draining: no new clients, stopping when the %llu open connections have closed, or in %llu s",
-	        (unsigned long long)atomic_load(&s->connections_active), (unsigned long long)(timeout_ms + 999) / 1000);
+	        (unsigned long long)atomic_load_explicit(&s->connections_active, memory_order_relaxed),
+	        (unsigned long long)(timeout_ms + 999) / 1000);
 	for (int i = 0; i < s->nworkers; i++) {
 		if (hw_loop_post(s->workers[i].loop, drain_task, &s->workers[i]) != 0) {
 			HW_ERROR("server", "cannot drain worker %d (%s); stopping now", i, strerror(errno));
@@ -2045,7 +2046,7 @@ static void *maint_main(void *arg) {
 	for (;;) {
 		atomic_store_explicit(&s->maint_beat_ms, hw_now_ms(), memory_order_relaxed);
 		pthread_mutex_lock(&s->maint_lock);
-		if (!s->maint_stop && !atomic_load(&s->reload_req)) {
+		if (!s->maint_stop && !atomic_load_explicit(&s->reload_req, memory_order_relaxed)) {
 			struct timespec ts;
 			clock_gettime(CLOCK_REALTIME, &ts);
 			ts.tv_sec += 1;
@@ -2110,7 +2111,8 @@ static void *maint_main(void *arg) {
 				atomic_store_explicit(&s->memory_max, max, memory_order_relaxed);
 			}
 			server_watchdog(s, now);
-			if (atomic_load(&s->draining) && now >= atomic_load(&s->drain_deadline_ms) + DRAIN_GRACE_MS) {
+			if (atomic_load_explicit(&s->draining, memory_order_acquire) &&
+			    now >= atomic_load_explicit(&s->drain_deadline_ms, memory_order_relaxed) + DRAIN_GRACE_MS) {
 				HW_WARN("server", "drain: past its time and a worker still has connections; stopping");
 				hw_server_stop(s);
 			}
@@ -2768,7 +2770,7 @@ int hw_server_run(hw_server *s) {
 	int r = hw_server_start(s);
 	if (r != 0) return r;
 	server_join(s);
-	return atomic_load(&s->failed) ? -1 : 0;
+	return atomic_load_explicit(&s->failed, memory_order_relaxed) ? -1 : 0;
 }
 
 void hw_server_stop(hw_server *s) {
@@ -2783,7 +2785,7 @@ void hw_server_stop(hw_server *s) {
 
 void hw_server_reload(hw_server *s) {
 	if (!s) return;
-	atomic_store(&s->reload_req, 1);
+	atomic_store_explicit(&s->reload_req, 1, memory_order_release);
 	pthread_mutex_lock(&s->maint_lock);
 	pthread_cond_signal(&s->maint_cond);
 	pthread_mutex_unlock(&s->maint_lock);
@@ -3009,10 +3011,10 @@ void hw_server_stats_get(const hw_server *s, hw_server_stats *out) {
 	vlan_stats(s, &out->vlan_rooms, &out->vlan_members, &out->vlan_streams, &out->vlan_dropped);
 	uint64_t mbeat = atomic_load_explicit(&s->maint_beat_ms, memory_order_relaxed);
 	out->maintenance_age_ms = mbeat ? (now > mbeat ? (int64_t)(now - mbeat) : 0) : -1;
-	out->draining = atomic_load(&s->draining);
+	out->draining = atomic_load_explicit(&s->draining, memory_order_acquire);
 	out->drain_left_ms = -1;
 	if (out->draining) {
-		uint64_t end = atomic_load(&s->drain_deadline_ms);
+		uint64_t end = atomic_load_explicit(&s->drain_deadline_ms, memory_order_relaxed);
 		out->drain_left_ms = end > now ? (int64_t)(end - now) : 0;
 	}
 	out->memory_current = atomic_load_explicit(&s->memory_current, memory_order_relaxed);
