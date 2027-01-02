@@ -849,8 +849,8 @@ static void parse_trending_entry(const char *obj, size_t len, compat_game *g) {
 	json_extract_str(obj, len, "iconUrl", g->icon_url, sizeof(g->icon_url));
 	json_extract_str(obj, len, "thumbnailUrl", g->thumbnail_url, sizeof(g->thumbnail_url));
 	if (!g->title[0]) snprintf(g->title, sizeof(g->title), "Experience #%" PRId64, g->place_id);
-	if (!g->creator[0]) snprintf(g->creator, sizeof(g->creator), "Roblox");
-	if (!g->genre[0]) snprintf(g->genre, sizeof(g->genre), "All");
+	if (!g->creator[0]) memcpy(g->creator, "Roblox", sizeof("Roblox"));
+	if (!g->genre[0]) memcpy(g->genre, "All", sizeof("All"));
 	if (!g->icon_url[0]) {
 		snprintf(g->icon_url, sizeof(g->icon_url), "/roblox/thumbnails/GameIcon/%" PRId64 "?size=150x150", g->place_id);
 	}
@@ -923,10 +923,10 @@ static void find_or_synth_game(const compat_game *games, size_t count, int64_t i
 	out->place_id = id > 0 ? id : 1818;
 	out->universe_id = out->place_id;
 	snprintf(out->title, sizeof(out->title), "Experience #%" PRId64, out->place_id);
-	snprintf(out->creator, sizeof(out->creator), "Roblox");
+	memcpy(out->creator, "Roblox", sizeof("Roblox"));
 	out->creator_id = 1;
-	snprintf(out->genre, sizeof(out->genre), "All");
-	snprintf(out->description, sizeof(out->description), "Hosted experience on holyWisp RCC.");
+	memcpy(out->genre, "All", sizeof("All"));
+	memcpy(out->description, "Hosted experience on holyWisp RCC.", sizeof("Hosted experience on holyWisp RCC."));
 	out->visits = 1000;
 	out->playing = 1;
 	out->upvotes = 95;
@@ -966,7 +966,7 @@ static void resolve_user_locked(const compat_state *st, int64_t id, compat_user 
 	out->id = id > 0 ? id : 1;
 	snprintf(out->name, sizeof(out->name), "Player%" PRId64, out->id);
 	snprintf(out->display_name, sizeof(out->display_name), "Player%" PRId64, out->id);
-	snprintf(out->description, sizeof(out->description), "Roblox player on holyWisp.");
+	memcpy(out->description, "Roblox player on holyWisp.", sizeof("Roblox player on holyWisp."));
 	out->robux = COMPAT_DEFAULT_ROBUX;
 	out->friends_count = 3;
 	out->followers_count = 42;
@@ -1067,7 +1067,7 @@ static void resolve_authenticated_user(compat_state *st, const hw_app_http_req *
 			snprintf(out->name, sizeof(out->name), "%s", sess.username[0] ? sess.username : "Player");
 			snprintf(out->display_name, sizeof(out->display_name), "%s",
 			         sess.display_name[0] ? sess.display_name : out->name);
-			snprintf(out->description, sizeof(out->description), "Authenticated holyWisp session.");
+			memcpy(out->description, "Authenticated holyWisp session.", sizeof("Authenticated holyWisp session."));
 			out->robux = COMPAT_DEFAULT_ROBUX;
 			out->friends_count = 3;
 			out->followers_count = 128;
@@ -4664,7 +4664,7 @@ static int upsert_user_locked(compat_state *st, const char *username, compat_use
 	u->id = st->next_user_id++;
 	snprintf(u->name, sizeof(u->name), "%s", clean);
 	snprintf(u->display_name, sizeof(u->display_name), "%s", clean);
-	snprintf(u->description, sizeof(u->description), "Player registered on holyWisp.");
+	memcpy(u->description, "Player registered on holyWisp.", sizeof("Player registered on holyWisp."));
 	u->robux = COMPAT_DEFAULT_ROBUX;
 	u->friends_count = 3;
 	u->followers_count = 1;
@@ -4683,7 +4683,7 @@ static int handle_auth_login(compat_state *st, const hw_app_http_req *req, hw_ap
 			json_extract_str((const char *)req->body, req->body_len, "username", uname, sizeof(uname));
 		}
 	}
-	if (!uname[0]) snprintf(uname, sizeof(uname), "Roblox");
+	if (!uname[0]) memcpy(uname, "Roblox", sizeof("Roblox"));
 
 	compat_user u;
 	pthread_rwlock_wrlock(&st->lock);
@@ -5664,7 +5664,7 @@ static int resolve_strict_session_user(compat_state *st, const hw_app_http_req *
 			snprintf(out->name, sizeof(out->name), "%s", sess.username[0] ? sess.username : "Player");
 			snprintf(out->display_name, sizeof(out->display_name), "%s",
 			         sess.display_name[0] ? sess.display_name : out->name);
-			snprintf(out->description, sizeof(out->description), "Authenticated holyWisp session.");
+			memcpy(out->description, "Authenticated holyWisp session.", sizeof("Authenticated holyWisp session."));
 			out->robux = COMPAT_DEFAULT_ROBUX;
 			out->friends_count = 3;
 			out->followers_count = 128;
@@ -5728,7 +5728,7 @@ static int handle_oauth_userinfo(compat_state *st, const hw_app_http_req *req, h
 	snprintf(email_host, sizeof(email_host), "%s", host);
 	char *colon = strchr(email_host, ':');
 	if (colon) *colon = '\0';
-	if (!email_host[0]) snprintf(email_host, sizeof(email_host), "roblox.int.eli.gift");
+	if (!email_host[0]) memcpy(email_host, "roblox.int.eli.gift", sizeof("roblox.int.eli.gift"));
 
 	char email_buf[192];
 	snprintf(email_buf, sizeof(email_buf), "%s@%s", u.name[0] ? u.name : "player", email_host);
@@ -5781,7 +5781,7 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 			found->id = st->next_user_id++;
 			snprintf(found->name, sizeof(found->name), "%s", req_user);
 			snprintf(found->display_name, sizeof(found->display_name), "%s", req_user);
-			snprintf(found->description, sizeof(found->description), "Studio user on holyWisp.");
+			memcpy(found->description, "Studio user on holyWisp.", sizeof("Studio user on holyWisp."));
 			found->robux = COMPAT_DEFAULT_ROBUX;
 			found->is_online = 1;
 		}
@@ -5803,7 +5803,7 @@ static int handle_studio_login(compat_state *st, const hw_app_http_req *req, hw_
 	snprintf(email_host, sizeof(email_host), "%s", host);
 	char *colon = strchr(email_host, ':');
 	if (colon) *colon = '\0';
-	if (!email_host[0]) snprintf(email_host, sizeof(email_host), "roblox.int.eli.gift");
+	if (!email_host[0]) memcpy(email_host, "roblox.int.eli.gift", sizeof("roblox.int.eli.gift"));
 
 	char email_buf[192];
 	snprintf(email_buf, sizeof(email_buf), "%s@%s", u.name[0] ? u.name : "player", email_host);
@@ -5926,8 +5926,8 @@ static int handle_oauth_authorize(compat_state *st, const hw_app_http_req *req, 
 			break;
 		}
 	}
-	if (!state_val[0]) snprintf(state_val, sizeof(state_val), "holywisp");
-	if (!redir_val[0]) snprintf(redir_val, sizeof(redir_val), "roblox-studio-auth:/");
+	if (!state_val[0]) memcpy(state_val, "holywisp", sizeof("holywisp"));
+	if (!redir_val[0]) memcpy(redir_val, "roblox-studio-auth:/", sizeof("roblox-studio-auth:/"));
 
 	char code_val[96];
 	compat_issue_oauth_code(st, u.id, now, challenge_val, code_val, sizeof(code_val));
@@ -5989,8 +5989,8 @@ static int handle_oauth_authorizations(compat_state *st, const hw_app_http_req *
 			(void)query_get_param(req->query, "code_challenge", challenge_val, sizeof(challenge_val));
 		}
 	}
-	if (!state_val[0]) snprintf(state_val, sizeof(state_val), "holywisp");
-	if (!redir_val[0]) snprintf(redir_val, sizeof(redir_val), "roblox-studio-auth:/");
+	if (!state_val[0]) memcpy(state_val, "holywisp", sizeof("holywisp"));
+	if (!redir_val[0]) memcpy(redir_val, "roblox-studio-auth:/", sizeof("roblox-studio-auth:/"));
 
 	char code_val[96];
 	compat_issue_oauth_code(st, u.id, now, challenge_val, code_val, sizeof(code_val));
@@ -6723,9 +6723,9 @@ static void compat_universe_cfg_default(int64_t id, compat_universe_cfg *out) {
 	out->id = id;
 	snprintf(out->name, sizeof(out->name), "%s", compat_template_name(id));
 	out->description[0] = '\0';
-	snprintf(out->genre, sizeof(out->genre), "All");
-	snprintf(out->privacy_type, sizeof(out->privacy_type), "Public");
-	snprintf(out->avatar_type, sizeof(out->avatar_type), "MorphToR6");
+	memcpy(out->genre, "All", sizeof("All"));
+	memcpy(out->privacy_type, "Public", sizeof("Public"));
+	memcpy(out->avatar_type, "MorphToR6", sizeof("MorphToR6"));
 	out->is_for_sale = 0;
 	out->studio_access_to_apis = 1;
 	out->allow_private_servers = 0;
@@ -7177,9 +7177,9 @@ static int handle_voice_user_opt_in(compat_state *st, const hw_app_http_req *req
 		us = &st->user_settings[idx];
 		memset(us, 0, sizeof(*us));
 		us->user_id = me.id;
-		snprintf(us->who_can_chat, sizeof(us->who_can_chat), "AllUsers");
-		snprintf(us->who_can_follow, sizeof(us->who_can_follow), "AllUsers");
-		snprintf(us->who_can_invite_party, sizeof(us->who_can_invite_party), "AllUsers");
+		memcpy(us->who_can_chat, "AllUsers", sizeof("AllUsers"));
+		memcpy(us->who_can_follow, "AllUsers", sizeof("AllUsers"));
+		memcpy(us->who_can_invite_party, "AllUsers", sizeof("AllUsers"));
 	}
 	us->voice_enabled = opt_in ? 1 : 0;
 	pthread_rwlock_unlock(&st->lock);
@@ -7446,7 +7446,7 @@ static int handle_datastores_entries(compat_state *st, int64_t uid, const hw_app
 	if (req->query) {
 		(void)query_get_param(req->query, "datastoreName", store, sizeof(store));
 		if (!query_get_param(req->query, "scope", scope, sizeof(scope)) || !scope[0]) {
-			snprintf(scope, sizeof(scope), "global");
+			memcpy(scope, "global", sizeof("global"));
 		}
 		(void)query_get_param(req->query, "prefix", prefix, sizeof(prefix));
 	}
@@ -7487,7 +7487,7 @@ static int handle_datastores_entry(compat_state *st, int64_t uid, const hw_app_h
 	if (req->query) {
 		(void)query_get_param(req->query, "datastoreName", store, sizeof(store));
 		if (!query_get_param(req->query, "scope", scope, sizeof(scope)) || !scope[0]) {
-			snprintf(scope, sizeof(scope), "global");
+			memcpy(scope, "global", sizeof("global"));
 		}
 		(void)query_get_param(req->query, "entryKey", key, sizeof(key));
 	}
@@ -7586,7 +7586,7 @@ static int handle_teamcreate_collaborators(compat_state *st, int64_t uid, const 
 		if (sub_id <= 0 && !uname[0]) {
 			return resp_send_roblox_error(resp, 400, 1, "subjectId or username required.", 0, 0, NULL, is_head);
 		}
-		if (!act[0]) snprintf(act, sizeof(act), "Edit");
+		if (!act[0]) memcpy(act, "Edit", sizeof("Edit"));
 		pthread_rwlock_wrlock(&st->lock);
 		if (sub_id <= 0) {
 			for (size_t i = 0; i < st->user_count; i++) {
@@ -7693,7 +7693,7 @@ static int handle_developer_products(compat_state *st, int64_t uid, const hw_app
 				(void)json_extract_i64(js, req->body_len, "PriceInRobux", &price);
 			}
 		}
-		if (!pname[0]) snprintf(pname, sizeof(pname), "Developer Product");
+		if (!pname[0]) memcpy(pname, "Developer Product", sizeof("Developer Product"));
 		if (price < 0) price = 0;
 		compat_dev_product created;
 		memset(&created, 0, sizeof(created));

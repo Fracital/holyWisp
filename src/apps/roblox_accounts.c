@@ -4800,7 +4800,7 @@ static int handle_list_sessions(ra_state *st, const hw_app_http_req *req, hw_app
 		if (is_cur)
 			snprintf(dev_name, sizeof(dev_name), "%s on %s", br, os);
 		else
-			snprintf(dev_name, sizeof(dev_name), "Web session");
+			memcpy(dev_name, "Web session", sizeof("Web session"));
 		char region[64];
 		if (is_cur && cur_cf_country && cur_cf_country[0] && strcasecmp(cur_cf_country, "XX") != 0) {
 			snprintf(region, sizeof(region), "%s", cur_cf_country);
@@ -10692,7 +10692,7 @@ static int handle_email_send_code(ra_state *st, const hw_app_http_req *req, hw_a
 	}
 	ra_trim_ascii(purpose);
 	if (strcmp(purpose, "2fa") != 0 && strcmp(purpose, "verify") != 0) {
-		snprintf(purpose, sizeof(purpose), "verify");
+		memcpy(purpose, "verify", sizeof("verify"));
 	}
 
 	char code[RA_OTP_CODE_LEN + 1];
@@ -11280,7 +11280,7 @@ static int handle_passkey_register_verify(ra_state *st, const hw_app_http_req *r
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"missing or invalid credentialId\"}\n");
 		return 1;
 	}
-	if (!name[0]) snprintf(name, sizeof(name), "Passkey");
+	if (!name[0]) memcpy(name, "Passkey", sizeof("Passkey"));
 	if (ra_has_ctrl_chars(name)) {
 		hw_app_http_resp_set_json(resp, 400, "{\"error\":\"invalid passkey name\"}\n");
 		return 1;
