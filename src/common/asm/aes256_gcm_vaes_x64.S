@@ -2146,6 +2146,87 @@
 .globl hw_gcm256_vaes512_seal_asm
 .type hw_gcm256_vaes512_seal_asm, @function
 hw_gcm256_vaes512_seal_asm:
+	/* Leaf fast path for len == 64 && aad_len <= 16: zero stack frame, overlaps J0
+	 * encryption and AAD GHASH with the 4-block 14-round AES pipeline. */
+	cmpq		$64, %r9
+	jne		.Lseal256_gen
+	cmpq		$16, %rcx
+	ja		.Lseal256_gen
+	movq		8(%rsp), %r10			/* out */
+	vmovq		0(%rsi), %xmm16
+	vpinsrd		$2, 8(%rsi), %xmm16, %xmm16
+	movl		$1, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm19
+	movl		$2, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm16
+	vshufi32x4	$0x00, %zmm16, %zmm16, %zmm16
+	vpaddd		.Lgcm256_idx0123(%rip), %zmm16, %zmm16
+	vmovdqa64	.Lgcm256_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm256_ord(%rip), %zmm25
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpshufb		%xmm25, %xmm19, %xmm19
+	vpxord		%xmm15, %xmm15, %xmm15
+	testq		%rcx, %rcx
+	jz		.Ls256_64_no_aad
+	cmpq		$16, %rcx
+	jne		.Ls256_64_part_aad
+	vmovdqu32	0(%rdx), %xmm30
+	jmp		.Ls256_64_aad_ready
+.Ls256_64_part_aad:
+	movl		$1, %eax
+	movq		%rcx, %r11
+	shll		%cl, %eax
+	movq		%r11, %rcx
+	decl		%eax
+	kmovd		%eax, %k1
+	vmovdqu8	0(%rdx), %xmm30{%k1}{z}
+.Ls256_64_aad_ready:
+	vpshufb		%xmm24, %xmm30, %xmm30
+.Ls256_64_no_aad:
+	vmovdqu64	0(%r8), %zmm18
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vbroadcasti32x4	OFF256_RK_SW+(\rki*16)(%rdi), %zmm\rki
+	.endr
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%xmm0, %xmm19, %xmm19
+	testq		%rcx, %rcx
+	jz		.Ls256_64_rounds_no_aad
+	GF256_MUL_H1_ADD_Y
+.Ls256_64_rounds_no_aad:
+	.irp rk, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%xmm\rk, %xmm19, %xmm19
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%xmm30, %xmm19, %xmm19
+	vaesenc		%zmm31, %zmm17, %zmm17
+	vaesenc		%xmm31, %xmm19, %xmm19
+	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%xmm30, %xmm19, %xmm19
+	vaesenclast	%zmm31, %zmm17, %zmm17
+	vaesenclast	%xmm31, %xmm19, %xmm19
+	vpxord		%zmm18, %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r10)
+	vpshufb		%zmm24, %zmm17, %zmm17
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm29
+	GHASH256_REG_INIT	%zmm17, %zmm29, 192
+	CLMUL256_FINISH_K
+	movl		$512, %eax
+	vmovq		%rax, %xmm30
+	shlq		$3, %rcx
+	vpinsrq		$1, %rcx, %xmm30, %xmm30
+	GF256_MUL_H1_ADD_Y
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vpxord		%xmm19, %xmm15, %xmm15
+	vmovdqu32	%xmm15, 64(%r10)
+	vzeroupper
+	ret
+
+.Lseal256_gen:
 	GCM256_ENTER
 	movq		56(%rax), %r13
 	movq		%r8, %r12
@@ -2188,6 +2269,111 @@ hw_gcm256_vaes512_seal_asm:
 .globl hw_gcm256_vaes512_open_asm
 .type hw_gcm256_vaes512_open_asm, @function
 hw_gcm256_vaes512_open_asm:
+	/* Leaf fast path for len == 64 && aad_len <= 16: zero stack frame, overlaps J0
+	 * encryption, AAD/CT/length GHASH, and the 4-block 14-round AES pipeline. */
+	cmpq		$64, %r9
+	jne		.Lopen256_gen
+	cmpq		$16, %rcx
+	ja		.Lopen256_gen
+	movq		8(%rsp), %r10			/* out */
+	vmovq		0(%rsi), %xmm16
+	vpinsrd		$2, 8(%rsi), %xmm16, %xmm16
+	movl		$1, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm19
+	movl		$2, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm16
+	vshufi32x4	$0x00, %zmm16, %zmm16, %zmm16
+	vpaddd		.Lgcm256_idx0123(%rip), %zmm16, %zmm16
+	vmovdqa64	.Lgcm256_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm256_ord(%rip), %zmm25
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpshufb		%xmm25, %xmm19, %xmm19
+	vmovdqu64	0(%r8), %zmm18
+	vmovdqu32	64(%r8), %xmm28
+	vpxord		%xmm15, %xmm15, %xmm15
+	testq		%rcx, %rcx
+	jz		.Lo256_64_no_aad
+	cmpq		$16, %rcx
+	jne		.Lo256_64_part_aad
+	vmovdqu32	0(%rdx), %xmm30
+	jmp		.Lo256_64_aad_ready
+.Lo256_64_part_aad:
+	movl		$1, %eax
+	movq		%rcx, %r11
+	shll		%cl, %eax
+	movq		%r11, %rcx
+	decl		%eax
+	kmovd		%eax, %k1
+	vmovdqu8	0(%rdx), %xmm30{%k1}{z}
+.Lo256_64_aad_ready:
+	vpshufb		%xmm24, %xmm30, %xmm30
+.Lo256_64_no_aad:
+	.irp rki, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+	vbroadcasti32x4	OFF256_RK_SW+(\rki*16)(%rdi), %zmm\rki
+	.endr
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%xmm0, %xmm19, %xmm19
+	testq		%rcx, %rcx
+	jz		.Lo256_64_ct_ghash
+	GF256_MUL_H1_ADD_Y
+.Lo256_64_ct_ghash:
+	vpshufb		%zmm24, %zmm18, %zmm20
+	vmovdqu64	OFF256_HP_REV+192(%rdi), %zmm26
+	vaesenc		%zmm1, %zmm17, %zmm17
+	vaesenc		%xmm1, %xmm19, %xmm19
+	GHASH256_REG_INIT	%zmm20, %zmm26, 192
+	vaesenc		%zmm2, %zmm17, %zmm17
+	vaesenc		%xmm2, %xmm19, %xmm19
+	vaesenc		%zmm3, %zmm17, %zmm17
+	vaesenc		%xmm3, %xmm19, %xmm19
+	CLMUL256_FINISH_K
+	vaesenc		%zmm4, %zmm17, %zmm17
+	vaesenc		%xmm4, %xmm19, %xmm19
+	movl		$512, %eax
+	vmovq		%rax, %xmm30
+	shlq		$3, %rcx
+	vpinsrq		$1, %rcx, %xmm30, %xmm30
+	vaesenc		%zmm5, %zmm17, %zmm17
+	vaesenc		%xmm5, %xmm19, %xmm19
+	GF256_MUL_H1_ADD_Y
+	vaesenc		%zmm6, %zmm17, %zmm17
+	vaesenc		%xmm6, %xmm19, %xmm19
+	vpshufb		%xmm24, %xmm15, %xmm15
+	.irp rk, 7, 8, 9, 10
+	vaesenc		%zmm\rk, %zmm17, %zmm17
+	vaesenc		%xmm\rk, %xmm19, %xmm19
+	.endr
+	vbroadcasti32x4	OFF256_RK_SW+176(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+192(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%xmm30, %xmm19, %xmm19
+	vaesenc		%zmm31, %zmm17, %zmm17
+	vaesenc		%xmm31, %xmm19, %xmm19
+	vbroadcasti32x4	OFF256_RK_SW+208(%rdi), %zmm30
+	vbroadcasti32x4	OFF256_RK_SW+224(%rdi), %zmm31
+	vaesenc		%zmm30, %zmm17, %zmm17
+	vaesenc		%xmm30, %xmm19, %xmm19
+	vaesenclast	%zmm31, %zmm17, %zmm17
+	vaesenclast	%xmm31, %xmm19, %xmm19
+	vpxord		%xmm19, %xmm15, %xmm15
+	vpxord		%xmm28, %xmm15, %xmm15
+	vptestmd	%xmm15, %xmm15, %k1
+	kmovb		%k1, %eax
+	testl		%eax, %eax
+	jnz		.Lo256_64_fail
+	vpxord		%zmm18, %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r10)
+	xorl		%eax, %eax
+	vzeroupper
+	ret
+.Lo256_64_fail:
+	vpxord		%zmm0, %zmm0, %zmm0
+	vmovdqu64	%zmm0, 0(%r10)
+	movl		$-1, %eax
+	vzeroupper
+	ret
+
+.Lopen256_gen:
 	GCM256_ENTER
 	movq		56(%rax), %r13
 	movq		%r8, %r12
