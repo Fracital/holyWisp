@@ -2125,6 +2125,113 @@ hw_gcm_vaes512_seal_asm:
 .globl hw_gcm_vaes512_open_asm
 .type hw_gcm_vaes512_open_asm, @function
 hw_gcm_vaes512_open_asm:
+	/* Leaf fast path for len == 64 && aad_len <= 16: zero stack frame, overlaps J0
+	 * encryption, AAD GHASH, and CT GHASH with the 4-block AES pipeline. */
+	cmpq		$64, %r9
+	jne		.Lopen_gen
+	cmpq		$16, %rcx
+	ja		.Lopen_gen
+	movq		8(%rsp), %r10			/* out */
+	vmovq		0(%rsi), %xmm16
+	vpinsrd		$2, 8(%rsi), %xmm16, %xmm16
+	movl		$1, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm19
+	movl		$2, %eax
+	vpinsrd		$3, %eax, %xmm16, %xmm16
+	vshufi32x4	$0x00, %zmm16, %zmm16, %zmm16
+	vpaddd		.Lgcm_idx0123(%rip), %zmm16, %zmm16
+	vmovdqa64	.Lgcm_bswap(%rip), %zmm24
+	vmovdqa64	.Lgcm_ord(%rip), %zmm25
+	vpshufb		%zmm25, %zmm16, %zmm17
+	vpshufb		%xmm25, %xmm19, %xmm19
+	/* Load CT (64B) and tag (16B) early (in-place safe). */
+	vmovdqu64	0(%r8), %zmm18
+	vmovdqu32	64(%r8), %xmm28
+	vpxord		%xmm15, %xmm15, %xmm15
+	testq		%rcx, %rcx
+	jz		.Lo64_no_aad
+	cmpq		$16, %rcx
+	jne		.Lo64_part_aad
+	vmovdqu32	0(%rdx), %xmm30
+	jmp		.Lo64_aad_ready
+.Lo64_part_aad:
+	movl		$1, %eax
+	movq		%rcx, %r11
+	shll		%cl, %eax
+	movq		%r11, %rcx
+	decl		%eax
+	kmovd		%eax, %k1
+	vmovdqu8	0(%rdx), %xmm30{%k1}{z}
+.Lo64_aad_ready:
+	vpshufb		%xmm24, %xmm30, %xmm30
+.Lo64_no_aad:
+	vbroadcasti32x4	OFF_RK_SW+0(%rdi),   %zmm0
+	vbroadcasti32x4	OFF_RK_SW+16(%rdi),  %zmm1
+	vbroadcasti32x4	OFF_RK_SW+32(%rdi),  %zmm2
+	vbroadcasti32x4	OFF_RK_SW+48(%rdi),  %zmm3
+	vbroadcasti32x4	OFF_RK_SW+64(%rdi),  %zmm4
+	vbroadcasti32x4	OFF_RK_SW+80(%rdi),  %zmm5
+	vbroadcasti32x4	OFF_RK_SW+96(%rdi),  %zmm6
+	vbroadcasti32x4	OFF_RK_SW+112(%rdi), %zmm7
+	vbroadcasti32x4	OFF_RK_SW+128(%rdi), %zmm8
+	vbroadcasti32x4	OFF_RK_SW+144(%rdi), %zmm9
+	vbroadcasti32x4	OFF_RK_SW+160(%rdi), %zmm10
+	vpxord		%zmm0, %zmm17, %zmm17
+	vpxord		%xmm0, %xmm19, %xmm19
+	testq		%rcx, %rcx
+	jz		.Lo64_ct_ghash
+	GF_MUL_H1_ADD_Y
+.Lo64_ct_ghash:
+	vpshufb		%zmm24, %zmm18, %zmm20
+	vmovdqu64	OFF_HP_REV+192(%rdi), %zmm26
+	vaesenc		%zmm1, %zmm17, %zmm17
+	vaesenc		%xmm1, %xmm19, %xmm19
+	GHASH_REG_INIT	%zmm20, %zmm26, 192
+	vaesenc		%zmm2, %zmm17, %zmm17
+	vaesenc		%xmm2, %xmm19, %xmm19
+	vaesenc		%zmm3, %zmm17, %zmm17
+	vaesenc		%xmm3, %xmm19, %xmm19
+	CLMUL_FINISH_K
+	vaesenc		%zmm4, %zmm17, %zmm17
+	vaesenc		%xmm4, %xmm19, %xmm19
+	/* GHASH lens block [64*8, aad_len*8] overlapped with rounds 5..9. */
+	movl		$512, %eax
+	vmovq		%rax, %xmm30
+	shlq		$3, %rcx
+	vpinsrq		$1, %rcx, %xmm30, %xmm30
+	vaesenc		%zmm5, %zmm17, %zmm17
+	vaesenc		%xmm5, %xmm19, %xmm19
+	GF_MUL_H1_ADD_Y
+	vaesenc		%zmm6, %zmm17, %zmm17
+	vaesenc		%xmm6, %xmm19, %xmm19
+	vpshufb		%xmm24, %xmm15, %xmm15
+	vaesenc		%zmm7, %zmm17, %zmm17
+	vaesenc		%xmm7, %xmm19, %xmm19
+	vaesenc		%zmm8, %zmm17, %zmm17
+	vaesenc		%xmm8, %xmm19, %xmm19
+	vaesenc		%zmm9, %zmm17, %zmm17
+	vaesenc		%xmm9, %xmm19, %xmm19
+	vaesenclast	%zmm10, %zmm17, %zmm17
+	vaesenclast	%xmm10, %xmm19, %xmm19
+	vpxord		%xmm19, %xmm15, %xmm15
+	vpxord		%xmm28, %xmm15, %xmm15
+	vptestmd	%xmm15, %xmm15, %k1
+	kmovb		%k1, %eax
+	testl		%eax, %eax
+	jnz		.Lo64_fail
+	vpxord		%zmm18, %zmm17, %zmm17
+	vmovdqu64	%zmm17, 0(%r10)
+	xorl		%eax, %eax
+	vzeroupper
+	ret
+.Lo64_fail:
+	vpxord		%zmm0, %zmm0, %zmm0
+	vmovdqu64	%zmm0, 0(%r10)
+	movl		$-1, %eax
+	vzeroupper
+	ret
+
+.Lopen_gen:
 	GCM_ENTER
 	movq		56(%rax), %r13			/* out */
 	movq		%r8, %r12		/* in */
