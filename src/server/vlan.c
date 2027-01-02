@@ -202,15 +202,59 @@ typedef struct vlan_msg {
 
 // ---------------------------------------------------------------------------------- helpers
 
+static const char VLAN_HEX_LOWER[] = "0123456789abcdef";
+
+static void hex16_encode(const uint8_t in[16], char out[33]) {
+	for (int i = 0; i < 16; i++) {
+		out[2 * i] = VLAN_HEX_LOWER[in[i] >> 4];
+		out[2 * i + 1] = VLAN_HEX_LOWER[in[i] & 0x0fu];
+	}
+	out[32] = '\0';
+}
+
+// Strict dotted-quad IPv4 parser returning host byte order without inet_pton overhead.
+static int parse_ipv4_host(const char *s, size_t len, uint32_t *out) {
+	if (len < 7 || len > 15) return -1;
+	uint32_t acc = 0;
+	int octets = 0;
+	size_t i = 0;
+	while (octets < 4) {
+		if (i >= len) return -1;
+		unsigned dig = (unsigned)(s[i] - '0');
+		if (dig > 9u) return -1;
+		unsigned val = dig;
+		i++;
+		if (i < len && (unsigned)(s[i] - '0') <= 9u) {
+			if (val == 0) return -1; // reject leading zero (matches inet_pton)
+			val = val * 10u + (unsigned)(s[i] - '0');
+			i++;
+			if (i < len && (unsigned)(s[i] - '0') <= 9u) {
+				val = val * 10u + (unsigned)(s[i] - '0');
+				i++;
+				if (val > 255u) return -1;
+			}
+		}
+		acc = (acc << 8) | val;
+		octets++;
+		if (octets < 4) {
+			if (i >= len || s[i] != '.') return -1;
+			i++;
+		}
+	}
+	if (i != len) return -1;
+	*out = acc;
+	return 0;
+}
+
 static void member_ref(vlan_member *m) {
-	atomic_fetch_add(&m->refs, 1);
+	atomic_fetch_add_explicit(&m->refs, 1, memory_order_relaxed);
 }
 
 // The analyzer cannot follow an atomic count, so it takes every unref for the last and every use
 // after one for a use after free (clang-analyzer-unix.Malloc). It is shown no free here; the
 // sanitizer builds and tests/test_vlan.c are what hold the counts.
 static void member_unref(vlan_member *m) {
-	if (atomic_fetch_sub(&m->refs, 1) != 1) return;
+	if (atomic_fetch_sub_explicit(&m->refs, 1, memory_order_acq_rel) != 1) return;
 #ifdef __clang_analyzer__
 	return;
 #endif
@@ -221,11 +265,11 @@ static void member_unref(vlan_member *m) {
 }
 
 static void bridge_ref(vlan_bridge *b) {
-	atomic_fetch_add(&b->refs, 1);
+	atomic_fetch_add_explicit(&b->refs, 1, memory_order_relaxed);
 }
 
 static void bridge_unref(vlan_bridge *b) { // see member_unref for the analyzer
-	if (atomic_fetch_sub(&b->refs, 1) != 1) return;
+	if (atomic_fetch_sub_explicit(&b->refs, 1, memory_order_acq_rel) != 1) return;
 #ifdef __clang_analyzer__
 	return;
 #endif
@@ -236,8 +280,10 @@ static void bridge_unref(vlan_bridge *b) { // see member_unref for the analyzer
 }
 
 static vlan_msg *msg_new(hw_server *srv, int kind, size_t len) {
-	vlan_msg *m = calloc(1, sizeof(*m) + len);
+	// Only zero the fixed header; callers overwrite data[0..len) when len > 0.
+	vlan_msg *m = malloc(sizeof(*m) + len);
 	if (!m) return NULL;
+	memset(m, 0, sizeof(*m));
 	m->kind = kind;
 	m->srv = srv;
 	m->len = len;
@@ -248,10 +294,13 @@ static void vlan_task(hw_loop *loop, void *ud);
 
 // Hands the message to w's loop; on failure it is dropped and its references with it.
 static void post(hw_worker *w, vlan_msg *m) {
-	if (m->b && m->kind == MSG_DATA) atomic_fetch_add(&m->b->inflight[m->side], 1);
-	if (!atomic_load(&m->srv->vlan->stopping) && hw_loop_post(w->loop, vlan_task, m) == 0) return;
+	if (m->b && m->kind == MSG_DATA) atomic_fetch_add_explicit(&m->b->inflight[m->side], 1, memory_order_relaxed);
+	if (!atomic_load_explicit(&m->srv->vlan->stopping, memory_order_relaxed) &&
+	    hw_loop_post(w->loop, vlan_task, m) == 0) {
+		return;
+	}
 	if (m->b) {
-		if (m->kind == MSG_DATA) atomic_fetch_sub(&m->b->inflight[m->side], 1);
+		if (m->kind == MSG_DATA) atomic_fetch_sub_explicit(&m->b->inflight[m->side], 1, memory_order_relaxed);
 		bridge_unref(m->b);
 	}
 	if (m->m) member_unref(m->m);
@@ -302,18 +351,21 @@ static void put_be32(uint8_t *p, uint32_t v) {
 }
 
 int vlan_prefix_parse(const char *text, uint32_t *net, int *len) {
-	char buf[32];
 	const char *slash = strchr(text, '/');
-	if (!slash || (size_t)(slash - text) >= sizeof(buf)) return -1;
-	memcpy(buf, text, (size_t)(slash - text));
-	buf[slash - text] = '\0';
-	struct in_addr a;
-	if (inet_pton(AF_INET, buf, &a) != 1) return -1;
-	char *end;
-	long l = strtol(slash + 1, &end, 10);
-	if (end == slash + 1 || *end || l < 8 || l > 24) return -1;
+	if (!slash) return -1;
+	uint32_t ip = 0;
+	if (parse_ipv4_host(text, (size_t)(slash - text), &ip) != 0) return -1;
+	const char *p = slash + 1;
+	if (!*p) return -1;
+	long l = 0;
+	for (; *p; p++) {
+		unsigned d = (unsigned)(*p - '0');
+		if (d > 9u || l > 32) return -1;
+		l = l * 10 + (long)d;
+	}
+	if (l < 8 || l > 24) return -1;
 	uint32_t mask = ~UINT32_C(0) << (32 - l);
-	*net = ntohl(a.s_addr) & mask;
+	*net = ip & mask;
 	*len = (int)l;
 	return 0;
 }
@@ -500,7 +552,7 @@ static vlan_room *room_new(hw_vlan *v, const uint8_t hash[16], int lobby) {
 	vlan_room *r = calloc(1, sizeof(*r));
 	if (!r) return NULL;
 	memcpy(r->hash, hash, 16);
-	for (int i = 0; i < 16; i++) snprintf(r->hkey + 2 * i, 3, "%02x", hash[i]);
+	hex16_encode(hash, r->hkey);
 	r->lobby = lobby;
 	r->members_max = lobby ? v->cfg->vlan_lobby_members : v->cfg->vlan_room_members;
 	if ((uint32_t)r->members_max > v->hosts - 2) r->members_max = (int)(v->hosts - 2);
@@ -841,7 +893,7 @@ static void op_join(hw_conn *c, rd *r) {
 		uint8_t hash[16];
 		keyed_hash(v, 0, room, room_len, NULL, 0, hash, sizeof(hash));
 		char hkey[33];
-		for (int i = 0; i < 16; i++) snprintf(hkey + 2 * i, 3, "%02x", hash[i]);
+		hex16_encode(hash, hkey);
 		rm = hw_smap_get(&v->rooms, hkey);
 		if (!rm && v->nrooms < cfg->vlan_max_rooms) {
 			rm = room_new(v, hash, 0);
@@ -865,7 +917,10 @@ static void op_join(hw_conn *c, rd *r) {
 		int owner = !rm->lobby && rm->has_owner && keyed && memcmp(rm->owner_key, key, 16) == 0;
 		if (keyed) {
 			for (int i = 0; i < rm->nmembers; i++) {
-				if (rm->members[i]->keyed && memcmp(rm->members[i]->key, key, 16) == 0) older = rm->members[i];
+				if (rm->members[i]->keyed && memcmp(rm->members[i]->key, key, 16) == 0) {
+					older = rm->members[i];
+					break;
+				}
 			}
 		}
 		int banned = keyed && list_has(rm->ban, rm->nban, pid);
@@ -985,7 +1040,10 @@ static void op_listen(hw_conn *c, rd *r, int on) {
 	} else {
 		int at = -1;
 		for (int i = 0; i < m->nlisten; i++) {
-			if (m->listen[i].proto == proto && m->listen[i].port == port) at = i;
+			if (m->listen[i].proto == proto && m->listen[i].port == port) {
+				at = i;
+				break;
+			}
 		}
 		if (on) {
 			if (at >= 0) {
@@ -1041,7 +1099,10 @@ static void op_announce(hw_conn *c, rd *r) {
 	} else {
 		vlan_service *sv = NULL;
 		for (int i = 0; i < m->nsvc; i++) {
-			if (m->svc[i]->id == id) sv = m->svc[i];
+			if (m->svc[i]->id == id) {
+				sv = m->svc[i];
+				break;
+			}
 		}
 		if (!sv) {
 			if (m->nsvc >= c->w->server->cfg.vlan_services) {
@@ -1203,7 +1264,10 @@ static void op_owner(hw_conn *c, uint8_t op, rd *r) {
 		case HW_VLAN_KICK: {
 			vlan_member *o = NULL;
 			for (int i = 0; i < rm->nmembers; i++) {
-				if (rm->members[i]->member_id == member_id) o = rm->members[i];
+				if (rm->members[i]->member_id == member_id) {
+					o = rm->members[i];
+					break;
+				}
 			}
 			if (!o || o == m) {
 				reason = HW_CLOSE_INVALID_INFO;
@@ -1314,13 +1378,8 @@ static int is_group(const hw_vlan *v, uint32_t a) {
 int vlan_connect(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t host_len, uint16_t port) {
 	hw_vlan *v = c->w->server->vlan;
 	if (!v || !c->vlan) return 0;
-	char buf[16];
-	if (host_len >= sizeof(buf)) return 0;
-	memcpy(buf, host, host_len);
-	buf[host_len] = '\0';
-	struct in_addr ia;
-	if (inet_pton(AF_INET, buf, &ia) != 1) return 0;
-	uint32_t a = ntohl(ia.s_addr);
+	uint32_t a = 0;
+	if (parse_ipv4_host(host, host_len, &a) != 0) return 0;
 	int group = is_group(v, a);
 	if (!in_prefix(v, a) && !group) return 0;
 	// A broadcast or multicast CONNECT without UDP on the session is still the vLAN's to refuse:
@@ -1368,13 +1427,21 @@ int vlan_connect(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		reason = HW_CLOSE_BLOCKED;
 	} else {
 		for (int i = 0; i < m->room->nmembers; i++) {
-			if (m->room->members[i]->vip == a) t = m->room->members[i];
+			if (m->room->members[i]->vip == a) {
+				t = m->room->members[i];
+				break;
+			}
 		}
 		if (!t) {
 			reason = HW_CLOSE_UNREACHABLE;
 		} else {
 			int listening = 0;
-			for (int i = 0; i < t->nlisten; i++) listening |= t->listen[i].proto == type && t->listen[i].port == port;
+			for (int i = 0; i < t->nlisten; i++) {
+				if (t->listen[i].proto == type && t->listen[i].port == port) {
+					listening = 1;
+					break;
+				}
+			}
 			if (!listening) reason = type == HW_STREAM_TCP ? HW_CLOSE_REFUSED : HW_CLOSE_UNREACHABLE;
 		}
 	}
@@ -1560,13 +1627,16 @@ void vlan_stream_data(hw_stream *s, const uint8_t *data, size_t len) {
 			if (t == m) continue;
 			int listening = 0;
 			for (int k = 0; k < t->nlisten; k++) {
-				listening |= t->listen[k].proto == HW_STREAM_UDP && t->listen[k].port == e->dst_port;
+				if (t->listen[k].proto == HW_STREAM_UDP && t->listen[k].port == e->dst_port) {
+					listening = 1;
+					break;
+				}
 			}
 			if (!listening) continue;
 			vlan_bridge *b = fan_bridge(v, e, m, t);
 			if (!b) continue;
-			if (atomic_load(&b->inflight[1]) > VLAN_UDP_INFLIGHT) {
-				atomic_fetch_add(&v->dropped, 1);
+			if (atomic_load_explicit(&b->inflight[1], memory_order_relaxed) > VLAN_UDP_INFLIGHT) {
+				atomic_fetch_add_explicit(&v->dropped, 1, memory_order_relaxed);
 				continue;
 			}
 			post_bridge(v->srv, b, 1, MSG_DATA, data, len, 0, 0);
@@ -1578,8 +1648,8 @@ void vlan_stream_data(hw_stream *s, const uint8_t *data, size_t len) {
 	if (!b) return;
 	int peer = !e->side;
 	if (e->udp) {
-		if (atomic_load(&b->inflight[peer]) > VLAN_UDP_INFLIGHT) {
-			atomic_fetch_add(&v->dropped, 1);
+		if (atomic_load_explicit(&b->inflight[peer], memory_order_relaxed) > VLAN_UDP_INFLIGHT) {
+			atomic_fetch_add_explicit(&v->dropped, 1, memory_order_relaxed);
 			return;
 		}
 		post_bridge(v->srv, b, peer, MSG_DATA, data, len, 0, 0);
@@ -1729,7 +1799,7 @@ static void vlan_task(hw_loop *loop, void *ud) {
 		break;
 	}
 	case MSG_DATA: {
-		atomic_fetch_sub(&b->inflight[msg->side], 1);
+		atomic_fetch_sub_explicit(&b->inflight[msg->side], 1, memory_order_relaxed);
 		vlan_end *e = b->end[msg->side];
 		if (!e) break;
 		if (b->udp) {
