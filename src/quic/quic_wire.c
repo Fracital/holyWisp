@@ -139,20 +139,21 @@ size_t hw_qw_varint_put(uint8_t *p, size_t cap, uint64_t v) {
 }
 
 size_t hw_qw_varint_get(const uint8_t *p, size_t len, uint64_t *v) {
-	if (HW_UNLIKELY(len < 1)) return 0;
-	uint8_t b0 = p[0];
-	unsigned tag = b0 >> 6;
-	size_t n = (size_t)1u << tag;
-	if (HW_UNLIKELY(len < n)) return 0;
 	if (HW_LIKELY(len >= 8)) {
 		uint64_t raw;
 		memcpy(&raw, p, 8);
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 		raw = __builtin_bswap64(raw);
 #endif
+		unsigned tag = (unsigned)(raw >> 62);
 		*v = (raw & 0x3fffffffffffffffULL) >> (64u - (8u << tag));
-		return n;
+		return (size_t)1u << tag;
 	}
+	if (HW_UNLIKELY(len < 1)) return 0;
+	uint8_t b0 = p[0];
+	unsigned tag = b0 >> 6;
+	size_t n = (size_t)1u << tag;
+	if (HW_UNLIKELY(len < n)) return 0;
 	switch (tag) {
 	case 0:
 		*v = b0;
@@ -452,19 +453,9 @@ size_t hw_qw_protect_pieces(const hw_qw_keys *k, uint8_t *pkt, size_t pn_offset,
 	return hdr_len + payload_len + HW_AEAD_TAG;
 }
 
-int hw_qw_unprotect(const hw_qw_keys *k, uint8_t *pkt, size_t pkt_len, size_t pn_offset, int64_t largest, uint64_t *pn,
-                    uint8_t **payload, size_t *payload_len, int *key_phase) {
-	if (HW_UNLIKELY(pn_offset < 1 || pn_offset > pkt_len || pkt_len - pn_offset < PN_LEN_MAX + SAMPLE_LEN)) return -1;
-	uint8_t mask[5];
-	if (HW_UNLIKELY(hp_mask_inline(k, k->cipher, pkt + pn_offset + PN_LEN_MAX, mask) < 0)) return -1;
-	return hw_qw_unprotect_masked(k, mask, pkt, pkt_len, pn_offset, largest, pn, payload, payload_len, key_phase);
-}
-
-int hw_qw_unprotect_masked(const hw_qw_keys *k, const uint8_t mask[5], uint8_t *pkt, size_t pkt_len, size_t pn_offset,
-                           int64_t largest, uint64_t *pn, uint8_t **payload, size_t *payload_len, int *key_phase) {
-	if (HW_UNLIKELY(pn_offset < 1 || pn_offset > pkt_len || pkt_len - pn_offset < PN_LEN_MAX + SAMPLE_LEN)) return -1;
-	uint16_t cipher = k->cipher;
-	if (HW_UNLIKELY(cipher != HW_TLS_CIPHER_AES128GCM && cipher != HW_TLS_CIPHER_CHACHA20)) return -1;
+static inline int unprotect_masked_checked(const hw_qw_keys *k, uint16_t cipher, const uint8_t mask[5], uint8_t *pkt,
+                                           size_t pkt_len, size_t pn_offset, int64_t largest, uint64_t *pn,
+                                           uint8_t **payload, size_t *payload_len, int *key_phase) {
 	uint8_t b0 = pkt[0];
 	int is_long = (b0 & 0x80u) != 0;
 	b0 ^= (uint8_t)(mask[0] & (is_long ? 0x0fu : 0x1fu));
@@ -472,30 +463,44 @@ int hw_qw_unprotect_masked(const hw_qw_keys *k, const uint8_t mask[5], uint8_t *
 	size_t pn_len = (size_t)(b0 & 3u) + 1u;
 	uint8_t *pnb = pkt + pn_offset;
 	uint64_t truncated;
-	// Write only the pn_len bytes so we never cause a store-forwarding stall on adjacent ciphertext.
+	// Write only the pn_len bytes and keep unmasked values in registers to avoid store-forwarding stalls.
 	switch (pn_len) {
-	case 1:
-		pnb[0] ^= mask[1];
-		truncated = pnb[0];
+	case 1: {
+		uint8_t p0 = (uint8_t)(pnb[0] ^ mask[1]);
+		pnb[0] = p0;
+		truncated = p0;
 		break;
-	case 2:
-		pnb[0] ^= mask[1];
-		pnb[1] ^= mask[2];
-		truncated = ((uint64_t)pnb[0] << 8) | pnb[1];
+	}
+	case 2: {
+		uint8_t p0 = (uint8_t)(pnb[0] ^ mask[1]);
+		uint8_t p1 = (uint8_t)(pnb[1] ^ mask[2]);
+		pnb[0] = p0;
+		pnb[1] = p1;
+		truncated = ((uint64_t)p0 << 8) | p1;
 		break;
-	case 3:
-		pnb[0] ^= mask[1];
-		pnb[1] ^= mask[2];
-		pnb[2] ^= mask[3];
-		truncated = ((uint64_t)pnb[0] << 16) | ((uint64_t)pnb[1] << 8) | pnb[2];
+	}
+	case 3: {
+		uint8_t p0 = (uint8_t)(pnb[0] ^ mask[1]);
+		uint8_t p1 = (uint8_t)(pnb[1] ^ mask[2]);
+		uint8_t p2 = (uint8_t)(pnb[2] ^ mask[3]);
+		pnb[0] = p0;
+		pnb[1] = p1;
+		pnb[2] = p2;
+		truncated = ((uint64_t)p0 << 16) | ((uint64_t)p1 << 8) | p2;
 		break;
-	default:
-		pnb[0] ^= mask[1];
-		pnb[1] ^= mask[2];
-		pnb[2] ^= mask[3];
-		pnb[3] ^= mask[4];
-		truncated = ((uint64_t)pnb[0] << 24) | ((uint64_t)pnb[1] << 16) | ((uint64_t)pnb[2] << 8) | pnb[3];
+	}
+	default: {
+		uint8_t p0 = (uint8_t)(pnb[0] ^ mask[1]);
+		uint8_t p1 = (uint8_t)(pnb[1] ^ mask[2]);
+		uint8_t p2 = (uint8_t)(pnb[2] ^ mask[3]);
+		uint8_t p3 = (uint8_t)(pnb[3] ^ mask[4]);
+		pnb[0] = p0;
+		pnb[1] = p1;
+		pnb[2] = p2;
+		pnb[3] = p3;
+		truncated = ((uint64_t)p0 << 24) | ((uint64_t)p1 << 16) | ((uint64_t)p2 << 8) | p3;
 		break;
+	}
 	}
 	uint64_t full = pn_decode_fast(largest, truncated, pn_len);
 	size_t hdr_len = pn_offset + pn_len;
@@ -515,6 +520,25 @@ int hw_qw_unprotect_masked(const hw_qw_keys *k, const uint8_t mask[5], uint8_t *
 	*payload_len = ct_len - HW_AEAD_TAG;
 	*key_phase = is_long ? 0 : (b0 >> 2) & 1;
 	return 0;
+}
+
+int hw_qw_unprotect(const hw_qw_keys *k, uint8_t *pkt, size_t pkt_len, size_t pn_offset, int64_t largest, uint64_t *pn,
+                    uint8_t **payload, size_t *payload_len, int *key_phase) {
+	if (HW_UNLIKELY(pn_offset < 1 || pn_offset > pkt_len || pkt_len - pn_offset < PN_LEN_MAX + SAMPLE_LEN)) return -1;
+	uint16_t cipher = k->cipher;
+	uint8_t mask[5];
+	if (HW_UNLIKELY(hp_mask_inline(k, cipher, pkt + pn_offset + PN_LEN_MAX, mask) < 0)) return -1;
+	return unprotect_masked_checked(k, cipher, mask, pkt, pkt_len, pn_offset, largest, pn, payload, payload_len,
+	                                key_phase);
+}
+
+int hw_qw_unprotect_masked(const hw_qw_keys *k, const uint8_t mask[5], uint8_t *pkt, size_t pkt_len, size_t pn_offset,
+                           int64_t largest, uint64_t *pn, uint8_t **payload, size_t *payload_len, int *key_phase) {
+	if (HW_UNLIKELY(pn_offset < 1 || pn_offset > pkt_len || pkt_len - pn_offset < PN_LEN_MAX + SAMPLE_LEN)) return -1;
+	uint16_t cipher = k->cipher;
+	if (HW_UNLIKELY(cipher != HW_TLS_CIPHER_AES128GCM && cipher != HW_TLS_CIPHER_CHACHA20)) return -1;
+	return unprotect_masked_checked(k, cipher, mask, pkt, pkt_len, pn_offset, largest, pn, payload, payload_len,
+	                                key_phase);
 }
 
 // ---- Retry, tokens, stateless reset ---------------------------------------------------------
