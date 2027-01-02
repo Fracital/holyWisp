@@ -1205,8 +1205,13 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			size_t plen = route->pattern_len ? route->pattern_len : strlen(route->pattern);
 			if (strncmp(req->path, route->pattern, plen) == 0) {
 				const char *rest = req->path + plen;
-				int sn = snprintf(stripped_path, sizeof(stripped_path), "%s%s", rest[0] == '/' ? "" : "/", rest);
-				if (sn > 0 && (size_t)sn < sizeof(stripped_path)) req_path = stripped_path;
+				size_t rlen = strlen(rest);
+				size_t lead = (rest[0] == '/') ? 0u : 1u;
+				if (lead + rlen < sizeof(stripped_path)) {
+					if (lead) stripped_path[0] = '/';
+					memcpy(stripped_path + lead, rest, rlen + 1u);
+					req_path = stripped_path;
+				}
 			}
 		}
 		if (hw_site_resolve_file(site, subroot, req_path, accept_enc, route ? route->cache_control : NULL, &target) !=
@@ -1247,7 +1252,8 @@ serve_h3_static:
 		if (rr < 0) {
 			if (target.fd >= 0) close(target.fd);
 			hw_asset_entry_unref(cached);
-			snprintf(crange_buf, sizeof(crange_buf), "bytes */%llu", (unsigned long long)target.size);
+			memcpy(crange_buf, "bytes */", 8);
+			wt_u64_to_dec(crange_buf + 8, target.size);
 			H3_PUSH("content-range", crange_buf);
 			hw_wt_h3_respond(s->wt, stream_id, 416, hnames, hvals, nh, NULL, 0);
 			session_touch(s);
@@ -1257,8 +1263,15 @@ serve_h3_static:
 			status = 206;
 			off = rstart;
 			len = rend - rstart + 1;
-			snprintf(crange_buf, sizeof(crange_buf), "bytes %llu-%llu/%llu", (unsigned long long)rstart,
-			         (unsigned long long)rend, (unsigned long long)target.size);
+			memcpy(crange_buf, "bytes ", 6);
+			char *cp = crange_buf + 6;
+			wt_u64_to_dec(cp, rstart);
+			cp += strlen(cp);
+			*cp++ = '-';
+			wt_u64_to_dec(cp, rend);
+			cp += strlen(cp);
+			*cp++ = '/';
+			wt_u64_to_dec(cp, target.size);
 			H3_PUSH("content-range", crange_buf);
 		}
 	}
@@ -1723,7 +1736,10 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	if (!s) return;
 	s->ww = ww;
 	s->created_ms = now;
-	snprintf(s->ip, sizeof(s->ip), "%s", ip);
+	size_t iplen = strlen(ip);
+	if (iplen >= sizeof(s->ip)) iplen = sizeof(s->ip) - 1;
+	memcpy(s->ip, ip, iplen);
+	s->ip[iplen] = '\0';
 	hw_quic_config qc;
 	session_quic_config(ww, &qc);
 	hw_quic_callbacks cb = {
@@ -2719,19 +2735,39 @@ void wt_cert_tick(hw_server *s, int running) {
 
 size_t wt_json(const hw_worker *w, char *out, size_t cap) {
 	const wt_cert *c = w->wt ? w->wt->cert : NULL;
-	int n = snprintf(out, cap, "{\"url\":\"%s\",\"hashes\":[", w->server->cfg.webtransport_url);
-	if (n < 0 || (size_t)n >= cap) return 0;
-	size_t len = (size_t)n;
+	static const char p1[] = "{\"url\":\"";
+	static const char p2[] = "\",\"hashes\":[";
+	static const char h1[] = "{\"algorithm\":\"sha-256\",\"value\":\"";
+	static const char h2[] = "\"}";
+	static const char tail[] = "]}\n";
+	const char *url = w->server->cfg.webtransport_url;
+	size_t ulen = strlen(url);
+	size_t pos = 0;
+	if ((sizeof(p1) - 1) + ulen + (sizeof(p2) - 1) >= cap) return 0;
+	memcpy(out + pos, p1, sizeof(p1) - 1);
+	pos += sizeof(p1) - 1;
+	memcpy(out + pos, url, ulen);
+	pos += ulen;
+	memcpy(out + pos, p2, sizeof(p2) - 1);
+	pos += sizeof(p2) - 1;
 	for (int i = 0; c && i < c->nhashes; i++) {
 		char b64[HW_BASE64_LEN(32)];
-		hw_base64_encode(c->hashes[i], 32, b64, sizeof(b64));
-		n = snprintf(out + len, cap - len, "%s{\"algorithm\":\"sha-256\",\"value\":\"%s\"}", i ? "," : "", b64);
-		if (n < 0 || (size_t)n >= cap - len) return 0;
-		len += (size_t)n;
+		size_t blen = hw_base64_encode(c->hashes[i], 32, b64, sizeof(b64));
+		size_t need = (i ? 1u : 0u) + (sizeof(h1) - 1) + blen + (sizeof(h2) - 1);
+		if (pos + need >= cap) return 0;
+		if (i) out[pos++] = ',';
+		memcpy(out + pos, h1, sizeof(h1) - 1);
+		pos += sizeof(h1) - 1;
+		memcpy(out + pos, b64, blen);
+		pos += blen;
+		memcpy(out + pos, h2, sizeof(h2) - 1);
+		pos += sizeof(h2) - 1;
 	}
-	n = snprintf(out + len, cap - len, "]}\n");
-	if (n < 0 || (size_t)n >= cap - len) return 0;
-	return len + (size_t)n;
+	if (pos + (sizeof(tail) - 1) >= cap) return 0;
+	memcpy(out + pos, tail, sizeof(tail) - 1);
+	pos += sizeof(tail) - 1;
+	out[pos] = '\0';
+	return pos;
 }
 
 // ---------------------------------------------------------------------------------- setup
