@@ -533,35 +533,6 @@ static void bn_add_mod(uint32_t *r, const uint32_t *a, const uint32_t *b, const 
 	for (size_t i = 0; i < nl; i++) r[i] = (diff[i] & mask) | (sum[i] & ~mask);
 }
 
-static void bn_sub_mod(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, size_t nl) {
-	uint32_t diff[BN_MAX_LIMBS];
-	uint64_t borrow = 0;
-	for (size_t i = 0; i < nl; i++) {
-		uint64_t d = (uint64_t)a[i] - (uint64_t)b[i] - borrow;
-		diff[i] = (uint32_t)d;
-		borrow = (d >> 63) & 1u;
-	}
-	uint32_t mask = 0u - (uint32_t)borrow;
-	uint64_t carry = 0;
-	for (size_t i = 0; i < nl; i++) {
-		uint64_t v = (uint64_t)diff[i] + (uint64_t)(m[i] & mask) + carry;
-		r[i] = (uint32_t)v;
-		carry = v >> 32;
-	}
-}
-
-static void bn_cond_sub(uint32_t *r, const uint32_t *a, const uint32_t *m, size_t nl) {
-	uint32_t diff[BN_MAX_LIMBS];
-	uint64_t borrow = 0;
-	for (size_t i = 0; i < nl; i++) {
-		uint64_t d = (uint64_t)a[i] - (uint64_t)m[i] - borrow;
-		diff[i] = (uint32_t)d;
-		borrow = (d >> 63) & 1u;
-	}
-	uint32_t mask = 0u - (uint32_t)(borrow ^ 1u);
-	for (size_t i = 0; i < nl; i++) r[i] = (diff[i] & mask) | (a[i] & ~mask);
-}
-
 static uint32_t bn_n0inv(uint32_t n0) {
 	// Newton-Raphson inversion mod 2^32 for odd n0, returning -n0^(-1) mod 2^32.
 	uint32_t x = n0;
@@ -569,48 +540,127 @@ static uint32_t bn_n0inv(uint32_t n0) {
 	return 0u - x;
 }
 
-// CIOS Montgomery multiplication: r = a * b * R^(-1) mod m, where R = 2^(32*nl), m odd.
-static void bn_mont_mul(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, uint32_t n0inv,
-                        size_t nl) {
-	uint32_t t[BN_MAX_LIMBS + 2u];
-	for (size_t i = 0; i < nl + 2u; i++) t[i] = 0;
+// Shared SOS Montgomery reduction: reduces t[0..2*nl-1] -> r[0..nl-1] mod m.
+static void bn_mont_red(uint32_t *r, uint32_t *t, const uint32_t *m, uint32_t n0inv, size_t nl) {
+	uint32_t top = 0;
 	for (size_t i = 0; i < nl; i++) {
-		uint64_t carry = 0;
-		uint64_t bi = b[i];
-		for (size_t j = 0; j < nl; j++) {
-			uint64_t v = (uint64_t)t[j] + (uint64_t)a[j] * bi + carry;
-			t[j] = (uint32_t)v;
-			carry = v >> 32;
-		}
-		uint64_t v = (uint64_t)t[nl] + carry;
-		t[nl] = (uint32_t)v;
-		t[nl + 1u] = (uint32_t)(v >> 32);
-
-		uint32_t mi = t[0] * n0inv;
-		carry = ((uint64_t)t[0] + (uint64_t)mi * m[0]) >> 32;
-		for (size_t j = 1; j < nl; j++) {
-			uint64_t u = (uint64_t)t[j] + (uint64_t)mi * m[j] + carry;
-			t[j - 1u] = (uint32_t)u;
+		uint64_t mi = (uint64_t)(t[i] * n0inv);
+		uint64_t carry = ((uint64_t)t[i] + mi * (uint64_t)m[0]) >> 32;
+		size_t j = 1u;
+		for (; j + 3u < nl; j += 4u) {
+			uint64_t u = (uint64_t)t[i + j] + mi * (uint64_t)m[j] + carry;
+			t[i + j] = (uint32_t)u;
+			carry = u >> 32;
+			u = (uint64_t)t[i + j + 1u] + mi * (uint64_t)m[j + 1u] + carry;
+			t[i + j + 1u] = (uint32_t)u;
+			carry = u >> 32;
+			u = (uint64_t)t[i + j + 2u] + mi * (uint64_t)m[j + 2u] + carry;
+			t[i + j + 2u] = (uint32_t)u;
+			carry = u >> 32;
+			u = (uint64_t)t[i + j + 3u] + mi * (uint64_t)m[j + 3u] + carry;
+			t[i + j + 3u] = (uint32_t)u;
 			carry = u >> 32;
 		}
-		uint64_t u = (uint64_t)t[nl] + carry;
-		t[nl - 1u] = (uint32_t)u;
-		t[nl] = t[nl + 1u] + (uint32_t)(u >> 32);
+		for (; j < nl; j++) {
+			uint64_t u = (uint64_t)t[i + j] + mi * (uint64_t)m[j] + carry;
+			t[i + j] = (uint32_t)u;
+			carry = u >> 32;
+		}
+		for (size_t k = i + nl; carry != 0 && k < 2u * nl; k++) {
+			uint64_t u = (uint64_t)t[k] + carry;
+			t[k] = (uint32_t)u;
+			carry = u >> 32;
+		}
+		top += (uint32_t)carry;
 	}
 	uint32_t diff[BN_MAX_LIMBS];
 	uint64_t borrow = 0;
 	for (size_t j = 0; j < nl; j++) {
-		uint64_t d = (uint64_t)t[j] - (uint64_t)m[j] - borrow;
+		uint64_t d = (uint64_t)t[nl + j] - (uint64_t)m[j] - borrow;
 		diff[j] = (uint32_t)d;
 		borrow = (d >> 63) & 1u;
 	}
-	uint32_t sel = (uint32_t)(t[nl] | (borrow ^ 1u));
-	uint32_t mask = 0u - sel;
-	for (size_t j = 0; j < nl; j++) r[j] = (diff[j] & mask) | (t[j] & ~mask);
+	uint32_t mask = 0u - (uint32_t)(top | (borrow ^ 1u));
+	for (size_t j = 0; j < nl; j++) r[j] = (diff[j] & mask) | (t[nl + j] & ~mask);
 }
 
+// SOS Montgomery multiplication: r = a * b * R^(-1) mod m, where R = 2^(32*nl), m odd.
+static void bn_mont_mul(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, uint32_t n0inv,
+                        size_t nl) {
+	uint32_t t[2u * BN_MAX_LIMBS + 2u];
+	for (size_t i = 0; i < 2u * nl + 2u; i++) t[i] = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t carry = 0, bi = b[i];
+		size_t j = 0;
+		for (; j + 3u < nl; j += 4u) {
+			uint64_t v = (uint64_t)t[i + j] + (uint64_t)a[j] * bi + carry;
+			t[i + j] = (uint32_t)v;
+			carry = v >> 32;
+			v = (uint64_t)t[i + j + 1u] + (uint64_t)a[j + 1u] * bi + carry;
+			t[i + j + 1u] = (uint32_t)v;
+			carry = v >> 32;
+			v = (uint64_t)t[i + j + 2u] + (uint64_t)a[j + 2u] * bi + carry;
+			t[i + j + 2u] = (uint32_t)v;
+			carry = v >> 32;
+			v = (uint64_t)t[i + j + 3u] + (uint64_t)a[j + 3u] * bi + carry;
+			t[i + j + 3u] = (uint32_t)v;
+			carry = v >> 32;
+		}
+		for (; j < nl; j++) {
+			uint64_t v = (uint64_t)t[i + j] + (uint64_t)a[j] * bi + carry;
+			t[i + j] = (uint32_t)v;
+			carry = v >> 32;
+		}
+		t[i + nl] = (uint32_t)carry;
+	}
+	bn_mont_red(r, t, m, n0inv, nl);
+}
+
+// SOS Montgomery squaring exploiting symmetry: ~25% fewer multiplies than bn_mont_mul.
 static void bn_mont_sq(uint32_t *r, const uint32_t *a, const uint32_t *m, uint32_t n0inv, size_t nl) {
-	bn_mont_mul(r, a, a, m, n0inv, nl);
+	uint32_t t[2u * BN_MAX_LIMBS + 2u];
+	for (size_t i = 0; i < 2u * nl + 2u; i++) t[i] = 0;
+	for (size_t i = 0; i + 1u < nl; i++) {
+		uint64_t ai = a[i], carry = 0;
+		size_t j = i + 1u;
+		for (; j + 3u < nl; j += 4u) {
+			uint64_t v = (uint64_t)t[i + j] + ai * (uint64_t)a[j] + carry;
+			t[i + j] = (uint32_t)v;
+			carry = v >> 32;
+			v = (uint64_t)t[i + j + 1u] + ai * (uint64_t)a[j + 1u] + carry;
+			t[i + j + 1u] = (uint32_t)v;
+			carry = v >> 32;
+			v = (uint64_t)t[i + j + 2u] + ai * (uint64_t)a[j + 2u] + carry;
+			t[i + j + 2u] = (uint32_t)v;
+			carry = v >> 32;
+			v = (uint64_t)t[i + j + 3u] + ai * (uint64_t)a[j + 3u] + carry;
+			t[i + j + 3u] = (uint32_t)v;
+			carry = v >> 32;
+		}
+		for (; j < nl; j++) {
+			uint64_t v = (uint64_t)t[i + j] + ai * (uint64_t)a[j] + carry;
+			t[i + j] = (uint32_t)v;
+			carry = v >> 32;
+		}
+		t[i + nl] = (uint32_t)carry;
+	}
+	uint32_t dbl_c = 0;
+	for (size_t i = 0; i < 2u * nl; i++) {
+		uint32_t w = t[i];
+		t[i] = (w << 1) | dbl_c;
+		dbl_c = w >> 31;
+	}
+	uint64_t carry = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t ai = a[i];
+		uint64_t u = (uint64_t)t[2u * i] + ai * ai + carry;
+		t[2u * i] = (uint32_t)u;
+		carry = u >> 32;
+		u = (uint64_t)t[2u * i + 1u] + carry;
+		t[2u * i + 1u] = (uint32_t)u;
+		carry = u >> 32;
+	}
+	bn_mont_red(r, t, m, n0inv, nl);
 }
 
 static void bn_mont_pow_bytes(uint32_t *out, const uint32_t *base_m, const uint32_t *one_m, const uint8_t *exp_be,
@@ -645,10 +695,23 @@ static void bn_compute_r2(uint32_t *r2, uint32_t *one_m, const uint32_t *m, uint
 			one_m[i] = (uint32_t)d;
 			borrow = (d >> 63) & 1u;
 		}
-		// to_mont(2) = 2 * R mod m.
+		// Power-of-two modulus bit lengths (1024/2048/4096): double 64 times then square log2(bits/64) times.
+		// Cuts R^2 from 12-13 mont ops down to 4-6 squarings.
+		if (nl >= 2u && (nl & (nl - 1u)) == 0u) {
+			uint32_t t[BN_MAX_LIMBS];
+			bn_copy(t, one_m, nl);
+			for (int k = 0; k < 64; k++) bn_add_mod(t, t, t, m, nl);
+			size_t steps = nl / 2u; // total exponent = 64 * steps = 32 * nl
+			while (steps > 1u) {
+				bn_mont_sq(t, t, m, n0inv, nl);
+				steps >>= 1;
+			}
+			bn_copy(r2, t, nl);
+			return;
+		}
+		// General odd modulus: raise to 32*nl in Montgomery domain.
 		uint32_t two_m[BN_MAX_LIMBS];
 		bn_add_mod(two_m, one_m, one_m, m, nl);
-		// Raise to 32*nl in Montgomery domain: to_mont(2^(32*nl)) = R^2 mod m.
 		uint32_t exp_val = (uint32_t)(32u * nl);
 		uint8_t exp_be[4];
 		sig_put_be32(exp_be, exp_val);
@@ -739,17 +802,304 @@ typedef struct ec_jac {
 	uint32_t z[EC_MAX_LIMBS];
 } ec_jac;
 
-static void ec_fp_inv(const ec_curve *c, uint32_t *out, const uint32_t *a_m, int use_n) {
+typedef struct ec_aff {
+	uint32_t x[EC_MAX_LIMBS];
+	uint32_t y[EC_MAX_LIMBS];
+} ec_aff;
+
+static void ec_add_mod(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, size_t nl) {
+	uint32_t sum[EC_MAX_LIMBS], diff[EC_MAX_LIMBS];
+	uint64_t carry = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t v = (uint64_t)a[i] + (uint64_t)b[i] + carry;
+		sum[i] = (uint32_t)v;
+		carry = v >> 32;
+	}
+	uint64_t borrow = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t d = (uint64_t)sum[i] - (uint64_t)m[i] - borrow;
+		diff[i] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)(carry | (borrow ^ 1u));
+	for (size_t i = 0; i < nl; i++) r[i] = (diff[i] & mask) | (sum[i] & ~mask);
+}
+
+static void ec_sub_mod(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, size_t nl) {
+	uint32_t diff[EC_MAX_LIMBS];
+	uint64_t borrow = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t d = (uint64_t)a[i] - (uint64_t)b[i] - borrow;
+		diff[i] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)borrow;
+	uint64_t carry = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t v = (uint64_t)diff[i] + (uint64_t)(m[i] & mask) + carry;
+		r[i] = (uint32_t)v;
+		carry = v >> 32;
+	}
+}
+
+static void ec_cond_sub(uint32_t *r, const uint32_t *a, const uint32_t *m, size_t nl) {
+	uint32_t diff[EC_MAX_LIMBS];
+	uint64_t borrow = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t d = (uint64_t)a[i] - (uint64_t)m[i] - borrow;
+		diff[i] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)(borrow ^ 1u);
+	for (size_t i = 0; i < nl; i++) r[i] = (diff[i] & mask) | (a[i] & ~mask);
+}
+
+// Shared signed wNAF encoder (window w = 4 or 5; digits in {0, +-1, ..., +-(2^(w-1)-1)}).
+static size_t sig_to_wnaf(int8_t *out, const uint32_t *k, size_t nl, int w) {
+	uint32_t s[EC_MAX_LIMBS + 1u];
+	for (size_t i = 0; i < nl; i++) s[i] = k[i];
+	s[nl] = 0;
+	uint32_t mask = (1u << w) - 1u;
+	int half = 1 << (w - 1);
+	size_t len = 0;
+	size_t max_bits = nl * 32u + 1u;
+	while (len < max_bits) {
+		uint32_t any = 0;
+		for (size_t i = 0; i <= nl; i++) any |= s[i];
+		if (any == 0) break;
+		if (s[0] & 1u) {
+			int d = (int)(s[0] & mask);
+			if (d >= half) {
+				d -= (half << 1);
+				uint64_t c = (uint64_t)(-d);
+				for (size_t i = 0; i <= nl && c != 0; i++) {
+					uint64_t v = (uint64_t)s[i] + c;
+					s[i] = (uint32_t)v;
+					c = v >> 32;
+				}
+			} else {
+				uint64_t b = (uint64_t)d;
+				for (size_t i = 0; i <= nl && b != 0; i++) {
+					uint64_t v = (uint64_t)s[i] - b;
+					s[i] = (uint32_t)v;
+					b = (v >> 63) & 1u;
+				}
+			}
+			out[len] = (int8_t)d;
+		} else {
+			out[len] = 0;
+		}
+		for (size_t i = 0; i < nl; i++) s[i] = (s[i] >> 1) | (s[i + 1] << 31);
+		s[nl] >>= 1;
+		len++;
+	}
+	return len;
+}
+
+// Fast unrolled P-256 CIOS Montgomery multiply: p = {-1,-1,-1,0,0,0,1,-1}, n0inv = 1.
+static void ec_p256_mul(uint32_t r[8], const uint32_t a[8], const uint32_t b[8]) {
+	uint32_t t[10] = {0};
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t ai = a[i], c, u;
+		u = (uint64_t)t[0] + ai * b[0]; t[0] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[1] + ai * b[1] + c; t[1] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[2] + ai * b[2] + c; t[2] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[3] + ai * b[3] + c; t[3] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[4] + ai * b[4] + c; t[4] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[5] + ai * b[5] + c; t[5] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[6] + ai * b[6] + c; t[6] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[7] + ai * b[7] + c; t[7] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[8] + c; t[8] = (uint32_t)u; t[9] = (uint32_t)(u >> 32);
+
+		uint64_t m = t[0];
+		uint64_t mp = (m << 32) - m;
+		c = (m + mp) >> 32;
+		u = (uint64_t)t[1] + mp + c; t[0] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[2] + mp + c; t[1] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[3] + c;      t[2] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[4] + c;      t[3] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[5] + c;      t[4] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[6] + m + c;  t[5] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[7] + mp + c; t[6] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[8] + c;      t[7] = (uint32_t)u;
+		t[8] = t[9] + (uint32_t)(u >> 32);
+	}
+	uint32_t diff[8];
+	uint64_t borrow = 0;
+	for (size_t j = 0; j < 8u; j++) {
+		uint64_t d = (uint64_t)t[j] - (uint64_t)ec_p256.p[j] - borrow;
+		diff[j] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)(t[8] | (borrow ^ 1u));
+	for (size_t j = 0; j < 8u; j++) r[j] = (diff[j] & mask) | (t[j] & ~mask);
+}
+
+static void ec_mont_mul_generic(uint32_t *r, const uint32_t *a, const uint32_t *b, const uint32_t *m, uint32_t n0inv,
+                                size_t nl) {
+	uint32_t t[2u * EC_MAX_LIMBS + 2u];
+	for (size_t i = 0; i < 2u * nl + 2u; i++) t[i] = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t carry = 0, bi = b[i];
+		for (size_t j = 0; j < nl; j += 4u) {
+			uint64_t v = (uint64_t)t[i + j] + (uint64_t)a[j] * bi + carry;
+			t[i + j] = (uint32_t)v; carry = v >> 32;
+			v = (uint64_t)t[i + j + 1u] + (uint64_t)a[j + 1u] * bi + carry;
+			t[i + j + 1u] = (uint32_t)v; carry = v >> 32;
+			v = (uint64_t)t[i + j + 2u] + (uint64_t)a[j + 2u] * bi + carry;
+			t[i + j + 2u] = (uint32_t)v; carry = v >> 32;
+			v = (uint64_t)t[i + j + 3u] + (uint64_t)a[j + 3u] * bi + carry;
+			t[i + j + 3u] = (uint32_t)v; carry = v >> 32;
+		}
+		t[i + nl] = (uint32_t)carry;
+	}
+	bn_mont_red(r, t, m, n0inv, nl);
+}
+
+// Fast unrolled P-384 CIOS Montgomery multiply: p = {-1,0,0,-1,-2,-1,...,-1}, n0inv = 1, zero muls in reduction.
+static void ec_p384_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[12]) {
+	uint32_t t[14] = {0};
+	for (size_t i = 0; i < 12u; i++) {
+		uint64_t ai = a[i], c, u;
+		u = (uint64_t)t[0] + ai * b[0];       t[0] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[1] + ai * b[1] + c;   t[1] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[2] + ai * b[2] + c;   t[2] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[3] + ai * b[3] + c;   t[3] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[4] + ai * b[4] + c;   t[4] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[5] + ai * b[5] + c;   t[5] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[6] + ai * b[6] + c;   t[6] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[7] + ai * b[7] + c;   t[7] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[8] + ai * b[8] + c;   t[8] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[9] + ai * b[9] + c;   t[9] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[10] + ai * b[10] + c; t[10] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[11] + ai * b[11] + c; t[11] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[12] + c; t[12] = (uint32_t)u; t[13] = (uint32_t)(u >> 32);
+
+		uint64_t m = t[0];
+		uint64_t mp = (m << 32) - m;
+		uint64_t mp2 = mp - m;
+		c = (m + mp) >> 32;
+		u = (uint64_t)t[1] + c;       t[0] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[2] + c;       t[1] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[3] + mp + c;  t[2] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[4] + mp2 + c; t[3] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[5] + mp + c;  t[4] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[6] + mp + c;  t[5] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[7] + mp + c;  t[6] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[8] + mp + c;  t[7] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[9] + mp + c;  t[8] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[10] + mp + c; t[9] = (uint32_t)u;  c = u >> 32;
+		u = (uint64_t)t[11] + mp + c; t[10] = (uint32_t)u; c = u >> 32;
+		u = (uint64_t)t[12] + c;      t[11] = (uint32_t)u;
+		t[12] = t[13] + (uint32_t)(u >> 32);
+	}
+	uint32_t diff[12];
+	uint64_t borrow = 0;
+	for (size_t j = 0; j < 12u; j++) {
+		uint64_t d = (uint64_t)t[j] - (uint64_t)ec_p384.p[j] - borrow;
+		diff[j] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)(t[12] | (borrow ^ 1u));
+	for (size_t j = 0; j < 12u; j++) r[j] = (diff[j] & mask) | (t[j] & ~mask);
+}
+
+static void ec_fp_mul(const ec_curve *c, uint32_t *r, const uint32_t *a, const uint32_t *b) {
+	if (c->nl == 8u) {
+		ec_p256_mul(r, a, b);
+		return;
+	}
+	ec_p384_mul(r, a, b);
+}
+
+static void ec_fp_sq(const ec_curve *c, uint32_t *r, const uint32_t *a) {
+	ec_fp_mul(c, r, a, a);
+}
+
+static void ec_fp_sqn(const ec_curve *c, uint32_t *r, const uint32_t *a, int n) {
+	ec_fp_sq(c, r, a);
+	for (int i = 1; i < n; i++) ec_fp_sq(c, r, r);
+}
+
+// Shared 4-bit fixed window exponentiation for EC curve p or n (public verify).
+static void ec_mont_pow4(const ec_curve *c, uint32_t *out, const uint32_t *a_m, int use_n) {
+	size_t nl = c->nl;
 	const uint32_t *m = use_n ? c->n : c->p;
 	const uint32_t *one = use_n ? c->one_n : c->one_p;
 	const uint32_t *exp = use_n ? c->n_minus_2 : c->p_minus_2;
 	uint32_t n0inv = use_n ? c->n0inv_n : c->n0inv_p;
-	uint8_t exp_be[48];
-	bn_to_be(exp_be, c->bytes, exp, c->nl);
-	bn_mont_pow_bytes(out, a_m, one, exp_be, c->bytes, m, n0inv, c->nl);
+	uint32_t tbl[16][EC_MAX_LIMBS];
+	bn_copy(tbl[0], one, nl);
+	bn_copy(tbl[1], a_m, nl);
+	for (int k = 2; k < 16; k++) ec_mont_mul_generic(tbl[k], tbl[k - 1], a_m, m, n0inv, nl);
+	uint32_t acc[EC_MAX_LIMBS];
+	bn_copy(acc, one, nl);
+	int started = 0;
+	for (int i = (int)nl - 1; i >= 0; i--) {
+		uint32_t w = exp[i];
+		for (int s = 28; s >= 0; s -= 4) {
+			if (started) {
+				for (int k = 0; k < 4; k++) {
+					if (use_n)
+						ec_mont_mul_generic(acc, acc, acc, m, n0inv, nl);
+					else
+						ec_fp_sq(c, acc, acc);
+				}
+			}
+			uint32_t nib = (w >> s) & 0x0fu;
+			if (nib != 0) {
+				if (!started) {
+					bn_copy(acc, tbl[nib], nl);
+					started = 1;
+				} else if (use_n) {
+					ec_mont_mul_generic(acc, acc, tbl[nib], m, n0inv, nl);
+				} else {
+					ec_fp_mul(c, acc, acc, tbl[nib]);
+				}
+			}
+		}
+	}
+	bn_copy(out, acc, nl);
 }
 
-// Jacobian doubling for a = -3 (mod p).
+static void ec_fp_inv_n(const ec_curve *c, uint32_t *out, const uint32_t *a_m) {
+	ec_mont_pow4(c, out, a_m, 1);
+}
+
+static void ec_fp_inv_p(const ec_curve *c, uint32_t *out, const uint32_t *a_m) {
+	if (c->nl == 8u) {
+		// Short addition chain for P-256 p - 2: 255 squarings + 14 multiplications.
+		uint32_t x2[8], x3[8], x6[8], x12[8], x15[8], x30[8], x32[8], t[8];
+		ec_fp_sq(c, t, a_m);
+		ec_fp_mul(c, x2, t, a_m);
+		ec_fp_sq(c, t, x2);
+		ec_fp_mul(c, x3, t, a_m);
+		ec_fp_sqn(c, t, x3, 3);
+		ec_fp_mul(c, x6, t, x3);
+		ec_fp_sqn(c, t, x6, 6);
+		ec_fp_mul(c, x12, t, x6);
+		ec_fp_sqn(c, t, x12, 3);
+		ec_fp_mul(c, x15, t, x3);
+		ec_fp_sqn(c, t, x15, 15);
+		ec_fp_mul(c, x30, t, x15);
+		ec_fp_sqn(c, t, x30, 2);
+		ec_fp_mul(c, x32, t, x2);
+		ec_fp_sqn(c, t, x32, 32);
+		ec_fp_mul(c, t, t, a_m);
+		ec_fp_sqn(c, t, t, 128);
+		ec_fp_mul(c, t, t, x32);
+		ec_fp_sqn(c, t, t, 32);
+		ec_fp_mul(c, t, t, x32);
+		ec_fp_sqn(c, t, t, 30);
+		ec_fp_mul(c, t, t, x30);
+		ec_fp_sqn(c, t, t, 2);
+		ec_fp_mul(c, out, t, a_m);
+		return;
+	}
+	ec_mont_pow4(c, out, a_m, 0);
+}
+
+// Jacobian doubling for a = -3 (mod p): 3M + 4S.
 static void ec_double(const ec_curve *c, ec_jac *r, const ec_jac *p) {
 	size_t nl = c->nl;
 	if (bn_is_zero(p->z, nl) || bn_is_zero(p->y, nl)) {
@@ -763,68 +1113,68 @@ static void ec_double(const ec_curve *c, ec_jac *r, const ec_jac *p) {
 	uint32_t x3[EC_MAX_LIMBS], y3[EC_MAX_LIMBS], z3[EC_MAX_LIMBS];
 	uint32_t beta4[EC_MAX_LIMBS], beta8[EC_MAX_LIMBS], gamma2[EC_MAX_LIMBS];
 
-	bn_mont_sq(delta, p->z, c->p, c->n0inv_p, nl);
-	bn_mont_sq(gamma, p->y, c->p, c->n0inv_p, nl);
-	bn_mont_mul(beta, p->x, gamma, c->p, c->n0inv_p, nl);
+	ec_fp_sq(c, delta, p->z);
+	ec_fp_sq(c, gamma, p->y);
+	ec_fp_mul(c, beta, p->x, gamma);
 
-	bn_sub_mod(t1, p->x, delta, c->p, nl);
-	bn_add_mod(t2, p->x, delta, c->p, nl);
-	bn_mont_mul(alpha, t1, t2, c->p, c->n0inv_p, nl);
-	bn_add_mod(t1, alpha, alpha, c->p, nl);
-	bn_add_mod(alpha, t1, alpha, c->p, nl); // alpha = 3*(X - Z^2)*(X + Z^2)
+	ec_sub_mod(t1, p->x, delta, c->p, nl);
+	ec_add_mod(t2, p->x, delta, c->p, nl);
+	ec_fp_mul(c, alpha, t1, t2);
+	ec_add_mod(t1, alpha, alpha, c->p, nl);
+	ec_add_mod(alpha, t1, alpha, c->p, nl); // alpha = 3*(X - Z^2)*(X + Z^2)
 
-	bn_add_mod(t1, beta, beta, c->p, nl);
-	bn_add_mod(beta4, t1, t1, c->p, nl);
-	bn_add_mod(beta8, beta4, beta4, c->p, nl);
+	ec_add_mod(t1, beta, beta, c->p, nl);
+	ec_add_mod(beta4, t1, t1, c->p, nl);
+	ec_add_mod(beta8, beta4, beta4, c->p, nl);
 
-	bn_mont_sq(x3, alpha, c->p, c->n0inv_p, nl);
-	bn_sub_mod(x3, x3, beta8, c->p, nl);
+	ec_fp_sq(c, x3, alpha);
+	ec_sub_mod(x3, x3, beta8, c->p, nl);
 
-	bn_add_mod(t1, p->y, p->z, c->p, nl);
-	bn_mont_sq(z3, t1, c->p, c->n0inv_p, nl);
-	bn_sub_mod(z3, z3, gamma, c->p, nl);
-	bn_sub_mod(z3, z3, delta, c->p, nl);
+	ec_add_mod(t1, p->y, p->z, c->p, nl);
+	ec_fp_sq(c, z3, t1);
+	ec_sub_mod(z3, z3, gamma, c->p, nl);
+	ec_sub_mod(z3, z3, delta, c->p, nl);
 
-	bn_sub_mod(t1, beta4, x3, c->p, nl);
-	bn_mont_mul(y3, alpha, t1, c->p, c->n0inv_p, nl);
-	bn_mont_sq(gamma2, gamma, c->p, c->n0inv_p, nl);
-	bn_add_mod(t2, gamma2, gamma2, c->p, nl);
-	bn_add_mod(t2, t2, t2, c->p, nl);
-	bn_add_mod(t2, t2, t2, c->p, nl);
-	bn_sub_mod(y3, y3, t2, c->p, nl);
+	ec_sub_mod(t1, beta4, x3, c->p, nl);
+	ec_fp_mul(c, y3, alpha, t1);
+	ec_fp_sq(c, gamma2, gamma);
+	ec_add_mod(t2, gamma2, gamma2, c->p, nl);
+	ec_add_mod(t2, t2, t2, c->p, nl);
+	ec_add_mod(t2, t2, t2, c->p, nl);
+	ec_sub_mod(y3, y3, t2, c->p, nl);
 
 	bn_copy(r->x, x3, nl);
 	bn_copy(r->y, y3, nl);
 	bn_copy(r->z, z3, nl);
 }
 
-static void ec_add(const ec_curve *c, ec_jac *r, const ec_jac *p, const ec_jac *q) {
+// Mixed Jacobian-affine addition: r = p + (qx, qy, 1) (8M + 3S, neg_y selects -q).
+static void ec_add_mixed(const ec_curve *c, ec_jac *r, const ec_jac *p, const ec_aff *q, int neg_y) {
 	size_t nl = c->nl;
+	uint32_t qy[EC_MAX_LIMBS];
+	if (neg_y) {
+		uint32_t zero[EC_MAX_LIMBS] = {0};
+		ec_sub_mod(qy, zero, q->y, c->p, nl);
+	} else {
+		bn_copy(qy, q->y, nl);
+	}
 	if (bn_is_zero(p->z, nl)) {
-		*r = *q;
+		bn_copy(r->x, q->x, nl);
+		bn_copy(r->y, qy, nl);
+		bn_copy(r->z, c->one_p, nl);
 		return;
 	}
-	if (bn_is_zero(q->z, nl)) {
-		*r = *p;
-		return;
-	}
-	uint32_t z1z1[EC_MAX_LIMBS], z2z2[EC_MAX_LIMBS];
-	uint32_t u1[EC_MAX_LIMBS], u2[EC_MAX_LIMBS];
-	uint32_t s1[EC_MAX_LIMBS], s2[EC_MAX_LIMBS];
-	uint32_t h[EC_MAX_LIMBS], rr[EC_MAX_LIMBS], t[EC_MAX_LIMBS];
+	uint32_t z1z1[EC_MAX_LIMBS], u2[EC_MAX_LIMBS], s2[EC_MAX_LIMBS], h[EC_MAX_LIMBS];
+	uint32_t rr[EC_MAX_LIMBS], hh[EC_MAX_LIMBS], i[EC_MAX_LIMBS], j[EC_MAX_LIMBS], v[EC_MAX_LIMBS];
+	uint32_t x3[EC_MAX_LIMBS], y3[EC_MAX_LIMBS], z3[EC_MAX_LIMBS], t[EC_MAX_LIMBS];
 
-	bn_mont_sq(z1z1, p->z, c->p, c->n0inv_p, nl);
-	bn_mont_sq(z2z2, q->z, c->p, c->n0inv_p, nl);
-	bn_mont_mul(u1, p->x, z2z2, c->p, c->n0inv_p, nl);
-	bn_mont_mul(u2, q->x, z1z1, c->p, c->n0inv_p, nl);
+	ec_fp_sq(c, z1z1, p->z);
+	ec_fp_mul(c, u2, q->x, z1z1);
+	ec_fp_mul(c, t, p->z, z1z1);
+	ec_fp_mul(c, s2, qy, t);
 
-	bn_mont_mul(t, q->z, z2z2, c->p, c->n0inv_p, nl);
-	bn_mont_mul(s1, p->y, t, c->p, c->n0inv_p, nl);
-	bn_mont_mul(t, p->z, z1z1, c->p, c->n0inv_p, nl);
-	bn_mont_mul(s2, q->y, t, c->p, c->n0inv_p, nl);
-
-	bn_sub_mod(h, u2, u1, c->p, nl);
-	bn_sub_mod(rr, s2, s1, c->p, nl);
+	ec_sub_mod(h, u2, p->x, c->p, nl);
+	ec_sub_mod(rr, s2, p->y, c->p, nl);
 	if (bn_is_zero(h, nl)) {
 		if (bn_is_zero(rr, nl)) {
 			ec_double(c, r, p);
@@ -835,29 +1185,117 @@ static void ec_add(const ec_curve *c, ec_jac *r, const ec_jac *p, const ec_jac *
 		}
 		return;
 	}
-	uint32_t hh[EC_MAX_LIMBS], hhh[EC_MAX_LIMBS], v[EC_MAX_LIMBS];
-	uint32_t x3[EC_MAX_LIMBS], y3[EC_MAX_LIMBS], z3[EC_MAX_LIMBS];
+	ec_fp_sq(c, hh, h);
+	ec_add_mod(t, hh, hh, c->p, nl);
+	ec_add_mod(i, t, t, c->p, nl);
+	ec_fp_mul(c, j, h, i);
+	ec_add_mod(rr, rr, rr, c->p, nl);
+	ec_fp_mul(c, v, p->x, i);
 
-	bn_mont_sq(hh, h, c->p, c->n0inv_p, nl);
-	bn_mont_mul(hhh, h, hh, c->p, c->n0inv_p, nl);
-	bn_mont_mul(v, u1, hh, c->p, c->n0inv_p, nl);
+	ec_fp_sq(c, x3, rr);
+	ec_sub_mod(x3, x3, j, c->p, nl);
+	ec_add_mod(t, v, v, c->p, nl);
+	ec_sub_mod(x3, x3, t, c->p, nl);
 
-	bn_mont_sq(x3, rr, c->p, c->n0inv_p, nl);
-	bn_sub_mod(x3, x3, hhh, c->p, nl);
-	bn_add_mod(t, v, v, c->p, nl);
-	bn_sub_mod(x3, x3, t, c->p, nl);
+	ec_sub_mod(t, v, x3, c->p, nl);
+	ec_fp_mul(c, y3, rr, t);
+	ec_fp_mul(c, t, p->y, j);
+	ec_add_mod(t, t, t, c->p, nl);
+	ec_sub_mod(y3, y3, t, c->p, nl);
 
-	bn_sub_mod(t, v, x3, c->p, nl);
-	bn_mont_mul(y3, rr, t, c->p, c->n0inv_p, nl);
-	bn_mont_mul(t, s1, hhh, c->p, c->n0inv_p, nl);
-	bn_sub_mod(y3, y3, t, c->p, nl);
-
-	bn_mont_mul(t, p->z, q->z, c->p, c->n0inv_p, nl);
-	bn_mont_mul(z3, t, h, c->p, c->n0inv_p, nl);
+	ec_add_mod(t, p->z, h, c->p, nl);
+	ec_fp_sq(c, z3, t);
+	ec_sub_mod(z3, z3, z1z1, c->p, nl);
+	ec_sub_mod(z3, z3, hh, c->p, nl);
 
 	bn_copy(r->x, x3, nl);
 	bn_copy(r->y, y3, nl);
 	bn_copy(r->z, z3, nl);
+}
+
+// Precompute odd multiples [1G, 3G, ..., (2*cnt-1)G] and [1Q, 3Q, ..., (2*cnt-1)Q]
+// in affine coordinates using a SINGLE field inversion total (Montgomery batch trick).
+static int ec_build_odd_tables(const ec_curve *c, const ec_aff *g, ec_aff *g_tbl, const ec_aff *q, ec_aff *q_tbl,
+                               size_t cnt) {
+	size_t nl = c->nl;
+	// Step 1: compute 2G and 2Q in Jacobian, batch-invert BOTH Z's in 1 inversion!
+	ec_jac g0, q0, g2, q2;
+	bn_copy(g0.x, g->x, nl);
+	bn_copy(g0.y, g->y, nl);
+	bn_copy(g0.z, c->one_p, nl);
+	bn_copy(q0.x, q->x, nl);
+	bn_copy(q0.y, q->y, nl);
+	bn_copy(q0.z, c->one_p, nl);
+	ec_double(c, &g2, &g0);
+	ec_double(c, &q2, &q0);
+	if (bn_is_zero(g2.z, nl) || bn_is_zero(q2.z, nl)) return -1;
+
+	// Use one batch inversion for 2G.z, 2Q.z.
+	uint32_t prod[EC_MAX_LIMBS], inv_prod[EC_MAX_LIMBS], zg[EC_MAX_LIMBS], zq[EC_MAX_LIMBS];
+	uint32_t z2[EC_MAX_LIMBS], z3[EC_MAX_LIMBS];
+	ec_fp_mul(c, prod, g2.z, q2.z);
+	if (bn_is_zero(prod, nl)) return -1;
+	ec_fp_inv_p(c, inv_prod, prod);
+	ec_fp_mul(c, zg, inv_prod, q2.z);
+	ec_fp_mul(c, zq, inv_prod, g2.z);
+
+	ec_aff g2a, q2a;
+	ec_fp_sq(c, z2, zg);
+	ec_fp_mul(c, z3, z2, zg);
+	ec_fp_mul(c, g2a.x, g2.x, z2);
+	ec_fp_mul(c, g2a.y, g2.y, z3);
+	ec_fp_sq(c, z2, zq);
+	ec_fp_mul(c, z3, z2, zq);
+	ec_fp_mul(c, q2a.x, q2.x, z2);
+	ec_fp_mul(c, q2a.y, q2.y, z3);
+
+	// Step 2: compute odd multiples in Jacobian via cheap mixed addition with affine 2G / 2Q.
+	ec_jac jp[16];
+	bn_copy(jp[0].x, g->x, nl);
+	bn_copy(jp[0].y, g->y, nl);
+	bn_copy(jp[0].z, c->one_p, nl);
+	for (size_t i = 1; i < cnt; i++) ec_add_mixed(c, &jp[i], &jp[i - 1], &g2a, 0);
+	bn_copy(jp[cnt].x, q->x, nl);
+	bn_copy(jp[cnt].y, q->y, nl);
+	bn_copy(jp[cnt].z, c->one_p, nl);
+	for (size_t i = 1; i < cnt; i++) ec_add_mixed(c, &jp[cnt + i], &jp[cnt + i - 1], &q2a, 0);
+
+	// Step 3: single Montgomery batch inversion over all non-trivial Z's.
+	bn_copy(g_tbl[0].x, g->x, nl);
+	bn_copy(g_tbl[0].y, g->y, nl);
+	bn_copy(q_tbl[0].x, q->x, nl);
+	bn_copy(q_tbl[0].y, q->y, nl);
+	if (cnt == 1) return 0;
+
+	uint32_t pref[16][EC_MAX_LIMBS];
+	size_t idx[16];
+	size_t n = 0;
+	for (size_t i = 1; i < cnt; i++) idx[n++] = i;
+	for (size_t i = 1; i < cnt; i++) idx[n++] = cnt + i;
+
+	bn_copy(pref[0], jp[idx[0]].z, nl);
+	for (size_t i = 1; i < n; i++) {
+		if (bn_is_zero(jp[idx[i]].z, nl)) return -1;
+		ec_fp_mul(c, pref[i], pref[i - 1], jp[idx[i]].z);
+	}
+	if (bn_is_zero(pref[n - 1], nl)) return -1;
+	ec_fp_inv_p(c, inv_prod, pref[n - 1]);
+	for (int i = (int)n - 1; i >= 0; i--) {
+		uint32_t zi[EC_MAX_LIMBS];
+		if (i > 0) {
+			ec_fp_mul(c, zi, inv_prod, pref[i - 1]);
+			ec_fp_mul(c, inv_prod, inv_prod, jp[idx[i]].z);
+		} else {
+			bn_copy(zi, inv_prod, nl);
+		}
+		ec_fp_sq(c, z2, zi);
+		ec_fp_mul(c, z3, z2, zi);
+		size_t slot = idx[i];
+		ec_aff *dst = (slot < cnt) ? &g_tbl[slot] : &q_tbl[slot - cnt];
+		ec_fp_mul(c, dst->x, jp[slot].x, z2);
+		ec_fp_mul(c, dst->y, jp[slot].y, z3);
+	}
+	return 0;
 }
 
 // Strict ASN.1 DER decoder for Ecdsa-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }.
@@ -929,16 +1367,16 @@ int hw_sig_verify_ecdsa_digest(uint8_t key_type, const hw_sig_pubkey *pk, const 
 	// Validate Q is on curve: y^2 == x^3 - 3x + b (mod p).
 	uint32_t qx_m[EC_MAX_LIMBS], qy_m[EC_MAX_LIMBS], b_m[EC_MAX_LIMBS];
 	uint32_t lhs[EC_MAX_LIMBS], rhs[EC_MAX_LIMBS], t[EC_MAX_LIMBS];
-	bn_mont_mul(qx_m, qx, c->r2_p, c->p, c->n0inv_p, nl);
-	bn_mont_mul(qy_m, qy, c->r2_p, c->p, c->n0inv_p, nl);
-	bn_mont_mul(b_m, c->b, c->r2_p, c->p, c->n0inv_p, nl);
-	bn_mont_sq(lhs, qy_m, c->p, c->n0inv_p, nl);
-	bn_mont_sq(t, qx_m, c->p, c->n0inv_p, nl);
-	bn_mont_mul(rhs, t, qx_m, c->p, c->n0inv_p, nl);
-	bn_add_mod(t, qx_m, qx_m, c->p, nl);
-	bn_add_mod(t, t, qx_m, c->p, nl);
-	bn_sub_mod(rhs, rhs, t, c->p, nl);
-	bn_add_mod(rhs, rhs, b_m, c->p, nl);
+	ec_fp_mul(c, qx_m, qx, c->r2_p);
+	ec_fp_mul(c, qy_m, qy, c->r2_p);
+	ec_fp_mul(c, b_m, c->b, c->r2_p);
+	ec_fp_sq(c, lhs, qy_m);
+	ec_fp_sq(c, t, qx_m);
+	ec_fp_mul(c, rhs, t, qx_m);
+	ec_add_mod(t, qx_m, qx_m, c->p, nl);
+	ec_add_mod(t, t, qx_m, c->p, nl);
+	ec_sub_mod(rhs, rhs, t, c->p, nl);
+	ec_add_mod(rhs, rhs, b_m, c->p, nl);
 	if (!bn_ct_eq(lhs, rhs, nl)) return HW_SIG_ERR_INVALID;
 
 	// Decode and range-check signature (r, s).
@@ -957,7 +1395,7 @@ int hw_sig_verify_ecdsa_digest(uint8_t key_type, const hw_sig_pubkey *pk, const 
 	// Leftmost bitlen(n) bits of digest (both P-256 and P-384 have byte-aligned orders).
 	size_t z_len = digest_len < c->bytes ? digest_len : c->bytes;
 	bn_from_be(z, nl, digest, z_len);
-	bn_cond_sub(z, z, c->n, nl);
+	ec_cond_sub(z, z, c->n, nl);
 
 	// w = s^(-1) mod n; u1 = z*w mod n; u2 = r*w mod n.
 	uint32_t s_m[EC_MAX_LIMBS], z_m[EC_MAX_LIMBS], r_m[EC_MAX_LIMBS], w_m[EC_MAX_LIMBS];
@@ -966,51 +1404,69 @@ int hw_sig_verify_ecdsa_digest(uint8_t key_type, const hw_sig_pubkey *pk, const 
 	bn_zero(one, nl);
 	one[0] = 1u;
 
-	bn_mont_mul(s_m, s, c->r2_n, c->n, c->n0inv_n, nl);
-	bn_mont_mul(z_m, z, c->r2_n, c->n, c->n0inv_n, nl);
-	bn_mont_mul(r_m, r, c->r2_n, c->n, c->n0inv_n, nl);
-	ec_fp_inv(c, w_m, s_m, 1);
-	bn_mont_mul(u1_m, z_m, w_m, c->n, c->n0inv_n, nl);
-	bn_mont_mul(u2_m, r_m, w_m, c->n, c->n0inv_n, nl);
-	bn_mont_mul(u1, u1_m, one, c->n, c->n0inv_n, nl);
-	bn_mont_mul(u2, u2_m, one, c->n, c->n0inv_n, nl);
+	ec_mont_mul_generic(s_m, s, c->r2_n, c->n, c->n0inv_n, nl);
+	ec_mont_mul_generic(z_m, z, c->r2_n, c->n, c->n0inv_n, nl);
+	ec_mont_mul_generic(r_m, r, c->r2_n, c->n, c->n0inv_n, nl);
+	ec_fp_inv_n(c, w_m, s_m);
+	ec_mont_mul_generic(u1_m, z_m, w_m, c->n, c->n0inv_n, nl);
+	ec_mont_mul_generic(u2_m, r_m, w_m, c->n, c->n0inv_n, nl);
+	ec_mont_mul_generic(u1, u1_m, one, c->n, c->n0inv_n, nl);
+	ec_mont_mul_generic(u2, u2_m, one, c->n, c->n0inv_n, nl);
 
-	// Compute acc = u1*G + u2*Q using Shamir's trick.
-	ec_jac g, q, gpq, acc;
-	bn_mont_mul(g.x, c->gx, c->r2_p, c->p, c->n0inv_p, nl);
-	bn_mont_mul(g.y, c->gy, c->r2_p, c->p, c->n0inv_p, nl);
-	bn_copy(g.z, c->one_p, nl);
-	bn_copy(q.x, qx_m, nl);
-	bn_copy(q.y, qy_m, nl);
-	bn_copy(q.z, c->one_p, nl);
-	ec_add(c, &gpq, &g, &q);
+	// Compute acc = u1*G + u2*Q using signed w=5 wNAF + mixed Jacobian-affine additions.
+	ec_aff g_aff, q_aff, g_tbl[8], q_tbl[8];
+	ec_fp_mul(c, g_aff.x, c->gx, c->r2_p);
+	ec_fp_mul(c, g_aff.y, c->gy, c->r2_p);
+	bn_copy(q_aff.x, qx_m, nl);
+	bn_copy(q_aff.y, qy_m, nl);
+	if (ec_build_odd_tables(c, &g_aff, g_tbl, &q_aff, q_tbl, 8) != 0) {
+		return HW_SIG_ERR_BAD_SIG;
+	}
 
+	int8_t naf1[386], naf2[386];
+	size_t l1 = sig_to_wnaf(naf1, u1, nl, 5);
+	size_t l2 = sig_to_wnaf(naf2, u2, nl, 5);
+	size_t lmax = l1 > l2 ? l1 : l2;
+
+	ec_jac acc;
 	bn_zero(acc.x, nl);
 	bn_zero(acc.y, nl);
 	bn_zero(acc.z, nl);
-	for (int i = (int)(c->bytes * 8u) - 1; i >= 0; i--) {
+	for (int i = (int)lmax - 1; i >= 0; i--) {
 		ec_double(c, &acc, &acc);
-		uint32_t b1 = (u1[(size_t)i / 32u] >> ((size_t)i % 32u)) & 1u;
-		uint32_t b2 = (u2[(size_t)i / 32u] >> ((size_t)i % 32u)) & 1u;
-		if (b1 && b2) {
-			ec_add(c, &acc, &acc, &gpq);
-		} else if (b1) {
-			ec_add(c, &acc, &acc, &g);
-		} else if (b2) {
-			ec_add(c, &acc, &acc, &q);
+		if ((size_t)i < l1 && naf1[i] != 0) {
+			int d = naf1[i];
+			size_t idx = (size_t)((d > 0 ? d : -d) >> 1);
+			ec_add_mixed(c, &acc, &acc, &g_tbl[idx], d < 0);
+		}
+		if ((size_t)i < l2 && naf2[i] != 0) {
+			int d = naf2[i];
+			size_t idx = (size_t)((d > 0 ? d : -d) >> 1);
+			ec_add_mixed(c, &acc, &acc, &q_tbl[idx], d < 0);
 		}
 	}
 	if (bn_is_zero(acc.z, nl)) return HW_SIG_ERR_BAD_SIG;
 
-	// Convert affine x = X / Z^2 mod p, then reduce mod n and compare with r.
-	uint32_t z2[EC_MAX_LIMBS], z2_inv[EC_MAX_LIMBS], x_m[EC_MAX_LIMBS], x[EC_MAX_LIMBS];
-	bn_mont_sq(z2, acc.z, c->p, c->n0inv_p, nl);
-	ec_fp_inv(c, z2_inv, z2, 0);
-	bn_mont_mul(x_m, acc.x, z2_inv, c->p, c->n0inv_p, nl);
-	bn_mont_mul(x, x_m, one, c->p, c->n0inv_p, nl);
-	bn_cond_sub(x, x, c->n, nl);
-
-	return bn_ct_eq(x, r, nl) ? HW_SIG_OK : HW_SIG_ERR_BAD_SIG;
+	// Zero-inversion final check: X == r * Z^2 (mod p), or X == (r + n) * Z^2 (mod p) if r + n < p.
+	uint32_t z2[EC_MAX_LIMBS], r_mp[EC_MAX_LIMBS], rz2[EC_MAX_LIMBS];
+	ec_fp_sq(c, z2, acc.z);
+	ec_fp_mul(c, r_mp, r, c->r2_p);
+	ec_fp_mul(c, rz2, r_mp, z2);
+	if (bn_ct_eq(acc.x, rz2, nl)) return HW_SIG_OK;
+	// Check rare r + n < p case.
+	uint32_t rpn[EC_MAX_LIMBS];
+	uint64_t carry = 0;
+	for (size_t i = 0; i < nl; i++) {
+		uint64_t v = (uint64_t)r[i] + (uint64_t)c->n[i] + carry;
+		rpn[i] = (uint32_t)v;
+		carry = v >> 32;
+	}
+	if (carry == 0 && bn_lt(rpn, c->p, nl)) {
+		ec_fp_mul(c, r_mp, rpn, c->r2_p);
+		ec_fp_mul(c, rz2, r_mp, z2);
+		if (bn_ct_eq(acc.x, rz2, nl)) return HW_SIG_OK;
+	}
+	return HW_SIG_ERR_BAD_SIG;
 }
 
 // ===========================================================================
@@ -1053,7 +1509,13 @@ static int rsa_modexp(const hw_sig_pubkey *pk, const uint8_t *sig, size_t sig_le
 
 	bn_compute_r2(r2, one_m, n, n0inv, nl);
 	bn_mont_mul(s_m, s, r2, n, n0inv, nl);
-	bn_mont_pow_bytes(out_m, s_m, one_m, e_bytes, e_len, n, n0inv, nl);
+	if (e_len == 3u && e_bytes[0] == 0x01u && e_bytes[1] == 0x00u && e_bytes[2] == 0x01u) {
+		bn_copy(out_m, s_m, nl);
+		for (int i = 0; i < 16; i++) bn_mont_sq(out_m, out_m, n, n0inv, nl);
+		bn_mont_mul(out_m, out_m, s_m, n, n0inv, nl);
+	} else {
+		bn_mont_pow_bytes(out_m, s_m, one_m, e_bytes, e_len, n, n0inv, nl);
+	}
 	bn_mont_mul(out, out_m, one, n, n0inv, nl);
 	bn_to_be(em_out, n_len, out, nl);
 
@@ -1197,10 +1659,6 @@ int hw_sig_verify_rsa_pss_digest(const hw_sig_pubkey *pk, int hash_alg, size_t s
 
 static const uint32_t ed_p[8] = {0xffffffedu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
                                  0xffffffffu, 0xffffffffu, 0xffffffffu, 0x7fffffffu};
-static const uint32_t ed_p_minus_2[8] = {0xffffffebu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-                                         0xffffffffu, 0xffffffffu, 0xffffffffu, 0x7fffffffu};
-static const uint32_t ed_p_minus_5_div_8[8] = {0xfffffffdu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-                                               0xffffffffu, 0xffffffffu, 0xffffffffu, 0x0fffffffu};
 // d = -121665 / 121666 mod p (little-endian 32-bit limbs)
 static const uint32_t ed_d[8] = {0x135978a3u, 0x75eb4dcau, 0x4141d8abu, 0x00700a4du,
                                  0x7779e898u, 0x8cc74079u, 0x2b6ffe73u, 0x52036ceeu};
@@ -1216,77 +1674,142 @@ static const uint32_t ed_by[8] = {0x66666658u, 0x66666666u, 0x66666666u, 0x66666
 static const uint32_t ed_L[8] = {0x5cf5d3edu, 0x5812631au, 0xa2f79cd6u, 0x14def9deu,
                                  0x00000000u, 0x00000000u, 0x00000000u, 0x10000000u};
 
+static void ed_cond_sub_p(uint32_t r[8], const uint32_t a[8]) {
+	uint32_t diff[8];
+	uint64_t borrow = 0;
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t d = (uint64_t)a[i] - (uint64_t)ed_p[i] - borrow;
+		diff[i] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)(borrow ^ 1u);
+	for (size_t i = 0; i < 8u; i++) r[i] = (diff[i] & mask) | (a[i] & ~mask);
+}
+
 static void ed_fe_add(uint32_t r[8], const uint32_t a[8], const uint32_t b[8]) {
-	bn_add_mod(r, a, b, ed_p, 8u);
+	uint32_t sum[8], diff[8];
+	uint64_t carry = 0;
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t v = (uint64_t)a[i] + (uint64_t)b[i] + carry;
+		sum[i] = (uint32_t)v;
+		carry = v >> 32;
+	}
+	uint64_t borrow = 0;
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t d = (uint64_t)sum[i] - (uint64_t)ed_p[i] - borrow;
+		diff[i] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)(carry | (borrow ^ 1u));
+	for (size_t i = 0; i < 8u; i++) r[i] = (diff[i] & mask) | (sum[i] & ~mask);
 }
 
 static void ed_fe_sub(uint32_t r[8], const uint32_t a[8], const uint32_t b[8]) {
-	bn_sub_mod(r, a, b, ed_p, 8u);
+	uint32_t diff[8];
+	uint64_t borrow = 0;
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t d = (uint64_t)a[i] - (uint64_t)b[i] - borrow;
+		diff[i] = (uint32_t)d;
+		borrow = (d >> 63) & 1u;
+	}
+	uint32_t mask = 0u - (uint32_t)borrow;
+	uint64_t carry = 0;
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t v = (uint64_t)diff[i] + (uint64_t)(ed_p[i] & mask) + carry;
+		r[i] = (uint32_t)v;
+		carry = v >> 32;
+	}
 }
 
 static void ed_fe_neg(uint32_t r[8], const uint32_t a[8]) {
 	uint32_t z[8] = {0};
-	bn_sub_mod(r, z, a, ed_p, 8u);
+	ed_fe_sub(r, z, a);
+}
+
+static void ed_fe_reduce512(uint32_t r[8], const uint32_t prod[16]) {
+	// Fold upper 256 bits via 2^256 ≡ 38 (mod 2^255 - 19).
+	uint32_t t[8];
+	uint64_t carry = 0;
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t v = (uint64_t)prod[i] + (uint64_t)prod[i + 8u] * 38u + carry;
+		t[i] = (uint32_t)v;
+		carry = v >> 32;
+	}
+	uint64_t extra = carry * 38u + (uint64_t)(t[7] >> 31) * 19u;
+	t[7] &= 0x7fffffffu;
+	for (size_t i = 0; i < 8u && extra != 0; i++) {
+		uint64_t v = (uint64_t)t[i] + extra;
+		t[i] = (uint32_t)v;
+		extra = v >> 32;
+	}
+	if (extra != 0) {
+		extra *= 38u;
+		for (size_t i = 0; i < 8u && extra != 0; i++) {
+			uint64_t v = (uint64_t)t[i] + extra;
+			t[i] = (uint32_t)v;
+			extra = v >> 32;
+		}
+	}
+	ed_cond_sub_p(r, t);
 }
 
 static void ed_fe_mul(uint32_t r[8], const uint32_t a[8], const uint32_t b[8]) {
 	uint32_t prod[16] = {0};
-	for (size_t i = 0; i < 8; i++) {
-		uint64_t carry = 0;
-		uint64_t ai = a[i];
-		for (size_t j = 0; j < 8; j++) {
-			uint64_t v = (uint64_t)prod[i + j] + ai * (uint64_t)b[j] + carry;
-			prod[i + j] = (uint32_t)v;
-			carry = v >> 32;
-		}
-		prod[i + 8] = (uint32_t)carry;
+	for (size_t i = 0; i < 8u; i++) {
+		uint64_t ai = a[i], c, v;
+		v = (uint64_t)prod[i + 0u] + ai * b[0]; prod[i + 0u] = (uint32_t)v; c = v >> 32;
+		v = (uint64_t)prod[i + 1u] + ai * b[1] + c; prod[i + 1u] = (uint32_t)v; c = v >> 32;
+		v = (uint64_t)prod[i + 2u] + ai * b[2] + c; prod[i + 2u] = (uint32_t)v; c = v >> 32;
+		v = (uint64_t)prod[i + 3u] + ai * b[3] + c; prod[i + 3u] = (uint32_t)v; c = v >> 32;
+		v = (uint64_t)prod[i + 4u] + ai * b[4] + c; prod[i + 4u] = (uint32_t)v; c = v >> 32;
+		v = (uint64_t)prod[i + 5u] + ai * b[5] + c; prod[i + 5u] = (uint32_t)v; c = v >> 32;
+		v = (uint64_t)prod[i + 6u] + ai * b[6] + c; prod[i + 6u] = (uint32_t)v; c = v >> 32;
+		v = (uint64_t)prod[i + 7u] + ai * b[7] + c; prod[i + 7u] = (uint32_t)v; c = v >> 32;
+		prod[i + 8u] = (uint32_t)c;
 	}
-	// Fold upper 256 bits via 2^256 ≡ 38 (mod 2^255 - 19).
-	uint32_t t[8];
-	uint64_t carry = 0;
-	for (size_t i = 0; i < 8; i++) {
-		uint64_t v = (uint64_t)prod[i] + (uint64_t)prod[i + 8] * 38u + carry;
-		t[i] = (uint32_t)v;
-		carry = v >> 32;
-	}
-	uint64_t extra = carry * 38u;
-	for (size_t i = 0; i < 8; i++) {
-		uint64_t v = (uint64_t)t[i] + extra;
-		t[i] = (uint32_t)v;
-		extra = v >> 32;
-	}
-	extra *= 38u;
-	for (size_t i = 0; i < 8; i++) {
-		uint64_t v = (uint64_t)t[i] + extra;
-		t[i] = (uint32_t)v;
-		extra = v >> 32;
-	}
-	bn_cond_sub(t, t, ed_p, 8u);
-	bn_cond_sub(r, t, ed_p, 8u);
+	ed_fe_reduce512(r, prod);
 }
 
 static void ed_fe_sq(uint32_t r[8], const uint32_t a[8]) {
 	ed_fe_mul(r, a, a);
 }
 
-static void ed_fe_pow(uint32_t r[8], const uint32_t a[8], const uint32_t exp[8]) {
-	uint32_t acc[8] = {1u, 0, 0, 0, 0, 0, 0, 0};
-	for (int i = 255; i >= 0; i--) {
-		ed_fe_sq(acc, acc);
-		if ((exp[(size_t)i / 32u] >> ((size_t)i % 32u)) & 1u) ed_fe_mul(acc, acc, a);
-	}
-	bn_copy(r, acc, 8u);
+static void ed_fe_sqn(uint32_t r[8], const uint32_t a[8], int n) {
+	ed_fe_sq(r, a);
+	for (int i = 1; i < n; i++) ed_fe_sq(r, r);
 }
 
-static void ed_fe_inv(uint32_t r[8], const uint32_t a[8]) {
-	ed_fe_pow(r, a, ed_p_minus_2);
+// Compute a^((p-5)/8) = a^(2^252 - 3) using a 251S + 11M Fermat addition chain.
+static void ed_fe_pow2523(uint32_t r[8], const uint32_t a[8]) {
+	uint32_t t0[8], t1[8], t2[8], t3[8];
+	ed_fe_sq(t0, a);            // 2^1
+	ed_fe_sqn(t1, t0, 2);       // 2^3
+	ed_fe_mul(t1, a, t1);       // 2^3 + 1
+	ed_fe_mul(t0, t0, t1);      // 2^3 + 2^1 + 1 = 11
+	ed_fe_sq(t0, t0);           // 22
+	ed_fe_mul(t0, t1, t0);      // 2^5 - 1
+	ed_fe_sqn(t1, t0, 5);
+	ed_fe_mul(t0, t1, t0);      // 2^10 - 1
+	ed_fe_sqn(t1, t0, 10);
+	ed_fe_mul(t1, t1, t0);      // 2^20 - 1
+	ed_fe_sqn(t2, t1, 20);
+	ed_fe_mul(t1, t2, t1);      // 2^40 - 1
+	ed_fe_sqn(t1, t1, 10);
+	ed_fe_mul(t0, t1, t0);      // 2^50 - 1
+	ed_fe_sqn(t1, t0, 50);
+	ed_fe_mul(t1, t1, t0);      // 2^100 - 1
+	ed_fe_sqn(t2, t1, 100);
+	ed_fe_mul(t1, t2, t1);      // 2^200 - 1
+	ed_fe_sqn(t1, t1, 50);
+	ed_fe_mul(t0, t1, t0);      // 2^250 - 1
+	ed_fe_sqn(t3, t0, 2);
+	ed_fe_mul(r, t3, a);        // 2^252 - 3
 }
 
 static void ed_fe_to_bytes(uint8_t out[32], const uint32_t a[8]) {
 	uint32_t t[8];
-	bn_copy(t, a, 8u);
-	bn_cond_sub(t, t, ed_p, 8u);
-	for (size_t i = 0; i < 8; i++) sig_put_le32(out + i * 4, t[i]);
+	ed_cond_sub_p(t, a);
+	for (size_t i = 0; i < 8u; i++) sig_put_le32(out + i * 4u, t[i]);
 }
 
 typedef struct ed_pt {
@@ -1295,6 +1818,14 @@ typedef struct ed_pt {
 	uint32_t z[8];
 	uint32_t t[8];
 } ed_pt;
+
+// Cached extended twisted Edwards point for fast addition: (Y+X, Y-X, Z, 2*d*T).
+typedef struct ed_cached {
+	uint32_t ypx[8];
+	uint32_t ymx[8];
+	uint32_t z[8];
+	uint32_t t2d[8];
+} ed_cached;
 
 static void ed_pt_zero(ed_pt *p) {
 	bn_zero(p->x, 8u);
@@ -1305,29 +1836,51 @@ static void ed_pt_zero(ed_pt *p) {
 	bn_zero(p->t, 8u);
 }
 
-// Unified extended twisted Edwards addition (a = -1, works for doubling too).
-static void ed_pt_add(ed_pt *r, const ed_pt *p, const ed_pt *q) {
+static void ed_pt_to_cached(ed_cached *out, const ed_pt *p) {
+	uint32_t d2[8];
+	ed_fe_add(out->ypx, p->y, p->x);
+	ed_fe_sub(out->ymx, p->y, p->x);
+	bn_copy(out->z, p->z, 8u);
+	ed_fe_mul(d2, p->t, ed_d);
+	ed_fe_add(out->t2d, d2, d2);
+}
+
+// Dedicated extended point doubling (4S + 3M vs 10M unified).
+static void ed_pt_dbl(ed_pt *r, const ed_pt *p) {
+	uint32_t a[8], b[8], c[8], d[8], e[8], f[8], g[8], h[8];
+	ed_fe_sq(a, p->x);         // A = X1^2
+	ed_fe_sq(b, p->y);         // B = Y1^2
+	ed_fe_sq(c, p->z);
+	ed_fe_add(c, c, c);        // C = 2*Z1^2
+	ed_fe_neg(d, a);           // D = -A (a = -1)
+	ed_fe_add(e, p->x, p->y);
+	ed_fe_sq(e, e);
+	ed_fe_sub(e, e, a);
+	ed_fe_sub(e, e, b);        // E = (X1+Y1)^2 - A - B
+	ed_fe_add(g, d, b);        // G = D + B = B - A
+	ed_fe_sub(f, g, c);        // F = G - C
+	ed_fe_sub(h, d, b);        // H = D - B = -A - B
+	ed_fe_mul(r->x, e, f);
+	ed_fe_mul(r->y, g, h);
+	ed_fe_mul(r->t, e, h);
+	ed_fe_mul(r->z, f, g);
+}
+
+// Extended + cached addition (8M; neg=1 subtracts q by swapping Y+X/Y-X and negating T).
+static void ed_pt_add_cached(ed_pt *r, const ed_pt *p, const ed_cached *q, int neg) {
 	uint32_t a[8], b[8], c[8], d[8], e[8], f[8], g[8], h[8], tmp[8];
 	ed_fe_sub(tmp, p->y, p->x);
-	ed_fe_sub(a, q->y, q->x);
-	ed_fe_mul(a, tmp, a); // A = (Y1 - X1)*(Y2 - X2)
-
+	ed_fe_mul(a, tmp, neg ? q->ypx : q->ymx);
 	ed_fe_add(tmp, p->y, p->x);
-	ed_fe_add(b, q->y, q->x);
-	ed_fe_mul(b, tmp, b); // B = (Y1 + X1)*(Y2 + X2)
-
-	ed_fe_mul(tmp, p->t, q->t);
-	ed_fe_mul(c, tmp, ed_d);
-	ed_fe_add(c, c, c); // C = 2*d*T1*T2
-
+	ed_fe_mul(b, tmp, neg ? q->ymx : q->ypx);
+	ed_fe_mul(c, p->t, q->t2d);
+	if (neg) ed_fe_neg(c, c);
 	ed_fe_mul(d, p->z, q->z);
-	ed_fe_add(d, d, d); // D = 2*Z1*Z2
-
+	ed_fe_add(d, d, d);
 	ed_fe_sub(e, b, a);
 	ed_fe_sub(f, d, c);
 	ed_fe_add(g, d, c);
 	ed_fe_add(h, b, a);
-
 	ed_fe_mul(r->x, e, f);
 	ed_fe_mul(r->y, g, h);
 	ed_fe_mul(r->t, e, h);
@@ -1336,7 +1889,7 @@ static void ed_pt_add(ed_pt *r, const ed_pt *p, const ed_pt *q) {
 
 static int ed_pt_decode(ed_pt *out, const uint8_t enc[32]) {
 	uint32_t y[8];
-	for (size_t i = 0; i < 8; i++) y[i] = sig_le32(enc + i * 4);
+	for (size_t i = 0; i < 8u; i++) y[i] = sig_le32(enc + i * 4u);
 	uint32_t sign = (y[7] >> 31) & 1u;
 	y[7] &= 0x7fffffffu;
 	if (!bn_lt(y, ed_p, 8u)) return -1;
@@ -1353,7 +1906,7 @@ static int ed_pt_decode(ed_pt *out, const uint8_t enc[32]) {
 	ed_fe_sq(v7, v3);
 	ed_fe_mul(v7, v7, v);    // v^7
 	ed_fe_mul(uv7, u, v7);   // u*v^7
-	ed_fe_pow(x, uv7, ed_p_minus_5_div_8);
+	ed_fe_pow2523(x, uv7);
 	ed_fe_mul(x, x, u);
 	ed_fe_mul(x, x, v3); // x = u*v^3*(u*v^7)^((p-5)/8)
 
@@ -1377,51 +1930,51 @@ static int ed_pt_decode(ed_pt *out, const uint8_t enc[32]) {
 	return 0;
 }
 
-static void ed_pt_encode(uint8_t out[32], const ed_pt *p) {
-	uint32_t zi[8], x[8], y[8];
-	ed_fe_inv(zi, p->z);
-	ed_fe_mul(x, p->x, zi);
-	ed_fe_mul(y, p->y, zi);
-	ed_fe_to_bytes(out, y);
-	out[31] |= (uint8_t)((x[0] & 1u) << 7);
-}
-
-static void ed_scalar_mul(ed_pt *r, const uint32_t s[8], const ed_pt *p) {
-	ed_pt acc;
-	ed_pt_zero(&acc);
-	for (int i = 255; i >= 0; i--) {
-		ed_pt_add(&acc, &acc, &acc);
-		if ((s[(size_t)i / 32u] >> ((size_t)i % 32u)) & 1u) ed_pt_add(&acc, &acc, p);
+static void ed_build_odd_cached(ed_cached tbl[4], const ed_pt *base) {
+	ed_pt p2, acc;
+	ed_cached p2c;
+	ed_pt_to_cached(&tbl[0], base);
+	ed_pt_dbl(&p2, base);
+	ed_pt_to_cached(&p2c, &p2);
+	acc = *base;
+	for (size_t i = 1; i < 4u; i++) {
+		ed_pt_add_cached(&acc, &acc, &p2c, 0);
+		ed_pt_to_cached(&tbl[i], &acc);
 	}
-	*r = acc;
 }
 
-// Exact schoolbook 512-bit mod L reduction (L = 2^252 + ...).
+// Fast RFC 8032 mod L reduction (TweetNaCl byte-wise modL, overflow-free pure ISO C11).
 static void ed_reduce_scalar(uint32_t out[8], const uint8_t h[64]) {
-	uint32_t t[16];
-	for (size_t i = 0; i < 16; i++) t[i] = sig_le32(h + i * 4);
-	// Subtract shifted copies of L from bit 259 down to 0.
-	for (int shift = 259; shift >= 0; shift--) {
-		size_t wshift = (size_t)shift / 32u;
-		unsigned bshift = (unsigned)shift % 32u;
-		uint32_t sL[16] = {0};
-		for (size_t i = 0; i < 8; i++) {
-			uint32_t lo = ed_L[i] << bshift;
-			sL[i + wshift] |= lo;
-			if (bshift != 0 && i + wshift + 1u < 16u) sL[i + wshift + 1u] |= ed_L[i] >> (32u - bshift);
+	static const uint8_t L_bytes[32] = {0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7,
+	                                    0xa2, 0xde, 0xf9, 0xde, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	                                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10};
+	int64_t x[64];
+	for (size_t i = 0; i < 64u; i++) x[i] = (int64_t)h[i];
+	for (int i = 63; i >= 32; i--) {
+		int64_t carry = 0;
+		int64_t xi = x[i];
+		for (int j = i - 32; j < i - 12; j++) {
+			x[j] += carry - 16 * xi * (int64_t)L_bytes[j - (i - 32)];
+			int64_t t = x[j] + 128;
+			carry = (int64_t)(((uint64_t)(t + (1LL << 40))) >> 8) - (1LL << 32);
+			x[j] -= carry * 256;
 		}
-		// Only skip when shifted L exceeds 512 bits (shift 259 has top bit 252+259=511).
-		uint32_t diff[16];
-		uint64_t borrow = 0;
-		for (size_t i = 0; i < 16; i++) {
-			uint64_t d = (uint64_t)t[i] - (uint64_t)sL[i] - borrow;
-			diff[i] = (uint32_t)d;
-			borrow = (d >> 63) & 1u;
-		}
-		uint32_t mask = 0u - (uint32_t)(borrow ^ 1u);
-		for (size_t i = 0; i < 16; i++) t[i] = (diff[i] & mask) | (t[i] & ~mask);
+		x[i - 12] += carry;
+		x[i] = 0;
 	}
-	bn_copy(out, t, 8u);
+	int64_t carry = 0;
+	for (int j = 0; j < 32; j++) {
+		x[j] += carry - ((int64_t)(((uint64_t)(x[31] + (1LL << 40))) >> 4) - (1LL << 36)) * (int64_t)L_bytes[j];
+		carry = (int64_t)(((uint64_t)(x[j] + (1LL << 40))) >> 8) - (1LL << 32);
+		x[j] &= 255;
+	}
+	for (int j = 0; j < 32; j++) x[j] -= carry * (int64_t)L_bytes[j];
+	uint8_t r[32];
+	for (int i = 0; i < 32; i++) {
+		x[i + (i < 31 ? 1 : 0)] += (i < 31) ? ((int64_t)(((uint64_t)(x[i] + (1LL << 40))) >> 8) - (1LL << 32)) : 0;
+		r[i] = (uint8_t)(x[i] & 255);
+	}
+	for (size_t i = 0; i < 8u; i++) out[i] = sig_le32(r + i * 4u);
 }
 
 int hw_sig_verify_ed25519(const hw_sig_pubkey *pk, const uint8_t *msg, size_t msg_len, const uint8_t *sig,
@@ -1431,7 +1984,7 @@ int hw_sig_verify_ed25519(const hw_sig_pubkey *pk, const uint8_t *msg, size_t ms
 	if (sig_len != 64u) return HW_SIG_ERR_BAD_SIG;
 
 	uint32_t s[8];
-	for (size_t i = 0; i < 8; i++) s[i] = sig_le32(sig + 32u + i * 4);
+	for (size_t i = 0; i < 8u; i++) s[i] = sig_le32(sig + 32u + i * 4u);
 	// Reject non-canonical s >= L (RFC 8032 5.1.7).
 	if (!bn_lt(s, ed_L, 8u)) return HW_SIG_ERR_BAD_SIG;
 
@@ -1457,15 +2010,44 @@ int hw_sig_verify_ed25519(const hw_sig_pubkey *pk, const uint8_t *msg, size_t ms
 	B.z[0] = 1u;
 	ed_fe_mul(B.t, ed_bx, ed_by);
 
-	ed_pt sB, kA, rhs;
-	ed_scalar_mul(&sB, s, &B);
-	ed_scalar_mul(&kA, k, &A);
-	ed_pt_add(&rhs, &R, &kA);
+	// Double-scalar mul T = s*B - k*A using signed w=4 wNAF (zero final inversion).
+	ed_cached b_tbl[4], a_tbl[4];
+	ed_build_odd_cached(b_tbl, &B);
+	ed_build_odd_cached(a_tbl, &A);
 
-	uint8_t enc_lhs[32], enc_rhs[32];
-	ed_pt_encode(enc_lhs, &sB);
-	ed_pt_encode(enc_rhs, &rhs);
-	return sig_ct_eq(enc_lhs, enc_rhs, 32u) ? HW_SIG_OK : HW_SIG_ERR_BAD_SIG;
+	int8_t naf_s[258], naf_k[258];
+	size_t ls = sig_to_wnaf(naf_s, s, 8u, 4);
+	size_t lk = sig_to_wnaf(naf_k, k, 8u, 4);
+	size_t lmax = ls > lk ? ls : lk;
+
+	ed_pt T;
+	ed_pt_zero(&T);
+	for (int i = (int)lmax - 1; i >= 0; i--) {
+		ed_pt_dbl(&T, &T);
+		if ((size_t)i < ls && naf_s[i] != 0) {
+			int d = naf_s[i];
+			size_t idx = (size_t)((d > 0 ? d : -d) >> 1);
+			ed_pt_add_cached(&T, &T, &b_tbl[idx], d < 0);
+		}
+		if ((size_t)i < lk && naf_k[i] != 0) {
+			int d = naf_k[i];
+			size_t idx = (size_t)((d > 0 ? d : -d) >> 1);
+			// Subtract k*A, so flip sign.
+			ed_pt_add_cached(&T, &T, &a_tbl[idx], d > 0);
+		}
+	}
+
+	// Projective equality check T == R (R has Z = 1): Tx == Rx*Tz && Ty == Ry*Tz && Tz != 0.
+	if (bn_is_zero(T.z, 8u)) return HW_SIG_ERR_BAD_SIG;
+	uint32_t rxz[8], ryz[8];
+	uint8_t b_tx[32], b_rxz[32], b_ty[32], b_ryz[32];
+	ed_fe_mul(rxz, R.x, T.z);
+	ed_fe_mul(ryz, R.y, T.z);
+	ed_fe_to_bytes(b_tx, T.x);
+	ed_fe_to_bytes(b_rxz, rxz);
+	ed_fe_to_bytes(b_ty, T.y);
+	ed_fe_to_bytes(b_ryz, ryz);
+	return (sig_ct_eq(b_tx, b_rxz, 32u) && sig_ct_eq(b_ty, b_ryz, 32u)) ? HW_SIG_OK : HW_SIG_ERR_BAD_SIG;
 }
 
 // ===========================================================================

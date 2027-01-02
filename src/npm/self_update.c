@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 extern int hw_hnpm_http_get_accept(const char *url, const char *accept, const char *bearer, uint8_t **out_body,
                                    size_t *out_len, long *out_status);
@@ -902,17 +903,44 @@ int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force) {
 	time_t now = time(NULL);
 	if (!force) {
 		struct stat st;
-		if (stat(stamp_path, &st) == 0 && now >= st.st_mtime && (now - st.st_mtime) < 60) {
+		if (stat(stamp_path, &st) == 0 && now >= st.st_mtime && (now - st.st_mtime) < 300) {
 			return 0;
 		}
+		(void)mkdir(cache_parent, 0755);
+		(void)mkdir(cache_dir, 0755);
+		char now_buf[32];
+		snprintf(now_buf, sizeof(now_buf), "%lld", (long long)now);
+		self_write_small_file(stamp_path, now_buf);
+
+		/* Run non-forced update checks in a detached double-forked grandchild so
+		 * every interactive CLI command returns immediately with zero network wait. */
+		pid_t pid = fork();
+		if (pid < 0) return 0;
+		if (pid > 0) {
+			int st_rc = 0;
+			(void)waitpid(pid, &st_rc, 0);
+			return 0;
+		}
+		pid_t gpid = fork();
+		if (gpid < 0) _exit(0);
+		if (gpid > 0) _exit(0);
+		(void)setsid();
+		int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+		if (devnull >= 0) {
+			(void)dup2(devnull, STDIN_FILENO);
+			(void)dup2(devnull, STDOUT_FILENO);
+			(void)dup2(devnull, STDERR_FILENO);
+			if (devnull > STDERR_FILENO) close(devnull);
+		}
+		(void)setenv("HOLYWISP_NO_AUTO_UPDATE", "1", 1);
+		(void)setenv("HOLYWISP_REEXECED", "1", 1);
+	} else {
+		(void)mkdir(cache_parent, 0755);
+		(void)mkdir(cache_dir, 0755);
+		char now_buf[32];
+		snprintf(now_buf, sizeof(now_buf), "%lld", (long long)now);
+		self_write_small_file(stamp_path, now_buf);
 	}
-
-	(void)mkdir(cache_parent, 0755);
-	(void)mkdir(cache_dir, 0755);
-
-	char now_buf[32];
-	snprintf(now_buf, sizeof(now_buf), "%lld", (long long)now);
-	self_write_small_file(stamp_path, now_buf);
 
 	const char *repo = getenv("HOLYWISP_REPO_SLUG");
 	const char *release_base = getenv("HOLYWISP_GITHUB_RELEASE_BASE");
@@ -928,12 +956,14 @@ int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force) {
 	if (hw_hnpm_http_get_accept(sums_url, "text/plain", NULL, &sums_buf, &sums_len, &status) != 0 || status != 200 ||
 	    !sums_buf || sums_len == 0) {
 		free(sums_buf);
+		if (!force) _exit(0);
 		return 0;
 	}
 
 	char *sums_str = malloc(sums_len + 1);
 	if (!sums_str) {
 		free(sums_buf);
+		if (!force) _exit(0);
 		return 0;
 	}
 	memcpy(sums_str, sums_buf, sums_len);
@@ -943,11 +973,15 @@ int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force) {
 	char remote_sha[65] = "";
 	int parsed = self_parse_sha256sums(sums_str, asset, remote_sha);
 	free(sums_str);
-	if (parsed != 0 || !remote_sha[0]) return 0;
+	if (parsed != 0 || !remote_sha[0]) {
+		if (!force) _exit(0);
+		return 0;
+	}
 
 	char installed_sha[65] = "";
 	if (self_read_small_file(sha_path, installed_sha, sizeof(installed_sha)) == 0 &&
 	    strcmp(installed_sha, remote_sha) == 0) {
+		if (!force) _exit(0);
 		return 0;
 	}
 
@@ -991,6 +1025,7 @@ int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force) {
 									self_write_small_file(sha_path, remote_sha);
 									free(rel_str);
 									free(rel_buf);
+									if (!force) _exit(0);
 									return 0;
 								}
 							}
@@ -1005,10 +1040,12 @@ int hw_hnpm_auto_update_and_reexec(int argc, char **argv, int force) {
 
 	char *install_argv[] = {(char *)"holywisp", (char *)"self-install", NULL};
 	if (hw_hnpm_self_install_cli(2, install_argv) != 0) {
+		if (!force) _exit(0);
 		return 0;
 	}
 
 	self_write_small_file(sha_path, remote_sha);
+	if (!force) _exit(0);
 	(void)setenv("HOLYWISP_REEXECED", "1", 1);
 
 	const char *hw_home_env = getenv("HOLYWISP_HOME");

@@ -57,6 +57,10 @@ extern void hw_keccak_f1600_x8_avx512_asm(uint64_t state[25 * 8]);
 #endif
 extern void hw_mlkem768_ntt_arm64_asm(int16_t r[256], const int16_t zetas[128]);
 extern void hw_mlkem768_invntt_arm64_asm(int16_t r[256], const int16_t zetas[128]);
+extern int hw_keccak_f1600_arm64_has_sha3(void);
+extern void hw_keccak_f1600_arm64_asm(uint64_t state[25]);
+extern void hw_keccak_f1600_x2_arm64_asm(uint64_t state[50]);
+extern void hw_keccak_f1600_scalar_arm64_asm(uint64_t state[25]);
 #endif
 
 static _Atomic int g_mlkem_avx2 = -1;
@@ -131,6 +135,11 @@ static int mlkem768_neon_active(void) {
 	}
 	return v;
 }
+
+static int mlkem768_sha3_active(void) {
+	if (atomic_load_explicit(&g_mlkem_force_portable, memory_order_relaxed)) return 0;
+	return hw_keccak_f1600_arm64_has_sha3();
+}
 #endif
 
 int hw_mlkem768_avx2_active(void) {
@@ -177,6 +186,15 @@ static const uint64_t KECCAK_RC[24] = {
 };
 
 static void keccak_f1600(uint64_t s[25]) {
+#if defined(HW_MLKEM_ARM64_NEON)
+	if (!atomic_load_explicit(&g_mlkem_force_portable, memory_order_relaxed)) {
+		/* On S22 Cortex-A710 (and similar dual-issue NEON SHA3 cores), the scalar
+		 * Keccak-f[1600] kernel is faster than 1-way FEAT_SHA3 (952 ns vs 1185 ns),
+		 * while 2-way FEAT_SHA3 (592 ns/perm) is used for all batched SHAKE/SHA3 calls. */
+		hw_keccak_f1600_scalar_arm64_asm(s);
+		return;
+	}
+#endif
 	uint64_t a00 = s[0], a01 = s[1], a02 = s[2], a03 = s[3], a04 = s[4];
 	uint64_t a05 = s[5], a06 = s[6], a07 = s[7], a08 = s[8], a09 = s[9];
 	uint64_t a10 = s[10], a11 = s[11], a12 = s[12], a13 = s[13], a14 = s[14];
@@ -978,6 +996,198 @@ static void decaps_h_and_j_x2_avx2(uint8_t h_chk[32], uint8_t kbar[32], const ui
 	x4_extract_32(s, 1, kbar);
 	mlkem_wipe(s, sizeof s);
 }
+#elif defined(HW_MLKEM_ARM64_NEON)
+static inline void x2_absorb_seed_shake128(uint64_t s[25 * 2], unsigned lane, const uint8_t rho[32], uint8_t j,
+                                           uint8_t i) {
+	for (unsigned w = 0; w < 4; w++) s[w * 2 + lane] = load_le64(rho + 8u * w);
+	s[4 * 2 + lane] = (uint64_t)j | ((uint64_t)i << 8) | ((uint64_t)0x1fu << 16);
+	s[20 * 2 + lane] = (uint64_t)0x80u << 56;
+}
+
+static inline void x2_absorb_seed_shake256(uint64_t s[25 * 2], unsigned lane, const uint8_t seed[32], uint8_t nonce) {
+	for (unsigned w = 0; w < 4; w++) s[w * 2 + lane] = load_le64(seed + 8u * w);
+	s[4 * 2 + lane] = (uint64_t)nonce | ((uint64_t)0x1fu << 8);
+	s[16 * 2 + lane] = (uint64_t)0x80u << 56;
+}
+
+static inline void x2_extract_168(const uint64_t s[25 * 2], unsigned lane, uint8_t out[168]) {
+	for (unsigned w = 0; w < 21; w++) store_le64(out + 8u * w, s[w * 2 + lane]);
+}
+
+static inline void x2_extract_128(const uint64_t s[25 * 2], unsigned lane, uint8_t out[128]) {
+	for (unsigned w = 0; w < 16; w++) store_le64(out + 8u * w, s[w * 2 + lane]);
+}
+
+static inline void x2_extract_32(const uint64_t s[25 * 2], unsigned lane, uint8_t out[32]) {
+	for (unsigned w = 0; w < 4; w++) store_le64(out + 8u * w, s[w * 2 + lane]);
+}
+
+static void x2_finish_ntt_lane(poly *dst, unsigned ctr, const uint64_t s[25 * 2], unsigned lane) {
+	if (ctr >= 256) return;
+	keccak_ctx kc;
+	for (unsigned k = 0; k < 25; k++) kc.s[k] = s[k * 2 + lane];
+	kc.rate = 168;
+	kc.pos = 168;
+	uint8_t extra[168];
+	while (ctr < 256) {
+		keccak_squeeze(&kc, extra, sizeof extra);
+		ctr = reject_sample_buf(dst, ctr, extra, sizeof extra);
+	}
+}
+
+static void x2_sample_ntt_2(poly *p0, poly *p1, const uint8_t rho[32], uint8_t j0, uint8_t i0, uint8_t j1, uint8_t i1) {
+	_Alignas(16) uint64_t s[25 * 2];
+	memset(s, 0, sizeof s);
+	x2_absorb_seed_shake128(s, 0, rho, j0, i0);
+	x2_absorb_seed_shake128(s, 1, rho, j1, i1);
+
+	unsigned ctr0 = 0, ctr1 = 0;
+	uint8_t buf[168];
+	for (unsigned blk = 0; blk < 3; blk++) {
+		if (ctr0 >= 256 && ctr1 >= 256) break;
+		if (ctr0 >= 256 || ctr1 >= 256) {
+			/* Only one lane left: finish it with 1-way scalar instead of a 2-way perm. */
+			if (ctr0 < 256) x2_finish_ntt_lane(p0, ctr0, s, 0);
+			if (ctr1 < 256) x2_finish_ntt_lane(p1, ctr1, s, 1);
+			return;
+		}
+		hw_keccak_f1600_x2_arm64_asm(s);
+		x2_extract_168(s, 0, buf);
+		ctr0 = reject_sample_buf(p0, ctr0, buf, sizeof buf);
+		x2_extract_168(s, 1, buf);
+		ctr1 = reject_sample_buf(p1, ctr1, buf, sizeof buf);
+	}
+	x2_finish_ntt_lane(p0, ctr0, s, 0);
+	x2_finish_ntt_lane(p1, ctr1, s, 1);
+}
+
+/* Batch 9 matrix A SHAKE128 calls + 6 or 7 CBD SHAKE256 calls using 2-way FEAT_SHA3 Keccak. */
+static void gen_matrix_and_cbd_x2_arm64(polyvec a[MLKEM_K], const uint8_t rho[32], int transposed,
+                                        const uint8_t seed[32], poly *p0, poly *p1, poly *p2, poly *q0, poly *q1,
+                                        poly *q2, poly *e2) {
+	poly *b[8] = {&a[0].vec[0], &a[0].vec[1], &a[0].vec[2], &a[1].vec[0],
+	              &a[1].vec[1], &a[1].vec[2], &a[2].vec[0], &a[2].vec[1]};
+	uint8_t js[8], is[8];
+	if (transposed) {
+		js[0] = 0; is[0] = 0; js[1] = 0; is[1] = 1; js[2] = 0; is[2] = 2; js[3] = 1; is[3] = 0;
+		js[4] = 1; is[4] = 1; js[5] = 1; is[5] = 2; js[6] = 2; is[6] = 0; js[7] = 2; is[7] = 1;
+	} else {
+		js[0] = 0; is[0] = 0; js[1] = 1; is[1] = 0; js[2] = 2; is[2] = 0; js[3] = 0; is[3] = 1;
+		js[4] = 1; is[4] = 1; js[5] = 2; is[5] = 1; js[6] = 0; is[6] = 2; js[7] = 1; is[7] = 2;
+	}
+
+	for (unsigned k = 0; k < 4; k++) {
+		x2_sample_ntt_2(b[2 * k], b[2 * k + 1], rho, js[2 * k], is[2 * k], js[2 * k + 1], is[2 * k + 1]);
+	}
+
+	/* Interleave A[2,2] (lane 0) with CBD nonces 0, 1, 2 (lane 1). */
+	_Alignas(16) uint64_t s[25 * 2];
+	uint64_t a8_state[25];
+	uint8_t buf168[168], buf128[128];
+	poly *cbd012[3] = {p0, p1, p2};
+	unsigned ctr8 = 0;
+
+	memset(a8_state, 0, sizeof a8_state);
+	a8_state[0] = load_le64(rho + 0);
+	a8_state[1] = load_le64(rho + 8);
+	a8_state[2] = load_le64(rho + 16);
+	a8_state[3] = load_le64(rho + 24);
+	a8_state[4] = (uint64_t)2 | ((uint64_t)2 << 8) | ((uint64_t)0x1fu << 16);
+	a8_state[20] = (uint64_t)0x80u << 56;
+
+	for (unsigned blk = 0; blk < 3; blk++) {
+		memset(s, 0, sizeof s);
+		for (unsigned k = 0; k < 25; k++) s[k * 2 + 0] = a8_state[k];
+		x2_absorb_seed_shake256(s, 1, seed, (uint8_t)blk);
+		hw_keccak_f1600_x2_arm64_asm(s);
+
+		if (ctr8 < 256) {
+			x2_extract_168(s, 0, buf168);
+			ctr8 = reject_sample_buf(&a[2].vec[2], ctr8, buf168, sizeof buf168);
+			for (unsigned k = 0; k < 25; k++) a8_state[k] = s[k * 2 + 0];
+		}
+		x2_extract_128(s, 1, buf128);
+		cbd_eta2_from_buf(cbd012[blk], buf128);
+	}
+
+	/* Pair CBD nonces (3, 4). */
+	memset(s, 0, sizeof s);
+	x2_absorb_seed_shake256(s, 0, seed, 3);
+	x2_absorb_seed_shake256(s, 1, seed, 4);
+	hw_keccak_f1600_x2_arm64_asm(s);
+	x2_extract_128(s, 0, buf128);
+	cbd_eta2_from_buf(q0, buf128);
+	x2_extract_128(s, 1, buf128);
+	cbd_eta2_from_buf(q1, buf128);
+
+	if (e2 != NULL) {
+		/* Pair CBD nonces (5, 6). */
+		memset(s, 0, sizeof s);
+		x2_absorb_seed_shake256(s, 0, seed, 5);
+		x2_absorb_seed_shake256(s, 1, seed, 6);
+		hw_keccak_f1600_x2_arm64_asm(s);
+		x2_extract_128(s, 0, buf128);
+		cbd_eta2_from_buf(q2, buf128);
+		x2_extract_128(s, 1, buf128);
+		cbd_eta2_from_buf(e2, buf128);
+	} else {
+		poly_cbd_eta2(q2, seed, 5);
+	}
+
+	if (ctr8 < 256) {
+		keccak_ctx kc;
+		memcpy(kc.s, a8_state, sizeof a8_state);
+		kc.rate = 168;
+		kc.pos = 168;
+		while (ctr8 < 256) {
+			keccak_squeeze(&kc, buf168, sizeof buf168);
+			ctr8 = reject_sample_buf(&a[2].vec[2], ctr8, buf168, sizeof buf168);
+		}
+	}
+
+	mlkem_wipe(s, sizeof s);
+	mlkem_wipe(buf128, sizeof buf128);
+	mlkem_wipe(a8_state, sizeof a8_state);
+}
+
+/* Compute h_chk = SHA3-256(ek[1184]) and kbar = SHAKE256(z[32] || ct[1088], 32) in parallel. */
+static void decaps_h_and_j_x2_arm64(uint8_t h_chk[32], uint8_t kbar[32], const uint8_t ek[HW_MLKEM768_EK_LEN],
+                                    const uint8_t z[32], const uint8_t ct[HW_MLKEM768_CT_LEN]) {
+	_Alignas(16) uint64_t s[25 * 2];
+	memset(s, 0, sizeof s);
+
+	for (unsigned blk = 0; blk < 8; blk++) {
+		const uint8_t *e_ptr = ek + 136u * blk;
+		for (unsigned w = 0; w < 17; w++) {
+			s[w * 2 + 0] ^= load_le64(e_ptr + 8u * w);
+			uint64_t jw;
+			if (blk == 0 && w < 4) {
+				jw = load_le64(z + 8u * w);
+			} else {
+				size_t off = (size_t)blk * 136u + (size_t)w * 8u - 32u;
+				jw = load_le64(ct + off);
+			}
+			s[w * 2 + 1] ^= jw;
+		}
+		hw_keccak_f1600_x2_arm64_asm(s);
+	}
+
+	const uint8_t *e_tail = ek + 1088;
+	for (unsigned w = 0; w < 12; w++) s[w * 2 + 0] ^= load_le64(e_tail + 8u * w);
+	s[12 * 2 + 0] ^= 0x06ULL;
+	s[16 * 2 + 0] ^= (uint64_t)0x80u << 56;
+
+	const uint8_t *c_tail = ct + 1056;
+	for (unsigned w = 0; w < 4; w++) s[w * 2 + 1] ^= load_le64(c_tail + 8u * w);
+	s[4 * 2 + 1] ^= 0x1fULL;
+	s[16 * 2 + 1] ^= (uint64_t)0x80u << 56;
+
+	hw_keccak_f1600_x2_arm64_asm(s);
+
+	x2_extract_32(s, 0, h_chk);
+	x2_extract_32(s, 1, kbar);
+	mlkem_wipe(s, sizeof s);
+}
 #endif
 
 // ---- Serialization and Compression (FIPS 203 Algorithms 4-6) -------------------------------
@@ -1167,6 +1377,11 @@ static void kpke_keygen(uint8_t ek[HW_MLKEM768_EK_LEN], uint8_t dkpke[1152], con
 		gen_matrix_and_cbd_x4(a, rho, 0, sigma, &s.vec[0], &s.vec[1], &s.vec[2], &e.vec[0], &e.vec[1], &e.vec[2],
 		                      NULL);
 	} else
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_sha3_active()) {
+		gen_matrix_and_cbd_x2_arm64(a, rho, 0, sigma, &s.vec[0], &s.vec[1], &s.vec[2], &e.vec[0], &e.vec[1],
+		                            &e.vec[2], NULL);
+	} else
 #endif
 	{
 		gen_matrix(a, rho, 0);
@@ -1207,6 +1422,11 @@ static void kpke_encrypt(uint8_t ct[HW_MLKEM768_CT_LEN], const uint8_t ek[HW_MLK
 	} else if (hw_mlkem768_avx2_active()) {
 		gen_matrix_and_cbd_x4(at, ek + 1152, 1, coins, &y.vec[0], &y.vec[1], &y.vec[2], &e1.vec[0], &e1.vec[1],
 		                      &e1.vec[2], &e2);
+	} else
+#elif defined(HW_MLKEM_ARM64_NEON)
+	if (mlkem768_sha3_active()) {
+		gen_matrix_and_cbd_x2_arm64(at, ek + 1152, 1, coins, &y.vec[0], &y.vec[1], &y.vec[2], &e1.vec[0],
+		                            &e1.vec[1], &e1.vec[2], &e2);
 	} else
 #endif
 	{
@@ -1326,12 +1546,18 @@ int hw_mlkem768_decaps(uint8_t ss[HW_MLKEM768_SS_LEN], const uint8_t ct[HW_MLKEM
 		decaps_h_and_j_x2_avx2(h_chk, kbar, ek, z, ct);
 		did_j = 1;
 	} else
+#elif defined(HW_MLKEM_ARM64_NEON)
+	int did_j = 0;
+	if (mlkem768_sha3_active()) {
+		decaps_h_and_j_x2_arm64(h_chk, kbar, ek, z, ct);
+		did_j = 1;
+	} else
 #endif
 	{
 		hw_mlkem768_sha3_256(ek, HW_MLKEM768_EK_LEN, h_chk);
 	}
 	if (!hw_ct_equal(h_chk, h_ek, 32)) {
-#if defined(HW_MLKEM_X64_AVX2)
+#if defined(HW_MLKEM_X64_AVX2) || defined(HW_MLKEM_ARM64_NEON)
 		if (did_j) mlkem_wipe(kbar, sizeof kbar);
 #endif
 		return -1;
@@ -1345,7 +1571,7 @@ int hw_mlkem768_decaps(uint8_t ss[HW_MLKEM768_SS_LEN], const uint8_t ct[HW_MLKEM
 	kpke_encrypt(ct2, ek, buf, kr + 32);
 	int fail = !hw_ct_equal(ct, ct2, HW_MLKEM768_CT_LEN);
 
-#if defined(HW_MLKEM_X64_AVX2)
+#if defined(HW_MLKEM_X64_AVX2) || defined(HW_MLKEM_ARM64_NEON)
 	if (!did_j)
 #endif
 	{

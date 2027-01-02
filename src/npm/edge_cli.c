@@ -2744,7 +2744,8 @@ int hw_edge_cmd_completion(int argc, char **argv, FILE *out) {
 		      "  local cur prev cmds\n"
 		      "  cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
 		      "  prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n"
-		      "  cmds=\"top live list stats pm cold version urls links whoami enable disable build dev preview bake "
+		      "  cmds=\"top live list start stop restart reload status stats pm cold version urls links whoami "
+		      "enable disable build dev preview bake "
 		      "completion vendor-update vault-invite env ci mcp audit edge-audit edge-update anomalies libs test "
 		      "cf domain filter graph rbac site update self-update add remove auth backup backups deploy-static "
 		      "install pack pkg pm-build pm-deploy pm-verify publish run doctor setup mdn node-docs roblox "
@@ -2778,6 +2779,9 @@ int hw_edge_cmd_completion(int argc, char **argv, FILE *out) {
 		      "    list)\n"
 		      "      COMPREPLY=( $(compgen -W \"--json --local-only --remote-only --watch --width --color --no-color\" "
 		      "-- \"${cur}\") ) ;;\n"
+		      "    start|stop|restart|reload|status)\n"
+		      "      COMPREPLY=( $(compgen -W \"all holywisp holywisp-ci holywisp-warp-egress edge-mail --host --remote --json --color --no-color --help\" "
+		      "-- \"${cur}\") ) ;;\n"
 		      "    stats)\n"
 		      "      COMPREPLY=( $(compgen -W \"--json --url --local --watch --width --color --no-color\" -- "
 		      "\"${cur}\") ) ;;\n"
@@ -2809,6 +2813,11 @@ int hw_edge_cmd_completion(int argc, char **argv, FILE *out) {
 		      "  local -a subcmds env_cmds\n"
 		      "  subcmds=(\n"
 		      "    'list:List running holywisp/edge services and active sites'\n"
+		      "    'start:Start a holywisp service or standalone process'\n"
+		      "    'stop:Stop a holywisp service or standalone process'\n"
+		      "    'restart:Restart a holywisp service or standalone process'\n"
+		      "    'reload:Reload a holywisp service or standalone process'\n"
+		      "    'status:Show status for one or all holywisp services'\n"
 		      "    'stats:Show live /stats telemetry dashboard'\n"
 		      "    'pm:Package manager commands'\n"
 		      "    'cold:Cold-copy LUKS backup commands'\n"
@@ -2878,7 +2887,8 @@ int hw_edge_cmd_completion(int argc, char **argv, FILE *out) {
 	if (strcmp(shell, "fish") == 0) {
 		fputs("# holywisp fish completion (native C11)\n"
 		      "complete -c holywisp -f\n"
-		      "complete -c holywisp -n '__fish_use_subcommand' -a 'list stats pm cold version urls links whoami "
+		      "complete -c holywisp -n '__fish_use_subcommand' -a 'list start stop restart reload status stats pm "
+		      "cold version urls links whoami "
 		      "enable disable build dev preview bake completion vendor-update vault-invite env ci mcp audit "
 		      "anomalies libs test cf domain filter graph rbac site update self-update add remove auth backup "
 		      "backups deploy-static install pack pkg pm-build pm-deploy pm-verify publish run'\n"
@@ -4056,12 +4066,410 @@ static int run_ops_domain_cli(int argc, char **argv) {
 	return rc == 0 ? 0 : 1;
 }
 
+/* ---------- holywisp start|stop|restart|reload|status ---------- */
+
+static int svc_systemd_unit_exists(const char *unit, int *is_user_out) {
+	if (!unit || !unit[0]) return 0;
+	char p1[256], p2[256];
+	snprintf(p1, sizeof(p1), "/etc/systemd/system/%s", unit);
+	snprintf(p2, sizeof(p2), "/usr/lib/systemd/system/%s", unit);
+	if (access(p1, R_OK) == 0 || access(p2, R_OK) == 0) {
+		if (is_user_out) *is_user_out = 0;
+		return 1;
+	}
+	const char *home = getenv("HOME");
+	if (home && home[0]) {
+		char p3[512];
+		snprintf(p3, sizeof(p3), "%s/.config/systemd/user/%s", home, unit);
+		if (access(p3, R_OK) == 0) {
+			if (is_user_out) *is_user_out = 1;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static size_t svc_collect_local_rows(hw_edge_service_row *rows, size_t max_rows) {
+	size_t n_rows = probe_systemd_units(rows, max_rows);
+	hw_edge_proc_entry procs[HW_EDGE_MAX_SERVICES];
+	size_t n_procs = hw_edge_scan_procs(NULL, procs, HW_EDGE_MAX_SERVICES, (int)getpid());
+	for (size_t i = 0; i < n_procs; i++) {
+		int merged = 0;
+		for (size_t j = 0; j < n_rows; j++) {
+			if (rows[j].pid > 0 && rows[j].pid == procs[i].pid) {
+				if (procs[i].rss_bytes > 0) rows[j].rss_bytes = procs[i].rss_bytes;
+				if (procs[i].threads > 0) rows[j].threads = procs[i].threads;
+				if (rows[j].uptime_s < 0 && procs[i].uptime_s >= 0) rows[j].uptime_s = procs[i].uptime_s;
+				rows[j].cpu_pct = procs[i].cpu_pct;
+				merged = 1;
+				break;
+			}
+		}
+		if (!merged && n_rows < max_rows) {
+			hw_edge_service_row *r = &rows[n_rows++];
+			memset(r, 0, sizeof(*r));
+			const char *disp = procs[i].comm;
+			if (strstr(procs[i].cmdline, "edge-mail") != NULL && strcmp(procs[i].comm, "edge-mail") != 0)
+				disp = "edge-mail";
+			else if (strstr(procs[i].cmdline, "estrogen-email") != NULL &&
+			         strcmp(procs[i].comm, "estrogen-email") != 0)
+				disp = "estrogen-email";
+			else if (strstr(procs[i].cmdline, "hwpk-rclone") != NULL && strcmp(procs[i].comm, "hwpk-rclone") != 0)
+				disp = "hwpk-rclone";
+			copy_str(r->name, sizeof(r->name), disp);
+			if (procs[i].container[0]) {
+				copy_str(r->container, sizeof(r->container), procs[i].container);
+				snprintf(r->kind, sizeof(r->kind), "container:%s", procs[i].container);
+			} else {
+				copy_str(r->kind, sizeof(r->kind), "process");
+			}
+			copy_str(r->status, sizeof(r->status), "online");
+			r->pid = procs[i].pid;
+			r->rss_bytes = procs[i].rss_bytes;
+			r->threads = procs[i].threads;
+			r->uptime_s = procs[i].uptime_s;
+			r->cpu_pct = procs[i].cpu_pct;
+		}
+	}
+	return n_rows;
+}
+
+static int svc_read_proc_argv_cwd(int pid, char *raw, size_t raw_cap, char **argv_out, int max_argv, char *cwd_out,
+                                  size_t cwd_cap) {
+	if (pid <= 0 || !raw || raw_cap == 0 || !argv_out || max_argv < 2) return -1;
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	ssize_t n = read(fd, raw, raw_cap - 1);
+	close(fd);
+	if (n <= 0) return -1;
+	raw[n] = '\0';
+	int argc = 0;
+	char *p = raw;
+	char *end = raw + n;
+	while (p < end && argc + 1 < max_argv) {
+		if (*p == '\0') {
+			p++;
+			continue;
+		}
+		argv_out[argc++] = p;
+		p += strlen(p) + 1;
+	}
+	argv_out[argc] = NULL;
+	if (cwd_out && cwd_cap > 0) {
+		cwd_out[0] = '\0';
+		snprintf(path, sizeof(path), "/proc/%d/cwd", pid);
+		ssize_t cl = readlink(path, cwd_out, cwd_cap - 1);
+		if (cl > 0) cwd_out[cl] = '\0';
+	}
+	return argc > 0 ? argc : -1;
+}
+
+static int svc_wait_exit(int pid, int timeout_ms) {
+	for (int waited = 0; waited < timeout_ms; waited += 25) {
+		if (kill(pid, 0) != 0 && errno == ESRCH) return 0;
+		struct timespec ts = {0, 25 * 1000 * 1000};
+		nanosleep(&ts, NULL);
+	}
+	return (kill(pid, 0) != 0 && errno == ESRCH) ? 0 : -1;
+}
+
+static int svc_spawn_detached(char *const argv[], const char *cwd, int *new_pid_out) {
+	int pfd[2];
+	if (pipe(pfd) != 0) return -1;
+	(void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		close(pfd[0]);
+		pid_t gpid = fork();
+		if (gpid < 0) _exit(127);
+		if (gpid > 0) {
+			ssize_t wr = write(pfd[1], &gpid, sizeof(gpid));
+			(void)wr;
+			_exit(0);
+		}
+		(void)setsid();
+		if (cwd && cwd[0]) {
+			int chrc = chdir(cwd);
+			(void)chrc;
+		}
+		int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+		if (devnull >= 0) {
+			(void)dup2(devnull, STDIN_FILENO);
+			(void)dup2(devnull, STDOUT_FILENO);
+			(void)dup2(devnull, STDERR_FILENO);
+			if (devnull > STDERR_FILENO) close(devnull);
+		}
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	close(pfd[1]);
+	pid_t gpid = -1;
+	ssize_t rd = read(pfd[0], &gpid, sizeof(gpid));
+	close(pfd[0]);
+	int st = 0;
+	(void)waitpid(pid, &st, 0);
+	if (rd != (ssize_t)sizeof(gpid) || gpid <= 0) return -1;
+	if (new_pid_out) *new_pid_out = (int)gpid;
+	return 0;
+}
+
+static int svc_run_systemctl(const char *action, const char *unit, int is_user, char *err, size_t err_cap) {
+	char *argv_buf[6];
+	int ac = 0;
+	if (!is_user && geteuid() != 0) {
+		argv_buf[ac++] = (char *)"sudo";
+		argv_buf[ac++] = (char *)"-n";
+	}
+	argv_buf[ac++] = (char *)"systemctl";
+	if (is_user) argv_buf[ac++] = (char *)"--user";
+	argv_buf[ac++] = (char *)action;
+	argv_buf[ac++] = (char *)unit;
+	argv_buf[ac] = NULL;
+	char out[4096];
+	out[0] = '\0';
+	int n = run_cmd_capture(argv_buf, out, sizeof(out), 15000);
+	if (n < 0) {
+		if (err && err_cap > 0) snprintf(err, err_cap, "systemctl %s %s failed", action, unit);
+		return -1;
+	}
+	return 0;
+}
+
+static int svc_target_matches(const hw_edge_service_row *r, size_t idx, const char *target) {
+	if (!target || !target[0] || strcmp(target, "all") == 0) return 1;
+	char *end = NULL;
+	long id = strtol(target, &end, 10);
+	if (end && *end == '\0' && id >= 0 && (size_t)id == idx) return 1;
+	if (strcmp(r->name, target) == 0) return 1;
+	if (r->unit[0]) {
+		if (strcmp(r->unit, target) == 0) return 1;
+		size_t tl = strlen(target);
+		if (strncmp(r->unit, target, tl) == 0 && strcmp(r->unit + tl, ".service") == 0) return 1;
+	}
+	return 0;
+}
+
+static int hw_edge_cmd_service_action(int argc, char **argv, const char *action, FILE *out) {
+	int json_mode = has_flag(argc, argv, "--json");
+	int remote_flag = has_flag(argc, argv, "--remote");
+	const char *host_opt = NULL;
+	const char *target = NULL;
+	FILE *fp = out ? out : stdout;
+
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+			fprintf(fp, "usage: holywisp %s %s [--host HOST] [--remote] [--json]\n", action,
+			        strcmp(action, "status") == 0 ? "[service|id|all]" : "<service|id|all>");
+			return 0;
+		} else if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
+			host_opt = argv[++i];
+		} else if (strncmp(argv[i], "--host=", 7) == 0) {
+			host_opt = argv[i] + 7;
+		} else if (argv[i][0] == '-') {
+			continue;
+		} else if (!target) {
+			target = argv[i];
+		}
+	}
+
+	if (strcmp(action, "status") == 0 && (!target || !target[0] || strcmp(target, "all") == 0) && !host_opt &&
+	    !remote_flag) {
+		return hw_edge_cmd_list(argc, argv, NULL, NULL, 0, fp);
+	}
+
+	if (remote_flag && (!host_opt || !host_opt[0])) {
+		const char *eh = getenv("HOLYWISP_EDGE_HOST");
+		host_opt = (eh && eh[0]) ? eh : "frvr";
+	}
+
+	if (host_opt && host_opt[0]) {
+		const char *unit = (target && target[0] && strcmp(target, "all") != 0) ? target : "holywisp.service";
+		char remote_cmd[256];
+		if (strcmp(action, "status") == 0) {
+			snprintf(remote_cmd, sizeof(remote_cmd), "systemctl status --no-pager -n 10 '%s'", unit);
+		} else {
+			snprintf(remote_cmd, sizeof(remote_cmd), "sudo -n systemctl %s '%s' 2>/dev/null || systemctl %s '%s'",
+			         action, unit, action, unit);
+		}
+		char *ssh_argv[] = {(char *)"ssh", (char *)"-o", (char *)"BatchMode=yes", (char *)"-o",
+		                    (char *)"ConnectTimeout=3", (char *)host_opt, remote_cmd, NULL};
+		char buf[32768];
+		buf[0] = '\0';
+		int n = run_cmd_capture(ssh_argv, buf, sizeof(buf), 15000);
+		if (json_mode) {
+			fprintf(fp, "{\"ok\":%s,\"action\":\"%s\",\"host\":\"%s\",\"target\":\"%s\"}\n", n >= 0 ? "true" : "false",
+			        action, host_opt, unit);
+		} else if (n >= 0) {
+			if (buf[0]) fputs(buf, fp);
+			fprintf(fp, "[%s] %s on %s: ok\n", action, unit, host_opt);
+		} else {
+			fprintf(stderr, "holywisp %s: failed on %s for %s\n", action, host_opt, unit);
+		}
+		return n >= 0 ? 0 : 1;
+	}
+
+	if (!target || !target[0]) {
+		fprintf(stderr, "usage: holywisp %s <service|id|all> [--host HOST] [--json]\n", action);
+		return 2;
+	}
+
+	hw_edge_service_row rows[HW_EDGE_MAX_SERVICES];
+	size_t n_rows = svc_collect_local_rows(rows, HW_EDGE_MAX_SERVICES);
+	char host[128];
+	get_hostname_safe(host, sizeof(host));
+
+	if (strcmp(action, "status") == 0) {
+		hw_edge_service_row filtered[HW_EDGE_MAX_SERVICES];
+		size_t nf = 0;
+		for (size_t i = 0; i < n_rows; i++) {
+			if (svc_target_matches(&rows[i], i, target)) filtered[nf++] = rows[i];
+		}
+		hw_tui_ctx ctx;
+		init_tui_from_args(&ctx, fp, argc, argv);
+		return render_list_with_host(filtered, nf, NULL, 0, NULL, host, target, NULL, &ctx, json_mode);
+	}
+
+	size_t matched = 0, ok_count = 0;
+	int first = 1;
+	if (json_mode) fprintf(fp, "{\"action\":\"%s\",\"host\":\"%s\",\"results\":[", action, host);
+
+	for (size_t i = 0; i < n_rows; i++) {
+		if (!svc_target_matches(&rows[i], i, target)) continue;
+		matched++;
+		const hw_edge_service_row *r = &rows[i];
+		int ok = 0;
+		int out_pid = r->pid;
+		char detail[256] = "";
+		int is_user = 0;
+		if (r->unit[0] && svc_systemd_unit_exists(r->unit, &is_user)) {
+			if (svc_run_systemctl(action, r->unit, is_user, detail, sizeof(detail)) == 0) {
+				ok = 1;
+				snprintf(detail, sizeof(detail), "systemctl %s %s", action, r->unit);
+			}
+		} else if (strcmp(action, "stop") == 0) {
+			if (r->pid > 0 && kill(r->pid, SIGTERM) == 0) {
+				if (svc_wait_exit(r->pid, 1500) == 0) {
+					ok = 1;
+					out_pid = 0;
+					snprintf(detail, sizeof(detail), "stopped pid %d", r->pid);
+				} else {
+					snprintf(detail, sizeof(detail), "pid %d did not exit within 1500ms", r->pid);
+				}
+			} else {
+				snprintf(detail, sizeof(detail), "kill(%d, SIGTERM): %s", r->pid, strerror(errno));
+			}
+		} else if (strcmp(action, "reload") == 0) {
+			if (r->pid > 0 && kill(r->pid, SIGHUP) == 0) {
+				ok = 1;
+				snprintf(detail, sizeof(detail), "sent SIGHUP to pid %d", r->pid);
+			} else {
+				snprintf(detail, sizeof(detail), "kill(%d, SIGHUP): %s", r->pid, strerror(errno));
+			}
+		} else if (strcmp(action, "restart") == 0) {
+			char raw[4096], cwd[PATH_MAX];
+			char *sargv[64];
+			int sac = svc_read_proc_argv_cwd(r->pid, raw, sizeof(raw), sargv, 64, cwd, sizeof(cwd));
+			if (sac <= 0) {
+				snprintf(detail, sizeof(detail), "cannot read /proc/%d/cmdline", r->pid);
+			} else if (kill(r->pid, SIGTERM) != 0) {
+				snprintf(detail, sizeof(detail), "kill(%d, SIGTERM): %s", r->pid, strerror(errno));
+			} else if (svc_wait_exit(r->pid, 2000) != 0) {
+				snprintf(detail, sizeof(detail), "old pid %d did not exit within 2000ms", r->pid);
+			} else {
+				int npid = 0;
+				if (svc_spawn_detached(sargv, cwd, &npid) == 0 && npid > 0) {
+					struct timespec ts = {0, 100 * 1000 * 1000};
+					nanosleep(&ts, NULL);
+					if (kill(npid, 0) == 0) {
+						ok = 1;
+						out_pid = npid;
+						snprintf(detail, sizeof(detail), "restarted %d -> %d", r->pid, npid);
+					} else {
+						snprintf(detail, sizeof(detail), "new pid %d exited immediately", npid);
+					}
+				} else {
+					snprintf(detail, sizeof(detail), "failed to respawn %s", sargv[0]);
+				}
+			}
+		} else if (strcmp(action, "start") == 0) {
+			ok = 1;
+			snprintf(detail, sizeof(detail), "already online (pid %d)", r->pid);
+		}
+		if (ok) ok_count++;
+		if (json_mode) {
+			fprintf(fp, "%s{\"id\":%zu,\"service\":\"%s\",\"ok\":%s,\"pid\":%d,\"detail\":\"%s\"}",
+			        first ? "" : ",", i, r->name, ok ? "true" : "false", out_pid, detail);
+			first = 0;
+		} else {
+			fprintf(fp, "[%s] %s: %s (%s)\n", action, r->name, ok ? "ok" : "failed", detail);
+		}
+	}
+
+	/* Handle `start <name>` when the service is stopped / not yet listed. */
+	if (matched == 0 && strcmp(action, "start") == 0 && strcmp(target, "all") != 0) {
+		char unit[128];
+		if (strstr(target, ".service") != NULL)
+			snprintf(unit, sizeof(unit), "%s", target);
+		else
+			snprintf(unit, sizeof(unit), "%s.service", target);
+		int is_user = 0;
+		char detail[256] = "";
+		int ok = 0;
+		int out_pid = 0;
+		if (svc_systemd_unit_exists(unit, &is_user)) {
+			if (svc_run_systemctl("start", unit, is_user, detail, sizeof(detail)) == 0) {
+				ok = 1;
+				snprintf(detail, sizeof(detail), "systemctl start %s", unit);
+			}
+		} else if (strcmp(target, "holywisp") == 0 && access("/etc/holywisp/holywisp.conf", R_OK) == 0) {
+			char self_exe[PATH_MAX];
+			ssize_t rl = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+			if (rl > 0) {
+				self_exe[rl] = '\0';
+				char *sargv[] = {self_exe, (char *)"--config", (char *)"/etc/holywisp/holywisp.conf", NULL};
+				if (svc_spawn_detached(sargv, NULL, &out_pid) == 0 && out_pid > 0) {
+					ok = 1;
+					snprintf(detail, sizeof(detail), "started pid %d", out_pid);
+				}
+			}
+		}
+		if (ok) {
+			matched = 1;
+			ok_count = 1;
+			if (json_mode)
+				fprintf(fp, "{\"service\":\"%s\",\"ok\":true,\"pid\":%d,\"detail\":\"%s\"}", target, out_pid, detail);
+			else
+				fprintf(fp, "[start] %s: ok (%s)\n", target, detail);
+		}
+	}
+
+	if (json_mode) {
+		fprintf(fp, "],\"ok\":%s,\"matched\":%zu,\"succeeded\":%zu}\n",
+		        (matched > 0 && ok_count == matched) ? "true" : "false", matched, ok_count);
+	} else if (matched == 0) {
+		fprintf(stderr, "holywisp %s: no matching service '%s' (run 'holywisp list')\n", action, target);
+	}
+	return (matched > 0 && ok_count == matched) ? 0 : 1;
+}
+
 /* ---------- Main dispatch hook ---------- */
 
 int hw_edge_cli_dispatch(int argc, char **argv) {
 	if (argc < 2 || !argv || !argv[1]) return -1;
 	const char *cmd = argv[1];
 	if (strcmp(cmd, "list") == 0) return hw_edge_cmd_list(argc, argv, NULL, NULL, 0, stdout);
+	if (strcmp(cmd, "start") == 0 || strcmp(cmd, "stop") == 0 || strcmp(cmd, "restart") == 0 ||
+	    strcmp(cmd, "reload") == 0 || strcmp(cmd, "status") == 0) {
+		return hw_edge_cmd_service_action(argc, argv, cmd, stdout);
+	}
 	if (strcmp(cmd, "stats") == 0) return hw_edge_cmd_stats(argc, argv, stdout);
 	if (strcmp(cmd, "version") == 0) return hw_edge_cmd_version(argc, argv, stdout);
 	if (strcmp(cmd, "completion") == 0) return hw_edge_cmd_completion(argc, argv, stdout);

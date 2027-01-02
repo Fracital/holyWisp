@@ -2433,6 +2433,100 @@ int hw_hnpm_rewrite_pkg_json_version(const char *json, size_t len, const char *n
 	return 0;
 }
 
+static int npm_b32_val(unsigned char c) {
+	if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+	if (c >= 'a' && c <= 'z') return (int)(c - 'a');
+	if (c >= '2' && c <= '7') return (int)(26 + (c - '2'));
+	return -1;
+}
+
+static void npm_hmac_sha1(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len,
+                          uint8_t out[HW_SHA1_LEN]) {
+	uint8_t k_block[64];
+	memset(k_block, 0, sizeof(k_block));
+	if (key_len > 64) {
+		hw_sha1(key, key_len, k_block);
+	} else if (key_len > 0) {
+		memcpy(k_block, key, key_len);
+	}
+	uint8_t buf[64 + 64];
+	for (size_t i = 0; i < 64; i++) buf[i] = k_block[i] ^ 0x36u;
+	if (msg_len > 64) msg_len = 64;
+	memcpy(buf + 64, msg, msg_len);
+	uint8_t inner[HW_SHA1_LEN];
+	hw_sha1(buf, 64 + msg_len, inner);
+	for (size_t i = 0; i < 64; i++) buf[i] = k_block[i] ^ 0x5cu;
+	memcpy(buf + 64, inner, HW_SHA1_LEN);
+	hw_sha1(buf, 64 + HW_SHA1_LEN, out);
+	memset(k_block, 0, sizeof(k_block));
+	memset(buf, 0, sizeof(buf));
+	memset(inner, 0, sizeof(inner));
+}
+
+/* Compute RFC 6238 6-digit TOTP from HW_NPM_OTP_FILE or $HOME/npm-2fa.txt without
+ * spawning external processes or printing the secret. */
+static int npm_totp_from_file(uint64_t step_offset, char out[16]) {
+	char path[PATH_MAX];
+	const char *env_path = getenv("HW_NPM_OTP_FILE");
+	if (env_path && env_path[0]) {
+		snprintf(path, sizeof(path), "%s", env_path);
+	} else {
+		const char *home = getenv("HOME");
+		if (!home || !home[0]) return -1;
+		snprintf(path, sizeof(path), "%s/npm-2fa.txt", home);
+	}
+	FILE *f = fopen(path, "r");
+	if (!f) return -1;
+	char raw[256];
+	size_t rlen = fread(raw, 1, sizeof(raw) - 1, f);
+	fclose(f);
+	if (rlen == 0) {
+		memset(raw, 0, sizeof(raw));
+		return -1;
+	}
+	raw[rlen] = '\0';
+	uint8_t key[128];
+	size_t klen = 0;
+	uint32_t acc = 0;
+	int bits = 0;
+	for (size_t i = 0; i < rlen && klen < sizeof(key); i++) {
+		unsigned char c = (unsigned char)raw[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '-' || c == '=') continue;
+		int v = npm_b32_val(c);
+		if (v < 0) {
+			memset(raw, 0, sizeof(raw));
+			memset(key, 0, sizeof(key));
+			return -1;
+		}
+		acc = (acc << 5) | (uint32_t)v;
+		bits += 5;
+		if (bits >= 8) {
+			bits -= 8;
+			key[klen++] = (uint8_t)((acc >> bits) & 0xffu);
+		}
+	}
+	memset(raw, 0, sizeof(raw));
+	if (klen == 0) {
+		memset(key, 0, sizeof(key));
+		return -1;
+	}
+	uint64_t step = (uint64_t)(time(NULL) / 30) + step_offset;
+	uint8_t msg[8];
+	for (int i = 7; i >= 0; i--) {
+		msg[i] = (uint8_t)(step & 0xffu);
+		step >>= 8;
+	}
+	uint8_t mac[HW_SHA1_LEN];
+	npm_hmac_sha1(key, klen, msg, sizeof(msg), mac);
+	memset(key, 0, sizeof(key));
+	uint32_t off = mac[HW_SHA1_LEN - 1] & 0x0fu;
+	uint32_t bin = (((uint32_t)mac[off] & 0x7fu) << 24) | ((uint32_t)mac[off + 1] << 16) |
+	               ((uint32_t)mac[off + 2] << 8) | (uint32_t)mac[off + 3];
+	memset(mac, 0, sizeof(mac));
+	snprintf(out, 16, "%06u", bin % 1000000u);
+	return 0;
+}
+
 static int cmd_publish(int argc, char **argv) {
 	const char *dir = ".";
 	int force_private = 0;
@@ -2866,9 +2960,35 @@ static int cmd_publish(int argc, char **argv) {
 		long status = 0;
 		hw_hnpm_http_meta meta;
 		memset(&meta, 0, sizeof(meta));
+		char auto_otp[16] = "";
+		const char *send_otp = (otp && otp[0]) ? otp : NULL;
+		int used_auto_otp = 0;
+		if (!send_otp && for_npmjs && npm_totp_from_file(0, auto_otp) == 0) {
+			send_otp = auto_otp;
+			used_auto_otp = 1;
+		}
 		int hrc = hw_hnpm_http_request_ex("PUT", url, "application/json", "application/json", auth.header_value,
-		                                  (otp && otp[0]) ? otp : NULL, (const uint8_t *)body, body_len, &resp,
-		                                  &resp_len, &status, &meta);
+		                                  send_otp, (const uint8_t *)body, body_len, &resp, &resp_len, &status, &meta);
+		/* Retry once with a fresh TOTP code if npmjs rejected the current 30 s step window. */
+		if (for_npmjs && meta.otp_required && (hrc != 0 || status == 401) && !(otp && otp[0])) {
+			char retry_otp[16] = "";
+			int have_retry = (npm_totp_from_file(0, retry_otp) == 0);
+			if (have_retry && used_auto_otp && strcmp(retry_otp, auto_otp) == 0) {
+				have_retry = (npm_totp_from_file(1, retry_otp) == 0);
+			}
+			if (have_retry) {
+				free(resp);
+				resp = NULL;
+				resp_len = 0;
+				status = 0;
+				memset(&meta, 0, sizeof(meta));
+				hrc = hw_hnpm_http_request_ex("PUT", url, "application/json", "application/json", auth.header_value,
+				                              retry_otp, (const uint8_t *)body, body_len, &resp, &resp_len, &status,
+				                              &meta);
+			}
+			memset(retry_otp, 0, sizeof(retry_otp));
+		}
+		memset(auto_otp, 0, sizeof(auto_otp));
 		free(body);
 
 		if (hrc != 0 || status < 200 || status >= 300) {

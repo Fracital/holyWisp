@@ -2,6 +2,7 @@
  * src/common/asm/ws_unmask_x64.S - AVX-512F and AVX2 WebSocket mask/unmask kernels (SysV x86-64).
  *
  * Exports:
+ *   void hw_ws_mask_avx512bw_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
  *   void hw_ws_mask_avx512_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
  *   void hw_ws_mask_avx2_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
  *
@@ -11,6 +12,175 @@
 #if defined(__x86_64__) && defined(__linux__) && !defined(HW_NO_ASM)
 
 	.text
+
+/* --------------------------------------------------------------------------
+ * void hw_ws_mask_avx512bw_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32)
+ *   %rdi = dst, %rsi = src, %rdx = len, %ecx = m32
+ * AVX-512F+BW kernel: 64B/lane unrolled 256B loop + single masked vmovdqu8 tail
+ * for 1..63 remaining bytes (zero overread/overwrite, safe for in-place and copy).
+ * -------------------------------------------------------------------------- */
+	.p2align 5
+	.global hw_ws_mask_avx512bw_asm
+	.type hw_ws_mask_avx512bw_asm, @function
+hw_ws_mask_avx512bw_asm:
+	testq	%rdx, %rdx
+	jz	.L512bw_ret_plain
+
+	vpbroadcastd %ecx, %zmm0
+	cmpq	$64, %rdx
+	jb	.L512bw_tail_only
+
+	testb	$63, %dil
+	jz	.L512bw_aligned
+
+	cmpq	$1024, %rdx
+	jb	.L512bw_unaligned
+
+	/* Peel unaligned dst (>= 1024 B) to a 64-byte boundary. */
+	testb	$1, %dil
+	jz	.L512bw_p2
+	movzbl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movb	%al, (%rdi)
+	incq	%rsi
+	incq	%rdi
+	decq	%rdx
+	rorl	$8, %ecx
+
+.L512bw_p2:
+	testb	$2, %dil
+	jz	.L512bw_p4
+	movzwl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movw	%ax, (%rdi)
+	addq	$2, %rsi
+	addq	$2, %rdi
+	subq	$2, %rdx
+	rorl	$16, %ecx
+
+.L512bw_p4:
+	vpbroadcastd %ecx, %zmm0
+	testb	$4, %dil
+	jz	.L512bw_p8
+	movl	(%rsi), %eax
+	xorl	%ecx, %eax
+	movl	%eax, (%rdi)
+	addq	$4, %rsi
+	addq	$4, %rdi
+	subq	$4, %rdx
+
+.L512bw_p8:
+	testb	$8, %dil
+	jz	.L512bw_p16
+	vmovq	(%rsi), %xmm1
+	vpxor	%xmm0, %xmm1, %xmm1
+	vmovq	%xmm1, (%rdi)
+	addq	$8, %rsi
+	addq	$8, %rdi
+	subq	$8, %rdx
+
+.L512bw_p16:
+	testb	$16, %dil
+	jz	.L512bw_p32
+	vmovdqu	(%rsi), %xmm1
+	vpxor	%xmm0, %xmm1, %xmm1
+	vmovdqa	%xmm1, (%rdi)
+	addq	$16, %rsi
+	addq	$16, %rdi
+	subq	$16, %rdx
+
+.L512bw_p32:
+	testb	$32, %dil
+	jz	.L512bw_aligned
+	vmovdqu	(%rsi), %ymm1
+	vpxor	%ymm0, %ymm1, %ymm1
+	vmovdqa	%ymm1, (%rdi)
+	addq	$32, %rsi
+	addq	$32, %rdi
+	subq	$32, %rdx
+
+.L512bw_aligned:
+	cmpq	$256, %rdx
+	jb	.L512bw_aligned64
+
+	.p2align 5
+.L512bw_loop256:
+	vpxorq	(%rsi), %zmm0, %zmm1
+	vpxorq	64(%rsi), %zmm0, %zmm2
+	vpxorq	128(%rsi), %zmm0, %zmm3
+	vpxorq	192(%rsi), %zmm0, %zmm4
+	vmovdqa64 %zmm1, (%rdi)
+	vmovdqa64 %zmm2, 64(%rdi)
+	vmovdqa64 %zmm3, 128(%rdi)
+	vmovdqa64 %zmm4, 192(%rdi)
+	addq	$256, %rsi
+	addq	$256, %rdi
+	subq	$256, %rdx
+	cmpq	$256, %rdx
+	jae	.L512bw_loop256
+
+.L512bw_aligned64:
+	cmpq	$64, %rdx
+	jb	.L512bw_tail
+	.p2align 4
+.L512bw_loop64a:
+	vpxorq	(%rsi), %zmm0, %zmm1
+	vmovdqa64 %zmm1, (%rdi)
+	addq	$64, %rsi
+	addq	$64, %rdi
+	subq	$64, %rdx
+	cmpq	$64, %rdx
+	jae	.L512bw_loop64a
+	jmp	.L512bw_tail
+
+.L512bw_unaligned:
+	cmpq	$256, %rdx
+	jb	.L512bw_loop64u
+	.p2align 5
+.L512bw_loop256u:
+	vpxorq	(%rsi), %zmm0, %zmm1
+	vpxorq	64(%rsi), %zmm0, %zmm2
+	vpxorq	128(%rsi), %zmm0, %zmm3
+	vpxorq	192(%rsi), %zmm0, %zmm4
+	vmovdqu64 %zmm1, (%rdi)
+	vmovdqu64 %zmm2, 64(%rdi)
+	vmovdqu64 %zmm3, 128(%rdi)
+	vmovdqu64 %zmm4, 192(%rdi)
+	addq	$256, %rsi
+	addq	$256, %rdi
+	subq	$256, %rdx
+	cmpq	$256, %rdx
+	jae	.L512bw_loop256u
+	cmpq	$64, %rdx
+	jb	.L512bw_tail
+	.p2align 4
+.L512bw_loop64u:
+	vpxorq	(%rsi), %zmm0, %zmm1
+	vmovdqu64 %zmm1, (%rdi)
+	addq	$64, %rsi
+	addq	$64, %rdi
+	subq	$64, %rdx
+	cmpq	$64, %rdx
+	jae	.L512bw_loop64u
+
+.L512bw_tail:
+	testq	%rdx, %rdx
+	jz	.L512bw_done
+.L512bw_tail_only:
+	movl	$64, %ecx
+	subl	%edx, %ecx
+	movq	$-1, %rax
+	shrq	%cl, %rax
+	kmovq	%rax, %k1
+	vmovdqu8 (%rsi), %zmm1{%k1}{z}
+	vpxorq	%zmm0, %zmm1, %zmm1
+	vmovdqu8 %zmm1, (%rdi){%k1}
+
+.L512bw_done:
+	vzeroupper
+.L512bw_ret_plain:
+	ret
+	.size hw_ws_mask_avx512bw_asm, .-hw_ws_mask_avx512bw_asm
 
 /* --------------------------------------------------------------------------
  * void hw_ws_mask_avx512_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32)

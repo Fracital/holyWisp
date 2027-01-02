@@ -30,8 +30,10 @@ static inline int dec_val(uint8_t ch) {
 #include <cpuid.h>
 
 extern size_t hw_base64_encode_avx512vbmi_asm(const uint8_t *in, size_t len, char *out);
+extern size_t hw_base64_encode_avx512bw_asm(const uint8_t *in, size_t len, char *out);
 extern size_t hw_base64_encode_avx2_asm(const uint8_t *in, size_t len, char *out);
 extern size_t hw_base64_decode_avx512vbmi_asm(const char *in, size_t len, uint8_t *out);
+extern size_t hw_base64_decode_avx512bw_asm(const char *in, size_t len, uint8_t *out);
 extern size_t hw_base64_decode_avx2_asm(const char *in, size_t len, uint8_t *out);
 
 static int detect_b64_level(void) {
@@ -41,8 +43,9 @@ static int detect_b64_level(void) {
 	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
 	if ((lo & 6) != 6) return 0;
 	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
-	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F) && (b & bit_AVX512VL) && (b & bit_AVX512BW) && (c & bit_AVX512VBMI))
-		return 2;
+	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F) && (b & bit_AVX512VL) && (b & bit_AVX512BW)) {
+		return (c & bit_AVX512VBMI) ? 3 : 2;
+	}
 	if (b & bit_AVX2) return 1;
 	return 0;
 }
@@ -100,8 +103,11 @@ size_t hw_base64_encode(const uint8_t *in, size_t len, char *out, size_t out_cap
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 	if (len >= 28) {
 		int lvl = b64_level();
-		if (lvl == 2 && len >= 48) {
+		if (lvl >= 3 && len >= 48) {
 			i = hw_base64_encode_avx512vbmi_asm(in, len, out);
+			o = (i / 3) * 4;
+		} else if (lvl == 2 && len >= 52) {
+			i = hw_base64_encode_avx512bw_asm(in, len, out);
 			o = (i / 3) * 4;
 		} else if (lvl >= 1) {
 			i = hw_base64_encode_avx2_asm(in, len, out);
@@ -160,8 +166,11 @@ int hw_base64_decode(const char *in, size_t len, uint8_t *out, size_t out_cap, s
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 	if (bulk >= 32) {
 		int lvl = b64_level();
-		if (lvl == 2 && bulk >= 64) {
+		if (lvl >= 3 && bulk >= 64) {
 			i = hw_base64_decode_avx512vbmi_asm(in, bulk, out);
+			o = (i / 4) * 3;
+		} else if (lvl == 2 && bulk >= 64) {
+			i = hw_base64_decode_avx512bw_asm(in, bulk, out);
 			o = (i / 4) * 3;
 		} else if (lvl >= 1) {
 			i = hw_base64_decode_avx2_asm(in, bulk, out);

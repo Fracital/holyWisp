@@ -877,6 +877,36 @@ static int ed25519_verify_bmi2(const uint8_t sig[HW_ED25519_SIG_LEN], const uint
 	for (int i = 0; i < 32; i++) diff |= out[i] ^ sig[i];
 	return diff == 0 ? 0 : -1;
 }
+#elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
+extern int hw_ed25519_verify_core_arm64(const uint8_t sig[64], const uint8_t pub[32], const int8_t ws[257],
+                                        const int8_t wh[257], int top);
+
+static void compute_wnaf5_arm64(int8_t out[257], const uint8_t s[32]) {
+	uint8_t bits[257];
+	memset(bits, 0, sizeof(bits));
+	for (int i = 0; i < 256; i++) bits[i] = (uint8_t)((s[i >> 3] >> (i & 7)) & 1);
+	memset(out, 0, 257);
+	for (int i = 0; i < 256;) {
+		if (bits[i] == 0) {
+			i++;
+			continue;
+		}
+		int val = 0;
+		for (int j = 0; j < 5 && (i + j) <= 256; j++) val |= (int)bits[i + j] << j;
+		if (val >= 16) {
+			val -= 32;
+			int p = i + 5;
+			while (p <= 256 && bits[p] == 1) {
+				bits[p] = 0;
+				p++;
+			}
+			if (p <= 256) bits[p] = 1;
+		}
+		out[i] = (int8_t)val;
+		i += 5;
+	}
+	if (bits[256]) out[256] = 1;
+}
 #endif
 
 /* ==========================================================================
@@ -1183,6 +1213,32 @@ int hw_ed25519_verify(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg,
 		return hw_ed25519_verify_ifma_core(sig, pub, ws, wh, top);
 	}
 	if (ed_has_bmi2_adx()) return ed25519_verify_bmi2(sig, msg, msg_len, pub);
+#elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
+	{
+		if (!le32_lt(sig + 32, ED_L)) return -1;
+		uint8_t ya[32], yr[32];
+		memcpy(ya, pub, 32);
+		ya[31] &= 0x7fu;
+		memcpy(yr, sig, 32);
+		yr[31] &= 0x7fu;
+		if (!le32_lt(ya, ED_P) || !le32_lt(yr, ED_P)) return -1;
+
+		uint8_t h[HW_SHA512_LEN];
+		hw_sha512_ctx ctx;
+		hw_sha512_init(&ctx);
+		hw_sha512_update(&ctx, sig, 32);
+		hw_sha512_update(&ctx, pub, 32);
+		if (msg_len > 0) hw_sha512_update(&ctx, msg, msg_len);
+		hw_sha512_final(&ctx, h);
+		scalar_reduce(h);
+
+		int8_t ws[257], wh[257];
+		compute_wnaf5_arm64(ws, sig + 32);
+		compute_wnaf5_arm64(wh, h);
+		int top = 256;
+		while (top >= 0 && ws[top] == 0 && wh[top] == 0) top--;
+		return hw_ed25519_verify_core_arm64(sig, pub, ws, wh, top);
+	}
 #endif
 
 	if (!le32_lt(sig + 32, ED_L)) return -1;

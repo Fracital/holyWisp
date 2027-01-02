@@ -291,12 +291,201 @@
 	movq	%rsi, %r10
 .endm
 
-/* In-place Jacobian doubling dbl-2001-b (a=-3, Z3=2*Y1*Z1): 3M + 5S, register-chained. */
+/* --------------------------------------------------------------------------
+ * Inline P-256 mod-p CIOS multiply & SOS square (zero call/ret overhead).
+ * Result returned directly in (r8..r11) in [0, p-1].
+ * Clobbers: rax, rbx, rcx, rdx, rbp, r8..r15.
+ * -------------------------------------------------------------------------- */
+.macro P256_MUL_P_INLINE a_off, b_off
+	movq	\a_off+0(%rsp), %rdx
+	mulxq	\b_off+0(%rsp), %r8, %r9
+	mulxq	\b_off+8(%rsp), %rax, %r10
+	addq	%rax, %r9
+	mulxq	\b_off+16(%rsp), %rax, %r11
+	adcq	%rax, %r10
+	mulxq	\b_off+24(%rsp), %rax, %r12
+	adcq	%rax, %r11
+	adcq	$0, %r12
+	xorl	%r13d, %r13d
+	movq	%r8, %rdx
+	shlq	$32, %r8
+	movq	%rdx, %rax
+	shrq	$32, %rax
+	movq	%rdx, %rbx
+	movq	%rdx, %rcx
+	subq	%r8, %rbx
+	sbbq	%rax, %rcx
+	addq	%r8, %r9
+	adcq	%rax, %r10
+	adcq	%rbx, %r11
+	adcq	%rcx, %r12
+	adcq	$0, %r13
+
+	movq	\a_off+8(%rsp), %rdx
+	xorl	%r14d, %r14d
+	mulxq	\b_off+0(%rsp), %rax, %rbx
+	adcxq	%rax, %r9
+	adoxq	%rbx, %r10
+	mulxq	\b_off+8(%rsp), %rax, %rbx
+	adcxq	%rax, %r10
+	adoxq	%rbx, %r11
+	mulxq	\b_off+16(%rsp), %rax, %rbx
+	adcxq	%rax, %r11
+	adoxq	%rbx, %r12
+	mulxq	\b_off+24(%rsp), %rax, %rbx
+	adcxq	%rax, %r12
+	adoxq	%rbx, %r13
+	movl	$0, %eax
+	adcxq	%rax, %r13
+	adoxq	%rax, %r14
+	adcxq	%rax, %r14
+	movq	%r9, %rdx
+	shlq	$32, %r9
+	movq	%rdx, %rax
+	shrq	$32, %rax
+	movq	%rdx, %rbx
+	movq	%rdx, %rcx
+	subq	%r9, %rbx
+	sbbq	%rax, %rcx
+	addq	%r9, %r10
+	adcq	%rax, %r11
+	adcq	%rbx, %r12
+	adcq	%rcx, %r13
+	adcq	$0, %r14
+
+	movq	\a_off+16(%rsp), %rdx
+	xorl	%r15d, %r15d
+	mulxq	\b_off+0(%rsp), %rax, %rbx
+	adcxq	%rax, %r10
+	adoxq	%rbx, %r11
+	mulxq	\b_off+8(%rsp), %rax, %rbx
+	adcxq	%rax, %r11
+	adoxq	%rbx, %r12
+	mulxq	\b_off+16(%rsp), %rax, %rbx
+	adcxq	%rax, %r12
+	adoxq	%rbx, %r13
+	mulxq	\b_off+24(%rsp), %rax, %rbx
+	adcxq	%rax, %r13
+	adoxq	%rbx, %r14
+	movl	$0, %eax
+	adcxq	%rax, %r14
+	adoxq	%rax, %r15
+	adcxq	%rax, %r15
+	movq	%r10, %rdx
+	shlq	$32, %r10
+	movq	%rdx, %rax
+	shrq	$32, %rax
+	movq	%rdx, %rbx
+	movq	%rdx, %rcx
+	subq	%r10, %rbx
+	sbbq	%rax, %rcx
+	addq	%r10, %r11
+	adcq	%rax, %r12
+	adcq	%rbx, %r13
+	adcq	%rcx, %r14
+	adcq	$0, %r15
+
+	movq	\a_off+24(%rsp), %rdx
+	xorl	%ebp, %ebp
+	mulxq	\b_off+0(%rsp), %rax, %rbx
+	adcxq	%rax, %r11
+	adoxq	%rbx, %r12
+	mulxq	\b_off+8(%rsp), %rax, %rbx
+	adcxq	%rax, %r12
+	adoxq	%rbx, %r13
+	mulxq	\b_off+16(%rsp), %rax, %rbx
+	adcxq	%rax, %r13
+	adoxq	%rbx, %r14
+	mulxq	\b_off+24(%rsp), %rax, %rbx
+	adcxq	%rax, %r14
+	adoxq	%rbx, %r15
+	movl	$0, %eax
+	adcxq	%rax, %r15
+	adoxq	%rax, %rbp
+	adcxq	%rax, %rbp
+	movq	%r11, %rdx
+	shlq	$32, %r11
+	movq	%rdx, %rax
+	shrq	$32, %rax
+	movq	%rdx, %rbx
+	movq	%rdx, %rcx
+	subq	%r11, %rbx
+	sbbq	%rax, %rcx
+	addq	%r11, %r12
+	adcq	%rax, %r13
+	adcq	%rbx, %r14
+	adcq	%rcx, %r15
+	adcq	$0, %rbp
+
+	movq	%r12, %r8
+	movq	%r13, %r9
+	movq	%r14, %r10
+	movq	%r15, %r11
+	subq	$-1, %r12
+	movl	$0xffffffff, %eax
+	sbbq	%rax, %r13
+	sbbq	$0, %r14
+	sbbq	.Lp256_p3(%rip), %r15
+	sbbq	$0, %rbp
+	cmovncq	%r12, %r8
+	cmovncq	%r13, %r9
+	cmovncq	%r14, %r10
+	cmovncq	%r15, %r11
+.endm
+
+.macro P256_SQR_P_INLINE a_off
+	movq	\a_off+0(%rsp), %rdx
+	mulxq	\a_off+8(%rsp), %r9, %r10
+	mulxq	\a_off+16(%rsp), %rax, %r11
+	addq	%rax, %r10
+	mulxq	\a_off+24(%rsp), %rax, %r12
+	adcq	%rax, %r11
+	adcq	$0, %r12
+	movq	\a_off+8(%rsp), %rdx
+	xorl	%eax, %eax
+	mulxq	\a_off+16(%rsp), %rax, %rbx
+	adcxq	%rax, %r11
+	adoxq	%rbx, %r12
+	mulxq	\a_off+24(%rsp), %rax, %r13
+	adcxq	%rax, %r12
+	movl	$0, %eax
+	adoxq	%rax, %r13
+	adcxq	%rax, %r13
+	movq	\a_off+16(%rsp), %rdx
+	mulxq	\a_off+24(%rsp), %rax, %r14
+	addq	%rax, %r13
+	adcq	$0, %r14
+	xorl	%r15d, %r15d
+	addq	%r9, %r9
+	adcq	%r10, %r10
+	adcq	%r11, %r11
+	adcq	%r12, %r12
+	adcq	%r13, %r13
+	adcq	%r14, %r14
+	adcq	$0, %r15
+	movq	\a_off+0(%rsp), %rdx
+	mulxq	%rdx, %r8, %rax
+	movq	\a_off+8(%rsp), %rdx
+	mulxq	%rdx, %rbx, %rcx
+	addq	%rax, %r9
+	adcq	%rbx, %r10
+	adcq	%rcx, %r11
+	movq	\a_off+16(%rsp), %rdx
+	mulxq	%rdx, %rax, %rbx
+	adcq	%rax, %r12
+	adcq	%rbx, %r13
+	movq	\a_off+24(%rsp), %rdx
+	mulxq	%rdx, %rax, %rbx
+	adcq	%rax, %r14
+	adcq	%rbx, %r15
+	P256_REDC_SOS
+.endm
+
+/* In-place Jacobian doubling dbl-2001-b (a=-3, Z3=(Y1+Z1)^2-gamma-delta): 3M + 5S, fully inlined. */
 .macro P256_DBL_JAC_IP acc, s0, s1, s2, s3, s4, s5, s6
 	/* s0 = delta = Z1^2 */
-	leaq	\s0(%rsp), %rdi
-	leaq	\acc+64(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \acc+64
+	P256_STORE_REG \s0
 	/* s5 = X1 - delta */
 	P256_SUB_MEM_REG \acc+0
 	P256_STORE_REG \s5
@@ -305,56 +494,44 @@
 	P256_ADD_REG_MEM \acc+0
 	P256_STORE_REG \s6
 	/* s1 = gamma = Y1^2 */
-	leaq	\s1(%rsp), %rdi
-	leaq	\acc+32(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \acc+32
+	P256_STORE_REG \s1
 	/* beta = X1 * gamma; s2 = 4*beta; s3 = 8*beta */
-	leaq	\s2(%rsp), %rdi
-	leaq	\acc+0(%rsp), %rsi
-	leaq	\s1(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \acc+0, \s1
 	P256_DBL_REG
 	P256_DBL_REG
 	P256_STORE_REG \s2
 	P256_DBL_REG
 	P256_STORE_REG \s3
-	/* Z3 = 2 * Y1 * Z1 -> acc+64 */
-	leaq	\acc+64(%rsp), %rdi
-	leaq	\acc+32(%rsp), %rsi
-	leaq	\acc+64(%rsp), %rcx
-	call	.Lp256_mul_p_core
-	P256_DBL_REG
+	/* Z3 = (Y1 + Z1)^2 - gamma - delta -> acc+64 (saves 1M -> 1S vs 2*Y1*Z1) */
+	P256_LOAD_REG \acc+32
+	P256_ADD_REG_MEM \acc+64
+	P256_STORE_REG \s4
+	P256_SQR_P_INLINE \s4
+	P256_SUB_REG_MEM \s1
+	P256_SUB_REG_MEM \s0
 	P256_STORE_REG \acc+64
 	/* alpha = 3 * (X1 - delta) * (X1 + delta) -> s4 */
-	leaq	\s4(%rsp), %rdi
-	leaq	\s5(%rsp), %rsi
-	leaq	\s6(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \s5, \s6
+	P256_STORE_REG \s4
 	P256_DBL_REG
 	P256_ADD_REG_MEM \s4
 	P256_STORE_REG \s4
 	/* X3 = alpha^2 - 8*beta -> acc+0 */
-	leaq	\acc+0(%rsp), %rdi
-	leaq	\s4(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \s4
 	P256_SUB_REG_MEM \s3
 	P256_STORE_REG \acc+0
 	/* s5 = 4*beta - X3 */
 	P256_SUB_MEM_REG \s2
 	P256_STORE_REG \s5
 	/* s6 = 8 * gamma^2 */
-	leaq	\s6(%rsp), %rdi
-	leaq	\s1(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \s1
 	P256_DBL_REG
 	P256_DBL_REG
 	P256_DBL_REG
 	P256_STORE_REG \s6
 	/* Y3 = alpha * (4*beta - X3) - 8*gamma^2 -> acc+32 */
-	leaq	\acc+32(%rsp), %rdi
-	leaq	\s4(%rsp), %rsi
-	leaq	\s5(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \s4, \s5
 	P256_SUB_REG_MEM \s6
 	P256_STORE_REG \acc+32
 .endm
@@ -379,26 +556,17 @@
 	jmp	.Lmip_end_\lbl_id
 .Lmip_go_\lbl_id:
 	/* s0 = Z1Z1 = Z1^2 */
-	leaq	\s0(%rsp), %rdi
-	leaq	\acc+64(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \acc+64
+	P256_STORE_REG \s0
 	/* s7 = Z1 * Z1Z1 */
-	leaq	\s7(%rsp), %rdi
-	leaq	\acc+64(%rsp), %rsi
-	leaq	\s0(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \acc+64, \s0
+	P256_STORE_REG \s7
 	/* s1 = H = qx * Z1Z1 - X1 */
-	leaq	\s1(%rsp), %rdi
-	leaq	\ga+0(%rsp), %rsi
-	leaq	\s0(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \ga+0, \s0
 	P256_SUB_REG_MEM \acc+0
 	P256_STORE_REG \s1
 	/* s5 = R = qy * Z1 * Z1Z1 - Y1 */
-	leaq	\s5(%rsp), %rdi
-	leaq	\ga+32(%rsp), %rsi
-	leaq	\s7(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \ga+32, \s7
 	P256_SUB_REG_MEM \acc+32
 	P256_STORE_REG \s5
 	/* Check H == 0 */
@@ -412,7 +580,9 @@
 	orq	\s5+16(%rsp), %rax
 	orq	\s5+24(%rsp), %rax
 	jnz	.Lmip_inf_\lbl_id
-	P256_DBL_JAC_IP \acc, \s0, \s1, \s2, \s3, \s4, \s5, \s6
+	leaq	\acc(%rsp), %rdi
+	movq	%rdi, %rsi
+	call	.Lp256_dbl_jac_core
 	jmp	.Lmip_end_\lbl_id
 .Lmip_inf_\lbl_id:
 	xorl	%eax, %eax
@@ -431,33 +601,23 @@
 	P256_DBL_REG
 	P256_STORE_REG \s5
 	/* s2 = HH = H^2; s3 = I = 4*HH */
-	leaq	\s2(%rsp), %rdi
-	leaq	\s1(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \s1
+	P256_STORE_REG \s2
 	P256_DBL_REG
 	P256_DBL_REG
 	P256_STORE_REG \s3
 	/* s4 = J = H * I */
-	leaq	\s4(%rsp), %rdi
-	leaq	\s1(%rsp), %rsi
-	leaq	\s3(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \s1, \s3
+	P256_STORE_REG \s4
 	/* s6 = V = X1 * I */
-	leaq	\s6(%rsp), %rdi
-	leaq	\acc+0(%rsp), %rsi
-	leaq	\s3(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \acc+0, \s3
+	P256_STORE_REG \s6
 	/* s7 = 2 * Y1 * J */
-	leaq	\s7(%rsp), %rdi
-	leaq	\acc+32(%rsp), %rsi
-	leaq	\s4(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \acc+32, \s4
 	P256_DBL_REG
 	P256_STORE_REG \s7
 	/* X3 = RV^2 - J - 2*V -> acc+0 (X1 is dead) */
-	leaq	\acc+0(%rsp), %rdi
-	leaq	\s5(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \s5
 	P256_SUB_REG_MEM \s4
 	P256_SUB_REG_MEM \s6
 	P256_SUB_REG_MEM \s6
@@ -469,17 +629,12 @@
 	P256_LOAD_REG \acc+64
 	P256_ADD_REG_MEM \s1
 	P256_STORE_REG \acc+64
-	leaq	\acc+64(%rsp), %rdi
-	leaq	\acc+64(%rsp), %rsi
-	call	.Lp256_sqr_p_core
+	P256_SQR_P_INLINE \acc+64
 	P256_SUB_REG_MEM \s0
 	P256_SUB_REG_MEM \s2
 	P256_STORE_REG \acc+64
 	/* Y3 = RV * (V - X3) - 2*Y1*J -> acc+32 */
-	leaq	\acc+32(%rsp), %rdi
-	leaq	\s5(%rsp), %rsi
-	leaq	\s8(%rsp), %rcx
-	call	.Lp256_mul_p_core
+	P256_MUL_P_INLINE \s5, \s8
 	P256_SUB_REG_MEM \s7
 	P256_STORE_REG \acc+32
 .Lmip_end_\lbl_id:
@@ -4007,6 +4162,1794 @@ hw_p256_mul_shamir_bmi2_adx:
 	ret
 	.size hw_p256_mul_shamir_bmi2_adx, .-hw_p256_mul_shamir_bmi2_adx
 
+/* --------------------------------------------------------------------------
+ * Exported: hw_p256_mul_var_bmi2_adx(r, w2, top, q_aff)
+ * Public variable-base scalar mul u2*Q using wNAF-5 with Montgomery batch
+ * inversion of q_tab[1..7] to affine and fully inlined 3M+5S dbl-2001-b +
+ * madd-2007-bl. Paired with hw_p256_mul_g_pub_avx512ifma for verify.
+ * -------------------------------------------------------------------------- */
+	.p2align 4
+	.globl hw_p256_mul_var_bmi2_adx
+	.type hw_p256_mul_var_bmi2_adx, @function
+hw_p256_mul_var_bmi2_adx:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	subq	$SH_SZ, %rsp
+
+	movq	%rdi, SH_OUT(%rsp)
+	movq	%rsi, SH_W2(%rsp)
+	movslq	%edx, %rax
+	movq	%rax, SH_I(%rsp)
+	movq	%rcx, SH_QAFF(%rsp)
+	xorl	%eax, %eax
+	movq	%rax, SH_START(%rsp)
+
+	/* acc = infinity (0, ONE_MONT, 0) */
+	.irp off, 0, 8, 16, 24, 64, 72, 80, 88
+	movq	%rax, SH_ACC+\off(%rsp)
+	.endr
+	leaq	.Lp256_one_mont(%rip), %rsi
+	.irp off, 0, 8, 16, 24
+	movq	\off(%rsi), %rdx
+	movq	%rdx, SH_ACC+32+\off(%rsp)
+	movq	%rdx, SH_QTAB+64+\off(%rsp)
+	.endr
+
+	/* q_tab[0] = (q_aff, ONE_MONT), q_aff_t[0] = q_aff */
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56
+	movq	\off(%rcx), %rdx
+	movq	%rdx, SH_QTAB+\off(%rsp)
+	movq	%rdx, SH_QAFF_T+\off(%rsp)
+	.endr
+
+	/* q2 = 2 * Q */
+	leaq	SH_Q2(%rsp), %rdi
+	leaq	SH_QTAB(%rsp), %rsi
+	call	.Lp256_dbl_jac_core
+
+	/* q_tab[1..7] = q_tab[j-1] + q2 */
+	movq	$1, SH_START(%rsp)
+	.p2align 4
+.Lmv_pre_loop:
+	movq	SH_START(%rsp), %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB(%rsp,%rax,1), %rdi
+	leaq	-96(%rdi), %rsi
+	leaq	SH_Q2(%rsp), %rdx
+	call	hw_p256_point_add_jac_bmi2_adx
+	incq	SH_START(%rsp)
+	cmpq	$8, SH_START(%rsp)
+	jne	.Lmv_pre_loop
+
+	/* Check that no q_tab[1..7].z is zero */
+	xorl	%r13d, %r13d
+	movl	$1, %r12d
+1:
+	movq	%r12, %rax
+	imulq	$96, %rax, %rax
+	movq	SH_QTAB+64(%rsp,%rax,1), %rdx
+	orq	SH_QTAB+72(%rsp,%rax,1), %rdx
+	orq	SH_QTAB+80(%rsp,%rax,1), %rdx
+	orq	SH_QTAB+88(%rsp,%rax,1), %rdx
+	jnz	2f
+	movl	$1, %r13d
+2:
+	incl	%r12d
+	cmpl	$8, %r12d
+	jne	1b
+	testl	%r13d, %r13d
+	jnz	.Lmv_fallback_jac
+
+	/* Montgomery batch inversion of q_tab[1..7].z -> affine q_aff_t[1..7] */
+	.irp off, 0, 8, 16, 24
+	movq	SH_QTAB+96+64+\off(%rsp), %rax
+	movq	%rax, SH_PROD+32+\off(%rsp)
+	.endr
+	movq	$2, SH_START(%rsp)
+	.p2align 4
+.Lmv_pref:
+	movq	SH_START(%rsp), %rax
+	shlq	$5, %rax
+	leaq	SH_PROD(%rsp,%rax,1), %rdi
+	leaq	-32(%rdi), %rsi
+	movq	SH_START(%rsp), %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB+64(%rsp,%rax,1), %rcx
+	call	.Lp256_mul_p_core
+	incq	SH_START(%rsp)
+	cmpq	$8, SH_START(%rsp)
+	jne	.Lmv_pref
+
+	leaq	SH_T0(%rsp), %rdi
+	leaq	SH_PROD+224(%rsp), %rsi
+	call	hw_p256_mont_inv_p_pub_bmi2_adx
+
+	movq	$7, SH_START(%rsp)
+	.p2align 4
+.Lmv_back:
+	movq	SH_START(%rsp), %r12
+	cmpq	$1, %r12
+	je	.Lmv_back_last
+	movq	%r12, %rax
+	shlq	$5, %rax
+	leaq	SH_T1(%rsp), %rdi
+	leaq	SH_T0(%rsp), %rsi
+	leaq	SH_PROD-32(%rsp,%rax,1), %rcx
+	call	.Lp256_mul_p_core
+	movq	SH_START(%rsp), %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_T0(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_QTAB+64(%rsp,%rax,1), %rcx
+	call	.Lp256_mul_p_core
+	jmp	.Lmv_back_conv
+.Lmv_back_last:
+	.irp off, 0, 8, 16, 24
+	movq	SH_T0+\off(%rsp), %rax
+	movq	%rax, SH_T1+\off(%rsp)
+	.endr
+.Lmv_back_conv:
+	leaq	SH_T2(%rsp), %rdi
+	leaq	SH_T1(%rsp), %rsi
+	call	.Lp256_sqr_p_core
+	movq	SH_START(%rsp), %r12
+	movq	%r12, %rax
+	shlq	$6, %rax
+	leaq	SH_QAFF_T(%rsp,%rax,1), %rdi
+	movq	%r12, %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB(%rsp,%rax,1), %rsi
+	leaq	SH_T2(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	leaq	SH_T2(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_T1(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	movq	SH_START(%rsp), %r12
+	movq	%r12, %rax
+	shlq	$6, %rax
+	leaq	SH_QAFF_T+32(%rsp,%rax,1), %rdi
+	movq	%r12, %rax
+	imulq	$96, %rax, %rax
+	leaq	SH_QTAB+32(%rsp,%rax,1), %rsi
+	leaq	SH_T2(%rsp), %rcx
+	call	.Lp256_mul_p_core
+	decq	SH_START(%rsp)
+	jnz	.Lmv_back
+
+	/* First nonzero digit starts at SH_I (top >= 0): initialize acc directly, skip leading dbl */
+	movq	SH_I(%rsp), %rax
+	movq	SH_W2(%rsp), %rsi
+	movsbq	(%rsi,%rax,1), %rbx
+	movq	%rbx, %rcx
+	negq	%rcx
+	cmovlq	%rbx, %rcx
+	decq	%rcx
+	shrq	$1, %rcx
+	shlq	$6, %rcx
+	leaq	SH_QAFF_T(%rsp,%rcx,1), %rdx
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56
+	movq	\off(%rdx), %rax
+	movq	%rax, SH_ACC+\off(%rsp)
+	.endr
+	testq	%rbx, %rbx
+	jns	.Lmv_init_pos
+	movq	SH_ACC+32(%rsp), %r8
+	movq	SH_ACC+40(%rsp), %r9
+	movq	SH_ACC+48(%rsp), %r10
+	movq	SH_ACC+56(%rsp), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	jz	.Lmv_init_pos
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movq	.Lp256_p3(%rip), %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	movq	%rax, SH_ACC+32(%rsp)
+	movq	%rdx, SH_ACC+40(%rsp)
+	movq	%rcx, SH_ACC+48(%rsp)
+	movq	%rdi, SH_ACC+56(%rsp)
+.Lmv_init_pos:
+	leaq	.Lp256_one_mont(%rip), %rsi
+	.irp off, 0, 8, 16, 24
+	movq	\off(%rsi), %rax
+	movq	%rax, SH_ACC+64+\off(%rsp)
+	.endr
+	decq	SH_I(%rsp)
+	js	.Lmv_done
+
+	.p2align 4
+.Lmv_loop:
+	P256_DBL_JAC_IP SH_ACC, SH_S0, SH_S1, SH_S2, SH_S3, SH_S4, SH_S5, SH_S6
+	movq	SH_I(%rsp), %rax
+	movq	SH_W2(%rsp), %rsi
+	movsbq	(%rsi,%rax,1), %rbx
+	testq	%rbx, %rbx
+	jz	.Lmv_next
+	movq	%rbx, %rcx
+	negq	%rcx
+	cmovlq	%rbx, %rcx
+	decq	%rcx
+	shrq	$1, %rcx
+	shlq	$6, %rcx
+	leaq	SH_QAFF_T(%rsp,%rcx,1), %rdx
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56
+	movq	\off(%rdx), %rax
+	movq	%rax, SH_GA+\off(%rsp)
+	.endr
+	testq	%rbx, %rbx
+	jns	.Lmv_pos
+	movq	SH_GA+32(%rsp), %r8
+	movq	SH_GA+40(%rsp), %r9
+	movq	SH_GA+48(%rsp), %r10
+	movq	SH_GA+56(%rsp), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	jz	.Lmv_pos
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movq	.Lp256_p3(%rip), %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	movq	%rax, SH_GA+32(%rsp)
+	movq	%rdx, SH_GA+40(%rsp)
+	movq	%rcx, SH_GA+48(%rsp)
+	movq	%rdi, SH_GA+56(%rsp)
+.Lmv_pos:
+	P256_MADD_JAC_IP SH_ACC, SH_GA, SH_S0, SH_S1, SH_S2, SH_S3, SH_S4, SH_S5, SH_S6, SH_S7, SH_S8, mv
+.Lmv_next:
+	decq	SH_I(%rsp)
+	jns	.Lmv_loop
+	jmp	.Lmv_done
+
+.Lmv_fallback_jac:
+	movq	$0, SH_START(%rsp)
+	.p2align 4
+.Lmv_fb_loop:
+	cmpq	$0, SH_START(%rsp)
+	je	1f
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	call	.Lp256_dbl_jac_core
+1:
+	movq	SH_I(%rsp), %rax
+	movq	SH_W2(%rsp), %rsi
+	movsbq	(%rsi,%rax,1), %rbx
+	testq	%rbx, %rbx
+	jz	2f
+	movq	%rbx, %rcx
+	negq	%rcx
+	cmovlq	%rbx, %rcx
+	decq	%rcx
+	shrq	$1, %rcx
+	imulq	$96, %rcx, %rcx
+	leaq	SH_QTAB(%rsp,%rcx,1), %rdx
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88
+	movq	\off(%rdx), %rax
+	movq	%rax, SH_Q2+\off(%rsp)
+	.endr
+	testq	%rbx, %rbx
+	jns	3f
+	movq	SH_Q2+32(%rsp), %r8
+	movq	SH_Q2+40(%rsp), %r9
+	movq	SH_Q2+48(%rsp), %r10
+	movq	SH_Q2+56(%rsp), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	jz	3f
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movabsq	$0xffffffff00000001, %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	movq	%rax, SH_Q2+32(%rsp)
+	movq	%rdx, SH_Q2+40(%rsp)
+	movq	%rcx, SH_Q2+48(%rsp)
+	movq	%rdi, SH_Q2+56(%rsp)
+3:
+	leaq	SH_ACC(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	SH_Q2(%rsp), %rdx
+	call	hw_p256_point_add_jac_bmi2_adx
+	movq	$1, SH_START(%rsp)
+2:
+	decq	SH_I(%rsp)
+	jns	.Lmv_fb_loop
+
+.Lmv_done:
+	movq	SH_OUT(%rsp), %rdi
+	.irp off, 0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88
+	movq	SH_ACC+\off(%rsp), %rax
+	movq	%rax, \off(%rdi)
+	.endr
+	addq	$SH_SZ, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+	.size hw_p256_mul_var_bmi2_adx, .-hw_p256_mul_var_bmi2_adx
+
+/* --------------------------------------------------------------------------
+ * AVX-512VL 2-lane constant-time safegcd62 divsteps (lane 0 = p, lane 1 = n).
+ * Inputs:  xmm0 = eta[2], xmm1 = f[2], xmm2 = g[2]
+ * Clobbers: xmm3..xmm15, k1..k3
+ * Outputs: xmm0 = eta'[2], xmm3 = u[2], xmm4 = v[2], xmm5 = q[2], xmm6 = r[2]
+ * -------------------------------------------------------------------------- */
+.macro SG_DIVSTEPS62_CT_DUAL_XMM
+	vpbroadcastq	.Lp256_scan_one(%rip), %xmm3	/* u = 1 */
+	vpxorq		%xmm4, %xmm4, %xmm4		/* v = 0 */
+	vpxorq		%xmm5, %xmm5, %xmm5		/* q = 0 */
+	vmovdqa64	%xmm3, %xmm6			/* r = 1 */
+	vmovdqa64	%xmm3, %xmm14			/* const 1 */
+	vpxorq		%xmm15, %xmm15, %xmm15		/* const 0 */
+	movl		$62, %eax
+	.p2align 4
+1:
+	vpcmpgtq	%xmm0, %xmm15, %k1		/* k1 = (eta < 0) */
+	vpandq		%xmm14, %xmm2, %xmm7
+	vpcmpeqq	%xmm14, %xmm7, %k2		/* k2 = (g & 1) */
+	kandb		%k1, %k2, %k3			/* k3 = swap */
+
+	vpsubq		%xmm1, %xmm15, %xmm7
+	vpblendmq	%xmm7, %xmm1, %xmm7{%k1}
+	vpaddq		%xmm2, %xmm7, %xmm7		/* g + (k1 ? -f : f) */
+	vpsubq		%xmm3, %xmm15, %xmm8
+	vpblendmq	%xmm8, %xmm3, %xmm8{%k1}
+	vpaddq		%xmm5, %xmm8, %xmm8		/* q + (k1 ? -u : u) */
+	vpsubq		%xmm4, %xmm15, %xmm9
+	vpblendmq	%xmm9, %xmm4, %xmm9{%k1}
+	vpaddq		%xmm6, %xmm9, %xmm9		/* r + (k1 ? -v : v) */
+
+	vpsubq		%xmm14, %xmm0, %xmm10		/* eta - 1 */
+	vpternlogq	$0x55, %xmm0, %xmm0, %xmm11	/* ~eta = -eta - 1 */
+	vpblendmq	%xmm11, %xmm10, %xmm11{%k1}
+	vpblendmq	%xmm11, %xmm10, %xmm0{%k2}	/* new eta */
+
+	vmovdqa64	%xmm2, %xmm10			/* save old g */
+	vmovdqa64	%xmm5, %xmm11			/* save old q */
+	vmovdqa64	%xmm6, %xmm12			/* save old r */
+
+	vpblendmq	%xmm7, %xmm2, %xmm2{%k2}
+	vpsraq		$1, %xmm2, %xmm2		/* new g */
+	vpblendmq	%xmm8, %xmm5, %xmm5{%k2}	/* new q */
+	vpblendmq	%xmm9, %xmm6, %xmm6{%k2}	/* new r */
+
+	vpblendmq	%xmm10, %xmm1, %xmm1{%k3}	/* new f */
+	vpblendmq	%xmm11, %xmm3, %xmm3{%k3}	/* new u */
+	vpblendmq	%xmm12, %xmm4, %xmm4{%k3}	/* new v */
+
+	vpaddq		%xmm3, %xmm3, %xmm3
+	vpaddq		%xmm4, %xmm4, %xmm4
+	decl		%eax
+	jnz		1b
+.endm
+
+/* --------------------------------------------------------------------------
+ * Exported: hw_p256_mont_inv_p_avx512(r[4], a[4])
+ * Constant-time single safegcd62 mod p using XMM vpblendmq divsteps62.
+ * -------------------------------------------------------------------------- */
+	.p2align 4
+	.globl hw_p256_mont_inv_p_avx512
+	.type hw_p256_mont_inv_p_avx512, @function
+hw_p256_mont_inv_p_avx512:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	subq	$SG_SZ, %rsp
+	movq	%rdi, SG_OUT(%rsp)
+	SG_LOAD_4x64_TO_5x62 SG_G
+	leaq	.Lp256_p62(%rip), %rax
+	leaq	.Lp256_p_rr62(%rip), %rcx
+	xorl	%edx, %edx
+	.irp off, 0, 8, 16, 24, 32
+	movq	\off(%rax), %r8
+	movq	%r8, SG_F+\off(%rsp)
+	movq	%rdx, SG_D+\off(%rsp)
+	movq	\off(%rcx), %r8
+	movq	%r8, SG_E+\off(%rsp)
+	.endr
+	movq	$-1, SG_ETA(%rsp)
+	movl	$10, SG_CNT(%rsp)
+	.p2align 4
+.Lsg_avx_p_loop:
+	vmovq		SG_ETA(%rsp), %xmm0
+	vmovq		SG_F+0(%rsp), %xmm1
+	vmovq		SG_G+0(%rsp), %xmm2
+	SG_DIVSTEPS62_CT_DUAL_XMM
+	vmovq		%xmm0, SG_ETA(%rsp)
+	vmovq		%xmm3, %r12
+	vmovq		%xmm4, %r13
+	vmovq		%xmm5, %r14
+	vmovq		%xmm6, %r15
+	SG_MULADD_SHIFT_FG SG_NF, SG_F, SG_G, %r12, %r13
+	SG_MULADD_SHIFT_FG SG_NG, SG_F, SG_G, %r14, %r15
+	SG_MULADD_SHIFT_DE SG_ND, SG_D, SG_E, %r12, %r13, .Lp256_p62, 1
+	SG_MULADD_SHIFT_DE SG_NE, SG_D, SG_E, %r14, %r15, .Lp256_p62, 1
+	.irp off, 0, 8, 16, 24, 32
+	movq	SG_NF+\off(%rsp), %rax
+	movq	%rax, SG_F+\off(%rsp)
+	movq	SG_NG+\off(%rsp), %rax
+	movq	%rax, SG_G+\off(%rsp)
+	movq	SG_ND+\off(%rsp), %rax
+	movq	%rax, SG_D+\off(%rsp)
+	movq	SG_NE+\off(%rsp), %rax
+	movq	%rax, SG_E+\off(%rsp)
+	.endr
+	decl	SG_CNT(%rsp)
+	jnz	.Lsg_avx_p_loop
+
+	movq	SG_F+32(%rsp), %rax
+	sarq	$63, %rax
+	movq	SG_D+0(%rsp), %rcx
+	orq	SG_D+8(%rsp), %rcx
+	orq	SG_D+16(%rsp), %rcx
+	orq	SG_D+24(%rsp), %rcx
+	orq	SG_D+32(%rsp), %rcx
+	negq	%rcx
+	sbbq	%rcx, %rcx
+	andq	%rcx, %rax
+	movq	%rax, %r12
+	leaq	.Lp256_p62(%rip), %rbp
+	xorl	%ecx, %ecx
+	.irp i, 0, 1, 2, 3
+	movq	(8*\i)(%rbp), %rax
+	subq	SG_D+(8*\i)(%rsp), %rax
+	addq	%rcx, %rax
+	movq	%rax, %rcx
+	sarq	$62, %rcx
+	shlq	$2, %rax
+	shrq	$2, %rax
+	movq	SG_D+(8*\i)(%rsp), %rdx
+	testq	%r12, %r12
+	cmovnzq	%rax, %rdx
+	movq	%rdx, SG_D+(8*\i)(%rsp)
+	.endr
+	movq	32(%rbp), %rax
+	subq	SG_D+32(%rsp), %rax
+	addq	%rcx, %rax
+	movq	SG_D+32(%rsp), %rdx
+	testq	%r12, %r12
+	cmovnzq	%rax, %rdx
+	movq	%rdx, SG_D+32(%rsp)
+	movq	SG_OUT(%rsp), %rdi
+	SG_STORE_5x62_TO_4x64 SG_D, %rdi
+	vzeroupper
+	xorl	%eax, %eax
+	movq	%rsp, %rdi
+	movl	$(SG_SZ / 8), %ecx
+	rep stosq
+	addq	$SG_SZ, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+	.size hw_p256_mont_inv_p_avx512, .-hw_p256_mont_inv_p_avx512
+
+/* --------------------------------------------------------------------------
+ * Exported: hw_p256_mont_inv_pn_dual_avx512(rp[4], ap[4], rn[4], an[4])
+ * Constant-time dual safegcd62 computing rp = inv_p(ap) and rn = inv_n(an)
+ * simultaneously using 2-lane AVX-512VL XMM vpblendmq divsteps62.
+ * -------------------------------------------------------------------------- */
+	.equ	SGD_P_BASE, 0
+	.equ	SGD_N_BASE, 352
+	.equ	SGD_UVQR,   704	/* 4 * 16 = 64 bytes: u,v,q,r for [p,n] */
+	.equ	SGD_ETA2,   768	/* 16 bytes */
+	.equ	SGD_OUT_P,  784
+	.equ	SGD_OUT_N,  792
+	.equ	SGD_CNT,    800
+	.equ	SGD_SZ,     816
+
+	.p2align 4
+	.globl hw_p256_mont_inv_pn_dual_avx512
+	.type hw_p256_mont_inv_pn_dual_avx512, @function
+hw_p256_mont_inv_pn_dual_avx512:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	subq	$SGD_SZ, %rsp
+
+	movq	%rdi, SGD_OUT_P(%rsp)
+	movq	%rdx, SGD_OUT_N(%rsp)
+	movq	%rcx, %r15
+
+	/* Load ap into lane 0 (offset 0) */
+	SG_LOAD_4x64_TO_5x62 (SGD_P_BASE + SG_G)
+	/* Load an into lane 1 (offset 352) */
+	movq	%r15, %rsi
+	SG_LOAD_4x64_TO_5x62 (SGD_N_BASE + SG_G)
+
+	leaq	.Lp256_p62(%rip), %rax
+	leaq	.Lp256_p_rr62(%rip), %rcx
+	xorl	%edx, %edx
+	.irp off, 0, 8, 16, 24, 32
+	movq	\off(%rax), %r8
+	movq	%r8, SGD_P_BASE+SG_F+\off(%rsp)
+	movq	%rdx, SGD_P_BASE+SG_D+\off(%rsp)
+	movq	\off(%rcx), %r8
+	movq	%r8, SGD_P_BASE+SG_E+\off(%rsp)
+	.endr
+
+	leaq	.Lp256_n62(%rip), %rax
+	leaq	.Lp256_n_rr62(%rip), %rcx
+	.irp off, 0, 8, 16, 24, 32
+	movq	\off(%rax), %r8
+	movq	%r8, SGD_N_BASE+SG_F+\off(%rsp)
+	movq	%rdx, SGD_N_BASE+SG_D+\off(%rsp)
+	movq	\off(%rcx), %r8
+	movq	%r8, SGD_N_BASE+SG_E+\off(%rsp)
+	.endr
+
+	movq	$-1, SGD_ETA2+0(%rsp)
+	movq	$-1, SGD_ETA2+8(%rsp)
+	movl	$10, SGD_CNT(%rsp)
+
+	.p2align 4
+.Lsgd_loop:
+	vmovdqu64	SGD_ETA2(%rsp), %xmm0
+	vmovq		SGD_P_BASE+SG_F+0(%rsp), %xmm1
+	vpinsrq		$1, SGD_N_BASE+SG_F+0(%rsp), %xmm1, %xmm1
+	vmovq		SGD_P_BASE+SG_G+0(%rsp), %xmm2
+	vpinsrq		$1, SGD_N_BASE+SG_G+0(%rsp), %xmm2, %xmm2
+
+	SG_DIVSTEPS62_CT_DUAL_XMM
+
+	vmovdqu64	%xmm0, SGD_ETA2(%rsp)
+	vmovdqu64	%xmm3, SGD_UVQR+0(%rsp)
+	vmovdqu64	%xmm4, SGD_UVQR+16(%rsp)
+	vmovdqu64	%xmm5, SGD_UVQR+32(%rsp)
+	vmovdqu64	%xmm6, SGD_UVQR+48(%rsp)
+
+	/* Update lane 0 (mod p) */
+	movq	SGD_UVQR+0(%rsp), %r12
+	movq	SGD_UVQR+16(%rsp), %r13
+	movq	SGD_UVQR+32(%rsp), %r14
+	movq	SGD_UVQR+48(%rsp), %r15
+	SG_MULADD_SHIFT_FG (SGD_P_BASE+SG_NF), (SGD_P_BASE+SG_F), (SGD_P_BASE+SG_G), %r12, %r13
+	SG_MULADD_SHIFT_FG (SGD_P_BASE+SG_NG), (SGD_P_BASE+SG_F), (SGD_P_BASE+SG_G), %r14, %r15
+	SG_MULADD_SHIFT_DE (SGD_P_BASE+SG_ND), (SGD_P_BASE+SG_D), (SGD_P_BASE+SG_E), %r12, %r13, .Lp256_p62, 1
+	SG_MULADD_SHIFT_DE (SGD_P_BASE+SG_NE), (SGD_P_BASE+SG_D), (SGD_P_BASE+SG_E), %r14, %r15, .Lp256_p62, 1
+	.irp off, 0, 8, 16, 24, 32
+	movq	SGD_P_BASE+SG_NF+\off(%rsp), %rax
+	movq	%rax, SGD_P_BASE+SG_F+\off(%rsp)
+	movq	SGD_P_BASE+SG_NG+\off(%rsp), %rax
+	movq	%rax, SGD_P_BASE+SG_G+\off(%rsp)
+	movq	SGD_P_BASE+SG_ND+\off(%rsp), %rax
+	movq	%rax, SGD_P_BASE+SG_D+\off(%rsp)
+	movq	SGD_P_BASE+SG_NE+\off(%rsp), %rax
+	movq	%rax, SGD_P_BASE+SG_E+\off(%rsp)
+	.endr
+
+	/* Update lane 1 (mod n) */
+	movq	SGD_UVQR+8(%rsp), %r12
+	movq	SGD_UVQR+24(%rsp), %r13
+	movq	SGD_UVQR+40(%rsp), %r14
+	movq	SGD_UVQR+56(%rsp), %r15
+	SG_MULADD_SHIFT_FG (SGD_N_BASE+SG_NF), (SGD_N_BASE+SG_F), (SGD_N_BASE+SG_G), %r12, %r13
+	SG_MULADD_SHIFT_FG (SGD_N_BASE+SG_NG), (SGD_N_BASE+SG_F), (SGD_N_BASE+SG_G), %r14, %r15
+	SG_MULADD_SHIFT_DE (SGD_N_BASE+SG_ND), (SGD_N_BASE+SG_D), (SGD_N_BASE+SG_E), %r12, %r13, .Lp256_n62, 0x0cd1c8aaee00bc4f
+	SG_MULADD_SHIFT_DE (SGD_N_BASE+SG_NE), (SGD_N_BASE+SG_D), (SGD_N_BASE+SG_E), %r14, %r15, .Lp256_n62, 0x0cd1c8aaee00bc4f
+	.irp off, 0, 8, 16, 24, 32
+	movq	SGD_N_BASE+SG_NF+\off(%rsp), %rax
+	movq	%rax, SGD_N_BASE+SG_F+\off(%rsp)
+	movq	SGD_N_BASE+SG_NG+\off(%rsp), %rax
+	movq	%rax, SGD_N_BASE+SG_G+\off(%rsp)
+	movq	SGD_N_BASE+SG_ND+\off(%rsp), %rax
+	movq	%rax, SGD_N_BASE+SG_D+\off(%rsp)
+	movq	SGD_N_BASE+SG_NE+\off(%rsp), %rax
+	movq	%rax, SGD_N_BASE+SG_E+\off(%rsp)
+	.endr
+
+	decl	SGD_CNT(%rsp)
+	jnz	.Lsgd_loop
+
+	/* Finalize lane 0 (mod p) */
+	movq	SGD_P_BASE+SG_F+32(%rsp), %rax
+	sarq	$63, %rax
+	movq	SGD_P_BASE+SG_D+0(%rsp), %rcx
+	orq	SGD_P_BASE+SG_D+8(%rsp), %rcx
+	orq	SGD_P_BASE+SG_D+16(%rsp), %rcx
+	orq	SGD_P_BASE+SG_D+24(%rsp), %rcx
+	orq	SGD_P_BASE+SG_D+32(%rsp), %rcx
+	negq	%rcx
+	sbbq	%rcx, %rcx
+	andq	%rcx, %rax
+	movq	%rax, %r12
+	leaq	.Lp256_p62(%rip), %rbp
+	xorl	%ecx, %ecx
+	.irp i, 0, 1, 2, 3
+	movq	(8*\i)(%rbp), %rax
+	subq	SGD_P_BASE+SG_D+(8*\i)(%rsp), %rax
+	addq	%rcx, %rax
+	movq	%rax, %rcx
+	sarq	$62, %rcx
+	shlq	$2, %rax
+	shrq	$2, %rax
+	movq	SGD_P_BASE+SG_D+(8*\i)(%rsp), %rdx
+	testq	%r12, %r12
+	cmovnzq	%rax, %rdx
+	movq	%rdx, SGD_P_BASE+SG_D+(8*\i)(%rsp)
+	.endr
+	movq	32(%rbp), %rax
+	subq	SGD_P_BASE+SG_D+32(%rsp), %rax
+	addq	%rcx, %rax
+	movq	SGD_P_BASE+SG_D+32(%rsp), %rdx
+	testq	%r12, %r12
+	cmovnzq	%rax, %rdx
+	movq	%rdx, SGD_P_BASE+SG_D+32(%rsp)
+	movq	SGD_OUT_P(%rsp), %rdi
+	SG_STORE_5x62_TO_4x64 (SGD_P_BASE+SG_D), %rdi
+
+	/* Finalize lane 1 (mod n) */
+	movq	SGD_N_BASE+SG_F+32(%rsp), %rax
+	sarq	$63, %rax
+	movq	SGD_N_BASE+SG_D+0(%rsp), %rcx
+	orq	SGD_N_BASE+SG_D+8(%rsp), %rcx
+	orq	SGD_N_BASE+SG_D+16(%rsp), %rcx
+	orq	SGD_N_BASE+SG_D+24(%rsp), %rcx
+	orq	SGD_N_BASE+SG_D+32(%rsp), %rcx
+	negq	%rcx
+	sbbq	%rcx, %rcx
+	andq	%rcx, %rax
+	movq	%rax, %r12
+	leaq	.Lp256_n62(%rip), %rbp
+	xorl	%ecx, %ecx
+	.irp i, 0, 1, 2, 3
+	movq	(8*\i)(%rbp), %rax
+	subq	SGD_N_BASE+SG_D+(8*\i)(%rsp), %rax
+	addq	%rcx, %rax
+	movq	%rax, %rcx
+	sarq	$62, %rcx
+	shlq	$2, %rax
+	shrq	$2, %rax
+	movq	SGD_N_BASE+SG_D+(8*\i)(%rsp), %rdx
+	testq	%r12, %r12
+	cmovnzq	%rax, %rdx
+	movq	%rdx, SGD_N_BASE+SG_D+(8*\i)(%rsp)
+	.endr
+	movq	32(%rbp), %rax
+	subq	SGD_N_BASE+SG_D+32(%rsp), %rax
+	addq	%rcx, %rax
+	movq	SGD_N_BASE+SG_D+32(%rsp), %rdx
+	testq	%r12, %r12
+	cmovnzq	%rax, %rdx
+	movq	%rdx, SGD_N_BASE+SG_D+32(%rsp)
+	movq	SGD_OUT_N(%rsp), %rdi
+	SG_STORE_5x62_TO_4x64 (SGD_N_BASE+SG_D), %rdi
+
+	vzeroupper
+	xorl	%eax, %eax
+	movq	%rsp, %rdi
+	movl	$(SGD_SZ / 8), %ecx
+	rep stosq
+	addq	$SGD_SZ, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+	.size hw_p256_mont_inv_pn_dual_avx512, .-hw_p256_mont_inv_pn_dual_avx512
+
+/* ==========================================================================
+ * 8-lane AVX-512 IFMA (5x52, R = 2^260 mod p) P-256 Fixed-Base Scalar Mul
+ * Constant-time hw_p256_mul_g_avx512ifma (outputs projective X, Y, Z in R256)
+ * Public O(1)   hw_p256_mul_g_pub_avx512ifma (outputs Jacobian X, Y, Z in R256)
+ *
+ * Pinned ZMM constants:
+ *   zmm27 = MASK52 (0x000fffffffffffff)
+ *   zmm28 = p[1]   (0x00000fffffffffff)
+ *   zmm29 = p[3]   (0x0000001000000000)
+ *   zmm30 = p[4]   (0x0000ffffffff0000)
+ *   zmm31 = 0
+ * ========================================================================== */
+.macro IFMA8_SB breg, t0, t1, t2, t3, t4, t5
+	vpmadd52luq	%zmm0, \breg, \t0
+	vpmadd52huq	%zmm0, \breg, \t1
+	vpmadd52luq	%zmm1, \breg, \t1
+	vpmadd52huq	%zmm1, \breg, \t2
+	vpmadd52luq	%zmm2, \breg, \t2
+	vpmadd52huq	%zmm2, \breg, \t3
+	vpmadd52luq	%zmm3, \breg, \t3
+	vpmadd52huq	%zmm3, \breg, \t4
+	vpmadd52luq	%zmm4, \breg, \t4
+	vpmadd52huq	%zmm4, \breg, \t5
+.endm
+
+.macro IFMA8_RED_STEP t0, t1, t2, t3, t4, t5
+	vpandq		%zmm27, \t0, %zmm21
+	vpsrlq		$52, \t0, %zmm22
+	vpaddq		%zmm21, %zmm22, %zmm22
+	vpaddq		%zmm22, \t1, \t1
+	vpmadd52luq	%zmm28, %zmm21, \t1
+	vpmadd52huq	%zmm28, %zmm21, \t2
+	vpmadd52luq	%zmm29, %zmm21, \t3
+	vpmadd52huq	%zmm29, %zmm21, \t4
+	vpmadd52luq	%zmm30, %zmm21, \t4
+	vpmadd52huq	%zmm30, %zmm21, \t5
+.endm
+
+.macro IFMA8_FINAL_CARRY dst_off, t0, t1, t2, t3, t4
+	vpsrlq		$52, \t0, %zmm20
+	vpandq		%zmm27, \t0, \t0
+	vpaddq		%zmm20, \t1, \t1
+	vpsrlq		$52, \t1, %zmm20
+	vpandq		%zmm27, \t1, \t1
+	vpaddq		%zmm20, \t2, \t2
+	vpsrlq		$52, \t2, %zmm20
+	vpandq		%zmm27, \t2, \t2
+	vpaddq		%zmm20, \t3, \t3
+	vpsrlq		$52, \t3, %zmm20
+	vpandq		%zmm27, \t3, \t3
+	vpaddq		%zmm20, \t4, \t4
+	vmovdqa64	\t0, \dst_off+0(%rsp)
+	vmovdqa64	\t1, \dst_off+64(%rsp)
+	vmovdqa64	\t2, \dst_off+128(%rsp)
+	vmovdqa64	\t3, \dst_off+192(%rsp)
+	vmovdqa64	\t4, \dst_off+256(%rsp)
+.endm
+
+/* dst = a * b * 2^-260 mod p (inputs < 4*p, limbs < 2^52; output < 2*p, limbs < 2^52) */
+.macro IFMA8_MUL_P dst_off, a_off, b_off
+	vmovdqa64	\a_off+0(%rsp), %zmm0
+	vmovdqa64	\a_off+64(%rsp), %zmm1
+	vmovdqa64	\a_off+128(%rsp), %zmm2
+	vmovdqa64	\a_off+192(%rsp), %zmm3
+	vmovdqa64	\a_off+256(%rsp), %zmm4
+	vmovdqa64	\b_off+0(%rsp), %zmm5
+	vmovdqa64	\b_off+64(%rsp), %zmm6
+	vmovdqa64	\b_off+128(%rsp), %zmm7
+	vmovdqa64	\b_off+192(%rsp), %zmm8
+	vmovdqa64	\b_off+256(%rsp), %zmm9
+	vpxorq		%zmm10, %zmm10, %zmm10
+	vpxorq		%zmm11, %zmm11, %zmm11
+	vpxorq		%zmm12, %zmm12, %zmm12
+	vpxorq		%zmm13, %zmm13, %zmm13
+	vpxorq		%zmm14, %zmm14, %zmm14
+	vpxorq		%zmm15, %zmm15, %zmm15
+	vpxorq		%zmm16, %zmm16, %zmm16
+	vpxorq		%zmm17, %zmm17, %zmm17
+	vpxorq		%zmm18, %zmm18, %zmm18
+	vpxorq		%zmm19, %zmm19, %zmm19
+	IFMA8_SB %zmm5, %zmm10, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15
+	IFMA8_SB %zmm6, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15, %zmm16
+	IFMA8_SB %zmm7, %zmm12, %zmm13, %zmm14, %zmm15, %zmm16, %zmm17
+	IFMA8_SB %zmm8, %zmm13, %zmm14, %zmm15, %zmm16, %zmm17, %zmm18
+	IFMA8_SB %zmm9, %zmm14, %zmm15, %zmm16, %zmm17, %zmm18, %zmm19
+	IFMA8_RED_STEP %zmm10, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15
+	IFMA8_RED_STEP %zmm11, %zmm12, %zmm13, %zmm14, %zmm15, %zmm16
+	IFMA8_RED_STEP %zmm12, %zmm13, %zmm14, %zmm15, %zmm16, %zmm17
+	IFMA8_RED_STEP %zmm13, %zmm14, %zmm15, %zmm16, %zmm17, %zmm18
+	IFMA8_RED_STEP %zmm14, %zmm15, %zmm16, %zmm17, %zmm18, %zmm19
+	IFMA8_FINAL_CARRY \dst_off, %zmm15, %zmm16, %zmm17, %zmm18, %zmm19
+.endm
+
+/* dst = a^2 * 2^-260 mod p (15 products instead of 25!) */
+.macro IFMA8_SQR_P dst_off, a_off
+	vmovdqa64	\a_off+0(%rsp), %zmm0
+	vmovdqa64	\a_off+64(%rsp), %zmm1
+	vmovdqa64	\a_off+128(%rsp), %zmm2
+	vmovdqa64	\a_off+192(%rsp), %zmm3
+	vmovdqa64	\a_off+256(%rsp), %zmm4
+	vpxorq		%zmm10, %zmm10, %zmm10
+	vpxorq		%zmm11, %zmm11, %zmm11
+	vpxorq		%zmm12, %zmm12, %zmm12
+	vpxorq		%zmm13, %zmm13, %zmm13
+	vpxorq		%zmm14, %zmm14, %zmm14
+	vpxorq		%zmm15, %zmm15, %zmm15
+	vpxorq		%zmm16, %zmm16, %zmm16
+	vpxorq		%zmm17, %zmm17, %zmm17
+	vpxorq		%zmm18, %zmm18, %zmm18
+	vpxorq		%zmm19, %zmm19, %zmm19
+	/* Off-diagonal products (10 pairs) */
+	vpmadd52luq	%zmm1, %zmm0, %zmm11
+	vpmadd52huq	%zmm1, %zmm0, %zmm12
+	vpmadd52luq	%zmm2, %zmm0, %zmm12
+	vpmadd52huq	%zmm2, %zmm0, %zmm13
+	vpmadd52luq	%zmm3, %zmm0, %zmm13
+	vpmadd52huq	%zmm3, %zmm0, %zmm14
+	vpmadd52luq	%zmm4, %zmm0, %zmm14
+	vpmadd52huq	%zmm4, %zmm0, %zmm15
+	vpmadd52luq	%zmm2, %zmm1, %zmm13
+	vpmadd52huq	%zmm2, %zmm1, %zmm14
+	vpmadd52luq	%zmm3, %zmm1, %zmm14
+	vpmadd52huq	%zmm3, %zmm1, %zmm15
+	vpmadd52luq	%zmm4, %zmm1, %zmm15
+	vpmadd52huq	%zmm4, %zmm1, %zmm16
+	vpmadd52luq	%zmm3, %zmm2, %zmm15
+	vpmadd52huq	%zmm3, %zmm2, %zmm16
+	vpmadd52luq	%zmm4, %zmm2, %zmm16
+	vpmadd52huq	%zmm4, %zmm2, %zmm17
+	vpmadd52luq	%zmm4, %zmm3, %zmm17
+	vpmadd52huq	%zmm4, %zmm3, %zmm18
+	/* Double off-diagonals */
+	vpaddq		%zmm11, %zmm11, %zmm11
+	vpaddq		%zmm12, %zmm12, %zmm12
+	vpaddq		%zmm13, %zmm13, %zmm13
+	vpaddq		%zmm14, %zmm14, %zmm14
+	vpaddq		%zmm15, %zmm15, %zmm15
+	vpaddq		%zmm16, %zmm16, %zmm16
+	vpaddq		%zmm17, %zmm17, %zmm17
+	vpaddq		%zmm18, %zmm18, %zmm18
+	/* Add 5 diagonal squares */
+	vpmadd52luq	%zmm0, %zmm0, %zmm10
+	vpmadd52huq	%zmm0, %zmm0, %zmm11
+	vpmadd52luq	%zmm1, %zmm1, %zmm12
+	vpmadd52huq	%zmm1, %zmm1, %zmm13
+	vpmadd52luq	%zmm2, %zmm2, %zmm14
+	vpmadd52huq	%zmm2, %zmm2, %zmm15
+	vpmadd52luq	%zmm3, %zmm3, %zmm16
+	vpmadd52huq	%zmm3, %zmm3, %zmm17
+	vpmadd52luq	%zmm4, %zmm4, %zmm18
+	vpmadd52huq	%zmm4, %zmm4, %zmm19
+	IFMA8_RED_STEP %zmm10, %zmm11, %zmm12, %zmm13, %zmm14, %zmm15
+	IFMA8_RED_STEP %zmm11, %zmm12, %zmm13, %zmm14, %zmm15, %zmm16
+	IFMA8_RED_STEP %zmm12, %zmm13, %zmm14, %zmm15, %zmm16, %zmm17
+	IFMA8_RED_STEP %zmm13, %zmm14, %zmm15, %zmm16, %zmm17, %zmm18
+	IFMA8_RED_STEP %zmm14, %zmm15, %zmm16, %zmm17, %zmm18, %zmm19
+	IFMA8_FINAL_CARRY \dst_off, %zmm15, %zmm16, %zmm17, %zmm18, %zmm19
+.endm
+
+/* dst = (a + b) mod 2*p (inputs < 2*p, limbs < 2^52; output < 2*p, limbs < 2^52) */
+.macro IFMA8_ADD_P dst_off, a_off, b_off
+	vpaddq		\b_off+0(%rsp), \a_off+0(%rsp), %zmm0
+	vmovdqa64	\a_off+64(%rsp), %zmm1
+	vpaddq		\b_off+64(%rsp), %zmm1, %zmm1
+	vmovdqa64	\a_off+128(%rsp), %zmm2
+	vpaddq		\b_off+128(%rsp), %zmm2, %zmm2
+	vmovdqa64	\a_off+192(%rsp), %zmm3
+	vpaddq		\b_off+192(%rsp), %zmm3, %zmm3
+	vmovdqa64	\a_off+256(%rsp), %zmm4
+	vpaddq		\b_off+256(%rsp), %zmm4, %zmm4
+	/* Wait: AT&T syntax can't take two memory operands! Load a0 first */
+.endm
+
+/* Correct AT&T syntax IFMA8_ADD_P / IFMA8_DBL_P / IFMA8_SUB_P / IFMA8_CSUB_P */
+.macro IFMA8_REDUCE_2P
+	/* Assumes sum in zmm0..zmm4 with limbs < 2^53, value < 4*p. Carry sweep then csub 2*p. */
+	vpsrlq		$52, %zmm0, %zmm20
+	vpandq		%zmm27, %zmm0, %zmm0
+	vpaddq		%zmm20, %zmm1, %zmm1
+	vpsrlq		$52, %zmm1, %zmm20
+	vpandq		%zmm27, %zmm1, %zmm1
+	vpaddq		%zmm20, %zmm2, %zmm2
+	vpsrlq		$52, %zmm2, %zmm20
+	vpandq		%zmm27, %zmm2, %zmm2
+	vpaddq		%zmm20, %zmm3, %zmm3
+	vpsrlq		$52, %zmm3, %zmm20
+	vpandq		%zmm27, %zmm3, %zmm3
+	vpaddq		%zmm20, %zmm4, %zmm4
+
+	/* d = zmm0..4 - 2*p with signed borrow */
+	vpsubq		.Lp256_2p0_52(%rip){1to8}, %zmm0, %zmm5
+	vpsraq		$52, %zmm5, %zmm20
+	vpandq		%zmm27, %zmm5, %zmm5
+	vpsubq		.Lp256_2p1_52(%rip){1to8}, %zmm1, %zmm6
+	vpaddq		%zmm20, %zmm6, %zmm6
+	vpsraq		$52, %zmm6, %zmm20
+	vpandq		%zmm27, %zmm6, %zmm6
+	vpaddq		%zmm20, %zmm2, %zmm7		/* 2*p2 == 0 */
+	vpsraq		$52, %zmm7, %zmm20
+	vpandq		%zmm27, %zmm7, %zmm7
+	vpsubq		.Lp256_2p3_52(%rip){1to8}, %zmm3, %zmm8
+	vpaddq		%zmm20, %zmm8, %zmm8
+	vpsraq		$52, %zmm8, %zmm20
+	vpandq		%zmm27, %zmm8, %zmm8
+	vpsubq		.Lp256_2p4_52(%rip){1to8}, %zmm4, %zmm9
+	vpaddq		%zmm20, %zmm9, %zmm9
+
+	vpcmpgtq	%zmm9, %zmm31, %k1		/* k1 = (d < 0) => keep zmm0..4 */
+	vpblendmq	%zmm0, %zmm5, %zmm0{%k1}
+	vpblendmq	%zmm1, %zmm6, %zmm1{%k1}
+	vpblendmq	%zmm2, %zmm7, %zmm2{%k1}
+	vpblendmq	%zmm3, %zmm8, %zmm3{%k1}
+	vpblendmq	%zmm4, %zmm9, %zmm4{%k1}
+.endm
+
+.macro IFMA8_ADD dst_off, a_off, b_off
+	vmovdqa64	\a_off+0(%rsp), %zmm0
+	vpaddq		\b_off+0(%rsp), %zmm0, %zmm0
+	vmovdqa64	\a_off+64(%rsp), %zmm1
+	vpaddq		\b_off+64(%rsp), %zmm1, %zmm1
+	vmovdqa64	\a_off+128(%rsp), %zmm2
+	vpaddq		\b_off+128(%rsp), %zmm2, %zmm2
+	vmovdqa64	\a_off+192(%rsp), %zmm3
+	vpaddq		\b_off+192(%rsp), %zmm3, %zmm3
+	vmovdqa64	\a_off+256(%rsp), %zmm4
+	vpaddq		\b_off+256(%rsp), %zmm4, %zmm4
+	IFMA8_REDUCE_2P
+	vmovdqa64	%zmm0, \dst_off+0(%rsp)
+	vmovdqa64	%zmm1, \dst_off+64(%rsp)
+	vmovdqa64	%zmm2, \dst_off+128(%rsp)
+	vmovdqa64	%zmm3, \dst_off+192(%rsp)
+	vmovdqa64	%zmm4, \dst_off+256(%rsp)
+.endm
+
+.macro IFMA8_DBL dst_off, a_off
+	vmovdqa64	\a_off+0(%rsp), %zmm0
+	vpaddq		%zmm0, %zmm0, %zmm0
+	vmovdqa64	\a_off+64(%rsp), %zmm1
+	vpaddq		%zmm1, %zmm1, %zmm1
+	vmovdqa64	\a_off+128(%rsp), %zmm2
+	vpaddq		%zmm2, %zmm2, %zmm2
+	vmovdqa64	\a_off+192(%rsp), %zmm3
+	vpaddq		%zmm3, %zmm3, %zmm3
+	vmovdqa64	\a_off+256(%rsp), %zmm4
+	vpaddq		%zmm4, %zmm4, %zmm4
+	IFMA8_REDUCE_2P
+	vmovdqa64	%zmm0, \dst_off+0(%rsp)
+	vmovdqa64	%zmm1, \dst_off+64(%rsp)
+	vmovdqa64	%zmm2, \dst_off+128(%rsp)
+	vmovdqa64	%zmm3, \dst_off+192(%rsp)
+	vmovdqa64	%zmm4, \dst_off+256(%rsp)
+.endm
+
+/* dst = (a - b) mod 2*p (inputs < 2*p, limbs < 2^52; output < 2*p, limbs < 2^52) */
+.macro IFMA8_SUB dst_off, a_off, b_off
+	vmovdqa64	\a_off+0(%rsp), %zmm0
+	vpsubq		\b_off+0(%rsp), %zmm0, %zmm0
+	vpsraq		$52, %zmm0, %zmm20
+	vpandq		%zmm27, %zmm0, %zmm0
+	vmovdqa64	\a_off+64(%rsp), %zmm1
+	vpsubq		\b_off+64(%rsp), %zmm1, %zmm1
+	vpaddq		%zmm20, %zmm1, %zmm1
+	vpsraq		$52, %zmm1, %zmm20
+	vpandq		%zmm27, %zmm1, %zmm1
+	vmovdqa64	\a_off+128(%rsp), %zmm2
+	vpsubq		\b_off+128(%rsp), %zmm2, %zmm2
+	vpaddq		%zmm20, %zmm2, %zmm2
+	vpsraq		$52, %zmm2, %zmm20
+	vpandq		%zmm27, %zmm2, %zmm2
+	vmovdqa64	\a_off+192(%rsp), %zmm3
+	vpsubq		\b_off+192(%rsp), %zmm3, %zmm3
+	vpaddq		%zmm20, %zmm3, %zmm3
+	vpsraq		$52, %zmm3, %zmm20
+	vpandq		%zmm27, %zmm3, %zmm3
+	vmovdqa64	\a_off+256(%rsp), %zmm4
+	vpsubq		\b_off+256(%rsp), %zmm4, %zmm4
+	vpaddq		%zmm20, %zmm4, %zmm4
+
+	/* If d_4 < 0, add back 2*p and propagate carries */
+	vpcmpgtq	%zmm4, %zmm31, %k1		/* k1 = (d < 0) */
+	vpaddq		.Lp256_2p0_52(%rip){1to8}, %zmm0, %zmm0{%k1}
+	vpsrlq		$52, %zmm0, %zmm20
+	vpandq		%zmm27, %zmm0, %zmm0
+	vpaddq		.Lp256_2p1_52(%rip){1to8}, %zmm1, %zmm1{%k1}
+	vpaddq		%zmm20, %zmm1, %zmm1
+	vpsrlq		$52, %zmm1, %zmm20
+	vpandq		%zmm27, %zmm1, %zmm1
+	vpaddq		%zmm20, %zmm2, %zmm2
+	vpsrlq		$52, %zmm2, %zmm20
+	vpandq		%zmm27, %zmm2, %zmm2
+	vpaddq		.Lp256_2p3_52(%rip){1to8}, %zmm3, %zmm3{%k1}
+	vpaddq		%zmm20, %zmm3, %zmm3
+	vpsrlq		$52, %zmm3, %zmm20
+	vpandq		%zmm27, %zmm3, %zmm3
+	vpaddq		.Lp256_2p4_52(%rip){1to8}, %zmm4, %zmm4{%k1}
+	vpaddq		%zmm20, %zmm4, %zmm4
+
+	vmovdqa64	%zmm0, \dst_off+0(%rsp)
+	vmovdqa64	%zmm1, \dst_off+64(%rsp)
+	vmovdqa64	%zmm2, \dst_off+128(%rsp)
+	vmovdqa64	%zmm3, \dst_off+192(%rsp)
+	vmovdqa64	%zmm4, \dst_off+256(%rsp)
+.endm
+
+/* Normalize zmm0..zmm4 from [0, 2*p) -> [0, p) */
+.macro IFMA8_NORM_P
+	vpsubq		.Lp256_p0_52(%rip){1to8}, %zmm0, %zmm5
+	vpsraq		$52, %zmm5, %zmm20
+	vpandq		%zmm27, %zmm5, %zmm5
+	vpsubq		%zmm28, %zmm1, %zmm6
+	vpaddq		%zmm20, %zmm6, %zmm6
+	vpsraq		$52, %zmm6, %zmm20
+	vpandq		%zmm27, %zmm6, %zmm6
+	vpaddq		%zmm20, %zmm2, %zmm7
+	vpsraq		$52, %zmm7, %zmm20
+	vpandq		%zmm27, %zmm7, %zmm7
+	vpsubq		%zmm29, %zmm3, %zmm8
+	vpaddq		%zmm20, %zmm8, %zmm8
+	vpsraq		$52, %zmm8, %zmm20
+	vpandq		%zmm27, %zmm8, %zmm8
+	vpsubq		%zmm30, %zmm4, %zmm9
+	vpaddq		%zmm20, %zmm9, %zmm9
+	vpcmpgtq	%zmm9, %zmm31, %k1		/* k1 = (a < p) */
+	vpblendmq	%zmm0, %zmm5, %zmm0{%k1}
+	vpblendmq	%zmm1, %zmm6, %zmm1{%k1}
+	vpblendmq	%zmm2, %zmm7, %zmm2{%k1}
+	vpblendmq	%zmm3, %zmm8, %zmm3{%k1}
+	vpblendmq	%zmm4, %zmm9, %zmm4{%k1}
+.endm
+
+/* Helper: load constant 1 (R_52) into dst_off */
+.macro IFMA8_LOAD_ONE dst_off
+	vpbroadcastq	.Lp256_one0_52(%rip), %zmm0
+	vmovdqa64	%zmm0, \dst_off+0(%rsp)
+	vpbroadcastq	.Lp256_one1_52(%rip), %zmm0
+	vmovdqa64	%zmm0, \dst_off+64(%rsp)
+	vpbroadcastq	.Lp256_one2_52(%rip), %zmm0
+	vmovdqa64	%zmm0, \dst_off+128(%rsp)
+	vpbroadcastq	.Lp256_one3_52(%rip), %zmm0
+	vmovdqa64	%zmm0, \dst_off+192(%rsp)
+	vpbroadcastq	.Lp256_one4_52(%rip), %zmm0
+	vmovdqa64	%zmm0, \dst_off+256(%rsp)
+.endm
+
+/* Fast lazy add (no csub 2*p): inputs < 2*p, limbs < 2^52 -> output < 4*p, limbs < 2^52.
+ * Safe as direct input to IFMA8_MUL_P / IFMA8_SQR_P (since (4*p)^2 < R*p -> out < 2*p). */
+.macro IFMA8_ADD_FAST dst_off, a_off, b_off
+	vmovdqa64	\a_off+0(%rsp), %zmm0
+	vpaddq		\b_off+0(%rsp), %zmm0, %zmm0
+	vmovdqa64	\a_off+64(%rsp), %zmm1
+	vpaddq		\b_off+64(%rsp), %zmm1, %zmm1
+	vmovdqa64	\a_off+128(%rsp), %zmm2
+	vpaddq		\b_off+128(%rsp), %zmm2, %zmm2
+	vmovdqa64	\a_off+192(%rsp), %zmm3
+	vpaddq		\b_off+192(%rsp), %zmm3, %zmm3
+	vmovdqa64	\a_off+256(%rsp), %zmm4
+	vpaddq		\b_off+256(%rsp), %zmm4, %zmm4
+	vpsrlq		$52, %zmm0, %zmm20
+	vpandq		%zmm27, %zmm0, %zmm0
+	vpaddq		%zmm20, %zmm1, %zmm1
+	vpsrlq		$52, %zmm1, %zmm20
+	vpandq		%zmm27, %zmm1, %zmm1
+	vpaddq		%zmm20, %zmm2, %zmm2
+	vpsrlq		$52, %zmm2, %zmm20
+	vpandq		%zmm27, %zmm2, %zmm2
+	vpaddq		%zmm20, %zmm3, %zmm3
+	vpsrlq		$52, %zmm3, %zmm20
+	vpandq		%zmm27, %zmm3, %zmm3
+	vpaddq		%zmm20, %zmm4, %zmm4
+	vmovdqa64	%zmm0, \dst_off+0(%rsp)
+	vmovdqa64	%zmm1, \dst_off+64(%rsp)
+	vmovdqa64	%zmm2, \dst_off+128(%rsp)
+	vmovdqa64	%zmm3, \dst_off+192(%rsp)
+	vmovdqa64	%zmm4, \dst_off+256(%rsp)
+.endm
+
+/* R-C-B complete projective addition algorithm 4 (a = -3, b):
+ * (X1, Y1, Z1) = P_off, (X2, Y2, Z2) = Q_off -> (X3, Y3, Z3) = P_off (in-place).
+ * Uses scratch T0..T4 (5 * 320 B). 100% branchless, zero exceptions. */
+.macro IFMA8_RCB_ADD_IP p_off, q_off, t0, t1, t2, t3, t4, x3, y3, z3, b3_off
+	IFMA8_MUL_P \t0, \p_off+0,   \q_off+0		/* t0 = X1 * X2 */
+	IFMA8_MUL_P \t1, \p_off+320, \q_off+320		/* t1 = Y1 * Y2 */
+	IFMA8_MUL_P \t2, \p_off+640, \q_off+640		/* t2 = Z1 * Z2 */
+
+	IFMA8_ADD_FAST \t3, \p_off+0,   \p_off+320	/* X1 + Y1 (< 4*p) */
+	IFMA8_ADD_FAST \t4, \q_off+0,   \q_off+320	/* X2 + Y2 (< 4*p) */
+	IFMA8_MUL_P \t3, \t3, \t4			/* < 2*p */
+	IFMA8_ADD \t4, \t0, \t1
+	IFMA8_SUB \t3, \t3, \t4				/* t3 = (X1+Y1)(X2+Y2) - (t0+t1) */
+
+	IFMA8_ADD_FAST \t4, \p_off+320, \p_off+640	/* Y1 + Z1 (< 4*p) */
+	IFMA8_ADD_FAST \x3, \q_off+320, \q_off+640	/* Y2 + Z2 (< 4*p) */
+	IFMA8_MUL_P \t4, \t4, \x3			/* < 2*p */
+	IFMA8_ADD \x3, \t1, \t2
+	IFMA8_SUB \t4, \t4, \x3				/* t4 = (Y1+Z1)(Y2+Z2) - (t1+t2) */
+
+	IFMA8_ADD_FAST \x3, \p_off+0,   \p_off+640	/* X1 + Z1 (< 4*p) */
+	IFMA8_ADD_FAST \y3, \q_off+0,   \q_off+640	/* X2 + Z2 (< 4*p) */
+	IFMA8_MUL_P \x3, \x3, \y3			/* < 2*p */
+	IFMA8_ADD \y3, \t0, \t2
+	IFMA8_SUB \y3, \x3, \y3				/* Y3 = (X1+Z1)(X2+Z2) - (t0+t2) */
+
+	IFMA8_MUL_P \z3, \b3_off, \t2			/* Z3 = b * t2 */
+	IFMA8_SUB \x3, \y3, \z3				/* X3 = Y3 - Z3 */
+	IFMA8_DBL \z3, \x3
+	IFMA8_ADD \x3, \x3, \z3				/* X3 = 3 * (Y3 - b*t2) */
+	IFMA8_SUB \z3, \t1, \x3				/* Z3 = t1 - X3 */
+	IFMA8_ADD \x3, \t1, \x3				/* X3 = t1 + X3 */
+
+	IFMA8_MUL_P \y3, \b3_off, \y3			/* Y3 = b * Y3 */
+	IFMA8_DBL \t1, \t2
+	IFMA8_ADD \t2, \t1, \t2				/* t2 = 3 * t2 */
+	IFMA8_SUB \y3, \y3, \t2
+	IFMA8_SUB \y3, \y3, \t0
+	IFMA8_DBL \t1, \y3
+	IFMA8_ADD \y3, \t1, \y3				/* Y3 = 3*(b*Y3 - 3*t2 - t0) */
+
+	IFMA8_DBL \t1, \t0
+	IFMA8_ADD \t0, \t1, \t0
+	IFMA8_SUB \t0, \t0, \t2				/* t0 = 3*t0 - 3*t2 */
+
+	IFMA8_MUL_P \t1, \t4, \y3			/* t1 = t4 * Y3 */
+	IFMA8_MUL_P \t2, \t0, \y3			/* t2 = t0 * Y3 */
+	IFMA8_MUL_P \y3, \x3, \z3			/* Y3 = X3 * Z3 */
+	IFMA8_ADD \p_off+320, \y3, \t2			/* out.Y = X3*Z3 + t0*Y3 */
+
+	IFMA8_MUL_P \x3, \t3, \x3			/* X3 = t3 * X3 */
+	IFMA8_SUB \p_off+0, \x3, \t1			/* out.X = t3*X3 - t4*Y3 */
+
+	IFMA8_MUL_P \z3, \t4, \z3			/* Z3 = t4 * Z3 */
+	IFMA8_MUL_P \t1, \t3, \t0			/* t1 = t3 * t0 */
+	IFMA8_ADD \p_off+640, \z3, \t1			/* out.Z = t4*Z3 + t3*t0 */
+.endm
+
+/* Stack frame for 8-lane IFMA mul_g (all offsets 64-byte aligned) */
+	.equ	IF_AX,    0	/* 320 B each */
+	.equ	IF_AY,    320
+	.equ	IF_AZ,    640
+	.equ	IF_QX,    960
+	.equ	IF_QY,    1280
+	.equ	IF_Z1Z1,  1600
+	.equ	IF_U2,    1920
+	.equ	IF_S2,    2240
+	.equ	IF_H,     2560
+	.equ	IF_HH,    2880
+	.equ	IF_I,     3200
+	.equ	IF_J,     3520
+	.equ	IF_RV,    3840
+	.equ	IF_V,     4160
+	.equ	IF_T0,    4480
+	.equ	IF_X3,    4800
+	.equ	IF_Y3,    5120
+	.equ	IF_Z3,    5440
+	.equ	IF_B3,    5760
+	.equ	IF_PQ,    6080	/* 960 B: Q for tree combine */
+	.equ	IF_K,     7040	/* 64 B: k' (40 B) + pad */
+	.equ	IF_MAG,   7104	/* 64 B: 8 lanes mag */
+	.equ	IF_SIGN,  7168	/* 64 B: 8 lanes sign */
+	.equ	IF_OUTX,  7232
+	.equ	IF_OUTY,  7240
+	.equ	IF_OUTZ,  7248
+	.equ	IF_TAB,   7256
+	.equ	IF_FLIP,  7264
+	.equ	IF_ITER,  7272
+	.equ	IF_ORIGSP,7280
+	.equ	IF_SZ,    7360
+
+/* Shared helper: recode 8 Booth w=4 digits for iteration `iter` (in %r12 = 0..7)
+ * from k' at IF_K(%rsp) into IF_MAG(%rsp) and IF_SIGN(%rsp) (8 x uint64_t each). */
+.macro IFMA8_RECODE_ITER
+	xorl	%r15d, %r15d
+90:
+	movq	%r12, %rax
+	shlq	$3, %rax
+	addq	%r15, %rax		/* win = 8 * iter + lane */
+	testq	%rax, %rax
+	jnz	91f
+	movq	IF_K(%rsp), %rdx
+	shlq	$1, %rdx
+	andl	$0x1f, %edx
+	jmp	92f
+91:
+	leaq	-1(,%rax,4), %rcx	/* bit_pos = 4 * win - 1 */
+	movq	%rcx, %rax
+	shrq	$6, %rax
+	movq	IF_K(%rsp,%rax,8), %rdx
+	movq	IF_K+8(%rsp,%rax,8), %r14
+	shrdq	%cl, %r14, %rdx
+	andl	$0x1f, %edx
+92:
+	movl	%edx, %eax
+	shrl	$4, %eax		/* sign in {0, 1} */
+	andl	$0xf, %edx
+	movl	%edx, %r13d
+	xorl	$0xf, %r13d
+	testl	%eax, %eax
+	cmovnzq	%r13, %rdx
+	incq	%rdx
+	shrq	$1, %rdx		/* mag in 0..8 */
+	movq	%rax, IF_SIGN(%rsp,%r15,8)
+	movq	%rdx, IF_MAG(%rsp,%r15,8)
+	incq	%r15
+	cmpq	$8, %r15
+	jne	90b
+.endm
+
+/* Conditional negate IF_QY (8 lanes) where IF_SIGN == 1 && IF_MAG != 0.
+ * Table entries satisfy 0 <= qy < p and qy != 0 for all valid mags. */
+.macro IFMA8_CNEG_QY
+	vmovdqa64	IF_SIGN(%rsp), %zmm0
+	vpcmpneqq	%zmm31, %zmm0, %k1		/* k1 = (sign != 0) */
+	vmovdqa64	IF_MAG(%rsp), %zmm0
+	vpcmpneqq	%zmm31, %zmm0, %k2		/* k2 = (mag != 0) */
+	kandb		%k1, %k2, %k1			/* k1 = (sign && mag != 0) */
+
+	vpbroadcastq	.Lp256_p0_52(%rip), %zmm0
+	vpsubq		IF_QY+0(%rsp), %zmm0, %zmm0
+	vpsraq		$52, %zmm0, %zmm20
+	vpandq		%zmm27, %zmm0, %zmm0
+	vmovdqa64	%zmm28, %zmm1
+	vpsubq		IF_QY+64(%rsp), %zmm1, %zmm1
+	vpaddq		%zmm20, %zmm1, %zmm1
+	vpsraq		$52, %zmm1, %zmm20
+	vpandq		%zmm27, %zmm1, %zmm1
+	vpxorq		%zmm2, %zmm2, %zmm2
+	vpsubq		IF_QY+128(%rsp), %zmm2, %zmm2
+	vpaddq		%zmm20, %zmm2, %zmm2
+	vpsraq		$52, %zmm2, %zmm20
+	vpandq		%zmm27, %zmm2, %zmm2
+	vmovdqa64	%zmm29, %zmm3
+	vpsubq		IF_QY+192(%rsp), %zmm3, %zmm3
+	vpaddq		%zmm20, %zmm3, %zmm3
+	vpsraq		$52, %zmm3, %zmm20
+	vpandq		%zmm27, %zmm3, %zmm3
+	vmovdqa64	%zmm30, %zmm4
+	vpsubq		IF_QY+256(%rsp), %zmm4, %zmm4
+	vpaddq		%zmm20, %zmm4, %zmm4
+
+	vmovdqa64	IF_QY+0(%rsp), %zmm5
+	vpblendmq	%zmm0, %zmm5, %zmm5{%k1}
+	vmovdqa64	%zmm5, IF_QY+0(%rsp)
+	vmovdqa64	IF_QY+64(%rsp), %zmm5
+	vpblendmq	%zmm1, %zmm5, %zmm5{%k1}
+	vmovdqa64	%zmm5, IF_QY+64(%rsp)
+	vmovdqa64	IF_QY+128(%rsp), %zmm5
+	vpblendmq	%zmm2, %zmm5, %zmm5{%k1}
+	vmovdqa64	%zmm5, IF_QY+128(%rsp)
+	vmovdqa64	IF_QY+192(%rsp), %zmm5
+	vpblendmq	%zmm3, %zmm5, %zmm5{%k1}
+	vmovdqa64	%zmm5, IF_QY+192(%rsp)
+	vmovdqa64	IF_QY+256(%rsp), %zmm5
+	vpblendmq	%zmm4, %zmm5, %zmm5{%k1}
+	vmovdqa64	%zmm5, IF_QY+256(%rsp)
+.endm
+
+/* Constant-time load of IF_QX, IF_QY for iteration %r12 from table ptr %rsi (5120 B/iter) */
+.macro IFMA8_LOAD_Q_CT
+	movq		%r12, %rax
+	imulq		$5120, %rax, %rax
+	addq		IF_TAB(%rsp), %rax
+	vmovdqa64	IF_MAG(%rsp), %zmm25
+	vpxorq		%zmm0, %zmm0, %zmm0
+	vpxorq		%zmm1, %zmm1, %zmm1
+	vpxorq		%zmm2, %zmm2, %zmm2
+	vpxorq		%zmm3, %zmm3, %zmm3
+	vpxorq		%zmm4, %zmm4, %zmm4
+	vpxorq		%zmm5, %zmm5, %zmm5
+	vpxorq		%zmm6, %zmm6, %zmm6
+	vpxorq		%zmm7, %zmm7, %zmm7
+	vpxorq		%zmm8, %zmm8, %zmm8
+	vpxorq		%zmm9, %zmm9, %zmm9
+	vpbroadcastq	.Lp256_scan_one(%rip), %zmm23
+	vmovdqa64	%zmm23, %zmm24
+	movl		$8, %ecx
+95:
+	vpcmpeqq	%zmm24, %zmm25, %k1
+	vpblendmq	0(%rax), %zmm0, %zmm0{%k1}
+	vpblendmq	64(%rax), %zmm1, %zmm1{%k1}
+	vpblendmq	128(%rax), %zmm2, %zmm2{%k1}
+	vpblendmq	192(%rax), %zmm3, %zmm3{%k1}
+	vpblendmq	256(%rax), %zmm4, %zmm4{%k1}
+	vpblendmq	320(%rax), %zmm5, %zmm5{%k1}
+	vpblendmq	384(%rax), %zmm6, %zmm6{%k1}
+	vpblendmq	448(%rax), %zmm7, %zmm7{%k1}
+	vpblendmq	512(%rax), %zmm8, %zmm8{%k1}
+	vpblendmq	576(%rax), %zmm9, %zmm9{%k1}
+	vpaddq		%zmm23, %zmm24, %zmm24
+	addq		$640, %rax
+	decl		%ecx
+	jnz		95b
+	vmovdqa64	%zmm0, IF_QX+0(%rsp)
+	vmovdqa64	%zmm1, IF_QX+64(%rsp)
+	vmovdqa64	%zmm2, IF_QX+128(%rsp)
+	vmovdqa64	%zmm3, IF_QX+192(%rsp)
+	vmovdqa64	%zmm4, IF_QX+256(%rsp)
+	vmovdqa64	%zmm5, IF_QY+0(%rsp)
+	vmovdqa64	%zmm6, IF_QY+64(%rsp)
+	vmovdqa64	%zmm7, IF_QY+128(%rsp)
+	vmovdqa64	%zmm8, IF_QY+192(%rsp)
+	vmovdqa64	%zmm9, IF_QY+256(%rsp)
+.endm
+
+/* Public O(1) indexed load of IF_QX, IF_QY for iteration %r12 from table */
+.macro IFMA8_LOAD_Q_PUB
+	movq		%r12, %rax
+	imulq		$5120, %rax, %rax
+	addq		IF_TAB(%rsp), %rax
+	xorl		%ecx, %ecx
+96:
+	movq		IF_MAG(%rsp,%rcx,8), %rdx
+	testq		%rdx, %rdx
+	jz		97f
+	decq		%rdx
+	imulq		$640, %rdx, %rdx
+	addq		%rax, %rdx
+	.irp l, 0, 1, 2, 3, 4
+	movq		(64*\l)(%rdx,%rcx,8), %r8
+	movq		%r8, IF_QX+(64*\l)(%rsp,%rcx,8)
+	movq		(320+64*\l)(%rdx,%rcx,8), %r8
+	movq		%r8, IF_QY+(64*\l)(%rsp,%rcx,8)
+	.endr
+	jmp		98f
+97:
+	xorl		%r8d, %r8d
+	.irp l, 0, 1, 2, 3, 4
+	movq		%r8, IF_QX+(64*\l)(%rsp,%rcx,8)
+	movq		%r8, IF_QY+(64*\l)(%rsp,%rcx,8)
+	.endr
+98:
+	incq		%rcx
+	cmpq		$8, %rcx
+	jne		96b
+.endm
+
+.macro IFMA8_UNPACK_LANE lane, out_ptr
+	movq	IF_X3+0+(8*\lane)(%rsp), %r8
+	movq	IF_X3+64+(8*\lane)(%rsp), %r9
+	movq	IF_X3+128+(8*\lane)(%rsp), %r10
+	movq	IF_X3+192+(8*\lane)(%rsp), %r11
+	movq	IF_X3+256+(8*\lane)(%rsp), %rax
+	movq	%r9, %rbx
+	shlq	$52, %rbx
+	orq	%rbx, %r8
+	movq	%r8, 0(\out_ptr)
+	shrq	$12, %r9
+	movq	%r10, %rbx
+	shlq	$40, %rbx
+	orq	%rbx, %r9
+	movq	%r9, 8(\out_ptr)
+	shrq	$24, %r10
+	movq	%r11, %rbx
+	shlq	$28, %rbx
+	orq	%rbx, %r10
+	movq	%r10, 16(\out_ptr)
+	shrq	$36, %r11
+	shlq	$16, %rax
+	orq	%rax, %r11
+	movq	%r11, 24(\out_ptr)
+.endm
+
+/* Common body: prologue + k' = min(k, n-k) + 8-lane madd loop + RCB tree combine + convert to R256 */
+.macro DEFINE_IFMA8_MUL_G fname, is_pub
+	.p2align 4
+	.globl \fname
+	.type \fname, @function
+\fname:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movq	%rsp, %rbp
+	subq	$IF_SZ, %rsp
+	andq	$-64, %rsp
+	movq	%rbp, IF_ORIGSP(%rsp)
+	movq	%rdi, IF_OUTX(%rsp)
+	movq	%rsi, IF_OUTY(%rsp)
+	movq	%rdx, IF_OUTZ(%rsp)
+	movq	%r8,  IF_TAB(%rsp)
+
+	/* k' = min(k, n - k), flip = (k > (n-1)/2) -> 0 <= k' <= (n-1)/2 < 2^255 */
+	movq	0(%rcx), %r8
+	movq	8(%rcx), %r9
+	movq	16(%rcx), %r10
+	movq	24(%rcx), %r11
+	leaq	.Lp256_n_m(%rip), %rax
+	movq	0(%rax), %r12
+	movq	8(%rax), %r13
+	movq	16(%rax), %r14
+	movq	24(%rax), %r15
+	subq	%r8, %r12
+	sbbq	%r9, %r13
+	sbbq	%r10, %r14
+	sbbq	%r11, %r15
+	leaq	.Lp256_half_n(%rip), %rax
+	movq	0(%rax), %rbx
+	subq	%r8, %rbx
+	movq	8(%rax), %rbx
+	sbbq	%r9, %rbx
+	movq	16(%rax), %rbx
+	sbbq	%r10, %rbx
+	movq	24(%rax), %rbx
+	sbbq	%r11, %rbx
+	sbbq	%rax, %rax		/* -1 if k > half_n else 0 */
+	movq	%rax, IF_FLIP(%rsp)
+	testq	%rax, %rax
+	cmovnzq	%r12, %r8
+	cmovnzq	%r13, %r9
+	cmovnzq	%r14, %r10
+	cmovnzq	%r15, %r11
+	movq	%r8,  IF_K+0(%rsp)
+	movq	%r9,  IF_K+8(%rsp)
+	movq	%r10, IF_K+16(%rsp)
+	movq	%r11, IF_K+24(%rsp)
+	xorl	%eax, %eax
+	movq	%rax, IF_K+32(%rsp)
+	movq	%rax, IF_K+40(%rsp)
+
+	/* Pin ZMM constants */
+	vpbroadcastq	.Lp256_mask52(%rip), %zmm27
+	vpbroadcastq	.Lp256_p1_52(%rip), %zmm28
+	vpbroadcastq	.Lp256_p3_52(%rip), %zmm29
+	vpbroadcastq	.Lp256_p4_52(%rip), %zmm30
+	vpxorq		%zmm31, %zmm31, %zmm31
+
+	/* Iteration 0: direct init acc = mag ? (qx, qy, ONE_R52) : (0, ONE_R52, 0) */
+	xorl	%r12d, %r12d
+	IFMA8_RECODE_ITER
+	.if \is_pub
+	IFMA8_LOAD_Q_PUB
+	.else
+	IFMA8_LOAD_Q_CT
+	.endif
+	IFMA8_CNEG_QY
+
+	vmovdqa64	IF_MAG(%rsp), %zmm0
+	vpcmpeqq	%zmm31, %zmm0, %k1		/* k1 = (mag == 0) */
+	.irp l, 0, 1, 2, 3, 4
+	vmovdqa64	IF_QX+(64*\l)(%rsp), %zmm0
+	vmovdqa64	%zmm0, IF_AX+(64*\l)(%rsp)
+	.endr
+	vmovdqa64	IF_QY+0(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one0_52(%rip), %zmm1
+	vpblendmq	%zmm1, %zmm0, %zmm0{%k1}
+	vmovdqa64	%zmm0, IF_AY+0(%rsp)
+	vpblendmq	%zmm31, %zmm1, %zmm1{%k1}
+	vmovdqa64	%zmm1, IF_AZ+0(%rsp)
+	vmovdqa64	IF_QY+64(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one1_52(%rip), %zmm1
+	vpblendmq	%zmm1, %zmm0, %zmm0{%k1}
+	vmovdqa64	%zmm0, IF_AY+64(%rsp)
+	vpblendmq	%zmm31, %zmm1, %zmm1{%k1}
+	vmovdqa64	%zmm1, IF_AZ+64(%rsp)
+	vmovdqa64	IF_QY+128(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one2_52(%rip), %zmm1
+	vpblendmq	%zmm1, %zmm0, %zmm0{%k1}
+	vmovdqa64	%zmm0, IF_AY+128(%rsp)
+	vpblendmq	%zmm31, %zmm1, %zmm1{%k1}
+	vmovdqa64	%zmm1, IF_AZ+128(%rsp)
+	vmovdqa64	IF_QY+192(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one3_52(%rip), %zmm1
+	vpblendmq	%zmm1, %zmm0, %zmm0{%k1}
+	vmovdqa64	%zmm0, IF_AY+192(%rsp)
+	vpblendmq	%zmm31, %zmm1, %zmm1{%k1}
+	vmovdqa64	%zmm1, IF_AZ+192(%rsp)
+	vmovdqa64	IF_QY+256(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one4_52(%rip), %zmm1
+	vpblendmq	%zmm1, %zmm0, %zmm0{%k1}
+	vmovdqa64	%zmm0, IF_AY+256(%rsp)
+	vpblendmq	%zmm31, %zmm1, %zmm1{%k1}
+	vmovdqa64	%zmm1, IF_AZ+256(%rsp)
+
+	/* Iterations 1..7: 8-lane madd-2007-bl */
+	movq	$1, IF_ITER(%rsp)
+	.p2align 4
+.Lif_loop_\fname:
+	movq	IF_ITER(%rsp), %r12
+	IFMA8_RECODE_ITER
+	.if \is_pub
+	IFMA8_LOAD_Q_PUB
+	.else
+	IFMA8_LOAD_Q_CT
+	.endif
+	IFMA8_CNEG_QY
+
+	IFMA8_SQR_P IF_Z1Z1, IF_AZ
+	IFMA8_MUL_P IF_U2, IF_QX, IF_Z1Z1
+	IFMA8_MUL_P IF_T0, IF_AZ, IF_Z1Z1
+	IFMA8_MUL_P IF_S2, IF_QY, IF_T0
+	IFMA8_SUB IF_H, IF_U2, IF_AX
+	IFMA8_SQR_P IF_HH, IF_H
+	IFMA8_DBL IF_I, IF_HH
+	IFMA8_DBL IF_I, IF_I
+	IFMA8_MUL_P IF_J, IF_H, IF_I
+	IFMA8_SUB IF_RV, IF_S2, IF_AY
+	IFMA8_DBL IF_RV, IF_RV
+	IFMA8_MUL_P IF_V, IF_AX, IF_I
+	IFMA8_SQR_P IF_X3, IF_RV
+	IFMA8_SUB IF_X3, IF_X3, IF_J
+	IFMA8_DBL IF_T0, IF_V
+	IFMA8_SUB IF_X3, IF_X3, IF_T0
+	IFMA8_SUB IF_T0, IF_V, IF_X3
+	IFMA8_MUL_P IF_Y3, IF_RV, IF_T0
+	IFMA8_MUL_P IF_T0, IF_AY, IF_J
+	IFMA8_DBL IF_T0, IF_T0
+	IFMA8_SUB IF_Y3, IF_Y3, IF_T0
+	IFMA8_ADD_FAST IF_T0, IF_AZ, IF_H
+	IFMA8_SQR_P IF_Z3, IF_T0
+	IFMA8_SUB IF_Z3, IF_Z3, IF_Z1Z1
+	IFMA8_SUB IF_Z3, IF_Z3, IF_HH
+
+	/* Branchless double select:
+	 *   tmp = (AZ == 0) ? (QX, QY, ONE_R52) : (X3, Y3, Z3)
+	 *   acc = (mag == 0) ? acc : tmp */
+	vmovdqa64	IF_AZ+0(%rsp), %zmm0
+	vporq		IF_AZ+64(%rsp), %zmm0, %zmm0
+	vporq		IF_AZ+128(%rsp), %zmm0, %zmm0
+	vporq		IF_AZ+192(%rsp), %zmm0, %zmm0
+	vporq		IF_AZ+256(%rsp), %zmm0, %zmm0
+	vpcmpeqq	%zmm31, %zmm0, %k1		/* k1 = acc_inf */
+	vmovdqa64	IF_MAG(%rsp), %zmm0
+	vpcmpneqq	%zmm31, %zmm0, %k2		/* k2 = (mag != 0) */
+
+	.irp l, 0, 1, 2, 3, 4
+	vmovdqa64	IF_X3+(64*\l)(%rsp), %zmm0
+	vpblendmq	IF_QX+(64*\l)(%rsp), %zmm0, %zmm0{%k1}
+	vmovdqa64	IF_AX+(64*\l)(%rsp), %zmm1
+	vpblendmq	%zmm0, %zmm1, %zmm1{%k2}
+	vmovdqa64	%zmm1, IF_AX+(64*\l)(%rsp)
+	vmovdqa64	IF_Y3+(64*\l)(%rsp), %zmm0
+	vpblendmq	IF_QY+(64*\l)(%rsp), %zmm0, %zmm0{%k1}
+	vmovdqa64	IF_AY+(64*\l)(%rsp), %zmm1
+	vpblendmq	%zmm0, %zmm1, %zmm1{%k2}
+	vmovdqa64	%zmm1, IF_AY+(64*\l)(%rsp)
+	.endr
+	vmovdqa64	IF_Z3+0(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one0_52(%rip), %zmm2
+	vpblendmq	%zmm2, %zmm0, %zmm0{%k1}
+	vmovdqa64	IF_AZ+0(%rsp), %zmm1
+	vpblendmq	%zmm0, %zmm1, %zmm1{%k2}
+	vmovdqa64	%zmm1, IF_AZ+0(%rsp)
+	vmovdqa64	IF_Z3+64(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one1_52(%rip), %zmm2
+	vpblendmq	%zmm2, %zmm0, %zmm0{%k1}
+	vmovdqa64	IF_AZ+64(%rsp), %zmm1
+	vpblendmq	%zmm0, %zmm1, %zmm1{%k2}
+	vmovdqa64	%zmm1, IF_AZ+64(%rsp)
+	vmovdqa64	IF_Z3+128(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one2_52(%rip), %zmm2
+	vpblendmq	%zmm2, %zmm0, %zmm0{%k1}
+	vmovdqa64	IF_AZ+128(%rsp), %zmm1
+	vpblendmq	%zmm0, %zmm1, %zmm1{%k2}
+	vmovdqa64	%zmm1, IF_AZ+128(%rsp)
+	vmovdqa64	IF_Z3+192(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one3_52(%rip), %zmm2
+	vpblendmq	%zmm2, %zmm0, %zmm0{%k1}
+	vmovdqa64	IF_AZ+192(%rsp), %zmm1
+	vpblendmq	%zmm0, %zmm1, %zmm1{%k2}
+	vmovdqa64	%zmm1, IF_AZ+192(%rsp)
+	vmovdqa64	IF_Z3+256(%rsp), %zmm0
+	vpbroadcastq	.Lp256_one4_52(%rip), %zmm2
+	vpblendmq	%zmm2, %zmm0, %zmm0{%k1}
+	vmovdqa64	IF_AZ+256(%rsp), %zmm1
+	vpblendmq	%zmm0, %zmm1, %zmm1{%k2}
+	vmovdqa64	%zmm1, IF_AZ+256(%rsp)
+
+	incq	IF_ITER(%rsp)
+	cmpq	$8, IF_ITER(%rsp)
+	jne	.Lif_loop_\fname
+
+	/* Convert 8 Jacobian lanes -> projective (X*Z, Y, Z^3) */
+	IFMA8_SQR_P IF_Z1Z1, IF_AZ		/* Z^2 */
+	IFMA8_MUL_P IF_AX, IF_AX, IF_AZ		/* X_p = X * Z */
+	IFMA8_MUL_P IF_AZ, IF_Z1Z1, IF_AZ	/* Z_p = Z^3 */
+
+	/* Load 3*b (R_52) into IF_B3 */
+	vpbroadcastq	.Lp256_3b0_52(%rip), %zmm0
+	vmovdqa64	%zmm0, IF_B3+0(%rsp)
+	vpbroadcastq	.Lp256_3b1_52(%rip), %zmm0
+	vmovdqa64	%zmm0, IF_B3+64(%rsp)
+	vpbroadcastq	.Lp256_3b2_52(%rip), %zmm0
+	vmovdqa64	%zmm0, IF_B3+128(%rsp)
+	vpbroadcastq	.Lp256_3b3_52(%rip), %zmm0
+	vmovdqa64	%zmm0, IF_B3+192(%rsp)
+	vpbroadcastq	.Lp256_3b4_52(%rip), %zmm0
+	vmovdqa64	%zmm0, IF_B3+256(%rsp)
+
+	/* Tree combine Round 1: lanes 0..3 += lanes 4..7 */
+	.irp off, 0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896
+	vmovdqa64	IF_AX+\off(%rsp), %zmm0
+	vshufi64x2	$0xee, %zmm0, %zmm0, %zmm0	/* hi 256b -> lo 256b */
+	vmovdqa64	%zmm0, IF_PQ+\off(%rsp)
+	.endr
+	IFMA8_RCB_ADD_IP IF_AX, IF_PQ, IF_Z1Z1, IF_U2, IF_S2, IF_H, IF_HH, IF_X3, IF_Y3, IF_Z3, IF_B3
+
+	/* Tree combine Round 2: lanes 0..1 += lanes 2..3 */
+	.irp off, 0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896
+	vmovdqa64	IF_AX+\off(%rsp), %zmm0
+	vshufi64x2	$0x55, %zmm0, %zmm0, %zmm0	/* lane 2..3 -> lane 0..1 */
+	vmovdqa64	%zmm0, IF_PQ+\off(%rsp)
+	.endr
+	IFMA8_RCB_ADD_IP IF_AX, IF_PQ, IF_Z1Z1, IF_U2, IF_S2, IF_H, IF_HH, IF_X3, IF_Y3, IF_Z3, IF_B3
+
+	/* Tree combine Round 3: pack lane 0 & lane 1 (X0,Y0,Z0, X1,Y1,Z1) -> 1 IFMA8_MUL_P
+	 * converts all 6 coords R=2^260 -> R=2^256 simultaneously, then 1 scalar CT RCB add! */
+	vmovq		IF_AX+0(%rsp), %xmm0
+	vpinsrq		$1, IF_AY+0(%rsp), %xmm0, %xmm0
+	vmovq		IF_AZ+0(%rsp), %xmm1
+	vpinsrq		$1, IF_AX+8(%rsp), %xmm1, %xmm1
+	vinserti64x2	$1, %xmm1, %ymm0, %ymm0
+	vmovq		IF_AY+8(%rsp), %xmm2
+	vpinsrq		$1, IF_AZ+8(%rsp), %xmm2, %xmm2
+	vinserti64x4	$1, %ymm2, %zmm0, %zmm0
+	vmovdqa64	%zmm0, IF_T0+0(%rsp)
+	vpbroadcastq	.Lp256_r256_to_r52_0(%rip), %zmm2
+	vmovdqa64	%zmm2, IF_Z1Z1+0(%rsp)
+
+	vmovq		IF_AX+64(%rsp), %xmm0
+	vpinsrq		$1, IF_AY+64(%rsp), %xmm0, %xmm0
+	vmovq		IF_AZ+64(%rsp), %xmm1
+	vpinsrq		$1, IF_AX+72(%rsp), %xmm1, %xmm1
+	vinserti64x2	$1, %xmm1, %ymm0, %ymm0
+	vmovq		IF_AY+72(%rsp), %xmm2
+	vpinsrq		$1, IF_AZ+72(%rsp), %xmm2, %xmm2
+	vinserti64x4	$1, %ymm2, %zmm0, %zmm0
+	vmovdqa64	%zmm0, IF_T0+64(%rsp)
+	vpbroadcastq	.Lp256_r256_to_r52_1(%rip), %zmm2
+	vmovdqa64	%zmm2, IF_Z1Z1+64(%rsp)
+
+	vmovq		IF_AX+128(%rsp), %xmm0
+	vpinsrq		$1, IF_AY+128(%rsp), %xmm0, %xmm0
+	vmovq		IF_AZ+128(%rsp), %xmm1
+	vpinsrq		$1, IF_AX+136(%rsp), %xmm1, %xmm1
+	vinserti64x2	$1, %xmm1, %ymm0, %ymm0
+	vmovq		IF_AY+136(%rsp), %xmm2
+	vpinsrq		$1, IF_AZ+136(%rsp), %xmm2, %xmm2
+	vinserti64x4	$1, %ymm2, %zmm0, %zmm0
+	vmovdqa64	%zmm0, IF_T0+128(%rsp)
+	vpbroadcastq	.Lp256_r256_to_r52_2(%rip), %zmm2
+	vmovdqa64	%zmm2, IF_Z1Z1+128(%rsp)
+
+	vmovq		IF_AX+192(%rsp), %xmm0
+	vpinsrq		$1, IF_AY+192(%rsp), %xmm0, %xmm0
+	vmovq		IF_AZ+192(%rsp), %xmm1
+	vpinsrq		$1, IF_AX+200(%rsp), %xmm1, %xmm1
+	vinserti64x2	$1, %xmm1, %ymm0, %ymm0
+	vmovq		IF_AY+200(%rsp), %xmm2
+	vpinsrq		$1, IF_AZ+200(%rsp), %xmm2, %xmm2
+	vinserti64x4	$1, %ymm2, %zmm0, %zmm0
+	vmovdqa64	%zmm0, IF_T0+192(%rsp)
+	vpbroadcastq	.Lp256_r256_to_r52_3(%rip), %zmm2
+	vmovdqa64	%zmm2, IF_Z1Z1+192(%rsp)
+
+	vmovq		IF_AX+256(%rsp), %xmm0
+	vpinsrq		$1, IF_AY+256(%rsp), %xmm0, %xmm0
+	vmovq		IF_AZ+256(%rsp), %xmm1
+	vpinsrq		$1, IF_AX+264(%rsp), %xmm1, %xmm1
+	vinserti64x2	$1, %xmm1, %ymm0, %ymm0
+	vmovq		IF_AY+264(%rsp), %xmm2
+	vpinsrq		$1, IF_AZ+264(%rsp), %xmm2, %xmm2
+	vinserti64x4	$1, %ymm2, %zmm0, %zmm0
+	vmovdqa64	%zmm0, IF_T0+256(%rsp)
+	vpbroadcastq	.Lp256_r256_to_r52_4(%rip), %zmm2
+	vmovdqa64	%zmm2, IF_Z1Z1+256(%rsp)
+
+	IFMA8_MUL_P IF_X3, IF_T0, IF_Z1Z1
+	vmovdqa64	IF_X3+0(%rsp), %zmm0
+	vmovdqa64	IF_X3+64(%rsp), %zmm1
+	vmovdqa64	IF_X3+128(%rsp), %zmm2
+	vmovdqa64	IF_X3+192(%rsp), %zmm3
+	vmovdqa64	IF_X3+256(%rsp), %zmm4
+	IFMA8_NORM_P
+	vmovdqa64	%zmm0, IF_X3+0(%rsp)
+	vmovdqa64	%zmm1, IF_X3+64(%rsp)
+	vmovdqa64	%zmm2, IF_X3+128(%rsp)
+	vmovdqa64	%zmm3, IF_X3+192(%rsp)
+	vmovdqa64	%zmm4, IF_X3+256(%rsp)
+
+	/* Unpack P0 (lanes 0,1,2) into IF_PQ+0 and P1 (lanes 3,4,5) into IF_PQ+96 */
+	leaq	IF_PQ+0(%rsp), %rdi
+	IFMA8_UNPACK_LANE 0, %rdi
+	leaq	IF_PQ+32(%rsp), %rdi
+	IFMA8_UNPACK_LANE 1, %rdi
+	leaq	IF_PQ+64(%rsp), %rdi
+	IFMA8_UNPACK_LANE 2, %rdi
+	leaq	IF_PQ+96(%rsp), %rdi
+	IFMA8_UNPACK_LANE 3, %rdi
+	leaq	IF_PQ+128(%rsp), %rdi
+	IFMA8_UNPACK_LANE 4, %rdi
+	leaq	IF_PQ+160(%rsp), %rdi
+	IFMA8_UNPACK_LANE 5, %rdi
+
+	vzeroupper
+
+	/* Final complete CT projective add P0 + P1 -> IF_PQ+192 (saves 14 ZMM muls!) */
+	leaq	IF_PQ+192(%rsp), %rdi
+	leaq	IF_PQ+0(%rsp), %rsi
+	leaq	IF_PQ+96(%rsp), %rdx
+	call	hw_p256_point_add_bmi2_adx
+
+	/* Write (X, Y, Z) to output pointers */
+	movq	IF_OUTX(%rsp), %rdi
+	movq	IF_OUTY(%rsp), %rsi
+	movq	IF_OUTZ(%rsp), %rdx
+	.irp off, 0, 8, 16, 24
+	movq	IF_PQ+192+\off(%rsp), %rax
+	movq	%rax, \off(%rdi)
+	movq	IF_PQ+224+\off(%rsp), %rax
+	movq	%rax, \off(%rsi)
+	movq	IF_PQ+256+\off(%rsp), %rax
+	movq	%rax, \off(%rdx)
+	.endr
+
+	/* If flip == 1 (k > half_n) && Y != 0, negate Y mod p */
+	movq	IF_OUTY(%rsp), %rsi
+	movq	0(%rsi), %r8
+	movq	8(%rsi), %r9
+	movq	16(%rsi), %r10
+	movq	24(%rsi), %r11
+	movq	%r8, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	movq	IF_FLIP(%rsp), %rbx
+	testq	%rax, %rax
+	movl	$0, %ecx
+	cmovzq	%rcx, %rbx
+	movq	$-1, %rax
+	movl	$0xffffffff, %edx
+	xorl	%ecx, %ecx
+	movq	.Lp256_p3(%rip), %rdi
+	subq	%r8, %rax
+	sbbq	%r9, %rdx
+	sbbq	%r10, %rcx
+	sbbq	%r11, %rdi
+	testq	%rbx, %rbx
+	cmovnzq	%rax, %r8
+	cmovnzq	%rdx, %r9
+	cmovnzq	%rcx, %r10
+	cmovnzq	%rdi, %r11
+	movq	%r8, 0(%rsi)
+	movq	%r9, 8(%rsi)
+	movq	%r10, 16(%rsi)
+	movq	%r11, 24(%rsi)
+
+	vzeroupper
+
+	.if \is_pub
+	/* Convert projective (X_p, Y_p, Z_p) -> Jacobian (X_p*Z_p, Y_p*Z_p^2, Z_p) */
+	movq	IF_OUTZ(%rsp), %rsi
+	leaq	IF_T0(%rsp), %rdi
+	call	.Lp256_sqr_p_core		/* Z^2 */
+	movq	IF_OUTX(%rsp), %rdi
+	movq	%rdi, %rsi
+	movq	IF_OUTZ(%rsp), %rcx
+	call	.Lp256_mul_p_core		/* X_j = X_p * Z */
+	movq	IF_OUTY(%rsp), %rdi
+	movq	%rdi, %rsi
+	leaq	IF_T0(%rsp), %rcx
+	call	.Lp256_mul_p_core		/* Y_j = Y_p * Z^2 */
+	.else
+	/* Save original rsp before wiping stack workspace (contains secret k and partial points) */
+	movq	IF_ORIGSP(%rsp), %rbp
+	xorl	%eax, %eax
+	movq	%rsp, %rdi
+	movl	$(IF_SZ / 8), %ecx
+	rep stosq
+	movq	%rbp, %rsp
+	.endif
+
+	.if \is_pub
+	movq	IF_ORIGSP(%rsp), %rsp
+	.endif
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
+	.size \fname, .-\fname
+.endm
+
+DEFINE_IFMA8_MUL_G hw_p256_mul_g_avx512ifma, 0
+DEFINE_IFMA8_MUL_G hw_p256_mul_g_pub_avx512ifma, 1
+
 	.section .rodata
 	.p2align 3
 .Lp256_scan_one:
@@ -4062,6 +6005,59 @@ hw_p256_mul_shamir_bmi2_adx:
 	.quad	0x045b2392b6bec594
 	.quad	0x384b653cf655880a
 	.quad	0x0000000000000066
+.Lp256_half_n:
+	.quad	0x79dce5617e3192a8
+	.quad	0xde737d56d38bcf42
+	.quad	0x7fffffffffffffff
+	.quad	0x7fffffff80000000
+.Lp256_mask52:
+	.quad	0x000fffffffffffff
+.Lp256_p0_52:
+	.quad	0x000fffffffffffff
+.Lp256_p1_52:
+	.quad	0x00000fffffffffff
+.Lp256_p3_52:
+	.quad	0x0000001000000000
+.Lp256_p4_52:
+	.quad	0x0000ffffffff0000
+.Lp256_2p0_52:
+	.quad	0x000ffffffffffffe
+.Lp256_2p1_52:
+	.quad	0x00001fffffffffff
+.Lp256_2p3_52:
+	.quad	0x0000002000000000
+.Lp256_2p4_52:
+	.quad	0x0001fffffffe0000
+.Lp256_one0_52:
+	.quad	0x0000000000000010
+.Lp256_one1_52:
+	.quad	0x000f000000000000
+.Lp256_one2_52:
+	.quad	0x000fffffffffffff
+.Lp256_one3_52:
+	.quad	0x000ffeffffffffff
+.Lp256_one4_52:
+	.quad	0x00000000000fffff
+.Lp256_3b0_52:
+	.quad	0x000df6229c4bddfd
+.Lp256_3b1_52:
+	.quad	0x000ca8843090d89c
+.Lp256_3b2_52:
+	.quad	0x000212ed6acf005c
+.Lp256_3b3_52:
+	.quad	0x00083415a220abf7
+.Lp256_3b4_52:
+	.quad	0x0000c30061dd4874
+.Lp256_r256_to_r52_0:
+	.quad	0x0000000000000001
+.Lp256_r256_to_r52_1:
+	.quad	0x000ff00000000000
+.Lp256_r256_to_r52_2:
+	.quad	0x000fffffffffffff
+.Lp256_r256_to_r52_3:
+	.quad	0x000fffefffffffff
+.Lp256_r256_to_r52_4:
+	.quad	0x000000000000ffff
 
 	.section .note.GNU-stack,"",@progbits
 #endif

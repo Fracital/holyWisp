@@ -242,7 +242,7 @@ static const pm_pkg_meta PM_META[] = {
      "/home/dev/src/holyWisp/tools/pm-site/brand/mercuryworkshop.png", NULL, NULL, NULL},
     {"tor-js", "/home/dev/src/tor-js", "https://github.com/Fracital/tor-js", "https://www.npmjs.com/package/tor-js",
      NULL, "Fracital fork of Tor-in-JS / WASM transport", NULL, NULL, "tor", NULL},
-    {"ultrablue", "/home/dev/src/Ultraviolet-App", "https://github.com/Fracital/UltravioletDeluxe",
+    {"ultrablue", "/home/dev/src/Ultraviolet-App", "https://github.com/Fracital/UltraBlue",
      "https://www.npmjs.com/package/ultrablue", "https://ub.fracit.al/",
      "High-speed blue web proxy and service-worker rewriter (formerly Ultraviolet Deluxe).",
      "/home/dev/src/holyWisp/tools/pm-site/brand/ultrablue.svg",
@@ -3313,13 +3313,15 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		}
 	}
 
-	/* Fetch live catalog from origin; fall back to public pm.eli.gift when internal origin is unreachable. */
+	/* Fetch live catalog from origin; fall back to public pm.eli.gift when internal origin is unreachable or empty. */
 	char cat_url[512];
 	snprintf(cat_url, sizeof(cat_url), "%s/-/v1/catalog", origin);
 	uint8_t *cat_raw = NULL;
 	size_t cat_len = 0;
 	long cat_st = 0;
-	if (hw_hnpm_http_get_accept(cat_url, "application/json", NULL, &cat_raw, &cat_len, &cat_st) != 0 || cat_st != 200) {
+	int cat_ok = (hw_hnpm_http_get_accept(cat_url, "application/json", NULL, &cat_raw, &cat_len, &cat_st) == 0 &&
+	              cat_st == 200 && cat_raw && strstr((const char *)cat_raw, "\"name\":\"") != NULL);
+	if (!cat_ok) {
 		const char *orig_env = getenv("PM_ORIGIN_URL");
 		if ((!orig_env || !orig_env[0]) && strcmp(origin, pub) != 0) {
 			free(cat_raw);
@@ -3334,7 +3336,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 				free(cat_raw);
 				return 1;
 			}
-		} else {
+		} else if (!cat_raw || cat_st != 200) {
 			fprintf(stderr, "holywisp pm-build: failed to fetch %s (HTTP %ld)\n", cat_url, cat_st);
 			free(cat_raw);
 			return 1;
@@ -4451,7 +4453,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	                           e9x_wasm_rel, e9x_poster_ver, e9x_cards.data ? e9x_cards.data : "", built_count,
 	                           reviq_on);
 
-	/* Ultrablue canonical redirect stubs and Cloudflare Pages _redirects HTTP 301 rules. */
+	/* UltraBlue canonical redirect stubs and Cloudflare Pages _redirects HTTP 301 rules. */
 	static const char ub_redir_html[] =
 	    "<!doctype html><html lang=\"en\"><head>\n"
 	    "<meta charset=\"utf-8\">\n"
@@ -4733,6 +4735,7 @@ int hw_hnpm_pm_verify_cli(int argc, char **argv) {
 	while ((ent = readdir(pd)) != NULL) {
 		const char *slug = ent->d_name;
 		if (strcmp(slug, ".") == 0 || strcmp(slug, "..") == 0) continue;
+		if (strcmp(slug, "sysce-ultraviolet") == 0) continue; // redirect stub to /pkg/ultrablue
 		char hp[PATH_MAX];
 		snprintf(hp, sizeof(hp), "%s/pkg/%s/index.html", out_dir, slug);
 		size_t hlen = 0;

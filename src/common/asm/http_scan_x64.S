@@ -1,18 +1,476 @@
 /*
- * src/common/asm/http_scan_x64.S - AVX2 "\r\n\r\n" HTTP header-end scanner (SysV x86-64).
+ * src/common/asm/http_scan_x64.S - AVX-512BW and AVX2 HTTP header scanners (SysV x86-64).
  *
  * Exports:
+ *   size_t hw_http_head_end_avx512bw_asm(const uint8_t *data, size_t len, size_t start);
+ *   size_t hw_http_find_crlf_clean_avx512bw_asm(const uint8_t *p, size_t n);
+ *   int    hw_http_check_rline_avx512bw_asm(const uint8_t *p, size_t n);
+ *   int    hw_http_check_token_avx512bw_asm(const uint8_t *p, size_t n);
  *   size_t hw_http_head_end_avx2_asm(const uint8_t *data, size_t len, size_t start);
  *
- * Scans data[start..len) for the final '\n' of a "\r\n\r\n" sequence (start >= 3).
- * Returns the byte offset immediately after "\r\n\r\n", or 0 if not found.
- * Uses a 128-byte independent 4-way AVX2 unroll with zero loop-carried dependency for bulk
- * headers, falling back to 64B/32B AVX2 steps and a scalar tail for short inputs.
+ * hw_http_head_end_* scans data[start..len) for the final '\n' of a "\r\n\r\n" sequence
+ * (start >= 3) and returns the offset immediately after "\r\n\r\n", or 0 if not found.
  * Only caller-saved registers are used; no stack frame is allocated.
  */
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 
 	.text
+
+/* --------------------------------------------------------------------------
+ * size_t hw_http_head_end_avx512bw_asm(const uint8_t *data, size_t len, size_t start)
+ *   %rdi = data, %rsi = len, %rdx = start
+ * 64B/lane AVX-512BW scanner: single-load per 64B (zero -2 unaligned loads!).
+ * 4x unrolled (256B/iter) emits 64-bit '\n' masks into k1..k4 and computes
+ *   hit = m & ((m << 2) | (prev >> 62))
+ * using 1-uop shlq/shrq/orq in GPRs (faster than shldq and kshift on Zen 4).
+ * -------------------------------------------------------------------------- */
+	.p2align 5
+	.global hw_http_head_end_avx512bw_asm
+	.type hw_http_head_end_avx512bw_asm, @function
+hw_http_head_end_avx512bw_asm:
+	cmpq	$3, %rdx
+	jae	.Lhs5_start_ok
+	movl	$3, %edx
+.Lhs5_start_ok:
+	cmpq	%rsi, %rdx
+	jae	.Lhs5_not_found_plain
+
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm5	/* %zmm5 = '\n' x 64 */
+
+	leaq	(%rdi, %rdx), %r9	/* %r9 = cur = data + start */
+	movq	%rsi, %r8
+	subq	%rdx, %r8		/* %r8 = rem = len - start */
+
+	/* Seed %r10 bits 62..63 with (data[start-2] == '\n', data[start-1] == '\n'). */
+	xorl	%r10d, %r10d
+	cmpb	$0x0a, -2(%r9)
+	sete	%r10b
+	shlq	$62, %r10
+	xorl	%eax, %eax
+	cmpb	$0x0a, -1(%r9)
+	sete	%al
+	shlq	$63, %rax
+	orq	%rax, %r10
+
+	cmpq	$256, %r8
+	jb	.Lhs5_check64
+
+	leaq	-256(%rdi, %rsi), %r11	/* %r11 = last256 = data + len - 256 */
+	.p2align 5
+.Lhs5_loop256:
+	vpcmpeqb (%r9), %zmm5, %k1
+	vpcmpeqb 64(%r9), %zmm5, %k2
+	vpcmpeqb 128(%r9), %zmm5, %k3
+	vpcmpeqb 192(%r9), %zmm5, %k4
+
+	kmovq	%k1, %rax		/* m0 */
+	kmovq	%k2, %rdx		/* m1 */
+	movq	%rax, %rcx
+	shlq	$2, %rcx
+	shrq	$62, %r10
+	orq	%r10, %rcx
+	andq	%rax, %rcx		/* hit0 */
+
+	movq	%rdx, %r8
+	shlq	$2, %r8
+	shrq	$62, %rax
+	orq	%rax, %r8
+	andq	%rdx, %r8		/* hit1 */
+	orq	%r8, %rcx
+
+	kmovq	%k3, %rax		/* m2 */
+	movq	%rax, %r8
+	shlq	$2, %r8
+	shrq	$62, %rdx
+	orq	%rdx, %r8
+	andq	%rax, %r8		/* hit2 */
+	orq	%r8, %rcx
+
+	kmovq	%k4, %r10		/* m3 (next iter's prev) */
+	movq	%r10, %r8
+	shlq	$2, %r8
+	shrq	$62, %rax
+	orq	%rax, %r8
+	andq	%r10, %r8		/* hit3 */
+	orq	%r8, %rcx
+
+	testq	%rcx, %rcx
+	jnz	.Lhs5_hit256
+
+	addq	$256, %r9
+	cmpq	%r11, %r9
+	jbe	.Lhs5_loop256
+
+.Lhs5_check64:
+	leaq	-64(%rdi, %rsi), %r11	/* %r11 = last64 = data + len - 64 */
+	cmpq	%r11, %r9
+	ja	.Lhs5_tail
+	.p2align 5
+.Lhs5_loop64:
+	vpcmpeqb (%r9), %zmm5, %k1
+	kmovq	%k1, %rax
+	movq	%rax, %rcx
+	shlq	$2, %rcx
+	shrq	$62, %r10
+	orq	%r10, %rcx
+	movq	%rax, %r10
+	andq	%rax, %rcx
+	testq	%rcx, %rcx
+	jnz	.Lhs5_hit64
+
+	addq	$64, %r9
+	cmpq	%r11, %r9
+	jbe	.Lhs5_loop64
+
+.Lhs5_tail:
+	leaq	(%rdi, %rsi), %rax
+	subq	%r9, %rax		/* %rax = rem (0..63) */
+	testq	%rax, %rax
+	jz	.Lhs5_not_found_zmm
+	movl	$64, %ecx
+	subl	%eax, %ecx
+	movq	$-1, %rax
+	shrq	%cl, %rax
+	kmovq	%rax, %k7
+	vpcmpeqb (%r9), %zmm5, %k1{%k7}
+	kmovq	%k1, %rax
+	movq	%rax, %rcx
+	shldq	$2, %r10, %rcx
+	andq	%rax, %rcx
+	testq	%rcx, %rcx
+	jz	.Lhs5_not_found_zmm
+	movq	%rcx, %rax
+	movq	%r9, %rcx
+.Lhs5_verify_tail:
+	bsfq	%rax, %r8
+	cmpb	$0x0d, -3(%rcx, %r8)
+	jne	.Lhs5_verify_tail_n
+	cmpb	$0x0d, -1(%rcx, %r8)
+	je	.Lhs5_found_rcx
+.Lhs5_verify_tail_n:
+	leaq	-1(%rax), %rdx
+	andq	%rdx, %rax
+	jnz	.Lhs5_verify_tail
+
+.Lhs5_not_found_zmm:
+	vzeroupper
+.Lhs5_not_found_plain:
+	xorl	%eax, %eax
+	ret
+
+.Lhs5_hit256:
+	/* Reconstruct prev (bits 62..63 from -2(%r9), -1(%r9)) on cold hit path. */
+	xorl	%edx, %edx
+	cmpb	$0x0a, -2(%r9)
+	sete	%dl
+	shlq	$62, %rdx
+	xorl	%eax, %eax
+	cmpb	$0x0a, -1(%r9)
+	sete	%al
+	shlq	$63, %rax
+	orq	%rax, %rdx
+
+	/* Chunk 0 */
+	kmovq	%k1, %r8
+	movq	%r8, %rax
+	shldq	$2, %rdx, %rax
+	andq	%r8, %rax
+	testq	%rax, %rax
+	jz	.Lhs5_hit256_1
+	movq	%r9, %rcx
+.Lhs5_v0:
+	bsfq	%rax, %rdx
+	cmpb	$0x0d, -3(%rcx, %rdx)
+	jne	.Lhs5_v0n
+	cmpb	$0x0d, -1(%rcx, %rdx)
+	je	.Lhs5_found_rcx_rdx
+.Lhs5_v0n:
+	leaq	-1(%rax), %rdx
+	andq	%rdx, %rax
+	jnz	.Lhs5_v0
+.Lhs5_hit256_1:
+	kmovq	%k2, %rdx		/* m1; %r8 still holds m0 */
+	movq	%rdx, %rax
+	shldq	$2, %r8, %rax
+	andq	%rdx, %rax
+	testq	%rax, %rax
+	jz	.Lhs5_hit256_2
+	leaq	64(%r9), %rcx
+.Lhs5_v1:
+	bsfq	%rax, %r8
+	cmpb	$0x0d, -3(%rcx, %r8)
+	jne	.Lhs5_v1n
+	cmpb	$0x0d, -1(%rcx, %r8)
+	je	.Lhs5_found_rcx
+.Lhs5_v1n:
+	leaq	-1(%rax), %r8
+	andq	%r8, %rax
+	jnz	.Lhs5_v1
+.Lhs5_hit256_2:
+	kmovq	%k3, %r8		/* m2; %rdx still holds m1 */
+	movq	%r8, %rax
+	shldq	$2, %rdx, %rax
+	andq	%r8, %rax
+	testq	%rax, %rax
+	jz	.Lhs5_hit256_3
+	leaq	128(%r9), %rcx
+.Lhs5_v2:
+	bsfq	%rax, %rdx
+	cmpb	$0x0d, -3(%rcx, %rdx)
+	jne	.Lhs5_v2n
+	cmpb	$0x0d, -1(%rcx, %rdx)
+	je	.Lhs5_found_rcx_rdx
+.Lhs5_v2n:
+	leaq	-1(%rax), %rdx
+	andq	%rdx, %rax
+	jnz	.Lhs5_v2
+.Lhs5_hit256_3:
+	/* %r10 already holds m3; %r8 holds m2 */
+	movq	%r10, %rax
+	shldq	$2, %r8, %rax
+	andq	%r10, %rax
+	testq	%rax, %rax
+	jz	.Lhs5_resume256
+	leaq	192(%r9), %rcx
+.Lhs5_v3:
+	bsfq	%rax, %r8
+	cmpb	$0x0d, -3(%rcx, %r8)
+	jne	.Lhs5_v3n
+	cmpb	$0x0d, -1(%rcx, %r8)
+	je	.Lhs5_found_rcx
+.Lhs5_v3n:
+	leaq	-1(%rax), %rdx
+	andq	%rdx, %rax
+	jnz	.Lhs5_v3
+.Lhs5_resume256:
+	addq	$256, %r9
+	cmpq	%r11, %r9
+	jbe	.Lhs5_loop256
+	jmp	.Lhs5_check64
+
+.Lhs5_hit64:
+	movq	%rcx, %rax
+	movq	%r9, %rcx
+.Lhs5_v64:
+	bsfq	%rax, %r8
+	cmpb	$0x0d, -3(%rcx, %r8)
+	jne	.Lhs5_v64n
+	cmpb	$0x0d, -1(%rcx, %r8)
+	je	.Lhs5_found_rcx
+.Lhs5_v64n:
+	leaq	-1(%rax), %rdx
+	andq	%rdx, %rax
+	jnz	.Lhs5_v64
+	addq	$64, %r9
+	cmpq	%r11, %r9
+	jbe	.Lhs5_loop64
+	jmp	.Lhs5_tail
+
+.Lhs5_found_rcx_rdx:
+	leaq	1(%rcx, %rdx), %rax
+	subq	%rdi, %rax
+	vzeroupper
+	ret
+
+.Lhs5_found_rcx:
+	leaq	1(%rcx, %r8), %rax
+	subq	%rdi, %rax
+	vzeroupper
+	ret
+	.size hw_http_head_end_avx512bw_asm, .-hw_http_head_end_avx512bw_asm
+
+/* --------------------------------------------------------------------------
+ * size_t hw_http_find_crlf_clean_avx512bw_asm(const uint8_t *p, size_t n)
+ *   %rdi = p, %rsi = n
+ * Single-pass 64B/iter scan for first byte in {'\r', '\n', '\0'}.
+ * Returns offset of '\n' (pos + 1 >= 1) iff the first hit is '\r' followed by '\n'.
+ * Returns 0 on '\0', bare '\n', bare '\r', or when no CRLF exists in p[0..n).
+ * -------------------------------------------------------------------------- */
+	.p2align 5
+	.global hw_http_find_crlf_clean_avx512bw_asm
+	.type hw_http_find_crlf_clean_avx512bw_asm, @function
+hw_http_find_crlf_clean_avx512bw_asm:
+	cmpq	$2, %rsi
+	jb	.Lfc_zero
+
+	movl	$0x0d, %eax
+	vpbroadcastb %eax, %zmm0	/* '\r' */
+	movl	$0x0a, %eax
+	vpbroadcastb %eax, %zmm1	/* '\n' */
+	vpxorq	%zmm2, %zmm2, %zmm2	/* '\0' */
+
+	movq	%rdi, %r9
+	movq	%rsi, %r8		/* remaining bytes */
+
+.Lfc_loop64:
+	cmpq	$64, %r8
+	jb	.Lfc_tail
+	vpcmpeqb (%r9), %zmm0, %k1
+	vpcmpeqb (%r9), %zmm1, %k2
+	vpcmpeqb (%r9), %zmm2, %k3
+	korq	%k2, %k1, %k1
+	kortestq %k3, %k1
+	jnz	.Lfc_hit
+	addq	$64, %r9
+	subq	$64, %r8
+	jmp	.Lfc_loop64
+
+.Lfc_tail:
+	testq	%r8, %r8
+	jz	.Lfc_fail
+	movl	$64, %ecx
+	subl	%r8d, %ecx
+	movq	$-1, %rax
+	shrq	%cl, %rax
+	kmovq	%rax, %k7
+	vpcmpeqb (%r9), %zmm0, %k1{%k7}
+	vpcmpeqb (%r9), %zmm1, %k2{%k7}
+	vpcmpeqb (%r9), %zmm2, %k3{%k7}
+	korq	%k2, %k1, %k1
+	kortestq %k3, %k1
+	jz	.Lfc_fail
+
+.Lfc_hit:
+	korq	%k3, %k1, %k1
+	kmovq	%k1, %rax
+	bsfq	%rax, %rcx
+	addq	%rcx, %r9		/* pointer to first special byte */
+	subq	%rdi, %r9		/* %r9 = pos */
+	cmpb	$0x0d, (%rdi, %r9)
+	jne	.Lfc_fail
+	leaq	1(%r9), %rax
+	cmpq	%rsi, %rax
+	jae	.Lfc_fail
+	cmpb	$0x0a, (%rdi, %rax)
+	jne	.Lfc_fail
+	vzeroupper
+	ret
+
+.Lfc_fail:
+	vzeroupper
+.Lfc_zero:
+	xorl	%eax, %eax
+	ret
+	.size hw_http_find_crlf_clean_avx512bw_asm, .-hw_http_find_crlf_clean_avx512bw_asm
+
+/* --------------------------------------------------------------------------
+ * int hw_http_check_rline_avx512bw_asm(const uint8_t *p, size_t n)
+ *   %rdi = p, %rsi = n
+ * Returns 1 if all bytes in p[0..n) satisfy c >= 0x20 && c != 0x7f, else 0.
+ * -------------------------------------------------------------------------- */
+	.p2align 4
+	.global hw_http_check_rline_avx512bw_asm
+	.type hw_http_check_rline_avx512bw_asm, @function
+hw_http_check_rline_avx512bw_asm:
+	testq	%rsi, %rsi
+	jz	.Lrl_ok_plain
+
+	movl	$0x20, %eax
+	vpbroadcastb %eax, %zmm0
+	movl	$0x7f, %eax
+	vpbroadcastb %eax, %zmm1
+
+.Lrl_loop64:
+	cmpq	$64, %rsi
+	jb	.Lrl_tail
+	vpcmpub	$6, (%rdi), %zmm0, %k1	/* 0x20 > byte <=> byte < 0x20 */
+	vpcmpeqb (%rdi), %zmm1, %k2	/* byte == 0x7f */
+	kortestq %k1, %k2
+	jnz	.Lrl_bad
+	addq	$64, %rdi
+	subq	$64, %rsi
+	jmp	.Lrl_loop64
+
+.Lrl_tail:
+	testq	%rsi, %rsi
+	jz	.Lrl_ok
+	movl	$64, %ecx
+	subl	%esi, %ecx
+	movq	$-1, %rax
+	shrq	%cl, %rax
+	kmovq	%rax, %k7
+	vpcmpub	$6, (%rdi), %zmm0, %k1{%k7}
+	vpcmpeqb (%rdi), %zmm1, %k2{%k7}
+	kortestq %k1, %k2
+	jnz	.Lrl_bad
+
+.Lrl_ok:
+	vzeroupper
+.Lrl_ok_plain:
+	movl	$1, %eax
+	ret
+
+.Lrl_bad:
+	vzeroupper
+	xorl	%eax, %eax
+	ret
+	.size hw_http_check_rline_avx512bw_asm, .-hw_http_check_rline_avx512bw_asm
+
+/* --------------------------------------------------------------------------
+ * int hw_http_check_token_avx512bw_asm(const uint8_t *p, size_t n)
+ *   %rdi = p, %rsi = n
+ * Returns 1 if all bytes in p[0..n) are RFC 9110 tchar, else 0.
+ * Uses 2x 16-byte nibble LUTs replicated across 64 bytes (vpshufb + vptestnmb).
+ * -------------------------------------------------------------------------- */
+	.p2align 4
+	.global hw_http_check_token_avx512bw_asm
+	.type hw_http_check_token_avx512bw_asm, @function
+hw_http_check_token_avx512bw_asm:
+	testq	%rsi, %rsi
+	jz	.Ltk_ok_plain
+
+	vmovdqa64 .Lhs_tchar_lo(%rip), %zmm4
+	vmovdqa64 .Lhs_tchar_hi(%rip), %zmm5
+	movl	$0x0f, %eax
+	vpbroadcastb %eax, %zmm6
+
+.Ltk_loop64:
+	cmpq	$64, %rsi
+	jb	.Ltk_tail
+	vmovdqu64 (%rdi), %zmm0
+	vpsrlw	$4, %zmm0, %zmm1
+	vpandd	%zmm6, %zmm0, %zmm2
+	vpandd	%zmm6, %zmm1, %zmm1
+	vpshufb	%zmm2, %zmm4, %zmm2
+	vpshufb	%zmm1, %zmm5, %zmm3
+	vptestnmb %zmm3, %zmm2, %k1
+	kortestq %k1, %k1
+	jnz	.Ltk_bad
+	addq	$64, %rdi
+	subq	$64, %rsi
+	jmp	.Ltk_loop64
+
+.Ltk_tail:
+	testq	%rsi, %rsi
+	jz	.Ltk_ok
+	movl	$64, %ecx
+	subl	%esi, %ecx
+	movq	$-1, %rax
+	shrq	%cl, %rax
+	kmovq	%rax, %k7
+	vmovdqu8 (%rdi), %zmm0{%k7}{z}
+	vpsrlw	$4, %zmm0, %zmm1
+	vpandd	%zmm6, %zmm0, %zmm2
+	vpandd	%zmm6, %zmm1, %zmm1
+	vpshufb	%zmm2, %zmm4, %zmm2
+	vpshufb	%zmm1, %zmm5, %zmm3
+	vptestnmb %zmm3, %zmm2, %k1{%k7}
+	kortestq %k1, %k1
+	jnz	.Ltk_bad
+
+.Ltk_ok:
+	vzeroupper
+.Ltk_ok_plain:
+	movl	$1, %eax
+	ret
+
+.Ltk_bad:
+	vzeroupper
+	xorl	%eax, %eax
+	ret
+	.size hw_http_check_token_avx512bw_asm, .-hw_http_check_token_avx512bw_asm
+
 	.p2align 4
 	.global hw_http_head_end_avx2_asm
 	.type hw_http_head_end_avx2_asm, @function
@@ -306,6 +764,17 @@ hw_http_head_end_avx2_asm:
 	leaq	1(%rdx), %rax
 	ret
 	.size hw_http_head_end_avx2_asm, .-hw_http_head_end_avx2_asm
+
+	.section .rodata
+	.p2align 6
+.Lhs_tchar_lo:
+	.rept 4
+	.byte 0xe8, 0xfc, 0xf8, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xf8, 0xf8, 0xf4, 0x54, 0xd0, 0x54, 0xf4, 0x70
+	.endr
+.Lhs_tchar_hi:
+	.rept 4
+	.byte 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	.endr
 
 .section .note.GNU-stack,"",@progbits
 

@@ -247,6 +247,7 @@ elseif(HW_ARM64_ASM)
     src/common/asm/sha512_arm64.S
     src/common/asm/blake2b_arm64.S
     src/common/asm/base64_arm64.S
+    src/common/asm/ed25519_arm64.S
   )
   set(HW_ASM_CRYPTO_SYM_SOURCES
     src/common/asm/aes_gcm_arm64.S

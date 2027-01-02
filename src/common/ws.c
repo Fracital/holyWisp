@@ -153,6 +153,7 @@ static inline void mask_tail15(uint8_t *dst, const uint8_t *src, size_t rem, uin
 #include <immintrin.h>
 
 #if defined(__linux__) && !defined(HW_NO_ASM)
+extern void hw_ws_mask_avx512bw_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
 extern void hw_ws_mask_avx512_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
 extern void hw_ws_mask_avx2_asm(uint8_t *dst, const uint8_t *src, size_t len, uint32_t m32);
 #else
@@ -205,7 +206,7 @@ __attribute__((target(HW_EVEX512 "avx512f"))) static size_t mask_v64_avx512_run(
 }
 #endif
 
-// 0 = baseline (SSE2), 1 = AVX2, 2 = AVX-512F. Checked once via CPUID + XGETBV (XCR0).
+// 0 = baseline (SSE2), 1 = AVX2, 2 = AVX-512F, 3 = AVX-512F+BW. Checked once via CPUID + XGETBV (XCR0).
 static int cpu_mask_level(void) {
 	unsigned a, b, c, d;
 	if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_OSXSAVE) || !(c & bit_AVX)) return 0;
@@ -214,7 +215,7 @@ static int cpu_mask_level(void) {
 	if ((lo & 6) != 6) return 0;
 	if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
 	// AVX-512 requires XCR0 bits for opmask (5), ZMM_Hi256 (6), Hi16_ZMM (7) = 0xE0 alongside SSE/AVX (0x06).
-	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F)) return 2;
+	if ((lo & 0xe6) == 0xe6 && (b & bit_AVX512F)) return (b & bit_AVX512BW) ? 3 : 2;
 	return (b & bit_AVX2) ? 1 : 0;
 }
 
@@ -234,6 +235,10 @@ static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32
 	if (len >= 64) {
 		int lvl = mask_level();
 #if defined(__linux__) && !defined(HW_NO_ASM)
+		if (lvl >= 3) {
+			hw_ws_mask_avx512bw_asm(dst, src, len, m32);
+			return;
+		}
 		if (lvl >= 2) {
 			hw_ws_mask_avx512_asm(dst, src, len, m32);
 			return;
@@ -420,6 +425,10 @@ void hw_ws_accept_key(const char *key, char out[HW_WS_ACCEPT_LEN + 1]) {
 // ---------------------------------------------------------------------------------- HTTP
 
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+extern size_t hw_http_head_end_avx512bw_asm(const uint8_t *data, size_t len, size_t start);
+extern size_t hw_http_find_crlf_clean_avx512bw_asm(const uint8_t *p, size_t n);
+extern int hw_http_check_rline_avx512bw_asm(const uint8_t *p, size_t n);
+extern int hw_http_check_token_avx512bw_asm(const uint8_t *p, size_t n);
 extern size_t hw_http_head_end_avx2_asm(const uint8_t *data, size_t len, size_t start);
 #endif
 #if defined(__aarch64__) && !defined(HW_NO_ASM)
@@ -432,7 +441,11 @@ size_t hw_http_head_end(const uint8_t *data, size_t len, size_t from) {
 	if (i >= len) return 0;
 #if defined(__x86_64__)
 #if defined(__ELF__) && !defined(HW_NO_ASM)
-	if (len - i >= 32 && mask_level() >= 1) return hw_http_head_end_avx2_asm(data, len, i);
+	if (len - i >= 32) {
+		int lvl = mask_level();
+		if (lvl >= 3) return hw_http_head_end_avx512bw_asm(data, len, i);
+		if (lvl >= 1) return hw_http_head_end_avx2_asm(data, len, i);
+	}
 #endif
 	if (len >= 19 && i + 16 <= len) {
 		const __m128i nl = _mm_set1_epi8('\n');
@@ -562,14 +575,40 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 
 	const char *p = (const char *)data;
 	const char *end = p + head;
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+	int use_avx512bw = mask_level() >= 3;
+#endif
 	// Request line: METHOD SP PATH SP HTTP/1.1 CRLF
-	const char *eol = memchr(p, '\n', (size_t)(end - p));
+	const char *eol;
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+	if (use_avx512bw) {
+		size_t rel = hw_http_find_crlf_clean_avx512bw_asm((const uint8_t *)p, (size_t)(end - p));
+		if (rel == 0) return HW_ERR_PROTOCOL;
+		eol = p + rel;
+	} else {
+		eol = memchr(p, '\n', (size_t)(end - p));
+		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
+	}
+#else
+	eol = memchr(p, '\n', (size_t)(end - p));
 	if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
+#endif
 	size_t rline_len = (size_t)(eol - 1 - p);
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+	if (use_avx512bw && rline_len >= 32) {
+		if (!hw_http_check_rline_avx512bw_asm((const uint8_t *)p, rline_len)) return HW_ERR_PROTOCOL;
+	} else {
+		for (size_t i = 0; i < rline_len; i++) {
+			unsigned char c = (unsigned char)p[i];
+			if (c < 0x20 || c == 0x7f) return HW_ERR_PROTOCOL;
+		}
+	}
+#else
 	for (size_t i = 0; i < rline_len; i++) {
 		unsigned char c = (unsigned char)p[i];
 		if (c < 0x20 || c == 0x7f) return HW_ERR_PROTOCOL;
 	}
+#endif
 	const char *sp1 = memchr(p, ' ', rline_len);
 	if (!sp1) return HW_ERR_PROTOCOL;
 	const char *sp2 = memchr(sp1 + 1, ' ', (size_t)((p + rline_len) - (sp1 + 1)));
@@ -599,8 +638,21 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 	int upgrade = 0, connection = 0, version13 = 0, host_count = 0;
 	p = eol + 1;
 	while (p < end) {
+		int line_clean = 0;
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+		if (use_avx512bw) {
+			size_t rel = hw_http_find_crlf_clean_avx512bw_asm((const uint8_t *)p, (size_t)(end - p));
+			if (rel == 0) return HW_ERR_PROTOCOL;
+			eol = p + rel;
+			line_clean = 1;
+		} else {
+			eol = memchr(p, '\n', (size_t)(end - p));
+			if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
+		}
+#else
 		eol = memchr(p, '\n', (size_t)(end - p));
 		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
+#endif
 		size_t line_len = (size_t)(eol - p - 1);
 		if (line_len == 0) {
 			if (eol + 1 != end) return HW_ERR_PROTOCOL; // bare-LF/extra lines before \r\n\r\n
@@ -613,13 +665,25 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 		if (!colon) return HW_ERR_PROTOCOL;
 		size_t name_len = (size_t)(colon - p);
 		if (name_len == 0 || name_len >= sizeof(req->headers[0].name)) return HW_ERR_PROTOCOL;
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+		if (use_avx512bw && name_len >= 16) {
+			if (!hw_http_check_token_avx512bw_asm((const uint8_t *)p, name_len)) return HW_ERR_PROTOCOL;
+		} else {
+			for (size_t i = 0; i < name_len; i++) {
+				if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
+			}
+		}
+#else
 		for (size_t i = 0; i < name_len; i++) {
 			if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
 		}
+#endif
 		const char *value = colon + 1;
 		size_t value_len = line_len - name_len - 1;
 		// A NUL would end the stored string early, a CR is a line end to some parsers.
-		if (memchr(value, '\0', value_len) || memchr(value, '\r', value_len)) return HW_ERR_PROTOCOL;
+		if (!line_clean && (memchr(value, '\0', value_len) || memchr(value, '\r', value_len))) {
+			return HW_ERR_PROTOCOL;
+		}
 		if (req->header_count >= HW_HTTP_MAX_HEADERS) return HW_ERR_PROTOCOL;
 		hw_http_header *h = &req->headers[req->header_count++];
 		memcpy(h->name, p, name_len);
