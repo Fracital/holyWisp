@@ -1210,10 +1210,13 @@ int hw_node_docs_extract_html_text(const char *html, char *title_out, size_t tit
 			p++;
 			continue;
 		}
-		(void)hw_buf_append_u8(text_out, (uint8_t)*p);
-		prev_ws = 0;
-		prev_nl = 0;
-		p++;
+		const char *run = p;
+		while (*p && *p != '<' && *p != '&' && *p != '\r' && *p != '\n' && *p != ' ' && *p != '\t') p++;
+		if (p > run) {
+			(void)hw_buf_append(text_out, run, (size_t)(p - run));
+			prev_ws = 0;
+			prev_nl = 0;
+		}
 	}
 
 	if (hw_buf_append_u8(text_out, 0) != 0) return -1;

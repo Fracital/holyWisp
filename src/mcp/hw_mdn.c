@@ -1300,7 +1300,10 @@ static void html_extract_pre_blocks(const char *html, char blocks[][1024], size_
 				decode_html_entity(&q, &tmp);
 				continue;
 			}
-			(void)hw_buf_append_u8(&tmp, (uint8_t)*q++);
+			const char *run = q;
+			size_t rem = 1000u - tmp.len;
+			while (q < end && (size_t)(q - run) < rem && *q != '<' && *q != '&') q++;
+			if (q > run) (void)hw_buf_append(&tmp, run, (size_t)(q - run));
 		}
 		while (tmp.len > 0 &&
 		       (tmp.data[tmp.len - 1] == '\n' || tmp.data[tmp.len - 1] == '\r' || tmp.data[tmp.len - 1] == ' ')) {
