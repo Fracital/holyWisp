@@ -16,6 +16,8 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <libgen.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -101,23 +103,43 @@ static int get_disk_free_gb(const char *path) {
 }
 
 static int rm_rf(const char *path) {
-	struct stat st;
-	if (lstat(path, &st) != 0) return 0;
-	if (S_ISDIR(st.st_mode)) {
-		DIR *d = opendir(path);
-		if (d) {
-			struct dirent *de;
-			while ((de = readdir(d)) != NULL) {
-				if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-				char child[1024];
-				snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
-				(void)rm_rf(child);
-			}
-			closedir(d);
-		}
-		return rmdir(path);
+	int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (dfd < 0) {
+		if (errno == ENOTDIR || errno == ELOOP) return unlink(path);
+		return 0;
 	}
-	return unlink(path);
+	DIR *d = fdopendir(dfd);
+	if (!d) {
+		close(dfd);
+		return -1;
+	}
+	size_t plen = strlen(path);
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		const char *nm = de->d_name;
+		if (nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'))) continue;
+		size_t nlen = strlen(nm);
+		if (plen + 1 + nlen >= 1024) continue;
+		char child[1024];
+		memcpy(child, path, plen);
+		child[plen] = '/';
+		memcpy(child + plen + 1, nm, nlen + 1);
+		if (de->d_type == DT_DIR) {
+			(void)rm_rf(child);
+		} else if (de->d_type != DT_UNKNOWN) {
+			(void)unlink(child);
+		} else {
+			struct stat st;
+			if (lstat(child, &st) == 0) {
+				if (S_ISDIR(st.st_mode))
+					(void)rm_rf(child);
+				else
+					(void)unlink(child);
+			}
+		}
+	}
+	closedir(d);
+	return rmdir(path);
 }
 
 static int du_mb(const char *path) {
@@ -292,13 +314,20 @@ static int inspect_wt_inner(const char *abs, hw_buf *fields_out, char *branch_ou
 			fclose(gf);
 		}
 	}
+	size_t gdlen = strlen(gitdir);
 	char probe[700];
-	snprintf(probe, sizeof(probe), "%s/rebase-merge", gitdir);
-	int reb = path_exists(probe);
-	snprintf(probe, sizeof(probe), "%s/rebase-apply", gitdir);
-	reb = reb || path_exists(probe);
-	snprintf(probe, sizeof(probe), "%s/MERGE_HEAD", gitdir);
-	int mrg = path_exists(probe);
+	int reb = 0, mrg = 0;
+	if (gdlen + 16 < sizeof(probe)) {
+		memcpy(probe, gitdir, gdlen);
+		memcpy(probe + gdlen, "/rebase-merge", 14);
+		reb = path_exists(probe);
+		if (!reb) {
+			memcpy(probe + gdlen, "/rebase-apply", 14);
+			reb = path_exists(probe);
+		}
+		memcpy(probe + gdlen, "/MERGE_HEAD", 12);
+		mrg = path_exists(probe);
+	}
 	if (rebase_out) *rebase_out = reb;
 
 	int total_mb = 0;

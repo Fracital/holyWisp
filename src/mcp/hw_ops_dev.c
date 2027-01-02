@@ -136,17 +136,26 @@ static void reap_if_child(int pid) {
 }
 
 static int read_file_buf(const char *path, hw_buf *out) {
-	FILE *fp = fopen(path, "rb");
-	if (!fp) return -1;
-	char tmp[4096];
-	size_t n;
-	while ((n = fread(tmp, 1, sizeof(tmp), fp)) > 0) {
-		if (hw_buf_append(out, tmp, n) != 0) {
-			fclose(fp);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	char tmp[8192];
+	for (;;) {
+		ssize_t n = read(fd, tmp, sizeof(tmp));
+		if (n > 0) {
+			if (hw_buf_append(out, tmp, (size_t)n) != 0) {
+				close(fd);
+				return -1;
+			}
+		} else if (n == 0) {
+			break;
+		} else if (errno == EINTR) {
+			continue;
+		} else {
+			close(fd);
 			return -1;
 		}
 	}
-	fclose(fp);
+	close(fd);
 	buf_nul(out);
 	return 0;
 }
@@ -428,45 +437,71 @@ static const char *find_holywisp_bin(void) {
 	return "holywisp";
 }
 
-static void tail_log_json(const char *raw, int max_lines, hw_buf *out) {
-	int cap = 64, cnt = 0;
-	char **lines = malloc((size_t)cap * sizeof(char *));
-	if (!lines) {
+typedef struct log_slice {
+	const char *ptr;
+	size_t len;
+} log_slice;
+
+static int tail_log_json(const char *raw, int max_lines, hw_buf *out) {
+	if (max_lines <= 0 || !raw || !*raw) {
 		buf_puts(out, "[]");
-		return;
+		return 0;
 	}
-	const char *p = raw ? raw : "";
+	size_t cap = (size_t)max_lines;
+	log_slice *ring = malloc(cap * sizeof(*ring));
+	if (!ring) {
+		buf_puts(out, "[]");
+		return 0;
+	}
+	size_t head = 0, cnt = 0;
+	size_t total_nonempty = 0;
+	const char *p = raw;
 	while (*p) {
 		const char *nl = strchr(p, '\n');
 		size_t len = nl ? (size_t)(nl - p) : strlen(p);
 		if (len > 0 && p[len - 1] == '\r') len--;
-		char *copy = malloc(len + 1);
-		if (!copy) break;
-		memcpy(copy, p, len);
-		copy[len] = '\0';
-		if (cnt == cap) {
-			cap *= 2;
-			char **nl_arr = realloc(lines, (size_t)cap * sizeof(char *));
-			if (!nl_arr) {
-				free(copy);
-				break;
-			}
-			lines = nl_arr;
+		if (cnt < cap) {
+			ring[(head + cnt) % cap].ptr = p;
+			ring[(head + cnt) % cap].len = len;
+			cnt++;
+		} else {
+			ring[head].ptr = p;
+			ring[head].len = len;
+			head = (head + 1u) % cap;
 		}
-		lines[cnt++] = copy;
+		if (len > 0) total_nonempty = cnt;
+		else if (cnt == cap) {
+			/* Trailing empty lines trimmed below. */
+		}
 		if (!nl) break;
 		p = nl + 1;
 	}
-	while (cnt > 0 && lines[cnt - 1][0] == '\0') free(lines[--cnt]);
-	int start = cnt > max_lines ? cnt - max_lines : 0;
+	(void)total_nonempty;
+	while (cnt > 0 && ring[(head + cnt - 1u) % cap].len == 0) cnt--;
 	buf_puts(out, "[");
-	for (int i = start; i < cnt; i++) {
-		if (i > start) buf_puts(out, ",");
-		hw_dt_buf_append_json_str(out, lines[i]);
+	char stack_line[1024];
+	for (size_t i = 0; i < cnt; i++) {
+		if (i > 0) buf_puts(out, ",");
+		log_slice sl = ring[(head + i) % cap];
+		if (sl.len < sizeof(stack_line)) {
+			memcpy(stack_line, sl.ptr, sl.len);
+			stack_line[sl.len] = '\0';
+			hw_dt_buf_append_json_str(out, stack_line);
+		} else {
+			char *heap_line = malloc(sl.len + 1);
+			if (heap_line) {
+				memcpy(heap_line, sl.ptr, sl.len);
+				heap_line[sl.len] = '\0';
+				hw_dt_buf_append_json_str(out, heap_line);
+				free(heap_line);
+			} else {
+				buf_puts(out, "\"\"");
+			}
+		}
 	}
 	buf_puts(out, "]");
-	for (int i = 0; i < cnt; i++) free(lines[i]);
-	free(lines);
+	free(ring);
+	return (int)cnt;
 }
 
 int hw_ops_dev_start(const char *args_json, hw_buf *out, int *is_error) {
@@ -894,26 +929,8 @@ int hw_ops_dev_logs(const char *args_json, hw_buf *out, int *is_error) {
 
 	hw_buf ljson;
 	hw_buf_init(&ljson);
-	tail_log_json(txt, lines, &ljson);
+	int lcnt = tail_log_json(txt, lines, &ljson);
 	buf_nul(&ljson);
-
-	// Count lines in JSON array cheaply.
-	int lcnt = 0;
-	if (ljson.len > 2) {
-		// Count newlines? No, count escaped strings via a separate pass or just re-split.
-		const char *p = txt;
-		int total = 0;
-		while (*p) {
-			const char *nl = strchr(p, '\n');
-			if (!nl) {
-				if (*p) total++;
-				break;
-			}
-			total++;
-			p = nl + 1;
-		}
-		lcnt = total < lines ? total : lines;
-	}
 
 	buf_puts(out, "{\"ok\":true,\"id\":");
 	hw_dt_buf_append_json_str(out, m.id);
