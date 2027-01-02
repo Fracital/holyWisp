@@ -468,8 +468,13 @@ static int buf_json_str_n(hw_buf *b, const char *s, size_t max_len) {
 			if (hw_buf_append(b, ubuf, 6) != 0) return -1;
 			i++;
 		} else if (c < 0x80) {
-			if (hw_buf_append_u8(b, c) != 0) return -1;
-			i++;
+			size_t run = i;
+			while (i < slen) {
+				unsigned char rc = (unsigned char)s[i];
+				if (rc < 0x20u || rc >= 0x80u || rc == '"' || rc == '\\') break;
+				i++;
+			}
+			if (hw_buf_append(b, s + run, i - run) != 0) return -1;
 		} else {
 			// Pass valid UTF-8 sequences through intact; replace truncated/invalid bytes with '?'.
 			size_t seq_len = 0;

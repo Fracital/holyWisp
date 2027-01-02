@@ -1086,7 +1086,9 @@ static size_t rf_header_cb(const char *ptr, size_t size, size_t nmemb, void *use
 		rf_resp_reset_headers(r);
 		return total;
 	}
-	if (strncasecmp(line, "Retry-After:", 12) == 0) {
+	unsigned char h0 = (unsigned char)line[0];
+	if (h0 >= 'A' && h0 <= 'Z') h0 = (unsigned char)(h0 + 32);
+	if (h0 == 'r' && strncasecmp(line, "Retry-After:", 12) == 0) {
 		const char *v = skip_ws(line + 12);
 		if (isdigit((unsigned char)*v)) {
 			errno = 0;
@@ -1100,7 +1102,7 @@ static size_t rf_header_cb(const char *ptr, size_t size, size_t nmemb, void *use
 			long secs = parse_http_date_delta_s(v);
 			if (secs >= 0) r->retry_after_s = secs;
 		}
-	} else if (strncasecmp(line, "X-RateLimit-Reset:", 18) == 0) {
+	} else if (h0 == 'x' && strncasecmp(line, "X-RateLimit-Reset:", 18) == 0) {
 		if (r->retry_after_s < 0) {
 			const char *v = skip_ws(line + 18);
 			if (isdigit((unsigned char)*v)) {
@@ -1121,21 +1123,21 @@ static size_t rf_header_cb(const char *ptr, size_t size, size_t nmemb, void *use
 				}
 			}
 		}
-	} else if (strncasecmp(line, "Content-Type:", 13) == 0) {
+	} else if (h0 == 'c' && strncasecmp(line, "Content-Type:", 13) == 0) {
 		const char *v = skip_ws(line + 13);
 		snprintf(r->content_type, sizeof(r->content_type), "%.127s", v);
-	} else if (strncasecmp(line, "Content-Encoding:", 17) == 0) {
+	} else if (h0 == 'c' && strncasecmp(line, "Content-Encoding:", 17) == 0) {
 		const char *v = skip_ws(line + 17);
 		snprintf(r->content_encoding, sizeof(r->content_encoding), "%.63s", v);
-	} else if (strncasecmp(line, "ETag:", 5) == 0) {
+	} else if (h0 == 'e' && strncasecmp(line, "ETag:", 5) == 0) {
 		const char *v = skip_ws(line + 5);
 		snprintf(r->etag, sizeof(r->etag), "%.127s", v);
-	} else if (strncasecmp(line, "Last-Modified:", 14) == 0) {
+	} else if (h0 == 'l' && strncasecmp(line, "Last-Modified:", 14) == 0) {
 		const char *v = skip_ws(line + 14);
 		snprintf(r->last_modified, sizeof(r->last_modified), "%.63s", v);
-	} else if (strncasecmp(line, "Cache-Control:", 14) == 0) {
+	} else if (h0 == 'c' && strncasecmp(line, "Cache-Control:", 14) == 0) {
 		parse_cache_control(skip_ws(line + 14), r);
-	} else if (strncasecmp(line, "Age:", 4) == 0) {
+	} else if (h0 == 'a' && strncasecmp(line, "Age:", 4) == 0) {
 		const char *v = skip_ws(line + 4);
 		if (isdigit((unsigned char)*v)) {
 			errno = 0;
@@ -1146,14 +1148,14 @@ static size_t rf_header_cb(const char *ptr, size_t size, size_t nmemb, void *use
 				r->cache_age_s = secs;
 			}
 		}
-	} else if (strncasecmp(line, "Expires:", 8) == 0) {
+	} else if (h0 == 'e' && strncasecmp(line, "Expires:", 8) == 0) {
 		const char *v = skip_ws(line + 8);
 		long secs = parse_http_date_delta_s(v);
 		// RFC 9111 section 5.3: invalid Expires values (especially "0" or "-1") mean already expired.
 		r->expires_delta_s = (secs >= 0) ? secs : 0;
-	} else if (strncasecmp(line, "Transfer-Encoding:", 18) == 0) {
+	} else if (h0 == 't' && strncasecmp(line, "Transfer-Encoding:", 18) == 0) {
 		if (header_has_token(skip_ws(line + 18), "chunked")) r->chunked = 1;
-	} else if (strncasecmp(line, "Location:", 9) == 0) {
+	} else if (h0 == 'l' && strncasecmp(line, "Location:", 9) == 0) {
 		const char *v = skip_ws(line + 9);
 		size_t vlen = strlen(v);
 		if (vlen > 0 && vlen < sizeof(r->location)) {
@@ -1162,7 +1164,7 @@ static size_t rf_header_cb(const char *ptr, size_t size, size_t nmemb, void *use
 			r->header_error = 1;
 			return 0;
 		}
-	} else if (strncasecmp(line, "Content-Length:", 15) == 0) {
+	} else if (h0 == 'c' && strncasecmp(line, "Content-Length:", 15) == 0) {
 		const char *v = skip_ws(line + 15);
 		if (isdigit((unsigned char)*v)) {
 			errno = 0;
