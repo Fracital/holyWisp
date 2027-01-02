@@ -757,7 +757,7 @@ static int serve_config_json(const roblox_portal_state *st, const hw_app_http_re
 	size_t len = (size_t)n;
 	if (req && strcmp(req->method, "HEAD") == 0) {
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		resp->head_content_length = (uint64_t)len;
 		resp->has_head_len = 1;
 	} else {
@@ -917,7 +917,7 @@ static int serve_trending_json(roblox_portal_state *st, const hw_app_http_req *r
 	}
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	add_security_headers(resp, 0);
 	add_hdr(resp, "Cache-Control: public, max-age=60");
 	if (strcmp(req->method, "GET") == 0) {

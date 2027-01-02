@@ -1358,7 +1358,7 @@ static int handle_omni_bundle(omni_state *st, const hw_app_http_req *req, hw_app
 			} else {
 				resp->status = 200;
 			}
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+			memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 			add_extra_header(resp, etag_hdr);
 			add_extra_header(resp, cc);
 			add_extra_header(resp, "Accept-Ranges: bytes");
@@ -1494,7 +1494,7 @@ static int handle_omni_bundle(omni_state *st, const hw_app_http_req *req, hw_app
 	} else {
 		resp->status = 200;
 	}
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	add_extra_header(resp, etag_hdr);
 	add_extra_header(resp, cc);
 	add_extra_header(resp, "Accept-Ranges: bytes");

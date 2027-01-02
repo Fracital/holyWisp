@@ -274,7 +274,7 @@ static void rp_add_cors_headers(hw_app_http_resp *resp) {
 
 static int rp_send_json(hw_app_http_resp *resp, int status, const char *data, size_t len, int is_head) {
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	rp_add_cors_headers(resp);
 	if (is_head) {
 		resp->head_content_length = (uint64_t)len;

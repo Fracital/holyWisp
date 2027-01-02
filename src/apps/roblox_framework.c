@@ -1769,14 +1769,14 @@ static int framework_handle_http(void *inst, const hw_app_http_req *req, hw_app_
 			return 1;
 		}
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		apply_framework_headers(req, resp, false, false);
 		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
 			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "ETag: %s", etag);
 		}
 	} else {
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		apply_framework_headers(req, resp, false, true);
 	}
 	resp_add_request_id(resp, ctx.request_id);

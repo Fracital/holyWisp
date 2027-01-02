@@ -5346,7 +5346,7 @@ static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *r
 		size_t cached_len = 0;
 		if (thumb_cache_read(cache_path, NULL, &cached_len)) {
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+			memcpy(resp->content_type, "image/png", sizeof("image/png"));
 			if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
 				snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
 				         "Cache-Control: public, max-age=86400");
@@ -5360,7 +5360,7 @@ static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *r
 		size_t cached_len = 0;
 		if (thumb_cache_read(cache_path, &cached, &cached_len)) {
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+			memcpy(resp->content_type, "image/png", sizeof("image/png"));
 			if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
 				snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
 				         "Cache-Control: public, max-age=86400");
@@ -5377,7 +5377,7 @@ static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *r
 	if (fetch_real_roblox_thumb(id_str, is_icon, &real_png) == 0 && real_png.data && real_png.len >= 24u) {
 		thumb_cache_write(cache_path, real_png.data, real_png.len);
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+		memcpy(resp->content_type, "image/png", sizeof("image/png"));
 		if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
 			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
 			         "Cache-Control: public, max-age=86400");
@@ -5401,7 +5401,7 @@ static int handle_game_thumbnail(const hw_app_http_req *req, hw_app_http_resp *r
 	parse_thumb_size(req->query, &w, &h);
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+	memcpy(resp->content_type, "image/png", sizeof("image/png"));
 	if (resp->extra_header_count < HW_APP_MAX_HEADERS) {
 		snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE,
 		         "Cache-Control: public, max-age=300");

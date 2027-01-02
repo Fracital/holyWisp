@@ -223,7 +223,7 @@ static void resp_add_header(hw_app_http_resp *resp, const char *line) {
 
 static int resp_json_buf(hw_app_http_resp *resp, int status, const hw_buf *b) {
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	resp_add_header(resp, "Cache-Control: no-store");
 	resp_add_header(resp, "X-Content-Type-Options: nosniff");
 	if (hw_buf_avail(b) > 0) {
@@ -4161,7 +4161,7 @@ static int oc_resp_std_ver(hw_app_http_resp *resp, const oc_ds_version *v, int a
 		return rc;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	resp_add_header(resp, "Cache-Control: no-store");
 	resp_add_header(resp, "X-Content-Type-Options: nosniff");
 	if (v->value && v->value_len > 0) {

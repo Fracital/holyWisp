@@ -1062,7 +1062,7 @@ static int serve_local_template_place(int64_t asset_id, const hw_app_http_req *r
 
 	char hdr_rule[128];
 	snprintf(hdr_rule, sizeof(hdr_rule), "X-Roblox-Upstream-Rule: %s", rule_name);
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+	memcpy(resp->content_type, "application/octet-stream", sizeof("application/octet-stream"));
 	add_hdr(resp, "Cache-Control: no-store");
 	add_hdr(resp, hdr_rule);
 	add_hdr(resp, cache_hdr);
@@ -1649,7 +1649,8 @@ static int serve_fallback_wasm_loader(const hw_app_http_req *req, hw_app_http_re
 	resp->file_size = 0;
 	resp->extra_header_count = 0;
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/javascript; charset=utf-8");
+	memcpy(resp->content_type, "application/javascript; charset=utf-8",
+	       sizeof("application/javascript; charset=utf-8"));
 	add_security_headers(resp, 0);
 	add_hdr(resp, "Cache-Control: public, max-age=300");
 	char hdr_rule[128];
@@ -1755,7 +1756,7 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 		add_hdr(resp, "X-Roblox-Local-Stub: policy");
 		if (mb == HW_ROBLOX_WEB_METHOD_HEAD) {
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+			memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 			resp->head_content_length = (uint64_t)(sizeof(K_POLICY_JSON) - 1);
 			resp->has_head_len = 1;
 		} else {
@@ -2419,7 +2420,7 @@ static int serve_config_json(const roblox_web_state *st, const hw_app_http_req *
 	size_t total = (size_t)(pos + tail);
 	if (req && strcmp(req->method, "HEAD") == 0) {
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 		resp->head_content_length = (uint64_t)total;
 		resp->has_head_len = 1;
 	} else {
@@ -2599,7 +2600,7 @@ static int serve_studio_login_ashx(const roblox_web_state *st, const hw_app_http
 	add_security_headers(resp, 0);
 	add_cors_headers_if_allowed(st, req, resp);
 	add_hdr(resp, "Cache-Control: no-store");
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+	memcpy(resp->content_type, "text/plain; charset=utf-8", sizeof("text/plain; charset=utf-8"));
 
 	if (strcasecmp(req->path, "/login/logout.ashx") == 0) {
 		char cookie_hdr[256];
@@ -2890,7 +2891,7 @@ static int roblox_web_on_http(void *state, const hw_app_http_req *req, hw_app_ht
 		int rc = serve_contained_file(st->static_dir, "index.html", req, resp, 1, 0);
 		if (rc == 1) return 1;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+		memcpy(resp->content_type, "text/html; charset=utf-8", sizeof("text/html; charset=utf-8"));
 		add_security_headers(resp, 1);
 		if (strcmp(req->method, "HEAD") == 0) {
 			resp->head_content_length = (uint64_t)(sizeof(K_FALLBACK_SHELL_HTML) - 1);

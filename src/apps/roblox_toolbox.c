@@ -221,7 +221,7 @@ static int send_buf(hw_app_http_resp *resp, int status, const char *ct, const hw
 
 static int send_options_ok(hw_app_http_resp *resp) {
 	resp->status = 204;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; charset=utf-8");
+	memcpy(resp->content_type, "text/plain; charset=utf-8", sizeof("text/plain; charset=utf-8"));
 	add_extra_header(resp, "Access-Control-Allow-Origin: *");
 	add_extra_header(resp, "Access-Control-Allow-Methods: GET, POST, DELETE, HEAD, OPTIONS");
 	add_extra_header(resp, "Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-TOKEN");

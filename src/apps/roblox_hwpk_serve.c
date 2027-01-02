@@ -1658,7 +1658,7 @@ static int resp_set_json_for_req(const hw_app_http_req *req, hw_app_http_resp *r
 	if (req_is_head(req)) {
 		size_t len = json ? strlen(json) : 0;
 		resp->status = status;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json");
+		memcpy(resp->content_type, "application/json", sizeof("application/json"));
 		resp->has_head_len = 1;
 		resp->head_content_length = (uint64_t)len;
 		return hw_app_http_resp_set_body(resp, "", 0) == 0 ? 1 : -1;
@@ -1952,7 +1952,7 @@ static int send_ranged_payload(const hw_app_http_req *req, hw_app_http_resp *res
 	if (range_hdr && range_hdr[0]) {
 		if (parse_byte_range(range_hdr, total, &rstart, &rend) != 0) {
 			resp->status = 416;
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json");
+			memcpy(resp->content_type, "application/json", sizeof("application/json"));
 			resp_add_hdr(resp, "Content-Range: bytes */%" PRIu64, total);
 			if (req_is_head(req)) {
 				resp->has_head_len = 1;
@@ -2605,7 +2605,7 @@ static int handle_pack(hwpk_serve_state *st, const hw_app_http_req *req, const c
 		if (parse_byte_range(range_hdr, total, &rstart, &rend) != 0) {
 			pthread_rwlock_unlock(&st->rw);
 			resp->status = 416;
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json");
+			memcpy(resp->content_type, "application/json", sizeof("application/json"));
 			resp_add_cors(resp);
 			resp_add_hdr(resp, "Content-Range: bytes */%" PRIu64, total);
 			if (req_is_head(req)) {
@@ -2634,7 +2634,7 @@ static int handle_pack(hwpk_serve_state *st, const hw_app_http_req *req, const c
 		resp_add_hdr(resp, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%" PRIu64, rstart, rend, total);
 	}
 	resp->status = is_range ? 206 : 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+	memcpy(resp->content_type, "application/octet-stream", sizeof("application/octet-stream"));
 
 	if (req_is_head(req)) {
 		pthread_rwlock_unlock(&st->rw);

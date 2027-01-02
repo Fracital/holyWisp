@@ -678,7 +678,7 @@ static int handle_healthz(health_state *st, const hw_app_http_req *req, hw_app_h
 	}
 
 	resp->status = ready ? 200 : 503;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json");
+	memcpy(resp->content_type, "application/json", sizeof("application/json"));
 	add_security_headers(resp);
 	int rc = is_head ? hw_app_http_resp_set_body(resp, "", 0) : hw_app_http_resp_set_body(resp, b.data, b.len);
 	hw_buf_free(&b);
@@ -749,7 +749,8 @@ static int handle_metrics(health_state *st, const hw_app_http_req *req, hw_app_h
 	}
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; version=0.0.4; charset=utf-8");
+	memcpy(resp->content_type, "text/plain; version=0.0.4; charset=utf-8",
+	       sizeof("text/plain; version=0.0.4; charset=utf-8"));
 	add_security_headers(resp);
 	int rc = is_head ? hw_app_http_resp_set_body(resp, "", 0) : hw_app_http_resp_set_body(resp, b.data, b.len);
 	hw_buf_free(&b);
