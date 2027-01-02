@@ -85,8 +85,12 @@ static int path_exists(const char *p) {
 static int strcasestr_bool(const char *hay, const char *needle) {
 	if (!hay || !needle || !needle[0]) return 0;
 	size_t nl = strlen(needle);
+	unsigned char n0 = (unsigned char)needle[0];
+	unsigned char fl = (n0 >= 'A' && n0 <= 'Z') ? (unsigned char)(n0 + 32) : n0;
 	for (const char *p = hay; *p; p++) {
-		if (strncasecmp(p, needle, nl) == 0) return 1;
+		unsigned char c = (unsigned char)*p;
+		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+		if (c == fl && strncasecmp(p, needle, nl) == 0) return 1;
 	}
 	return 0;
 }

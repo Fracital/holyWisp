@@ -417,6 +417,10 @@ static int skip_comment(xml_src *s) {
 			return 0;
 		} else {
 			dashes = 0;
+			if (s->pos < s->len) {
+				const uint8_t *d = memchr(s->buf + s->pos, '-', s->len - s->pos);
+				s->pos = d ? (size_t)(d - s->buf) : s->len;
+			}
 		}
 	}
 }
@@ -429,6 +433,10 @@ static int skip_pi(xml_src *s) {
 		if (ch < 0) return -1;
 		if (prev == '?' && ch == '>') return 0;
 		prev = ch;
+		if (ch != '?' && s->pos < s->len) {
+			const uint8_t *q = memchr(s->buf + s->pos, '?', s->len - s->pos);
+			s->pos = q ? (size_t)(q - s->buf) : s->len;
+		}
 	}
 }
 
@@ -510,18 +518,28 @@ static int handle_bang(xml_src *s, hw_buf *cdata_out) {
 	return 0;
 }
 
-static int is_name_char(int ch) {
-	if (ch < 0) return 0;
-	return isalnum(ch) || ch == '_' || ch == '-' || ch == ':' || ch == '.';
-}
-
 static int read_tag_name(xml_src *s, char *out, size_t cap) {
+	static const uint8_t NAME_CHAR[256] = {
+	    ['-'] = 1, ['.'] = 1, ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1,
+	    ['8'] = 1, ['9'] = 1, [':'] = 1, ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1,
+	    ['H'] = 1, ['I'] = 1, ['J'] = 1, ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1,
+	    ['R'] = 1, ['S'] = 1, ['T'] = 1, ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1, ['_'] = 1,
+	    ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
+	    ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
+	    ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+	};
 	size_t n = 0;
 	for (;;) {
-		int ch = src_peek(s);
-		if (!is_name_char(ch)) break;
-		(void)src_get(s);
-		if (n + 1 < cap) out[n++] = (char)ch;
+		while (s->pos < s->len) {
+			uint8_t c = s->buf[s->pos];
+			if (!NAME_CHAR[c]) {
+				if (cap > 0) out[n] = '\0';
+				return n > 0 ? 0 : -1;
+			}
+			s->pos++;
+			if (n + 1 < cap) out[n++] = (char)c;
+		}
+		if (!src_refill(s)) break;
 	}
 	if (cap > 0) out[n] = '\0';
 	return n > 0 ? 0 : -1;
