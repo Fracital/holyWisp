@@ -30,16 +30,18 @@ static int ensure_dir(const char *dir) {
 
 static hw_env_node *find_node_mut(hw_env_pool *pool, const char *node_id) {
 	if (!pool || !node_id || node_id[0] == '\0') return NULL;
+	char c0 = node_id[0];
 	for (size_t i = 0; i < pool->node_count; i++) {
-		if (strcmp(pool->nodes[i].node_id, node_id) == 0) return &pool->nodes[i];
+		if (pool->nodes[i].node_id[0] == c0 && strcmp(pool->nodes[i].node_id, node_id) == 0) return &pool->nodes[i];
 	}
 	return NULL;
 }
 
 static const hw_env_node *find_node(const hw_env_pool *pool, const char *node_id) {
 	if (!pool || !node_id || node_id[0] == '\0') return NULL;
+	char c0 = node_id[0];
 	for (size_t i = 0; i < pool->node_count; i++) {
-		if (strcmp(pool->nodes[i].node_id, node_id) == 0) return &pool->nodes[i];
+		if (pool->nodes[i].node_id[0] == c0 && strcmp(pool->nodes[i].node_id, node_id) == 0) return &pool->nodes[i];
 	}
 	return NULL;
 }
@@ -58,34 +60,78 @@ static int action_key_equal(const hw_env_action_key *a, const hw_env_action_key 
 	       memcmp(a->cmd_hash, b->cmd_hash, 32) == 0;
 }
 
+static ssize_t read_file_small(const char *path, char *buf, size_t cap) {
+	if (!path || !buf || cap < 2) return -1;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return -1;
+	size_t total = 0;
+	while (total + 1 < cap) {
+		ssize_t r = read(fd, buf + total, cap - 1 - total);
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			return -1;
+		}
+		if (r == 0) break;
+		total += (size_t)r;
+	}
+	close(fd);
+	buf[total] = '\0';
+	return (ssize_t)total;
+}
+
+static size_t fmt_u64_buf(uint64_t val, char out[21]) {
+	char rev[20];
+	size_t n = 0;
+	do {
+		rev[n++] = (char)('0' + (val % 10u));
+		val /= 10u;
+	} while (val > 0);
+	for (size_t i = 0; i < n; i++) out[i] = rev[n - 1 - i];
+	out[n] = '\0';
+	return n;
+}
+
 static int read_boot_gen(const char *epoch_path, uint32_t *out) {
 	*out = 0;
-	FILE *f = fopen(epoch_path, "r");
-	if (!f) return (errno == ENOENT) ? 0 : -1;
+	char buf[32];
+	ssize_t n = read_file_small(epoch_path, buf, sizeof(buf));
+	if (n < 0) return (errno == ENOENT) ? 0 : -1;
+	const char *p = buf;
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+	if (*p < '0' || *p > '9') return -1;
 	unsigned long val = 0;
-	int ok = (fscanf(f, "%lu", &val) == 1);
-	fclose(f);
-	if (!ok) return -1;
+	while (*p >= '0' && *p <= '9') {
+		val = val * 10ul + (unsigned long)(*p - '0');
+		p++;
+	}
 	*out = (uint32_t)val;
 	return 0;
 }
 
 static int write_boot_gen_atomic(const char *epoch_path, uint32_t boot_gen, char *err, size_t err_cap) {
 	char tmp_path[HW_ENV_PATH_MAX + 64];
-	int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", epoch_path, (long)getpid());
-	if (n < 0 || (size_t)n >= sizeof(tmp_path)) {
+	size_t elen = strlen(epoch_path);
+	char pid_buf[21];
+	size_t plen = fmt_u64_buf((uint64_t)(unsigned long)getpid(), pid_buf);
+	if (elen + 5 + plen + 1 > sizeof(tmp_path)) {
 		set_err(err, err_cap, "pool epoch tmp path too long");
 		return -1;
 	}
+	memcpy(tmp_path, epoch_path, elen);
+	memcpy(tmp_path + elen, ".tmp.", 5);
+	memcpy(tmp_path + elen + 5, pid_buf, plen + 1);
 
-	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 	if (fd < 0) {
 		set_err(err, err_cap, "failed to open pool epoch tmp file");
 		return -1;
 	}
 
-	char buf[32];
-	int len = snprintf(buf, sizeof(buf), "%u\n", (unsigned)boot_gen);
+	char buf[24];
+	size_t ulen = fmt_u64_buf((uint64_t)boot_gen, buf);
+	buf[ulen++] = '\n';
+	ssize_t len = (ssize_t)ulen;
 	ssize_t off = 0;
 	while (off < len) {
 		ssize_t w = write(fd, buf + off, (size_t)(len - off));
@@ -141,11 +187,12 @@ int hw_env_pool_init(hw_env_pool *pool, const char *state_dir, const uint8_t *au
 		return 0;
 	}
 
-	if (strlen(state_dir) >= sizeof(pool->state_dir)) {
+	size_t sdlen = strlen(state_dir);
+	if (sdlen >= sizeof(pool->state_dir)) {
 		set_err(err, err_cap, "pool state_dir too long");
 		return -1;
 	}
-	snprintf(pool->state_dir, sizeof(pool->state_dir), "%s", state_dir);
+	memcpy(pool->state_dir, state_dir, sdlen + 1);
 
 	if (ensure_dir(pool->state_dir) != 0) {
 		set_err(err, err_cap, "failed to create pool state_dir");
@@ -153,11 +200,12 @@ int hw_env_pool_init(hw_env_pool *pool, const char *state_dir, const uint8_t *au
 	}
 
 	char epoch_path[HW_ENV_PATH_MAX + 32];
-	int pn = snprintf(epoch_path, sizeof(epoch_path), "%s/pool.epoch", pool->state_dir);
-	if (pn < 0 || (size_t)pn >= sizeof(epoch_path)) {
+	if (sdlen + 11 + 1 > sizeof(epoch_path)) {
 		set_err(err, err_cap, "pool epoch path too long");
 		return -1;
 	}
+	memcpy(epoch_path, pool->state_dir, sdlen);
+	memcpy(epoch_path + sdlen, "/pool.epoch", 12);
 
 	uint32_t prev = 0;
 	if (read_boot_gen(epoch_path, &prev) != 0) {
@@ -394,60 +442,49 @@ static void probe_local_node(hw_env_pool *pool, int64_t now_ms) {
 	memset(&n, 0, sizeof(n));
 	const char *env_id = getenv("HOLYWISP_ENV_NODE_ID");
 	if (env_id && env_id[0] && hw_env_valid_ident(env_id, sizeof(n.node_id) - 1)) {
-		snprintf(n.node_id, sizeof(n.node_id), "%s", env_id);
+		size_t idlen = strlen(env_id);
+		memcpy(n.node_id, env_id, idlen + 1);
 	} else {
-		snprintf(n.node_id, sizeof(n.node_id), "laptop");
+		memcpy(n.node_id, "laptop", 7);
 	}
-	snprintf(n.addr, sizeof(n.addr), "127.0.0.1");
+	memcpy(n.addr, "127.0.0.1", 10);
 	n.role = (strcmp(n.node_id, "devbox") == 0) ? HW_ENV_ROLE_COORDINATOR : HW_ENV_ROLE_LAPTOP;
 	long nc = sysconf(_SC_NPROCESSORS_ONLN);
 	n.nproc = nc > 0 ? (int)nc : 1;
 	n.temp_mc = -1;
 	n.on_ac = 1;
 
-	FILE *f = fopen("/proc/loadavg", "r");
-	if (f) {
-		if (fscanf(f, "%lf", &n.load1) != 1) n.load1 = 0.0;
-		fclose(f);
+	char buf[2048];
+	if (read_file_small("/proc/loadavg", buf, sizeof(buf)) > 0) n.load1 = strtod(buf, NULL);
+	if (read_file_small("/proc/pressure/cpu", buf, sizeof(buf)) > 0) {
+		const char *p = strstr(buf, "avg10=");
+		if (p) n.psi_cpu_avg10 = strtod(p + 6, NULL);
 	}
-	f = fopen("/proc/pressure/cpu", "r");
-	if (f) {
-		char line[256];
-		if (fgets(line, sizeof(line), f)) {
-			const char *p = strstr(line, "avg10=");
-			if (p) n.psi_cpu_avg10 = strtod(p + 6, NULL);
-		}
-		fclose(f);
-	}
-	f = fopen("/proc/meminfo", "r");
-	if (f) {
-		char line[256];
-		while (fgets(line, sizeof(line), f)) {
+	if (read_file_small("/proc/meminfo", buf, sizeof(buf)) > 0) {
+		const char *p = strstr(buf, "MemAvailable:");
+		if (p) {
+			p += 13;
+			while (*p == ' ' || *p == '\t') p++;
 			unsigned long long kb = 0;
-			if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) {
-				n.mem_avail_mib = (uint64_t)(kb / 1024ULL);
-				break;
+			while (*p >= '0' && *p <= '9') {
+				kb = kb * 10ULL + (unsigned long long)(*p - '0');
+				p++;
 			}
+			n.mem_avail_mib = (uint64_t)(kb / 1024ULL);
 		}
-		fclose(f);
 	}
 	struct statvfs vfs;
 	if (statvfs("/", &vfs) == 0) {
 		unsigned long long bytes = (unsigned long long)vfs.f_bavail * (unsigned long long)vfs.f_frsize;
 		n.disk_free_gib = (uint64_t)(bytes / (1024ULL * 1024ULL * 1024ULL));
 	}
-	f = fopen("/sys/class/thermal/thermal_zone0/temp", "r");
-	if (f) {
-		int t = -1;
-		if (fscanf(f, "%d", &t) == 1 && t >= 0) n.temp_mc = t;
-		fclose(f);
+	if (read_file_small("/sys/class/thermal/thermal_zone0/temp", buf, sizeof(buf)) > 0) {
+		int t = atoi(buf);
+		if (t >= 0) n.temp_mc = t;
 	}
-	f = fopen("/sys/class/power_supply/AC/online", "r");
-	if (!f) f = fopen("/sys/class/power_supply/ADP1/online", "r");
-	if (f) {
-		int ac = 1;
-		if (fscanf(f, "%d", &ac) == 1) n.on_ac = ac ? 1 : 0;
-		fclose(f);
+	if (read_file_small("/sys/class/power_supply/AC/online", buf, sizeof(buf)) > 0 ||
+	    read_file_small("/sys/class/power_supply/ADP1/online", buf, sizeof(buf)) > 0) {
+		n.on_ac = atoi(buf) ? 1 : 0;
 	}
 	n.caps = HW_ENV_CAP_CAS_SHA256 | HW_ENV_CAP_ACTION_CACHE | HW_ENV_CAP_GIT_DELTA;
 	probe_auth_and_heartbeat(pool, &n, now_ms);
@@ -489,8 +526,14 @@ static void probe_remote_host(hw_env_pool *pool, const char *host, int64_t now_m
 
 	hw_env_node n;
 	memset(&n, 0, sizeof(n));
-	snprintf(n.node_id, sizeof(n.node_id), "%s", host);
-	snprintf(n.addr, sizeof(n.addr), "%s", host);
+	size_t hlen = strlen(host);
+	if (hlen >= sizeof(n.node_id)) hlen = sizeof(n.node_id) - 1;
+	memcpy(n.node_id, host, hlen);
+	n.node_id[hlen] = '\0';
+	size_t alen = strlen(host);
+	if (alen >= sizeof(n.addr)) alen = sizeof(n.addr) - 1;
+	memcpy(n.addr, host, alen);
+	n.addr[alen] = '\0';
 	n.role = (strcmp(host, "frvr") == 0) ? HW_ENV_ROLE_EDGE : HW_ENV_ROLE_BUILDER;
 	n.nproc = atoi(lines[0]);
 	if (n.nproc <= 0) n.nproc = 1;
@@ -524,12 +567,18 @@ int hw_env_pool_probe_hosts(hw_env_pool *pool, int64_t now_ms, char *err, size_t
 
 	const char *hosts_env = getenv("HOLYWISP_ENV_POOL_HOSTS");
 	if (!hosts_env || !hosts_env[0]) hosts_env = "swerble,frvr";
-	char buf[512];
-	snprintf(buf, sizeof(buf), "%s", hosts_env);
-	char *save = NULL;
-	for (char *tok = strtok_r(buf, ", ", &save); tok != NULL; tok = strtok_r(NULL, ", ", &save)) {
-		if (tok[0] != '\0') {
-			probe_remote_host(pool, tok, now_ms);
+	const char *p = hosts_env;
+	while (*p) {
+		while (*p == ',' || *p == ' ' || *p == '\t') p++;
+		if (!*p) break;
+		const char *start = p;
+		while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+		size_t tlen = (size_t)(p - start);
+		if (tlen > 0 && tlen < HW_ENV_HOST_MAX) {
+			char host[HW_ENV_HOST_MAX];
+			memcpy(host, start, tlen);
+			host[tlen] = '\0';
+			probe_remote_host(pool, host, now_ms);
 		}
 	}
 	return (int)pool->node_count;

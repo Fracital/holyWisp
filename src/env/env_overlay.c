@@ -25,6 +25,74 @@
 #define ENV_MANIFEST_READ_CHUNK     16384u
 #define ENV_MANIFEST_DIFF_MAX_BYTES (1024u * 1024u)
 
+static const char ENV_HEX_LOWER[] = "0123456789abcdef";
+
+static const uint8_t ENV_WS_LUT[256] = {
+	[' '] = 1, ['\t'] = 1, ['\n'] = 1, ['\r'] = 1,
+};
+
+static const int8_t ENV_HEX_VAL_LUT[256] = {
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+};
+
+static int join_path3(char *out, size_t cap, const char *a, const char *sep, const char *b, const char *suf) {
+	size_t alen = strlen(a);
+	size_t slen = strlen(sep);
+	size_t blen = b ? strlen(b) : 0;
+	size_t flen = suf ? strlen(suf) : 0;
+	if (alen > cap || slen > cap - alen || blen > cap - alen - slen || flen >= cap - alen - slen - blen) return -1;
+	memcpy(out, a, alen);
+	memcpy(out + alen, sep, slen);
+	size_t off = alen + slen;
+	if (blen > 0) {
+		memcpy(out + off, b, blen);
+		off += blen;
+	}
+	if (flen > 0) {
+		memcpy(out + off, suf, flen);
+		off += flen;
+	}
+	out[off] = '\0';
+	return 0;
+}
+
+static size_t fmt_i64(int64_t val, char out[24]) {
+	char rev[24];
+	size_t n = 0;
+	uint64_t u;
+	int neg = 0;
+	if (val < 0) {
+		neg = 1;
+		u = (uint64_t)(-(val + 1)) + 1u;
+	} else {
+		u = (uint64_t)val;
+	}
+	do {
+		rev[n++] = (char)('0' + (u % 10u));
+		u /= 10u;
+	} while (u > 0);
+	size_t o = 0;
+	if (neg) out[o++] = '-';
+	for (size_t i = 0; i < n; i++) out[o++] = rev[n - 1 - i];
+	out[o] = '\0';
+	return o;
+}
+
 static void set_err(char *err, size_t err_cap, const char *fmt, ...) {
 	if (!err || err_cap == 0) return;
 	va_list ap;
@@ -102,6 +170,7 @@ static int path_is_mounted(const char *mount_point) {
 	FILE *f = fopen("/proc/self/mountinfo", "r");
 	if (!f) return 0;
 
+	size_t mp_len = strlen(mount_point);
 	char line[2048];
 	int mounted = 0;
 	while (fgets(line, sizeof(line), f) != NULL) {
@@ -113,8 +182,8 @@ static int path_is_mounted(const char *mount_point) {
 		}
 		if (!p) continue;
 		char *end = strchr(p, ' ');
-		if (end) *end = '\0';
-		if (strcmp(p, mount_point) == 0) {
+		size_t flen = end ? (size_t)(end - p) : strlen(p);
+		if (flen == mp_len && memcmp(p, mount_point, mp_len) == 0) {
 			mounted = 1;
 			break;
 		}
@@ -226,9 +295,28 @@ int hw_env_overlay_build_mount_argv(const hw_env_record *rec, char *opt_buf, siz
 	if (!rec || !opt_buf || opt_cap == 0 || !argv_out) return -1;
 	if (!rec->rootfs_dir[0] || !rec->upper_dir[0] || !rec->work_dir[0] || !rec->merged_dir[0]) return -1;
 
-	int n = snprintf(opt_buf, opt_cap, "lowerdir=%s,upperdir=%s,workdir=%s", rec->rootfs_dir, rec->upper_dir,
-	                 rec->work_dir);
-	if (n < 0 || (size_t)n >= opt_cap) return -1;
+	static const char p1[] = "lowerdir=";
+	static const char p2[] = ",upperdir=";
+	static const char p3[] = ",workdir=";
+	size_t l1 = strlen(rec->rootfs_dir);
+	size_t l2 = strlen(rec->upper_dir);
+	size_t l3 = strlen(rec->work_dir);
+	size_t fixed = (sizeof(p1) - 1) + (sizeof(p2) - 1) + (sizeof(p3) - 1);
+	if (l1 >= opt_cap || l2 >= opt_cap - l1 || l3 >= opt_cap - l1 - l2 || fixed >= opt_cap - l1 - l2 - l3) return -1;
+	char *d = opt_buf;
+	memcpy(d, p1, sizeof(p1) - 1);
+	d += sizeof(p1) - 1;
+	memcpy(d, rec->rootfs_dir, l1);
+	d += l1;
+	memcpy(d, p2, sizeof(p2) - 1);
+	d += sizeof(p2) - 1;
+	memcpy(d, rec->upper_dir, l2);
+	d += l2;
+	memcpy(d, p3, sizeof(p3) - 1);
+	d += sizeof(p3) - 1;
+	memcpy(d, rec->work_dir, l3);
+	d += l3;
+	*d = '\0';
 
 	argv_out[0] = "fuse-overlayfs";
 	argv_out[1] = "-o";
@@ -276,8 +364,7 @@ int hw_env_overlay_snapshot_create(const hw_env_record *rec, const char *snap_na
 	if (hw_env_overlay_prepare_dirs(rec, err, err_cap) != 0) return -1;
 
 	char snap_path[HW_ENV_PATH_MAX];
-	int n = snprintf(snap_path, sizeof(snap_path), "%s/%s.tar.zst", rec->snapshots_dir, snap_name);
-	if (n < 0 || (size_t)n >= sizeof(snap_path)) {
+	if (join_path3(snap_path, sizeof(snap_path), rec->snapshots_dir, "/", snap_name, ".tar.zst") != 0) {
 		set_err(err, err_cap, "snapshot path too long");
 		return -1;
 	}
@@ -286,8 +373,7 @@ int hw_env_overlay_snapshot_create(const hw_env_record *rec, const char *snap_na
 	if (run_argv(argv, err, err_cap) != 0) return -1;
 
 	char manifest_path[HW_ENV_PATH_MAX];
-	int mn = snprintf(manifest_path, sizeof(manifest_path), "%s/%s.manifest.json", rec->snapshots_dir, snap_name);
-	if (mn < 0 || (size_t)mn >= sizeof(manifest_path)) {
+	if (join_path3(manifest_path, sizeof(manifest_path), rec->snapshots_dir, "/", snap_name, ".manifest.json") != 0) {
 		set_err(err, err_cap, "snapshot manifest path too long");
 		return -1;
 	}
@@ -310,8 +396,7 @@ int hw_env_overlay_snapshot_restore(const hw_env_record *rec, const char *snap_n
 	}
 
 	char snap_path[HW_ENV_PATH_MAX];
-	int n = snprintf(snap_path, sizeof(snap_path), "%s/%s.tar.zst", rec->snapshots_dir, snap_name);
-	if (n < 0 || (size_t)n >= sizeof(snap_path)) {
+	if (join_path3(snap_path, sizeof(snap_path), rec->snapshots_dir, "/", snap_name, ".tar.zst") != 0) {
 		set_err(err, err_cap, "snapshot path too long");
 		return -1;
 	}
@@ -365,8 +450,7 @@ static int read_first_line(const char *path, char *out, size_t cap) {
 
 static int lookup_packed_ref(const char *git_dir, const char *ref, char *commit_out, size_t commit_cap) {
 	char packed_path[HW_ENV_PATH_MAX + 32];
-	int n = snprintf(packed_path, sizeof(packed_path), "%s/packed-refs", git_dir);
-	if (n < 0 || (size_t)n >= sizeof(packed_path)) return -1;
+	if (join_path3(packed_path, sizeof(packed_path), git_dir, "/packed-refs", NULL, NULL) != 0) return -1;
 
 	FILE *f = fopen(packed_path, "r");
 	if (!f) return -1;
@@ -392,13 +476,12 @@ static int lookup_packed_ref(const char *git_dir, const char *ref, char *commit_
 
 static void read_git_head_info(const char *repo_path, char *branch_out, size_t branch_cap, char *commit_out,
                                size_t commit_cap) {
-	snprintf(branch_out, branch_cap, "unknown");
-	snprintf(commit_out, commit_cap, "unknown");
+	copy_str(branch_out, branch_cap, "unknown");
+	copy_str(commit_out, commit_cap, "unknown");
 	if (!repo_path || !repo_path[0]) return;
 
 	char git_dot[HW_ENV_PATH_MAX + 16];
-	int n = snprintf(git_dot, sizeof(git_dot), "%s/.git", repo_path);
-	if (n < 0 || (size_t)n >= sizeof(git_dot)) return;
+	if (join_path3(git_dot, sizeof(git_dot), repo_path, "/.git", NULL, NULL) != 0) return;
 
 	char git_dir[HW_ENV_PATH_MAX + 16];
 	struct stat st;
@@ -413,17 +496,15 @@ static void read_git_head_info(const char *repo_path, char *branch_out, size_t b
 		const char *gd = line + 8;
 		if (gd[0] == '/') {
 			copy_str(git_dir, sizeof(git_dir), gd);
-		} else {
-			n = snprintf(git_dir, sizeof(git_dir), "%s/%s", repo_path, gd);
-			if (n < 0 || (size_t)n >= sizeof(git_dir)) return;
+		} else if (join_path3(git_dir, sizeof(git_dir), repo_path, "/", gd, NULL) != 0) {
+			return;
 		}
 	} else {
 		return;
 	}
 
 	char head_path[HW_ENV_PATH_MAX + 32];
-	n = snprintf(head_path, sizeof(head_path), "%s/HEAD", git_dir);
-	if (n < 0 || (size_t)n >= sizeof(head_path)) return;
+	if (join_path3(head_path, sizeof(head_path), git_dir, "/HEAD", NULL, NULL) != 0) return;
 
 	char head_line[256];
 	if (read_first_line(head_path, head_line, sizeof(head_line)) != 0) return;
@@ -438,8 +519,7 @@ static void read_git_head_info(const char *repo_path, char *branch_out, size_t b
 		}
 
 		char ref_path[HW_ENV_PATH_MAX + 160];
-		n = snprintf(ref_path, sizeof(ref_path), "%s/%s", git_dir, ref);
-		if (n > 0 && (size_t)n < sizeof(ref_path)) {
+		if (join_path3(ref_path, sizeof(ref_path), git_dir, "/", ref, NULL) == 0) {
 			char sha[128];
 			if (read_first_line(ref_path, sha, sizeof(sha)) == 0) {
 				copy_str(commit_out, commit_cap, sha);
@@ -451,19 +531,16 @@ static void read_git_head_info(const char *repo_path, char *branch_out, size_t b
 		if (lookup_packed_ref(git_dir, ref, commit_out, commit_cap) == 0) return;
 
 		char commondir_file[HW_ENV_PATH_MAX + 32];
-		n = snprintf(commondir_file, sizeof(commondir_file), "%s/commondir", git_dir);
-		if (n > 0 && (size_t)n < sizeof(commondir_file)) {
+		if (join_path3(commondir_file, sizeof(commondir_file), git_dir, "/commondir", NULL, NULL) == 0) {
 			char rel_common[HW_ENV_PATH_MAX];
 			if (read_first_line(commondir_file, rel_common, sizeof(rel_common)) == 0) {
 				char common_dir[HW_ENV_PATH_MAX + 64];
 				if (rel_common[0] == '/') {
 					copy_str(common_dir, sizeof(common_dir), rel_common);
-				} else {
-					n = snprintf(common_dir, sizeof(common_dir), "%s/%s", git_dir, rel_common);
-					if (n < 0 || (size_t)n >= sizeof(common_dir)) return;
+				} else if (join_path3(common_dir, sizeof(common_dir), git_dir, "/", rel_common, NULL) != 0) {
+					return;
 				}
-				n = snprintf(ref_path, sizeof(ref_path), "%s/%s", common_dir, ref);
-				if (n > 0 && (size_t)n < sizeof(ref_path)) {
+				if (join_path3(ref_path, sizeof(ref_path), common_dir, "/", ref, NULL) == 0) {
 					char sha[128];
 					if (read_first_line(ref_path, sha, sizeof(sha)) == 0) {
 						copy_str(commit_out, commit_cap, sha);
@@ -479,45 +556,43 @@ static void read_git_head_info(const char *repo_path, char *branch_out, size_t b
 	}
 }
 
-static void json_append_raw(hw_buf *out, const char *s) {
-	if (s) (void)hw_buf_append(out, s, strlen(s));
-}
-
 static void json_append_escaped(hw_buf *out, const char *s) {
 	(void)hw_buf_append_u8(out, '"');
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			switch (*p) {
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *run = p;
+			while (*p >= 0x20 && *p != '"' && *p != '\\') p++;
+			if (p > run) (void)hw_buf_append(out, run, (size_t)(p - run));
+			if (!*p) break;
+			unsigned char ch = *p++;
+			switch (ch) {
 			case '"':
-				json_append_raw(out, "\\\"");
+				(void)hw_buf_append(out, "\\\"", 2);
 				break;
 			case '\\':
-				json_append_raw(out, "\\\\");
+				(void)hw_buf_append(out, "\\\\", 2);
 				break;
 			case '\b':
-				json_append_raw(out, "\\b");
+				(void)hw_buf_append(out, "\\b", 2);
 				break;
 			case '\f':
-				json_append_raw(out, "\\f");
+				(void)hw_buf_append(out, "\\f", 2);
 				break;
 			case '\n':
-				json_append_raw(out, "\\n");
+				(void)hw_buf_append(out, "\\n", 2);
 				break;
 			case '\r':
-				json_append_raw(out, "\\r");
+				(void)hw_buf_append(out, "\\r", 2);
 				break;
 			case '\t':
-				json_append_raw(out, "\\t");
+				(void)hw_buf_append(out, "\\t", 2);
 				break;
-			default:
-				if (*p < 0x20) {
-					char esc[8];
-					snprintf(esc, sizeof(esc), "\\u%04x", (unsigned int)*p);
-					json_append_raw(out, esc);
-				} else {
-					(void)hw_buf_append_u8(out, *p);
-				}
+			default: {
+				char esc[6] = {'\\', 'u', '0', '0', ENV_HEX_LOWER[(ch >> 4) & 0xf], ENV_HEX_LOWER[ch & 0xf]};
+				(void)hw_buf_append(out, esc, sizeof(esc));
 				break;
+			}
 			}
 		}
 	}
@@ -534,9 +609,10 @@ static void json_kv_str(hw_buf *out, const char *key, const char *val, int comma
 static void json_kv_i64(hw_buf *out, const char *key, int64_t val, int comma) {
 	if (comma) (void)hw_buf_append_u8(out, ',');
 	json_append_escaped(out, key);
-	char num[32];
-	snprintf(num, sizeof(num), ":%" PRId64, val);
-	json_append_raw(out, num);
+	char num[25];
+	num[0] = ':';
+	size_t n = fmt_i64(val, num + 1);
+	(void)hw_buf_append(out, num, n + 1);
 }
 
 static int write_all(int fd, const uint8_t *data, size_t len) {
@@ -571,8 +647,7 @@ static int run_git_diff_readonly(const char *repo_path, hw_buf *out, size_t max_
 	if (!repo_path || !repo_path[0] || !out) return -1;
 
 	char git_dot[HW_ENV_PATH_MAX + 16];
-	int gn = snprintf(git_dot, sizeof(git_dot), "%s/.git", repo_path);
-	if (gn < 0 || (size_t)gn >= sizeof(git_dot)) return -1;
+	if (join_path3(git_dot, sizeof(git_dot), repo_path, "/.git", NULL, NULL) != 0) return -1;
 	struct stat st;
 	if (lstat(git_dot, &st) != 0) return -1;
 
@@ -746,17 +821,30 @@ static int rm_rf(const char *path) {
 
 	DIR *dir = opendir(path);
 	if (!dir) return -1;
+	size_t plen = strlen(path);
 	int rc = 0;
 	struct dirent *de;
 	while ((de = readdir(dir)) != NULL) {
-		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+		const char *name = de->d_name;
+		if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+		size_t nlen = strlen(name);
 		char child[HW_ENV_PATH_MAX + 256];
-		int n = snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
-		if (n < 0 || (size_t)n >= sizeof(child)) {
+		if (plen + 1 + nlen >= sizeof(child)) {
 			rc = -1;
 			continue;
 		}
-		if (rm_rf(child) != 0) rc = -1;
+		memcpy(child, path, plen);
+		child[plen] = '/';
+		memcpy(child + plen + 1, name, nlen + 1);
+		if (de->d_type != DT_UNKNOWN) {
+			if (de->d_type == DT_DIR) {
+				if (rm_rf(child) != 0) rc = -1;
+			} else {
+				if (unlink(child) != 0 && errno != ENOENT) rc = -1;
+			}
+		} else {
+			if (rm_rf(child) != 0) rc = -1;
+		}
 	}
 	closedir(dir);
 	if (rmdir(path) != 0) rc = -1;
@@ -792,8 +880,7 @@ int hw_env_export_bundle(const hw_env_record *rec, const char *out_tar_zst, uint
 	}
 
 	char manifest_path[HW_ENV_PATH_MAX + 32];
-	n = snprintf(manifest_path, sizeof(manifest_path), "%s/env-manifest.json", stage_dir);
-	if (n < 0 || (size_t)n >= sizeof(manifest_path)) {
+	if (join_path3(manifest_path, sizeof(manifest_path), stage_dir, "/env-manifest.json", NULL, NULL) != 0) {
 		(void)rm_rf(stage_dir);
 		set_err(err, err_cap, "manifest staging path too long");
 		return -1;
@@ -807,7 +894,7 @@ int hw_env_export_bundle(const hw_env_record *rec, const char *out_tar_zst, uint
 	// Archive env-manifest.json + upper/ directly using parent of upper_dir when its basename is "upper",
 	// or transform "." under upper_dir into "upper/" otherwise.
 	char upper_clean[HW_ENV_PATH_MAX];
-	snprintf(upper_clean, sizeof(upper_clean), "%s", rec->upper_dir);
+	copy_str(upper_clean, sizeof(upper_clean), rec->upper_dir);
 	size_t ulen = strlen(upper_clean);
 	while (ulen > 1 && upper_clean[ulen - 1] == '/') upper_clean[--ulen] = '\0';
 
@@ -816,7 +903,8 @@ int hw_env_export_bundle(const hw_env_record *rec, const char *out_tar_zst, uint
 	if (slash && strcmp(slash + 1, "upper") == 0) {
 		char parent_dir[HW_ENV_PATH_MAX];
 		if (slash == upper_clean) {
-			snprintf(parent_dir, sizeof(parent_dir), "/");
+			parent_dir[0] = '/';
+			parent_dir[1] = '\0';
 		} else {
 			size_t plen = (size_t)(slash - upper_clean);
 			memcpy(parent_dir, upper_clean, plen);
@@ -860,26 +948,17 @@ int hw_env_export_bundle(const hw_env_record *rec, const char *out_tar_zst, uint
 
 static void skip_ws(const char **pp) {
 	const char *p = *pp;
-	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+	while (ENV_WS_LUT[(unsigned char)*p]) p++;
 	*pp = p;
 }
 
 static int parse_hex4(const char *p, unsigned int *val_out) {
-	unsigned int v = 0;
-	for (int i = 0; i < 4; i++) {
-		unsigned char c = (unsigned char)p[i];
-		v <<= 4;
-		if (c >= '0' && c <= '9') {
-			v |= (unsigned int)(c - '0');
-		} else if (c >= 'a' && c <= 'f') {
-			v |= (unsigned int)(c - 'a' + 10);
-		} else if (c >= 'A' && c <= 'F') {
-			v |= (unsigned int)(c - 'A' + 10);
-		} else {
-			return -1;
-		}
-	}
-	*val_out = v;
+	int8_t d0 = ENV_HEX_VAL_LUT[(unsigned char)p[0]];
+	int8_t d1 = ENV_HEX_VAL_LUT[(unsigned char)p[1]];
+	int8_t d2 = ENV_HEX_VAL_LUT[(unsigned char)p[2]];
+	int8_t d3 = ENV_HEX_VAL_LUT[(unsigned char)p[3]];
+	if ((d0 | d1 | d2 | d3) < 0) return -1;
+	*val_out = ((unsigned int)d0 << 12) | ((unsigned int)d1 << 8) | ((unsigned int)d2 << 4) | (unsigned int)d3;
 	return 0;
 }
 
@@ -994,26 +1073,63 @@ static int parse_manifest_json(const char *json, env_manifest_fields *out) {
 		p++;
 		skip_ws(&p);
 
-		if (strcmp(key, "id") == 0) {
-			if (parse_json_string(&p, out->id, sizeof(out->id)) != 0) return -1;
-		} else if (strcmp(key, "owner") == 0) {
-			if (parse_json_string(&p, out->owner, sizeof(out->owner)) != 0) return -1;
-		} else if (strcmp(key, "device") == 0) {
-			if (parse_json_string(&p, out->device, sizeof(out->device)) != 0) return -1;
-		} else if (strcmp(key, "repo") == 0) {
-			if (parse_json_string(&p, out->repo, sizeof(out->repo)) != 0) return -1;
-		} else if (strcmp(key, "repoPath") == 0) {
-			if (parse_json_string(&p, out->repo_path, sizeof(out->repo_path)) != 0) return -1;
-		} else if (strcmp(key, "toolchain") == 0) {
-			if (parse_json_string(&p, out->toolchain, sizeof(out->toolchain)) != 0) return -1;
-		} else if (strcmp(key, "os") == 0) {
-			if (parse_json_string(&p, out->os, sizeof(out->os)) != 0) return -1;
-		} else if (strcmp(key, "arch") == 0) {
-			if (parse_json_string(&p, out->arch, sizeof(out->arch)) != 0) return -1;
-		} else if (strcmp(key, "preset") == 0) {
-			if (parse_json_string(&p, out->preset, sizeof(out->preset)) != 0) return -1;
-		} else {
+		switch (key[0]) {
+		case 'i':
+			if (strcmp(key, "id") == 0) {
+				if (parse_json_string(&p, out->id, sizeof(out->id)) != 0) return -1;
+			} else if (skip_json_value(&p) != 0) {
+				return -1;
+			}
+			break;
+		case 'o':
+			if (strcmp(key, "owner") == 0) {
+				if (parse_json_string(&p, out->owner, sizeof(out->owner)) != 0) return -1;
+			} else if (strcmp(key, "os") == 0) {
+				if (parse_json_string(&p, out->os, sizeof(out->os)) != 0) return -1;
+			} else if (skip_json_value(&p) != 0) {
+				return -1;
+			}
+			break;
+		case 'd':
+			if (strcmp(key, "device") == 0) {
+				if (parse_json_string(&p, out->device, sizeof(out->device)) != 0) return -1;
+			} else if (skip_json_value(&p) != 0) {
+				return -1;
+			}
+			break;
+		case 'r':
+			if (strcmp(key, "repo") == 0) {
+				if (parse_json_string(&p, out->repo, sizeof(out->repo)) != 0) return -1;
+			} else if (strcmp(key, "repoPath") == 0) {
+				if (parse_json_string(&p, out->repo_path, sizeof(out->repo_path)) != 0) return -1;
+			} else if (skip_json_value(&p) != 0) {
+				return -1;
+			}
+			break;
+		case 't':
+			if (strcmp(key, "toolchain") == 0) {
+				if (parse_json_string(&p, out->toolchain, sizeof(out->toolchain)) != 0) return -1;
+			} else if (skip_json_value(&p) != 0) {
+				return -1;
+			}
+			break;
+		case 'a':
+			if (strcmp(key, "arch") == 0) {
+				if (parse_json_string(&p, out->arch, sizeof(out->arch)) != 0) return -1;
+			} else if (skip_json_value(&p) != 0) {
+				return -1;
+			}
+			break;
+		case 'p':
+			if (strcmp(key, "preset") == 0) {
+				if (parse_json_string(&p, out->preset, sizeof(out->preset)) != 0) return -1;
+			} else if (skip_json_value(&p) != 0) {
+				return -1;
+			}
+			break;
+		default:
 			if (skip_json_value(&p) != 0) return -1;
+			break;
 		}
 
 		skip_ws(&p);
@@ -1057,8 +1173,7 @@ int hw_env_import_bundle(const char *in_tar_zst, const char *override_id, hw_env
 	}
 
 	char manifest_path[HW_ENV_PATH_MAX + 32];
-	n = snprintf(manifest_path, sizeof(manifest_path), "%s/env-manifest.json", imp_dir);
-	if (n < 0 || (size_t)n >= sizeof(manifest_path)) {
+	if (join_path3(manifest_path, sizeof(manifest_path), imp_dir, "/env-manifest.json", NULL, NULL) != 0) {
 		(void)rm_rf(imp_dir);
 		set_err(err, err_cap, "manifest path too long");
 		return -1;
@@ -1073,6 +1188,17 @@ int hw_env_import_bundle(const char *in_tar_zst, const char *override_id, hw_env
 
 	hw_buf raw;
 	hw_buf_init(&raw);
+	struct stat fst;
+	if (fstat(fd, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_size > 0) {
+		if ((uint64_t)fst.st_size > ENV_MANIFEST_MAX_BYTES) {
+			set_err(err, err_cap, "env-manifest.json exceeds %u byte limit", (unsigned int)ENV_MANIFEST_MAX_BYTES);
+			hw_buf_free(&raw);
+			close(fd);
+			(void)rm_rf(imp_dir);
+			return -1;
+		}
+		(void)hw_buf_reserve(&raw, (size_t)fst.st_size + 1u);
+	}
 	for (;;) {
 		size_t avail = hw_buf_avail(&raw);
 		if (avail >= ENV_MANIFEST_MAX_BYTES) {
@@ -1156,11 +1282,9 @@ int hw_env_import_bundle(const char *in_tar_zst, const char *override_id, hw_env
 	}
 
 	char src_upper[HW_ENV_PATH_MAX + 32];
-	n = snprintf(src_upper, sizeof(src_upper), "%s/upper", imp_dir);
-	if (n > 0 && (size_t)n < sizeof(src_upper) && dir_exists(src_upper)) {
+	if (join_path3(src_upper, sizeof(src_upper), imp_dir, "/upper", NULL, NULL) == 0 && dir_exists(src_upper)) {
 		char src_dot[HW_ENV_PATH_MAX + 40];
-		int dn = snprintf(src_dot, sizeof(src_dot), "%s/.", src_upper);
-		if (dn < 0 || (size_t)dn >= sizeof(src_dot)) {
+		if (join_path3(src_dot, sizeof(src_dot), src_upper, "/.", NULL, NULL) != 0) {
 			(void)rm_rf(imp_dir);
 			set_err(err, err_cap, "import upper path too long");
 			return -1;
