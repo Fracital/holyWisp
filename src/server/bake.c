@@ -43,6 +43,55 @@ void hw_bake_spec_defaults(hw_bake_spec *spec) {
 
 static _Atomic unsigned long g_bake_seq = 0;
 
+static inline void bake_copy_str_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strnlen(src, cap - 1);
+	if (n > 0) memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+static inline int bake_join_path(char *dst, size_t cap, const char *dir, size_t dlen, const char *name, size_t nlen) {
+	if (dlen + 1 + nlen >= cap) return -1;
+	memcpy(dst, dir, dlen);
+	dst[dlen] = '/';
+	memcpy(dst + dlen + 1, name, nlen);
+	dst[dlen + 1 + nlen] = '\0';
+	return 0;
+}
+
+static inline int bake_is_dot_or_dotdot(const char *nm) {
+	return nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'));
+}
+
+static const uint8_t BAKE_LOWER_LUT[256] = {
+    0,   1,   2,   3,   4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14,  15,  16,  17,  18,  19,  20,  21,  22,
+    23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,
+    46,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,  64,  'a', 'b', 'c', 'd',
+    'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 91,
+    92,  93,  94,  95,  96,  'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r',
+    's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137,
+    138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160,
+    161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183,
+    184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206,
+    207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229,
+    230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252,
+    253, 254, 255,
+};
+
+static const uint8_t BAKE_IDENT_LUT[256] = {
+    ['0'] = 2, ['1'] = 2, ['2'] = 2, ['3'] = 2, ['4'] = 2, ['5'] = 2, ['6'] = 2, ['7'] = 2, ['8'] = 2, ['9'] = 2,
+    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+    ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+    ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1, ['_'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1,
+    ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1,
+    ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1,
+    ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
 static void set_err(char *err, size_t cap, const char *fmt, ...) HW_PRINTF(3, 4);
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
@@ -57,7 +106,7 @@ int hw_bake_find_in_path(const char *tool, char *out, size_t cap) {
 	if (!tool || !*tool) return 0;
 	if (strchr(tool, '/')) {
 		if (access(tool, X_OK) == 0) {
-			if (out && cap > 0) snprintf(out, cap, "%s", tool);
+			if (out && cap > 0) bake_copy_str_trunc(out, cap, tool);
 			return 1;
 		}
 		return 0;
@@ -65,19 +114,16 @@ int hw_bake_find_in_path(const char *tool, char *out, size_t cap) {
 	const char *path = getenv("PATH");
 	if (!path || !*path) return 0;
 
+	size_t tlen = strlen(tool);
 	const char *p = path;
 	while (*p) {
 		const char *colon = strchr(p, ':');
 		size_t dir_len = colon ? (size_t)(colon - p) : strlen(p);
 		char cand[PATH_MAX];
-		int n;
-		if (dir_len == 0) {
-			n = snprintf(cand, sizeof(cand), "./%s", tool);
-		} else {
-			n = snprintf(cand, sizeof(cand), "%.*s/%s", (int)dir_len, p, tool);
-		}
-		if (n > 0 && (size_t)n < sizeof(cand) && access(cand, X_OK) == 0) {
-			if (out && cap > 0) snprintf(out, cap, "%s", cand);
+		int ok_path = (dir_len == 0) ? bake_join_path(cand, sizeof(cand), ".", 1, tool, tlen)
+		                             : bake_join_path(cand, sizeof(cand), p, dir_len, tool, tlen);
+		if (ok_path == 0 && access(cand, X_OK) == 0) {
+			if (out && cap > 0) bake_copy_str_trunc(out, cap, cand);
 			return 1;
 		}
 		if (!colon) break;
@@ -114,13 +160,13 @@ static int rm_rf(const char *path) {
 
 	DIR *d = opendir(path);
 	if (!d) return -1;
+	size_t plen = strlen(path);
 	struct dirent *ent;
 	int rc = 0;
 	while ((ent = readdir(d)) != NULL) {
-		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+		if (bake_is_dot_or_dotdot(ent->d_name)) continue;
 		char child[PATH_MAX];
-		int n = snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
-		if (n <= 0 || (size_t)n >= sizeof(child)) {
+		if (bake_join_path(child, sizeof(child), path, plen, ent->d_name, strlen(ent->d_name)) != 0) {
 			rc = -1;
 			continue;
 		}
@@ -186,19 +232,22 @@ static int copy_tree_depth(const char *src, const char *dst, int depth) {
 
 	DIR *d = opendir(src);
 	if (!d) return -1;
+	size_t slen = strlen(src);
+	size_t dlen = strlen(dst);
 	struct dirent *ent;
 	int rc = 0;
 	while ((ent = readdir(d)) != NULL) {
-		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
-		if (depth == 0 && (!strcmp(ent->d_name, ".git") || !strcmp(ent->d_name, "node_modules") ||
-		                   !strcmp(ent->d_name, ".hw-baked"))) {
+		const char *nm = ent->d_name;
+		if (bake_is_dot_or_dotdot(nm)) continue;
+		if (depth == 0 && (strcmp(nm, ".git") == 0 || strcmp(nm, "node_modules") == 0 ||
+		                   strcmp(nm, ".hw-baked") == 0)) {
 			continue;
 		}
+		size_t nlen = strlen(nm);
 		char s_child[PATH_MAX];
 		char d_child[PATH_MAX];
-		int sn = snprintf(s_child, sizeof(s_child), "%s/%s", src, ent->d_name);
-		int dn = snprintf(d_child, sizeof(d_child), "%s/%s", dst, ent->d_name);
-		if (sn <= 0 || (size_t)sn >= sizeof(s_child) || dn <= 0 || (size_t)dn >= sizeof(d_child)) {
+		if (bake_join_path(s_child, sizeof(s_child), src, slen, nm, nlen) != 0 ||
+		    bake_join_path(d_child, sizeof(d_child), dst, dlen, nm, nlen) != 0) {
 			rc = -1;
 			break;
 		}
@@ -221,7 +270,7 @@ static int dir_is_empty(const char *path) {
 	struct dirent *ent;
 	int empty = 1;
 	while ((ent = readdir(d)) != NULL) {
-		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+		if (bake_is_dot_or_dotdot(ent->d_name)) continue;
 		empty = 0;
 		break;
 	}
@@ -242,12 +291,24 @@ typedef struct bake_env_list {
 } bake_env_list;
 
 static int is_forbidden_env_key(const char *k) {
-	if (strncmp(k, "LD_", 3) == 0 || strncmp(k, "DYLD_", 5) == 0) return 1;
-	if (!strcmp(k, "IFS") || !strcmp(k, "BASH_ENV") || !strcmp(k, "ENV") || !strcmp(k, "CDPATH") ||
-	    !strcmp(k, "SHELLOPTS") || !strcmp(k, "BASHOPTS")) {
-		return 1;
+	switch (k[0]) {
+	case 'L':
+		return memcmp(k, "LD_", 3) == 0;
+	case 'D':
+		return memcmp(k, "DYLD_", 5) == 0;
+	case 'I':
+		return strcmp(k, "IFS") == 0;
+	case 'B':
+		return strcmp(k, "BASH_ENV") == 0 || strcmp(k, "BASHOPTS") == 0;
+	case 'E':
+		return strcmp(k, "ENV") == 0;
+	case 'C':
+		return strcmp(k, "CDPATH") == 0;
+	case 'S':
+		return strcmp(k, "SHELLOPTS") == 0;
+	default:
+		return 0;
 	}
-	return 0;
 }
 
 int hw_bake_parse_env_file(const char *env_file, hw_bake_env_cb cb, void *ud, char *err, size_t err_cap) {
@@ -255,47 +316,42 @@ int hw_bake_parse_env_file(const char *env_file, hw_bake_env_cb cb, void *ud, ch
 		set_err(err, err_cap, "env_file path is empty");
 		return -1;
 	}
-	FILE *fp = fopen(env_file, "rb");
-	if (!fp) {
+	int fd = open(env_file, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
 		set_err(err, err_cap, "open(%s) failed: %s", env_file, strerror(errno));
 		return -1;
 	}
-	if (fseek(fp, 0, SEEK_END) != 0) {
-		fclose(fp);
-		set_err(err, err_cap, "fseek(%s) failed", env_file);
-		return -1;
-	}
-	long sz = ftell(fp);
-	if (sz < 0 || sz > 256 * 1024) {
-		fclose(fp);
+	struct stat st;
+	if (fstat(fd, &st) != 0 || st.st_size < 0 || st.st_size > 256 * 1024) {
+		close(fd);
 		set_err(err, err_cap, "env_file %s is unreadable or exceeds 256 KiB", env_file);
 		return -1;
 	}
-	if (fseek(fp, 0, SEEK_SET) != 0) {
-		fclose(fp);
-		set_err(err, err_cap, "fseek(%s) failed", env_file);
-		return -1;
-	}
-	char *buf = calloc((size_t)sz + 1, 1);
+	size_t sz = (size_t)st.st_size;
+	char *buf = malloc(sz + 1);
 	if (!buf) {
-		fclose(fp);
+		close(fd);
 		set_err(err, err_cap, "out of memory reading env_file %s", env_file);
 		return -1;
 	}
-	size_t nread = sz > 0 ? fread(buf, 1, (size_t)sz, fp) : 0;
-	int ferr = ferror(fp);
-	fclose(fp);
-	if (ferr || nread != (size_t)sz) {
-		free(buf);
-		set_err(err, err_cap, "read(%s) failed", env_file);
-		return -1;
-	}
-	for (size_t i = 0; i < nread; i++) {
-		if (buf[i] == '\0') {
+	size_t nread = 0;
+	while (nread < sz) {
+		ssize_t r = read(fd, buf + nread, sz - nread);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) {
+			close(fd);
 			free(buf);
-			set_err(err, err_cap, "env_file %s contains embedded NUL byte", env_file);
+			set_err(err, err_cap, "read(%s) failed", env_file);
 			return -1;
 		}
+		nread += (size_t)r;
+	}
+	close(fd);
+	buf[nread] = '\0';
+	if (memchr(buf, '\0', nread) != NULL) {
+		free(buf);
+		set_err(err, err_cap, "env_file %s contains embedded NUL byte", env_file);
+		return -1;
 	}
 
 	int count = 0;
@@ -304,9 +360,9 @@ int hw_bake_parse_env_file(const char *env_file, hw_bake_env_cb cb, void *ud, ch
 	while (pos < nread) {
 		line_no++;
 		size_t ls = pos;
-		while (pos < nread && buf[pos] != '\n') pos++;
-		size_t le = pos;
-		if (pos < nread && buf[pos] == '\n') pos++;
+		const char *nl = memchr(buf + pos, '\n', nread - pos);
+		size_t le = nl ? (size_t)(nl - buf) : nread;
+		pos = nl ? (le + 1) : nread;
 		if (le > ls && buf[le - 1] == '\r') le--;
 
 		while (ls < le && (buf[ls] == ' ' || buf[ls] == '\t')) ls++;
@@ -317,13 +373,13 @@ int hw_bake_parse_env_file(const char *env_file, hw_bake_env_cb cb, void *ud, ch
 			while (ls < le && (buf[ls] == ' ' || buf[ls] == '\t')) ls++;
 		}
 
-		size_t eq = ls;
-		while (eq < le && buf[eq] != '=') eq++;
-		if (eq >= le) {
+		const char *eqp = memchr(buf + ls, '=', le - ls);
+		if (!eqp) {
 			free(buf);
 			set_err(err, err_cap, "%s:%d: missing '=' in env assignment", env_file, line_no);
 			return -1;
 		}
+		size_t eq = (size_t)(eqp - buf);
 
 		size_t ke = eq;
 		while (ke > ls && (buf[ke - 1] == ' ' || buf[ke - 1] == '\t')) ke--;
@@ -334,10 +390,15 @@ int hw_bake_parse_env_file(const char *env_file, hw_bake_env_cb cb, void *ud, ch
 			return -1;
 		}
 		char key[128];
-		for (size_t i = 0; i < klen; i++) {
+		if (BAKE_IDENT_LUT[(unsigned char)buf[ls]] != 1) {
+			free(buf);
+			set_err(err, err_cap, "%s:%d: invalid character in env variable name", env_file, line_no);
+			return -1;
+		}
+		key[0] = buf[ls];
+		for (size_t i = 1; i < klen; i++) {
 			unsigned char c = (unsigned char)buf[ls + i];
-			int ok = (i == 0) ? (isalpha(c) || c == '_') : (isalnum(c) || c == '_');
-			if (!ok) {
+			if (!BAKE_IDENT_LUT[c]) {
 				free(buf);
 				set_err(err, err_cap, "%s:%d: invalid character in env variable name", env_file, line_no);
 				return -1;
@@ -495,23 +556,25 @@ static int run_exec(const char *cwd, const char *env_out, const char *env_src, c
 	return run_exec_env(cwd, env_out, env_src, NULL, argv, err, err_cap);
 }
 
-static int has_ext_ci(const char *path, const char *ext) {
-	size_t plen = strlen(path);
-	size_t elen = strlen(ext);
+static int has_ext_ci_len(const char *path, size_t plen, const char *ext, size_t elen) {
 	if (plen < elen) return 0;
 	const char *tail = path + plen - elen;
 	for (size_t i = 0; i < elen; i++) {
-		if (tolower((unsigned char)tail[i]) != tolower((unsigned char)ext[i])) return 0;
+		if (BAKE_LOWER_LUT[(unsigned char)tail[i]] != (unsigned char)ext[i]) return 0;
 	}
 	return 1;
 }
 
+static int has_ext_ci(const char *path, const char *ext) {
+	return has_ext_ci_len(path, strlen(path), ext, strlen(ext));
+}
+
 static int is_compressible(const char *path) {
-	static const char *const exts[] = {".html", ".js", ".mjs", ".css", ".wasm", ".svg", ".json"};
-	for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
-		if (has_ext_ci(path, exts[i])) return 1;
-	}
-	return 0;
+	size_t plen = strlen(path);
+	return has_ext_ci_len(path, plen, ".js", 3) || has_ext_ci_len(path, plen, ".css", 4) ||
+	       has_ext_ci_len(path, plen, ".mjs", 4) || has_ext_ci_len(path, plen, ".svg", 4) ||
+	       has_ext_ci_len(path, plen, ".html", 5) || has_ext_ci_len(path, plen, ".wasm", 5) ||
+	       has_ext_ci_len(path, plen, ".json", 5);
 }
 
 typedef int (*walk_file_fn)(const char *path, void *ud, char *err, size_t err_cap);
@@ -522,25 +585,32 @@ static int walk_dir(const char *dir, walk_file_fn fn, void *ud, char *err, size_
 		set_err(err, err_cap, "opendir(%s) failed: %s", dir, strerror(errno));
 		return -1;
 	}
+	size_t dlen = strlen(dir);
 	struct dirent *ent;
 	int rc = 0;
 	while ((ent = readdir(d)) != NULL) {
-		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+		if (bake_is_dot_or_dotdot(ent->d_name)) continue;
 		char child[PATH_MAX];
-		int n = snprintf(child, sizeof(child), "%s/%s", dir, ent->d_name);
-		if (n <= 0 || (size_t)n >= sizeof(child)) {
+		if (bake_join_path(child, sizeof(child), dir, dlen, ent->d_name, strlen(ent->d_name)) != 0) {
 			set_err(err, err_cap, "path too long under %s", dir);
 			rc = -1;
 			break;
 		}
-		struct stat st;
-		if (lstat(child, &st) != 0) continue;
-		if (S_ISDIR(st.st_mode)) {
+		unsigned char dt = ent->d_type;
+		int is_dir = (dt == DT_DIR);
+		int is_reg = (dt == DT_REG);
+		if (dt == DT_UNKNOWN) {
+			struct stat st;
+			if (lstat(child, &st) != 0) continue;
+			is_dir = S_ISDIR(st.st_mode);
+			is_reg = S_ISREG(st.st_mode);
+		}
+		if (is_dir) {
 			if (walk_dir(child, fn, ud, err, err_cap) != 0) {
 				rc = -1;
 				break;
 			}
-		} else if (S_ISREG(st.st_mode)) {
+		} else if (is_reg) {
 			if (fn(child, ud, err, err_cap) != 0) {
 				rc = -1;
 				break;
@@ -586,63 +656,58 @@ static int run_lightningcss_file(const char *path, void *ud, char *err, size_t e
 	return 0;
 }
 
-static int bake_has_ext(const char *path, const char *ext) {
-	size_t plen = strlen(path);
-	size_t elen = strlen(ext);
-	if (plen <= elen) return 0;
-	const char *p = path + plen - elen;
-	for (size_t i = 0; i < elen; i++) {
-		unsigned char a = (unsigned char)p[i];
-		unsigned char b = (unsigned char)ext[i];
-		if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
-		if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
-		if (a != b) return 0;
-	}
-	return 1;
-}
-
 static int minify_file_cb(const char *path, void *ud, char *err, size_t err_cap) {
 	(void)ud;
+	size_t plen = strlen(path);
 	int kind = 0; // 1 = html, 2 = js, 3 = css
-	if (bake_has_ext(path, ".html") || bake_has_ext(path, ".htm")) {
+	if ((plen > 5 && has_ext_ci_len(path, plen, ".html", 5)) || (plen > 4 && has_ext_ci_len(path, plen, ".htm", 4))) {
 		kind = 1;
-	} else if (bake_has_ext(path, ".js") || bake_has_ext(path, ".mjs") || bake_has_ext(path, ".cjs")) {
+	} else if ((plen > 3 && has_ext_ci_len(path, plen, ".js", 3)) ||
+	           (plen > 4 && has_ext_ci_len(path, plen, ".mjs", 4)) ||
+	           (plen > 4 && has_ext_ci_len(path, plen, ".cjs", 4))) {
 		kind = 2;
-	} else if (bake_has_ext(path, ".css")) {
+	} else if (plen > 4 && has_ext_ci_len(path, plen, ".css", 4)) {
 		kind = 3;
 	} else {
 		return 0;
 	}
 
+	int rfd = open(path, O_RDONLY | O_CLOEXEC);
+	if (rfd < 0) {
+		set_err(err, err_cap, "open(%s) for minify failed: %s", path, strerror(errno));
+		return -1;
+	}
 	struct stat st;
-	if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 64L * 1024L * 1024L) {
+	if (fstat(rfd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 64L * 1024L * 1024L) {
+		close(rfd);
 		return 0;
 	}
 
 	size_t in_len = (size_t)st.st_size;
-	FILE *rf = fopen(path, "rb");
-	if (!rf) {
-		set_err(err, err_cap, "open(%s) for minify failed: %s", path, strerror(errno));
-		return -1;
-	}
-	uint8_t *in_buf = calloc(in_len + 1, 1);
-	uint8_t *out_buf = calloc(in_len + 16, 1);
+	uint8_t *in_buf = malloc(in_len + 1);
+	uint8_t *out_buf = malloc(in_len + 16);
 	if (!in_buf || !out_buf) {
 		free(in_buf);
 		free(out_buf);
-		fclose(rf);
+		close(rfd);
 		set_err(err, err_cap, "out of memory minifying %s", path);
 		return -1;
 	}
-	size_t rd = fread(in_buf, 1, in_len, rf);
-	int ferr = ferror(rf);
-	fclose(rf);
-	if (ferr || rd != in_len) {
-		free(in_buf);
-		free(out_buf);
-		set_err(err, err_cap, "read(%s) for minify failed", path);
-		return -1;
+	size_t rd = 0;
+	while (rd < in_len) {
+		ssize_t r = read(rfd, in_buf + rd, in_len - rd);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) {
+			free(in_buf);
+			free(out_buf);
+			close(rfd);
+			set_err(err, err_cap, "read(%s) for minify failed", path);
+			return -1;
+		}
+		rd += (size_t)r;
 	}
+	close(rfd);
+	in_buf[in_len] = 0;
 
 	size_t out_len = 0;
 	int rc = -1;
@@ -663,15 +728,26 @@ static int minify_file_cb(const char *path, void *ud, char *err, size_t err_cap)
 			set_err(err, err_cap, "minify temp path too long for %s", path);
 			return -1;
 		}
-		FILE *wf = fopen(tmp, "wb");
-		if (!wf) {
+		int wfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, st.st_mode & 0777);
+		if (wfd < 0) {
 			free(out_buf);
 			set_err(err, err_cap, "open(%s) for minify write failed: %s", tmp, strerror(errno));
 			return -1;
 		}
-		size_t wr = out_len > 0 ? fwrite(out_buf, 1, out_len, wf) : 0;
-		int wrc = fclose(wf);
-		if (wr != out_len || wrc != 0) {
+		size_t wr = 0;
+		while (wr < out_len) {
+			ssize_t w = write(wfd, out_buf + wr, out_len - wr);
+			if (w < 0 && errno == EINTR) continue;
+			if (w <= 0) {
+				close(wfd);
+				unlink(tmp);
+				free(out_buf);
+				set_err(err, err_cap, "write(%s) for minify failed", tmp);
+				return -1;
+			}
+			wr += (size_t)w;
+		}
+		if (close(wfd) != 0) {
 			unlink(tmp);
 			free(out_buf);
 			set_err(err, err_cap, "write(%s) for minify failed", tmp);
@@ -747,26 +823,37 @@ static int compress_file_cb(const char *path, void *ud, char *err, size_t err_ca
 }
 
 static int pkg_needs_node_modules(const char *src_dir) {
+	size_t slen = strlen(src_dir);
 	static const char *const locks[] = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"};
 	for (size_t i = 0; i < sizeof(locks) / sizeof(locks[0]); i++) {
 		char lp[PATH_MAX];
-		int n = snprintf(lp, sizeof(lp), "%s/%s", src_dir, locks[i]);
 		struct stat st;
-		if (n > 0 && (size_t)n < sizeof(lp) && stat(lp, &st) == 0 && S_ISREG(st.st_mode)) return 1;
+		if (bake_join_path(lp, sizeof(lp), src_dir, slen, locks[i], strlen(locks[i])) == 0 && stat(lp, &st) == 0 &&
+		    S_ISREG(st.st_mode)) {
+			return 1;
+		}
 	}
 
 	char pkg_path[PATH_MAX];
-	int pn = snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", src_dir);
-	if (pn <= 0 || (size_t)pn >= sizeof(pkg_path)) return 0;
-	FILE *fp = fopen(pkg_path, "rb");
-	if (!fp) return 0;
-	char *buf = calloc(65536, 1);
+	if (bake_join_path(pkg_path, sizeof(pkg_path), src_dir, slen, "package.json", 12) != 0) return 0;
+	int fd = open(pkg_path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return 0;
+	size_t want = 65535;
+	struct stat st;
+	if (fstat(fd, &st) == 0 && st.st_size >= 0 && (size_t)st.st_size < want) want = (size_t)st.st_size;
+	char *buf = malloc(want + 1);
 	if (!buf) {
-		fclose(fp);
+		close(fd);
 		return 0;
 	}
-	size_t n = fread(buf, 1, 65535, fp);
-	fclose(fp);
+	size_t n = 0;
+	while (n < want) {
+		ssize_t r = read(fd, buf + n, want - n);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) break;
+		n += (size_t)r;
+	}
+	close(fd);
 	buf[n] = '\0';
 	int has_deps = (strstr(buf, "\"dependencies\"") != NULL || strstr(buf, "\"devDependencies\"") != NULL);
 	free(buf);
