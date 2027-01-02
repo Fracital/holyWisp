@@ -77,10 +77,37 @@ static void buf_nul(hw_buf *b) {
 	}
 }
 
+static const char DT_HEX_LOWER[] = "0123456789abcdef";
+
+static const uint8_t DT_WS_LUT[256] = {
+	[' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1,
+};
+
+static const uint8_t DT_SAFE_ID_LUT[256] = {
+	['-'] = 1, ['.'] = 1, ['_'] = 1,
+	['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1,
+	['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+	['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1,
+	['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+	['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1,
+	['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+	['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+	['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1,
+	['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
+	['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1,
+	['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
+	['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
 void hw_dt_buf_append_json_str(hw_buf *b, const char *s) {
 	buf_puts(b, "\"");
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		unsigned char c = *p;
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p >= 0x20 && *p != '"' && *p != '\\') p++;
+		if (p > run) (void)hw_buf_append(b, run, (size_t)(p - run));
+		if (!*p) break;
+		unsigned char c = *p++;
 		if (c == '"') {
 			buf_puts(b, "\\\"");
 		} else if (c == '\\') {
@@ -95,10 +122,9 @@ void hw_dt_buf_append_json_str(hw_buf *b, const char *s) {
 			buf_puts(b, "\\b");
 		} else if (c == '\f') {
 			buf_puts(b, "\\f");
-		} else if (c < 0x20) {
-			buf_printf(b, "\\u%04x", (unsigned)c);
 		} else {
-			(void)hw_buf_append_u8(b, c);
+			char esc[6] = {'\\', 'u', '0', '0', DT_HEX_LOWER[(c >> 4) & 0xf], DT_HEX_LOWER[c & 0xf]};
+			(void)hw_buf_append(b, esc, sizeof(esc));
 		}
 	}
 	buf_puts(b, "\"");
@@ -106,16 +132,21 @@ void hw_dt_buf_append_json_str(hw_buf *b, const char *s) {
 
 static const char *find_json_key(const char *json, const char *key) {
 	if (!json || !key || !key[0]) return NULL;
+	size_t klen = strlen(key);
+	if (klen + 2 >= 128) return NULL;
 	char pat[128];
-	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
-	if (pn <= 0 || (size_t)pn >= sizeof(pat)) return NULL;
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[1 + klen] = '"';
+	pat[2 + klen] = '\0';
+	size_t pn = klen + 2;
 	const char *p = json;
 	while ((p = strstr(p, pat)) != NULL) {
 		const char *after = p + pn;
-		while (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n') after++;
+		while (DT_WS_LUT[(unsigned char)*after]) after++;
 		if (*after == ':') {
 			after++;
-			while (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n') after++;
+			while (DT_WS_LUT[(unsigned char)*after]) after++;
 			return after;
 		}
 		p += pn;
@@ -176,10 +207,7 @@ int hw_dt_is_safe_name(const char *s) {
 	if (!s || !s[0]) return 0;
 	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
 		unsigned char c = *p;
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
-		      c == '/' || c == '-')) {
-			return 0;
-		}
+		if (!DT_SAFE_ID_LUT[c] && c != '/') return 0;
 	}
 	return 1;
 }
@@ -187,11 +215,7 @@ int hw_dt_is_safe_name(const char *s) {
 int hw_dt_is_safe_id(const char *s) {
 	if (!s || !s[0]) return 0;
 	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-		unsigned char c = *p;
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
-		      c == '-')) {
-			return 0;
-		}
+		if (!DT_SAFE_ID_LUT[*p]) return 0;
 	}
 	return 1;
 }
