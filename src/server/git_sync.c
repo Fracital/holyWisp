@@ -60,6 +60,48 @@ struct hw_git_sync {
 	void *update_ud;
 };
 
+static inline void git_copy_str_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strnlen(src, cap - 1);
+	if (n > 0) memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+static inline int git_join_path(char *dst, size_t cap, const char *dir, size_t dlen, const char *suffix, size_t slen) {
+	if (dlen + slen >= cap) return -1;
+	memcpy(dst, dir, dlen);
+	memcpy(dst + dlen, suffix, slen);
+	dst[dlen + slen] = '\0';
+	return 0;
+}
+
+static const int8_t GIT_HEX_DEC[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
+static const uint8_t GIT_BRANCH_BAD_LUT[256] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ['*'] = 1, [':'] = 1, ['?'] = 1, ['['] = 1, ['\\'] = 1, ['^'] = 1, ['~'] = 1, [0x7f] = 1,
+    [0x80] = 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+};
+
+static const uint8_t GIT_WS_LUT[256] = {[' '] = 1, ['\t'] = 1, ['\r'] = 1, ['\n'] = 1};
+
 static void set_err(char *err, size_t cap, const char *fmt, ...) HW_PRINTF(3, 4);
 
 static void set_err(char *err, size_t cap, const char *fmt, ...) {
@@ -82,7 +124,7 @@ static char *exec_arg(const char *s) {
 void hw_git_repo_config_defaults(hw_git_repo_config *cfg) {
 	if (!cfg) return;
 	memset(cfg, 0, sizeof(*cfg));
-	snprintf(cfg->branch, sizeof(cfg->branch), "%s", "main");
+	memcpy(cfg->branch, "main", 5);
 	cfg->poll_interval_s = GIT_DEFAULT_POLL_S;
 	cfg->cmd_timeout_s = GIT_DEFAULT_TIMEOUT_S;
 }
@@ -90,23 +132,26 @@ void hw_git_repo_config_defaults(hw_git_repo_config *cfg) {
 int hw_git_validate_url(const char *url) {
 	if (!url || !*url) return 0;
 	if (url[0] == '-') return 0; // reject option injection such as --upload-pack=...
-	size_t len = strlen(url);
-	if (len >= 512) return 0;
-	for (size_t i = 0; i < len; i++) {
-		unsigned char c = (unsigned char)url[i];
-		if (c <= 0x20 || c >= 0x7f) return 0; // reject control chars, whitespace, non-ASCII
+	size_t len = 0;
+	unsigned char prev = 0;
+	for (;; len++) {
+		unsigned char c = (unsigned char)url[len];
+		if (c == '\0') break;
+		if (len >= 511 || c <= 0x20 || c >= 0x7f) return 0; // reject control chars, whitespace, non-ASCII
+		// Reject git remote-helper syntax (ext::, fd::, etc.) in the same pass.
+		if (c == ':' && prev == ':') return 0;
+		prev = c;
 	}
-	// Reject git remote-helper syntax (ext::, fd::, etc.) and ssh://- host option injection.
-	if (strstr(url, "::") != NULL) return 0;
-	if (strncmp(url, "https://", 8) == 0 || strncmp(url, "http://", 7) == 0 || strncmp(url, "git://", 6) == 0 ||
-	    strncmp(url, "file://", 7) == 0) {
+	if (len >= 512) return 0;
+	if ((len >= 8 && memcmp(url, "https://", 8) == 0) || (len >= 7 && memcmp(url, "http://", 7) == 0) ||
+	    (len >= 6 && memcmp(url, "git://", 6) == 0) || (len >= 7 && memcmp(url, "file://", 7) == 0)) {
 		return 1;
 	}
-	if (strncmp(url, "ssh://", 6) == 0) {
+	if (len >= 6 && memcmp(url, "ssh://", 6) == 0) {
 		const char *auth = url + 6;
 		if (*auth == '\0' || *auth == '-' || *auth == '/') return 0;
-		const char *slash = strchr(auth, '/');
-		size_t auth_len = slash ? (size_t)(slash - auth) : strlen(auth);
+		const char *slash = memchr(auth, '/', len - 6);
+		size_t auth_len = slash ? (size_t)(slash - auth) : (len - 6);
 		// Reject '-' at the start of hostname after '@' (CVE-2017-1000117).
 		for (size_t i = 0; i < auth_len; i++) {
 			if (auth[i] == '@') {
@@ -117,7 +162,7 @@ int hw_git_validate_url(const char *url) {
 		return 1;
 	}
 	if (url[0] == '/') return 1;
-	const char *colon = strchr(url, ':');
+	const char *colon = memchr(url, ':', len);
 	if (colon && colon > url) {
 		// SCP-style [user@]host:path — check EVERY '@' before ':' (Git splits on the last '@', CVE-2017-1000117).
 		const char *last_at = NULL;
@@ -134,39 +179,35 @@ int hw_git_validate_url(const char *url) {
 
 int hw_git_validate_branch(const char *branch) {
 	if (!branch || !*branch) return 0;
-	if (branch[0] == '-' || branch[0] == '/' || branch[0] == '.') return 0;
-	size_t len = strlen(branch);
-	if (len >= 128) return 0;
-	if (branch[len - 1] == '/' || branch[len - 1] == '.') return 0;
-	if (len >= 5 && strcmp(branch + len - 5, ".lock") == 0) return 0;
-	for (size_t i = 0; i < len; i++) {
-		unsigned char c = (unsigned char)branch[i];
-		if (c <= 0x20 || c >= 0x7f) return 0;
-		if (c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\') return 0;
-		if (c == '.' && i + 1 < len && branch[i + 1] == '.') return 0;
-		if (c == '/' && i + 1 < len && branch[i + 1] == '/') return 0;
-		if (c == '@' && i + 1 < len && branch[i + 1] == '{') return 0;
+	unsigned char first = (unsigned char)branch[0];
+	if (first == '-' || first == '/' || first == '.') return 0;
+	unsigned char prev = 0;
+	size_t len = 0;
+	for (;; len++) {
+		unsigned char c = (unsigned char)branch[len];
+		if (c == '\0') break;
+		if (len >= 127 || GIT_BRANCH_BAD_LUT[c]) return 0;
+		if (prev == '.' && c == '.') return 0;
+		if (prev == '/' && c == '/') return 0;
+		if (prev == '@' && c == '{') return 0;
+		prev = c;
 	}
+	if (prev == '/' || prev == '.') return 0;
+	if (len >= 5 && memcmp(branch + len - 5, ".lock", 5) == 0) return 0;
 	return 1;
 }
 
 int hw_git_validate_path(const char *path) {
-	if (!path || !*path) return 0;
-	if (path[0] == '-') return 0;
-	size_t len = strlen(path);
-	if (len >= 512) return 0;
-	for (size_t i = 0; i < len; i++) {
+	if (!path || !*path || path[0] == '-') return 0;
+	for (size_t i = 0;; i++) {
 		unsigned char c = (unsigned char)path[i];
-		if (c < 0x20 || c == 0x7f) return 0;
+		if (c == '\0') return i < 512;
+		if (i >= 511 || c < 0x20 || c == 0x7f) return 0;
 	}
-	return 1;
 }
 
-static int hex_nibble(char c) {
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
+static inline int hex_nibble(char c) {
+	return GIT_HEX_DEC[(unsigned char)c];
 }
 
 int hw_git_verify_webhook(const char *secret, const void *body, size_t body_len, const char *sig_header) {
@@ -175,16 +216,16 @@ int hw_git_verify_webhook(const char *secret, const void *body, size_t body_len,
 
 	static const char prefix[] = "sha256=";
 	size_t prefix_len = sizeof(prefix) - 1;
-	if (strncmp(sig_header, prefix, prefix_len) != 0) return 0;
+	if (memcmp(sig_header, prefix, prefix_len) != 0) return 0;
 
 	const char *hex = sig_header + prefix_len;
-	if (strlen(hex) != HW_SHA256_LEN * 2) return 0;
+	if (strnlen(hex, HW_SHA256_LEN * 2 + 1) != HW_SHA256_LEN * 2) return 0;
 
 	uint8_t got[HW_SHA256_LEN];
 	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
 		int hi = hex_nibble(hex[i * 2]);
 		int lo = hex_nibble(hex[i * 2 + 1]);
-		if (hi < 0 || lo < 0) return 0;
+		if ((hi | lo) < 0) return 0;
 		got[i] = (uint8_t)((hi << 4) | lo);
 	}
 
@@ -377,34 +418,33 @@ static int run_git_cmd(char *const argv[], uint32_t timeout_s, hw_buf *stdout_ou
 }
 
 static int parse_ls_remote_sha(const char *out, size_t out_len, const char *branch, char sha_out[HW_GIT_SHA_LEN + 1]) {
+	static const char HEX_LOWER[] = "0123456789abcdef";
 	char want_ref[256];
-	int wn = snprintf(want_ref, sizeof(want_ref), "refs/heads/%s", branch);
-	if (wn <= 0 || (size_t)wn >= sizeof(want_ref)) return -1;
+	size_t blen = strlen(branch);
+	if (git_join_path(want_ref, sizeof(want_ref), "refs/heads/", 11, branch, blen) != 0) return -1;
+	size_t want_len = 11 + blen;
 
 	size_t pos = 0;
 	while (pos < out_len) {
-		size_t line_start = pos;
-		while (pos < out_len && out[pos] != '\n') pos++;
-		size_t line_len = pos - line_start;
-		if (pos < out_len && out[pos] == '\n') pos++;
-		if (line_len > 0 && out[line_start + line_len - 1] == '\r') line_len--;
+		const char *line = out + pos;
+		const char *nl = memchr(line, '\n', out_len - pos);
+		size_t line_len = nl ? (size_t)(nl - line) : (out_len - pos);
+		pos += line_len + (nl ? 1u : 0u);
+		if (line_len > 0 && line[line_len - 1] == '\r') line_len--;
 
 		// Format: "<40 hex>\trefs/heads/<branch>"
-		if (line_len < HW_GIT_SHA_LEN + 2) continue;
-		const char *line = out + line_start;
+		if (line_len != HW_GIT_SHA_LEN + 1 + want_len) continue;
 		if (line[HW_GIT_SHA_LEN] != '\t' && line[HW_GIT_SHA_LEN] != ' ') continue;
-
-		const char *ref = line + HW_GIT_SHA_LEN + 1;
-		size_t ref_len = line_len - (HW_GIT_SHA_LEN + 1);
-		if (ref_len != (size_t)wn || memcmp(ref, want_ref, ref_len) != 0) continue;
+		if (memcmp(line + HW_GIT_SHA_LEN + 1, want_ref, want_len) != 0) continue;
 
 		int ok = 1;
 		for (size_t i = 0; i < HW_GIT_SHA_LEN; i++) {
-			if (hex_nibble(line[i]) < 0) {
+			int v = hex_nibble(line[i]);
+			if (v < 0) {
 				ok = 0;
 				break;
 			}
-			sha_out[i] = (char)tolower((unsigned char)line[i]);
+			sha_out[i] = HEX_LOWER[v];
 		}
 		if (ok) {
 			sha_out[HW_GIT_SHA_LEN] = '\0';
@@ -500,8 +540,7 @@ void hw_git_sync_free(hw_git_sync *s) {
 
 static int dir_has_git(const char *local_dir) {
 	char git_dir[600];
-	int n = snprintf(git_dir, sizeof(git_dir), "%s/.git", local_dir);
-	if (n <= 0 || (size_t)n >= sizeof(git_dir)) return 0;
+	if (git_join_path(git_dir, sizeof(git_dir), local_dir, strlen(local_dir), "/.git", 5) != 0) return 0;
 	struct stat st;
 	return stat(git_dir, &st) == 0;
 }
@@ -512,7 +551,8 @@ static int dir_is_nonempty(const char *path) {
 	struct dirent *ent;
 	int nonempty = 0;
 	while ((ent = readdir(d)) != NULL) {
-		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+		const char *nm = ent->d_name;
+		if (nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'))) continue;
 		nonempty = 1;
 		break;
 	}
@@ -520,8 +560,8 @@ static int dir_is_nonempty(const char *path) {
 	return nonempty;
 }
 
-static size_t json_skip_ws(const char *s, size_t len, size_t pos) {
-	while (pos < len && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) pos++;
+static inline size_t json_skip_ws(const char *s, size_t len, size_t pos) {
+	while (pos < len && GIT_WS_LUT[(unsigned char)s[pos]]) pos++;
 	return pos;
 }
 
@@ -554,38 +594,48 @@ static void inspect_package_json(const char *local_dir, int *has_pkg, int *has_b
 	*has_vite_or_astro = 0;
 	*has_prebuilt_next = 0;
 
+	size_t dlen = strlen(local_dir);
 	char next_id[640];
-	int nn = snprintf(next_id, sizeof(next_id), "%s/.next/BUILD_ID", local_dir);
 	struct stat st;
-	if (nn > 0 && (size_t)nn < sizeof(next_id) && stat(next_id, &st) == 0 && S_ISREG(st.st_mode)) {
+	if (git_join_path(next_id, sizeof(next_id), local_dir, dlen, "/.next/BUILD_ID", 15) == 0 &&
+	    stat(next_id, &st) == 0 && S_ISREG(st.st_mode)) {
 		*has_prebuilt_next = 1;
 	}
 
-	static const char *const cfg_files[] = {"vite.config.ts",   "vite.config.js",  "vite.config.mjs",
-	                                        "astro.config.mjs", "astro.config.ts", "astro.config.js"};
+	static const char *const cfg_files[] = {"/vite.config.ts",   "/vite.config.js",  "/vite.config.mjs",
+	                                        "/astro.config.mjs", "/astro.config.ts", "/astro.config.js"};
 	for (size_t i = 0; i < sizeof(cfg_files) / sizeof(cfg_files[0]); i++) {
 		char cp[640];
-		int cn = snprintf(cp, sizeof(cp), "%s/%s", local_dir, cfg_files[i]);
-		if (cn > 0 && (size_t)cn < sizeof(cp) && stat(cp, &st) == 0 && S_ISREG(st.st_mode)) {
+		if (git_join_path(cp, sizeof(cp), local_dir, dlen, cfg_files[i], strlen(cfg_files[i])) == 0 &&
+		    stat(cp, &st) == 0 && S_ISREG(st.st_mode)) {
 			*has_vite_or_astro = 1;
 			break;
 		}
 	}
 
 	char pkg_path[640];
-	int pn = snprintf(pkg_path, sizeof(pkg_path), "%s/package.json", local_dir);
-	if (pn <= 0 || (size_t)pn >= sizeof(pkg_path)) return;
-	FILE *fp = fopen(pkg_path, "rb");
-	if (!fp) return;
+	if (git_join_path(pkg_path, sizeof(pkg_path), local_dir, dlen, "/package.json", 13) != 0) return;
+	int fd = open(pkg_path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return;
 
 	*has_pkg = 1;
-	char *buf = calloc(256 * 1024 + 1, 1);
+	size_t want = 256 * 1024;
+	if (fstat(fd, &st) == 0 && st.st_size >= 0 && (size_t)st.st_size < want) {
+		want = (size_t)st.st_size;
+	}
+	char *buf = malloc(want + 1);
 	if (!buf) {
-		fclose(fp);
+		close(fd);
 		return;
 	}
-	size_t n = fread(buf, 1, 256 * 1024, fp);
-	fclose(fp);
+	size_t n = 0;
+	while (n < want) {
+		ssize_t r = read(fd, buf + n, want - n);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) break;
+		n += (size_t)r;
+	}
+	close(fd);
 	buf[n] = '\0';
 
 	if (strstr(buf, "\"vite\"") != NULL || strstr(buf, "\"astro\"") != NULL) {
@@ -852,8 +902,8 @@ int hw_git_sync_check(hw_git_sync *s, int force, char *err, size_t err_cap) {
 	void *update_ud = s->update_ud;
 	char site_name[64];
 	char local_dir[512];
-	snprintf(site_name, sizeof(site_name), "%s", s->site_name[0] ? s->site_name : "default");
-	snprintf(local_dir, sizeof(local_dir), "%s", s->cfg.local_dir);
+	git_copy_str_trunc(site_name, sizeof(site_name), s->site_name[0] ? s->site_name : "default");
+	git_copy_str_trunc(local_dir, sizeof(local_dir), s->cfg.local_dir);
 	pthread_mutex_unlock(&s->mu);
 
 	if (asset_cache) {
@@ -976,7 +1026,7 @@ void hw_git_sync_attach_hot_update(hw_git_sync *s, struct hw_nextjs_app *nextjs,
 	s->nextjs = nextjs;
 	s->hmr = hmr;
 	if (site_name && *site_name) {
-		snprintf(s->site_name, sizeof(s->site_name), "%s", site_name);
+		git_copy_str_trunc(s->site_name, sizeof(s->site_name), site_name);
 	} else {
 		s->site_name[0] = '\0';
 	}
