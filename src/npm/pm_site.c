@@ -827,8 +827,12 @@ typedef struct {
 #define PM_LIT(x) {x, (uint8_t)(sizeof(x) - 1)}
 
 static int md_match_lit_ci(const pm_lit *list, size_t count, const char *name, size_t nlen) {
+	unsigned char c0 = nlen ? ((unsigned char)name[0] | 0x20u) : 0u;
 	for (size_t i = 0; i < count; i++) {
-		if (list[i].len == nlen && strncasecmp(name, list[i].s, nlen) == 0) return 1;
+		if (list[i].len == nlen && (nlen == 0 || c0 == (unsigned char)list[i].s[0]) &&
+		    strncasecmp(name, list[i].s, nlen) == 0) {
+			return 1;
+		}
 	}
 	return 0;
 }
@@ -866,10 +870,17 @@ static int md_url_dangerous(const char *u, size_t ulen) {
 		u++;
 		ulen--;
 	}
-	if (ulen >= 11 && strncasecmp(u, "javascript:", 11) == 0) return 1;
-	if (ulen >= 5 && strncasecmp(u, "data:", 5) == 0) return 1;
-	if (ulen >= 9 && strncasecmp(u, "vbscript:", 9) == 0) return 1;
-	return 0;
+	if (ulen == 0) return 0;
+	switch ((unsigned char)u[0] | 0x20u) {
+	case 'j':
+		return ulen >= 11 && strncasecmp(u, "javascript:", 11) == 0;
+	case 'd':
+		return ulen >= 5 && strncasecmp(u, "data:", 5) == 0;
+	case 'v':
+		return ulen >= 9 && strncasecmp(u, "vbscript:", 9) == 0;
+	default:
+		return 0;
+	}
 }
 
 static int md_rewrite_rel_asset(const md_ctx *ctx, const char *rel, size_t rlen, char *out, size_t cap) {
@@ -967,9 +978,10 @@ static size_t md_emit_safe_html_tag(sb *out, const md_ctx *ctx, const char *s, s
 			}
 		}
 		if (!md_is_allowed_attr(s + as, alen)) continue;
-		int is_href = (alen == 4 && strncasecmp(s + as, "href", 4) == 0);
-		int is_src = (alen == 3 && strncasecmp(s + as, "src", 3) == 0);
-		int is_srcset = (alen == 6 && strncasecmp(s + as, "srcset", 6) == 0);
+		unsigned char a0 = alen ? ((unsigned char)s[as] | 0x20u) : 0u;
+		int is_href = (alen == 4 && a0 == 'h' && strncasecmp(s + as, "href", 4) == 0);
+		int is_src = (alen == 3 && a0 == 's' && strncasecmp(s + as, "src", 3) == 0);
+		int is_srcset = (alen == 6 && a0 == 's' && strncasecmp(s + as, "srcset", 6) == 0);
 		if (vs && (is_href || is_src || is_srcset) && md_url_dangerous(vs, vlen)) continue;
 
 		sb_putc(out, ' ');
@@ -1181,8 +1193,9 @@ static void md_inline(sb *out, const md_ctx *ctx, const char *s, size_t len) {
 			}
 		}
 		/* Autolinks <https://...> or <http://...> */
-		if (s[i] == '<' && ((i + 8 < len && strncasecmp(s + i + 1, "https://", 8) == 0) ||
-		                    (i + 7 < len && strncasecmp(s + i + 1, "http://", 7) == 0))) {
+		if (s[i] == '<' && i + 7 < len && ((unsigned char)s[i + 1] | 0x20u) == 'h' &&
+		    ((i + 8 < len && strncasecmp(s + i + 1, "https://", 8) == 0) ||
+		     strncasecmp(s + i + 1, "http://", 7) == 0)) {
 			size_t p = i + 1;
 			while (p < len && s[p] != '>' && !isspace((unsigned char)s[p])) p++;
 			if (p < len && s[p] == '>') {

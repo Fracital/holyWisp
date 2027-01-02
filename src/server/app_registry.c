@@ -724,7 +724,7 @@ void hw_app_http_resp_init(hw_app_http_resp *resp) {
 	if (!resp) return;
 	memset(resp, 0, sizeof(*resp));
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/octet-stream");
+	memcpy(resp->content_type, "application/octet-stream", sizeof("application/octet-stream"));
 	resp->body = resp->inline_body;
 	resp->body_cap = HW_APP_INLINE_BODY - 1;
 	resp->file_fd = -1;
@@ -770,6 +770,6 @@ int hw_app_http_resp_set_body(hw_app_http_resp *resp, const void *data, size_t l
 int hw_app_http_resp_set_json(hw_app_http_resp *resp, int status, const char *json) {
 	if (!resp || !json) return -1;
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+	memcpy(resp->content_type, "application/json; charset=utf-8", sizeof("application/json; charset=utf-8"));
 	return hw_app_http_resp_set_body(resp, json, strlen(json));
 }

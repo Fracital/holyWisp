@@ -482,7 +482,8 @@ static int builtin_render_ssr(void *vctx, const hw_js_request *req, hw_js_respon
 				resp->status = 200;
 				snprintf(resp->content_type, sizeof(resp->content_type), "%s",
 				         is_rsc ? "text/x-component; charset=utf-8" : "text/html; charset=utf-8");
-				snprintf(resp->cache_control, sizeof(resp->cache_control), "public, max-age=0, must-revalidate");
+				memcpy(resp->cache_control, "public, max-age=0, must-revalidate",
+				       sizeof("public, max-age=0, must-revalidate"));
 				int rc = render_template_with_params(data, flen, req, resp);
 				free(data);
 				if (rc != 0) return -1;
@@ -508,8 +509,8 @@ static int builtin_render_ssr(void *vctx, const hw_js_request *req, hw_js_respon
 		                 ebid, eroute, epath, params_json);
 		if (n <= 0 || (size_t)n >= sizeof(rsc)) return -1;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/x-component; charset=utf-8");
-		snprintf(resp->cache_control, sizeof(resp->cache_control), "no-store");
+		memcpy(resp->content_type, "text/x-component; charset=utf-8", sizeof("text/x-component; charset=utf-8"));
+		memcpy(resp->cache_control, "no-store", sizeof("no-store"));
 		if (hw_js_response_set_body(resp, rsc, (size_t)n) != 0) return -1;
 	} else {
 		html_esc_str(req->path ? req->path : "/", epath, sizeof(epath));
@@ -524,8 +525,8 @@ static int builtin_render_ssr(void *vctx, const hw_js_request *req, hw_js_respon
 		                 epath, eroute, ebid, epath, eroute, ebid, params_json);
 		if (n <= 0 || (size_t)n >= sizeof(html)) return -1;
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
-		snprintf(resp->cache_control, sizeof(resp->cache_control), "no-store");
+		memcpy(resp->content_type, "text/html; charset=utf-8", sizeof("text/html; charset=utf-8"));
+		memcpy(resp->cache_control, "no-store", sizeof("no-store"));
 		if (hw_js_response_set_body(resp, html, (size_t)n) != 0) return -1;
 	}
 	hw_js_response_add_header(resp, "X-HolyWisp-Runtime", "builtin-c11");

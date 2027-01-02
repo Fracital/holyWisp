@@ -955,20 +955,46 @@ typedef struct {
 
 static const char *cf_guess_ctype(const char *rel) {
 	const char *dot = strrchr(rel, '.');
-	if (!dot) return "text/plain; charset=utf-8";
-	if (strcasecmp(dot, ".tgz") == 0 || strcasecmp(dot, ".gz") == 0) return "application/gzip";
-	if (strcasecmp(dot, ".html") == 0 || strcasecmp(dot, ".htm") == 0) return "text/html; charset=utf-8";
-	if (strcasecmp(dot, ".json") == 0) return "application/json; charset=utf-8";
-	if (strcasecmp(dot, ".js") == 0 || strcasecmp(dot, ".mjs") == 0) return "application/javascript; charset=utf-8";
-	if (strcasecmp(dot, ".css") == 0) return "text/css; charset=utf-8";
-	if (strcasecmp(dot, ".svg") == 0) return "image/svg+xml";
-	if (strcasecmp(dot, ".png") == 0) return "image/png";
-	if (strcasecmp(dot, ".jpg") == 0 || strcasecmp(dot, ".jpeg") == 0) return "image/jpeg";
-	if (strcasecmp(dot, ".webp") == 0) return "image/webp";
-	if (strcasecmp(dot, ".xml") == 0) return "application/xml; charset=utf-8";
-	if (strcasecmp(dot, ".wasm") == 0) return "application/wasm";
-	if (strcasecmp(dot, ".webmanifest") == 0) return "application/manifest+json; charset=utf-8";
-	if (strcasecmp(dot, ".txt") == 0) return "text/plain; charset=utf-8";
+	if (!dot || dot[1] == '\0') return "text/plain; charset=utf-8";
+	switch ((unsigned char)dot[1] | 0x20u) {
+	case 'c':
+		if (strcasecmp(dot, ".css") == 0) return "text/css; charset=utf-8";
+		break;
+	case 'g':
+		if (strcasecmp(dot, ".gz") == 0) return "application/gzip";
+		break;
+	case 'h':
+		if (strcasecmp(dot, ".html") == 0 || strcasecmp(dot, ".htm") == 0) return "text/html; charset=utf-8";
+		break;
+	case 'j':
+		if (strcasecmp(dot, ".json") == 0) return "application/json; charset=utf-8";
+		if (strcasecmp(dot, ".js") == 0) return "application/javascript; charset=utf-8";
+		if (strcasecmp(dot, ".jpg") == 0 || strcasecmp(dot, ".jpeg") == 0) return "image/jpeg";
+		break;
+	case 'm':
+		if (strcasecmp(dot, ".mjs") == 0) return "application/javascript; charset=utf-8";
+		break;
+	case 'p':
+		if (strcasecmp(dot, ".png") == 0) return "image/png";
+		break;
+	case 's':
+		if (strcasecmp(dot, ".svg") == 0) return "image/svg+xml";
+		break;
+	case 't':
+		if (strcasecmp(dot, ".tgz") == 0) return "application/gzip";
+		if (strcasecmp(dot, ".txt") == 0) return "text/plain; charset=utf-8";
+		break;
+	case 'w':
+		if (strcasecmp(dot, ".webp") == 0) return "image/webp";
+		if (strcasecmp(dot, ".wasm") == 0) return "application/wasm";
+		if (strcasecmp(dot, ".webmanifest") == 0) return "application/manifest+json; charset=utf-8";
+		break;
+	case 'x':
+		if (strcasecmp(dot, ".xml") == 0) return "application/xml; charset=utf-8";
+		break;
+	default:
+		break;
+	}
 	return "application/octet-stream";
 }
 
