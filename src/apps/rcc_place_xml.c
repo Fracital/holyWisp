@@ -575,7 +575,17 @@ static int read_attrs(xml_src *s, xml_attrs *a, hw_buf *scratch) {
 					if (hw_buf_append_u8(scratch, ' ') != 0) return -1;
 				}
 			} else if (hw_buf_avail(scratch) < XML_MAX_ATTR_BYTES) {
-				if (hw_buf_append_u8(scratch, (uint8_t)ch) != 0) return -1;
+				size_t avail = hw_buf_avail(scratch);
+				size_t max_take = XML_MAX_ATTR_BYTES - avail;
+				size_t start = s->pos - 1;
+				size_t cur = s->pos;
+				while (cur < s->len && (cur - start) < max_take) {
+					uint8_t rc = s->buf[cur];
+					if (rc == (uint8_t)q || rc == '&' || rc == '\r' || rc == '\n' || rc == '\t') break;
+					cur++;
+				}
+				if (hw_buf_append(scratch, s->buf + start, cur - start) != 0) return -1;
+				s->pos = cur;
 			}
 		}
 		if (hw_buf_append_u8(scratch, '\0') != 0) return -1;
