@@ -2231,17 +2231,46 @@ static double hist_at(const double *hist, int hist_len, int hist_pos, int sample
     return hist[idx];
 }
 
+static size_t fmt_u8_dec(char *dst, int v) {
+    unsigned u = (unsigned)v;
+    if (u >= 100u) {
+        dst[0] = (char)('0' + (u / 100u));
+        u %= 100u;
+        dst[1] = (char)('0' + (u / 10u));
+        dst[2] = (char)('0' + (u % 10u));
+        return 3u;
+    }
+    if (u >= 10u) {
+        dst[0] = (char)('0' + (u / 10u));
+        dst[1] = (char)('0' + (u % 10u));
+        return 2u;
+    }
+    dst[0] = (char)('0' + u);
+    return 1u;
+}
+
 /* btop-style truecolor vertical RGB gradient helper for smooth braille graphs. */
 static void ln_fg_rgb(hw_line_t *ln, int r, int g, int b) {
-    char esc[32];
     if (r < 0) r = 0;
     if (r > 255) r = 255;
     if (g < 0) g = 0;
     if (g > 255) g = 255;
     if (b < 0) b = 0;
     if (b > 255) b = 255;
-    snprintf(esc, sizeof(esc), "\x1b[38;2;%d;%d;%dm", r, g, b);
-    ln_raw(ln, esc);
+    if (!ln_reserve(ln, 20u)) {
+        return;
+    }
+    char *dst = ln->data + ln->len;
+    memcpy(dst, "\x1b[38;2;", 7u);
+    size_t pos = 7u;
+    pos += fmt_u8_dec(dst + pos, r);
+    dst[pos++] = ';';
+    pos += fmt_u8_dec(dst + pos, g);
+    dst[pos++] = ';';
+    pos += fmt_u8_dec(dst + pos, b);
+    dst[pos++] = 'm';
+    dst[pos] = '\0';
+    ln->len += pos;
 }
 
 static void ln_braille_grad_rgb(hw_line_t *ln, double frac, bool net_up, bool net_down) {
