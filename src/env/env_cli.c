@@ -244,7 +244,7 @@ static int cmd_list(int argc, char **argv) {
 				snprintf(cells[i][3], sizeof(cells[i][3]), "%s", recs[i].private_ip);
 				snprintf(cells[i][4], sizeof(cells[i][4]), "%u", (unsigned int)recs[i].ssh_port);
 				snprintf(cells[i][5], sizeof(cells[i][5]), "%u", (unsigned int)recs[i].dev_port);
-				snprintf(cells[i][6], sizeof(cells[i][6]), "%s", recs[i].int_url);
+				snprintf(cells[i][6], sizeof(cells[i][6]), "%.*s", (int)(sizeof(cells[i][6]) - 1), recs[i].int_url);
 				for (size_t c = 0; c < 7; c++) row_ptrs[i][c] = cells[i][c];
 				table_rows[i] = row_ptrs[i];
 			}
@@ -640,7 +640,7 @@ static int cmd_profiles(int argc, char **argv) {
 	    {"Vibe", HW_ETUI_ALIGN_CENTER, 3, 4, 8},
 	    {"Agy", HW_ETUI_ALIGN_CENTER, 4, 4, 8},
 	};
-	char (*cells)[5][256] = calloc(count, sizeof(*cells));
+	char (*cells)[5][HW_ENV_PATH_MAX + 64] = calloc(count, sizeof(*cells));
 	const char *(*row_ptrs)[5] = calloc(count, sizeof(*row_ptrs));
 	const char *const **table_rows = calloc(count, sizeof(*table_rows));
 	if (cells && row_ptrs && table_rows) {
@@ -937,7 +937,7 @@ static int cmd_pool(int argc, char **argv) {
 
 	hw_etui_theme t;
 	hw_etui_theme_init(&t, -1, 0, argc, argv, stdout);
-	char sub[96], sum1[256], sum2[256];
+	char sub[96], sum1[512], sum2[512];
 	snprintf(sub, sizeof(sub), "%zu nodes | %d threads | gen %u", pool.node_count, total_threads, pool.boot_gen);
 	char cs_p[128], ts_p[128];
 	if (sel_compile && strcmp(sel_compile->node_id, "frvr") == 0)

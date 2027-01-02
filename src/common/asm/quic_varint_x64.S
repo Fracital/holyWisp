@@ -5,6 +5,7 @@
  *   size_t hw_qw_varint_len_asm(uint64_t v);
  *   size_t hw_qw_varint_put_asm(uint8_t *p, size_t cap, uint64_t v);
  *   size_t hw_qw_varint_get_asm(const uint8_t *p, size_t len, uint64_t *v);
+ *   size_t hw_qw_varint_get_batch_asm(const uint8_t *p, size_t len, uint64_t *out, size_t max_n, size_t *consumed);
  *
  * Requires LZCNT (CPUID 0x80000001 ECX bit 5); callers dispatch to C11 fallback otherwise.
  * Only caller-saved registers are clobbered; no stack frame is used.
@@ -84,7 +85,9 @@ hw_qw_varint_put_asm:
 	ret
 
 .Lput_short:
-	lzcntq	%rdx, %rcx
+	movq	%rdx, %r8
+	orq	$1, %r8
+	lzcntq	%r8, %rcx
 	cmpl	$58, %ecx
 	jae	.Lput_1
 	cmpl	$50, %ecx
@@ -188,6 +191,104 @@ hw_qw_varint_get_asm:
 	xorl	%eax, %eax
 	ret
 	.size hw_qw_varint_get_asm, .-hw_qw_varint_get_asm
+
+/* --------------------------------------------------------------------------
+ * size_t hw_qw_varint_get_batch_asm(const uint8_t *p, size_t len, uint64_t *out,
+ *                                   size_t max_n, size_t *consumed)
+ *   %rdi = p, %rsi = len, %rdx = out, %rcx = max_n, %r8 = consumed
+ *   Decodes up to max_n varints from p[0..len) into out[], returning count decoded
+ *   and writing bytes consumed to *consumed.
+ *   Fast path (len - off >= 8): branchless 8B load + bswap + tag shift.
+ * -------------------------------------------------------------------------- */
+	.p2align 4
+	.global hw_qw_varint_get_batch_asm
+	.type hw_qw_varint_get_batch_asm, @function
+hw_qw_varint_get_batch_asm:
+	pushq	%rbx
+	pushq	%r12
+	movq	%rdi, %r12		/* base p */
+	leaq	(%rdi, %rsi), %r10	/* end = p + len */
+	movq	%rcx, %r11		/* remaining count */
+	xorl	%eax, %eax		/* decoded count */
+	testq	%r11, %r11
+	jz	.Lbatch_done
+
+.Lbatch_loop:
+	movq	%r10, %r9
+	subq	%rdi, %r9		/* left = end - p */
+	cmpq	$8, %r9
+	jb	.Lbatch_tail
+
+	movq	(%rdi), %rbx
+	movzbl	(%rdi), %ecx
+	bswapq	%rbx
+	shrl	$6, %ecx
+	shlq	$2, %rbx
+	movl	$1, %r9d
+	shll	%cl, %r9d		/* width = 1 << tag */
+	shll	$3, %ecx		/* 8 * tag */
+	movl	$0x0222323a, %esi
+	shrl	%cl, %esi
+	movl	%esi, %ecx
+	shrq	%cl, %rbx
+	movq	%rbx, (%rdx, %rax, 8)
+	addq	%r9, %rdi
+	incq	%rax
+	decq	%r11
+	jnz	.Lbatch_loop
+	jmp	.Lbatch_done
+
+.Lbatch_tail:
+	testq	%r9, %r9
+	jz	.Lbatch_done
+	movzbl	(%rdi), %ebx
+	movl	%ebx, %ecx
+	shrl	$6, %ecx
+	movl	$1, %esi
+	shll	%cl, %esi
+	cmpq	%rsi, %r9
+	jb	.Lbatch_done
+	testl	%ecx, %ecx
+	jnz	.Lbatch_tail_24
+	movq	%rbx, (%rdx, %rax, 8)
+	incq	%rdi
+	incq	%rax
+	decq	%r11
+	jnz	.Lbatch_loop
+	jmp	.Lbatch_done
+.Lbatch_tail_24:
+	cmpl	$1, %ecx
+	jne	.Lbatch_tail_4
+	movzbl	1(%rdi), %ecx
+	andl	$0x3f, %ebx
+	shll	$8, %ebx
+	orl	%ecx, %ebx
+	movq	%rbx, (%rdx, %rax, 8)
+	addq	$2, %rdi
+	incq	%rax
+	decq	%r11
+	jnz	.Lbatch_loop
+	jmp	.Lbatch_done
+.Lbatch_tail_4:
+	movl	(%rdi), %ebx
+	bswapl	%ebx
+	andl	$0x3fffffff, %ebx
+	movq	%rbx, (%rdx, %rax, 8)
+	addq	$4, %rdi
+	incq	%rax
+	decq	%r11
+	jnz	.Lbatch_loop
+
+.Lbatch_done:
+	testq	%r8, %r8
+	jz	.Lbatch_ret
+	subq	%r12, %rdi
+	movq	%rdi, (%r8)
+.Lbatch_ret:
+	popq	%r12
+	popq	%rbx
+	ret
+	.size hw_qw_varint_get_batch_asm, .-hw_qw_varint_get_batch_asm
 
 #endif /* __x86_64__ && __linux__ && !HW_NO_ASM */
 

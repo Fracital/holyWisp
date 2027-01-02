@@ -3741,10 +3741,15 @@ int hw_studio_reflection_find_enum_xml(const char *path, const char *enum_name, 
 							out->found = 1;
 						}
 					} else if (reading_name == 2 && enum_matched) {
+						size_t n = strlen(name_buf);
 						if (out->item_count == 1) {
-							snprintf(out->first_item, sizeof(out->first_item), "%s", name_buf);
+							size_t c = n < sizeof(out->first_item) - 1 ? n : sizeof(out->first_item) - 1;
+							memcpy(out->first_item, name_buf, c);
+							out->first_item[c] = '\0';
 						}
-						snprintf(out->last_item, sizeof(out->last_item), "%s", name_buf);
+						size_t c = n < sizeof(out->last_item) - 1 ? n : sizeof(out->last_item) - 1;
+						memcpy(out->last_item, name_buf, c);
+						out->last_item[c] = '\0';
 					}
 				}
 				reading_name = 0;

@@ -42,6 +42,7 @@ static void crypt_bind_handle(void *h) {
 }
 
 static void crypt_init(void) {
+	if (g_crypt_dl) return;
 	static const char *const libs[] = {"libcrypt.so.2", "libcrypt.so.1"};
 	for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
 		void *h = hw_sys_dlopen(libs[i]);

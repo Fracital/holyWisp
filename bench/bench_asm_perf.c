@@ -1443,5 +1443,6 @@ int main(int argc, char **argv) {
 	free(pt);
 	free(ct);
 	free(dec);
+	if (g_escape) g_sink += (uint64_t)(uintptr_t)g_escape;
 	return 0;
 }

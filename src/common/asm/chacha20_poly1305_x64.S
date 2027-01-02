@@ -1443,9 +1443,10 @@ hw_chacha20poly1305_open_avx2_asm:
 .set C5_IN,		632	/* 8B */
 .set C5_LEN,		640	/* 8B */
 .set C5_OUT,		648	/* 8B */
-.set C5_HAVE_RK8,	656	/* 4B */
-.set C5_TMP,		704	/* 1024B scratch (64B aligned) */
-.set C5_SIZE,		1728
+.set C5_HAVE_RK8,	656	/* 4B (bit 0 = RK8, bit 1 = RKL) */
+.set C5_RKL,		704	/* 320B: 8 x 40B (r^64,r^56,...,r^8: k0,k1,k2,s1,s2) */
+.set C5_TMP,		1024	/* 1024B scratch (64B aligned) */
+.set C5_SIZE,		2048
 
 .set C5P_ST,		0	/* 64B: st[16] */
 .set C5P_H,		64	/* 24B: h[3] u64 (radix 44,44,42) */
@@ -1462,16 +1463,17 @@ hw_chacha20poly1305_open_avx2_asm:
 .set C5P_IN,		632	/* 8B (saved pieces ptr) */
 .set C5P_LEN,		640	/* 8B (total len) */
 .set C5P_OUT,		648	/* 8B (out) */
-.set C5P_HAVE_RK8,	656	/* 4B */
-.set C5P_NPIECES,	664	/* 8B */
-.set C5P_TAIL_LEN,	672	/* 8B */
-.set C5P_TAIL_SRC,	680	/* 8B */
-.set C5P_TAIL_DST,	688	/* 8B */
-.set C5P_CUR_PIECES,	696	/* 8B */
-.set C5P_CUR_NPIECES,	704	/* 8B */
-.set C5P_TAIL_SAVED,	712	/* 64B: saved bytes past piece end (0..63) */
-.set C5P_TMP,		832	/* 1024B scratch (64B aligned) */
-.set C5P_SIZE,		1856
+.set C5P_HAVE_RK8,	656	/* 4B (bit 0 = RK8, bit 1 = RKL) */
+.set C5P_RKL,		704	/* 320B: matches C5_RKL */
+.set C5P_NPIECES,	1024	/* 8B */
+.set C5P_TAIL_LEN,	1032	/* 8B */
+.set C5P_TAIL_SRC,	1040	/* 8B */
+.set C5P_TAIL_DST,	1048	/* 8B */
+.set C5P_CUR_PIECES,	1056	/* 8B */
+.set C5P_CUR_NPIECES,	1064	/* 8B */
+.set C5P_TAIL_SAVED,	1072	/* 64B: saved bytes past piece end (0..63) */
+.set C5P_TMP,		1152	/* 1024B scratch (64B aligned) */
+.set C5P_SIZE,		2176
 
 .macro CC_QR512 a, b, c, d
 	vpaddd		\b, \a, \a
@@ -1497,6 +1499,35 @@ hw_chacha20poly1305_open_avx2_asm:
 	CC_QR512	%zmm1, %zmm6, %zmm11, %zmm12
 	CC_QR512	%zmm2, %zmm7, %zmm8,  %zmm13
 	CC_QR512	%zmm3, %zmm4, %zmm9,  %zmm14
+.endm
+
+/* 4-way interleaved ChaCha20 half-round (column or diagonal) across 16 blocks. */
+.macro CC_HROUND512_INT a0,a1,a2,a3, b0,b1,b2,b3, c0,c1,c2,c3, d0,d1,d2,d3
+	vpaddd		\b0, \a0, \a0; vpaddd \b1, \a1, \a1; vpaddd \b2, \a2, \a2; vpaddd \b3, \a3, \a3
+	vpxorq		\a0, \d0, \d0; vpxorq \a1, \d1, \d1; vpxorq \a2, \d2, \d2; vpxorq \a3, \d3, \d3
+	vprold		$16, \d0, \d0; vprold $16, \d1, \d1; vprold $16, \d2, \d2; vprold $16, \d3, \d3
+	vpaddd		\d0, \c0, \c0; vpaddd \d1, \c1, \c1; vpaddd \d2, \c2, \c2; vpaddd \d3, \c3, \c3
+	vpxorq		\c0, \b0, \b0; vpxorq \c1, \b1, \b1; vpxorq \c2, \b2, \b2; vpxorq \c3, \b3, \b3
+	vprold		$12, \b0, \b0; vprold $12, \b1, \b1; vprold $12, \b2, \b2; vprold $12, \b3, \b3
+	vpaddd		\b0, \a0, \a0; vpaddd \b1, \a1, \a1; vpaddd \b2, \a2, \a2; vpaddd \b3, \a3, \a3
+	vpxorq		\a0, \d0, \d0; vpxorq \a1, \d1, \d1; vpxorq \a2, \d2, \d2; vpxorq \a3, \d3, \d3
+	vprold		$8,  \d0, \d0; vprold $8,  \d1, \d1; vprold $8,  \d2, \d2; vprold $8,  \d3, \d3
+	vpaddd		\d0, \c0, \c0; vpaddd \d1, \c1, \c1; vpaddd \d2, \c2, \c2; vpaddd \d3, \c3, \c3
+	vpxorq		\c0, \b0, \b0; vpxorq \c1, \b1, \b1; vpxorq \c2, \b2, \b2; vpxorq \c3, \b3, \b3
+	vprold		$7,  \b0, \b0; vprold $7,  \b1, \b1; vprold $7,  \b2, \b2; vprold $7,  \b3, \b3
+.endm
+
+.macro CC_COL512_INT
+	CC_HROUND512_INT %zmm0,%zmm1,%zmm2,%zmm3, %zmm4,%zmm5,%zmm6,%zmm7, %zmm8,%zmm9,%zmm10,%zmm11, %zmm12,%zmm13,%zmm14,%zmm15
+.endm
+
+.macro CC_DIAG512_INT
+	CC_HROUND512_INT %zmm0,%zmm1,%zmm2,%zmm3, %zmm5,%zmm6,%zmm7,%zmm4, %zmm10,%zmm11,%zmm8,%zmm9, %zmm15,%zmm12,%zmm13,%zmm14
+.endm
+
+.macro CC_DROUND512_INT
+	CC_COL512_INT
+	CC_DIAG512_INT
 .endm
 
 .macro CC_LOAD_ST512 st_reg
@@ -1644,6 +1675,93 @@ hw_chacha20poly1305_open_avx2_asm:
 	vpsrlq		$44, %zmm16, %zmm31
 	vpaddq		%zmm31, %zmm17, %zmm17		/* a1 += t0 >> 44 */
 	vpandq		%zmm30, %zmm16, %zmm16		/* a0 = t0 & mask44 */
+.endm
+
+/*
+ * Lazy 8x128B AVX-512IFMA Poly1305 macros:
+ * Accumulate up to 8 chunks (1024B) into %zmm16..%zmm21 = (l0,h0,l1,h1,l2,h2) using
+ * {1to8} memory broadcasts from C5_RKL+k_off(%rbp) (k0,k1,k2,s1,s2, strictly < 2^44/2^44/2^42/2^49/2^49),
+ * then perform one carry/fold per 1024B back into (h0,h1,h2) in %zmm16..%zmm18.
+ * Expects %zmm24 = mask44, %zmm29 = hibit (1<<40). Clobbers %zmm25..%zmm28, %zmm30, %zmm31.
+ */
+.macro POLY_IFMA_LAZY_LOAD_BLK m_reg, m_off
+	vmovdqu64	(\m_off)(\m_reg), %zmm25
+	vmovdqu64	(\m_off + 64)(\m_reg), %zmm26
+	vpunpcklqdq	%zmm26, %zmm25, %zmm27		/* lo */
+	vpunpckhqdq	%zmm26, %zmm25, %zmm28		/* hi */
+	vpandq		%zmm24, %zmm27, %zmm25		/* m0 */
+	vpsrlq		$44, %zmm27, %zmm27
+	vpsllq		$20, %zmm28, %zmm26
+	vporq		%zmm26, %zmm27, %zmm27
+	vpandq		%zmm24, %zmm27, %zmm27		/* m1 */
+	vpsrlq		$24, %zmm28, %zmm28
+	vporq		%zmm29, %zmm28, %zmm28		/* m2 | (1<<40) */
+.endm
+
+.macro POLY_IFMA_LAZY_MAC slot
+	vpmadd52luq	(C5_RKL + 0   + 8*\slot)(%rbp){1to8}, %zmm25, %zmm16
+	vpmadd52huq	(C5_RKL + 0   + 8*\slot)(%rbp){1to8}, %zmm25, %zmm17
+	vpmadd52luq	(C5_RKL + 64  + 8*\slot)(%rbp){1to8}, %zmm25, %zmm18
+	vpmadd52huq	(C5_RKL + 64  + 8*\slot)(%rbp){1to8}, %zmm25, %zmm19
+	vpmadd52luq	(C5_RKL + 128 + 8*\slot)(%rbp){1to8}, %zmm25, %zmm20
+	vpmadd52huq	(C5_RKL + 128 + 8*\slot)(%rbp){1to8}, %zmm25, %zmm21
+	vpmadd52luq	(C5_RKL + 256 + 8*\slot)(%rbp){1to8}, %zmm27, %zmm16
+	vpmadd52huq	(C5_RKL + 256 + 8*\slot)(%rbp){1to8}, %zmm27, %zmm17
+	vpmadd52luq	(C5_RKL + 0   + 8*\slot)(%rbp){1to8}, %zmm27, %zmm18
+	vpmadd52huq	(C5_RKL + 0   + 8*\slot)(%rbp){1to8}, %zmm27, %zmm19
+	vpmadd52luq	(C5_RKL + 64  + 8*\slot)(%rbp){1to8}, %zmm27, %zmm20
+	vpmadd52huq	(C5_RKL + 64  + 8*\slot)(%rbp){1to8}, %zmm27, %zmm21
+	vpmadd52luq	(C5_RKL + 192 + 8*\slot)(%rbp){1to8}, %zmm28, %zmm16
+	vpmadd52huq	(C5_RKL + 192 + 8*\slot)(%rbp){1to8}, %zmm28, %zmm17
+	vpmadd52luq	(C5_RKL + 256 + 8*\slot)(%rbp){1to8}, %zmm28, %zmm18
+	vpmadd52huq	(C5_RKL + 256 + 8*\slot)(%rbp){1to8}, %zmm28, %zmm19
+	vpmadd52luq	(C5_RKL + 0   + 8*\slot)(%rbp){1to8}, %zmm28, %zmm20
+	vpmadd52huq	(C5_RKL + 0   + 8*\slot)(%rbp){1to8}, %zmm28, %zmm21
+.endm
+
+/* First chunk in a lazy batch: adds running (h0,h1,h2) in %zmm16..%zmm18 into (m0,m1,m2). */
+.macro POLY_IFMA_LAZY_FIRST m_reg, m_off, slot
+	POLY_IFMA_LAZY_LOAD_BLK \m_reg, \m_off
+	vpaddq		%zmm16, %zmm25, %zmm25
+	vpaddq		%zmm17, %zmm27, %zmm27
+	vpaddq		%zmm18, %zmm28, %zmm28
+	vpxorq		%zmm16, %zmm16, %zmm16
+	vpxorq		%zmm17, %zmm17, %zmm17
+	vpxorq		%zmm18, %zmm18, %zmm18
+	vpxorq		%zmm19, %zmm19, %zmm19
+	vpxorq		%zmm20, %zmm20, %zmm20
+	vpxorq		%zmm21, %zmm21, %zmm21
+	POLY_IFMA_LAZY_MAC \slot
+.endm
+
+/* Subsequent chunks in a lazy batch: accumulates directly into %zmm16..%zmm21. */
+.macro POLY_IFMA_LAZY_ACC m_reg, m_off, slot
+	POLY_IFMA_LAZY_LOAD_BLK \m_reg, \m_off
+	POLY_IFMA_LAZY_MAC \slot
+.endm
+
+/* Single carry/fold of %zmm16..%zmm21 into %zmm16..%zmm18 = (h0<2^44, h1<2^44+2^12, h2<2^42). */
+.macro POLY_IFMA_LAZY_FOLD
+	vpandq		%zmm24, %zmm16, %zmm25		/* t0 */
+	vpsrlq		$44, %zmm16, %zmm16
+	vpsllq		$8, %zmm17, %zmm17
+	vpaddq		%zmm17, %zmm16, %zmm16
+	vpaddq		%zmm16, %zmm18, %zmm18		/* t1 */
+	vpandq		%zmm24, %zmm18, %zmm17		/* a1 */
+	vpsrlq		$44, %zmm18, %zmm18
+	vpsllq		$8, %zmm19, %zmm19
+	vpaddq		%zmm19, %zmm18, %zmm18
+	vpaddq		%zmm18, %zmm20, %zmm20		/* t2 */
+	vpandq		.Lcc512_mask42(%rip){1to8}, %zmm20, %zmm18	/* h2 */
+	vpsrlq		$42, %zmm20, %zmm20
+	vpsllq		$10, %zmm21, %zmm21
+	vpaddq		%zmm21, %zmm20, %zmm20		/* c */
+	vpsllq		$2, %zmm20, %zmm31
+	vpaddq		%zmm31, %zmm20, %zmm20		/* 5*c */
+	vpaddq		%zmm20, %zmm25, %zmm25		/* t0 += 5*c */
+	vpsrlq		$44, %zmm25, %zmm31
+	vpaddq		%zmm31, %zmm17, %zmm17		/* h1 */
+	vpandq		%zmm24, %zmm25, %zmm16		/* h0 */
 .endm
 
 /* Store 4x4 transpose of %zmm0..%zmm15 and XOR in->out (clobbers %zmm24..%zmm31) */
@@ -1938,8 +2056,101 @@ hw_chacha20_v16_avx512_asm:
 	vmovdqa64	%zmm16, C5_RK8+0(%rbp)
 	vmovdqa64	%zmm17, C5_RK8+64(%rbp)
 	vmovdqa64	%zmm18, C5_RK8+128(%rbp)
-	movl		$1, C5_HAVE_RK8(%rbp)
+	orl		$1, C5_HAVE_RK8(%rbp)
 .Lp44_rk8_done:
+	ret
+
+/*
+ * Internal helper: .Lp44_build_rkl
+ * Ensures C5_RK8 is built, then populates C5_RKL (SoA 5x64B: k0,k1,k2,s1,s2) with
+ * lanes [r^64, r^56, r^48, r^40, r^32, r^24, r^16, r^8] using a 3-step AVX-512IFMA
+ * squaring tree (zero scalar multiplies, zero GPR spills!).
+ * Preserves all GPRs (%rax, %rbx, %rcx, %rdx, %r8..%r15).
+ */
+.macro IFMA_CARRY_STRICT a0, a1, a2
+	.rept 2
+	vpsrlq		$44, \a0, %zmm31
+	vpaddq		%zmm31, \a1, \a1
+	vpandq		%zmm30, \a0, \a0
+	vpsrlq		$44, \a1, %zmm31
+	vpaddq		%zmm31, \a2, \a2
+	vpandq		%zmm30, \a1, \a1
+	vpsrlq		$42, \a2, %zmm31
+	vpsllq		$2, %zmm31, %zmm24
+	vpaddq		%zmm24, %zmm31, %zmm31
+	vpaddq		%zmm31, \a0, \a0
+	vpandq		.Lcc512_mask42(%rip){1to8}, \a2, \a2
+	.endr
+.endm
+
+.p2align 4
+.Lp44_build_rkl:
+	testl		$2, C5_HAVE_RK8(%rbp)
+	jnz		.Lp44_rkl_done
+	call		.Lp44_build_rk8
+
+	vpbroadcastq	C5_RK8+0(%rbp),   %zmm16
+	vpbroadcastq	C5_RK8+64(%rbp),  %zmm17
+	vpbroadcastq	C5_RK8+128(%rbp), %zmm18
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	IFMA_CARRY_STRICT %zmm16, %zmm17, %zmm18
+
+	/* Step 1: r^16 = r^8 * r^8 -> zmm19..21 */
+	vmovdqa64	%zmm16, %zmm19
+	vmovdqa64	%zmm17, %zmm20
+	vmovdqa64	%zmm18, %zmm21
+	IFMA_S20_512	%zmm22, %zmm17
+	IFMA_S20_512	%zmm23, %zmm18
+	IFMA_MUL_512	%zmm19, %zmm20, %zmm21, %zmm16, %zmm17, %zmm18, %zmm22, %zmm23
+
+	/* Combine [r16, r8, r16, r8, ...] into zmm16..18 */
+	kmovb		.Lrk8_k_even(%rip), %k1
+	vmovdqa64	%zmm19, %zmm16{%k1}
+	vmovdqa64	%zmm20, %zmm17{%k1}
+	vmovdqa64	%zmm21, %zmm18{%k1}
+
+	/* Step 2: [r32, r24, ...] = [r16, r8, ...] * r16 */
+	IFMA_S20_512	%zmm22, %zmm20
+	IFMA_S20_512	%zmm23, %zmm21
+	vmovdqa64	%zmm16, %zmm8
+	vmovdqa64	%zmm17, %zmm9
+	vmovdqa64	%zmm18, %zmm10
+	IFMA_MUL_512	%zmm16, %zmm17, %zmm18, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+
+	/* Combine [r32, r24, r16, r8, r32, r24, r16, r8] into zmm16..18 */
+	kmovb		.Lrk8_k_2367(%rip), %k2
+	vmovdqa64	%zmm8,  %zmm16{%k2}
+	vmovdqa64	%zmm9,  %zmm17{%k2}
+	vmovdqa64	%zmm10, %zmm18{%k2}
+
+	/* Step 3: [r64, r56, r48, r40, ...] = [r32, r24, r16, r8, ...] * r32 */
+	vpbroadcastq	%xmm16, %zmm19
+	vpbroadcastq	%xmm17, %zmm20
+	vpbroadcastq	%xmm18, %zmm21
+	IFMA_S20_512	%zmm22, %zmm20
+	IFMA_S20_512	%zmm23, %zmm21
+	vmovdqa64	%zmm16, %zmm8
+	vmovdqa64	%zmm17, %zmm9
+	vmovdqa64	%zmm18, %zmm10
+	IFMA_MUL_512	%zmm16, %zmm17, %zmm18, %zmm19, %zmm20, %zmm21, %zmm22, %zmm23
+
+	/* Merge lanes 4..7 = [r32, r24, r16, r8] from zmm8..10 into zmm16..18 */
+	movl		$0xf0, %eax
+	kmovb		%eax, %k1
+	vmovdqa64	%zmm8,  %zmm16{%k1}
+	vmovdqa64	%zmm9,  %zmm17{%k1}
+	vmovdqa64	%zmm10, %zmm18{%k1}
+
+	IFMA_CARRY_STRICT %zmm16, %zmm17, %zmm18
+	IFMA_S20_512	%zmm22, %zmm17
+	IFMA_S20_512	%zmm23, %zmm18
+	vmovdqa64	%zmm16, C5_RKL+0(%rbp)
+	vmovdqa64	%zmm17, C5_RKL+64(%rbp)
+	vmovdqa64	%zmm18, C5_RKL+128(%rbp)
+	vmovdqa64	%zmm22, C5_RKL+192(%rbp)
+	vmovdqa64	%zmm23, C5_RKL+256(%rbp)
+	orl		$2, C5_HAVE_RK8(%rbp)
+.Lp44_rkl_done:
 	ret
 
 /*
@@ -2053,7 +2264,13 @@ hw_chacha20_v16_avx512_asm:
 	jb		.Lp44_bi_tail
 	pushq		%r8
 	pushq		%r9
+	cmpq		$2048, %r9
+	jb		.Lp44_bi_rk8_only
+	call		.Lp44_build_rkl
+	jmp		.Lp44_bi_rk_ready
+.Lp44_bi_rk8_only:
 	call		.Lp44_build_rk8
+.Lp44_bi_rk_ready:
 	popq		%r9
 	popq		%r8
 
@@ -2067,10 +2284,50 @@ hw_chacha20_v16_avx512_asm:
 	vmovq		C5_H+0(%rbp),  %xmm16
 	vmovq		C5_H+8(%rbp),  %xmm17
 	vmovq		C5_H+16(%rbp), %xmm18
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
 
+	cmpq		$16, %rcx
+	jb		.Lp44_bi_small
+	/* Fast lazy 8x128B (1024B/fold) loop while at least 9 chunks remain (leaves >= 1 chunk for C5_RK8). */
+.p2align 5
+.Lp44_bi_l8:
+	POLY_IFMA_LAZY_FIRST	%r8, 0,   0
+	POLY_IFMA_LAZY_ACC	%r8, 128, 1
+	POLY_IFMA_LAZY_ACC	%r8, 256, 2
+	POLY_IFMA_LAZY_ACC	%r8, 384, 3
+	POLY_IFMA_LAZY_ACC	%r8, 512, 4
+	POLY_IFMA_LAZY_ACC	%r8, 640, 5
+	POLY_IFMA_LAZY_ACC	%r8, 768, 6
+	POLY_IFMA_LAZY_ACC	%r8, 896, 7
+	POLY_IFMA_LAZY_FOLD
+	addq		$1024, %r8
+	subq		$8, %rcx
+	cmpq		$9, %rcx
+	jae		.Lp44_bi_l8
+
+.Lp44_bi_small:
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
 	cmpq		$1, %rcx
 	je		.Lp44_bi_last
+	/* Drain remaining 1..7 chunks with C5_RKL if built, else standard POLY_IFMA_STEP. */
+	testl		$2, C5_HAVE_RK8(%rbp)
+	jz		.Lp44_bi_std
+	leaq		-1(%rcx), %rax		/* k = n_rem - 1 in 1..7 */
+	cmpq		$4, %rax
+	jb		.Lp44_bi_std_tail
+	/* Quick 4-chunk lazy batch (slots 4..7 = r^32,r^24,r^16,r^8) */
+	POLY_IFMA_LAZY_FIRST	%r8, 0,   4
+	POLY_IFMA_LAZY_ACC	%r8, 128, 5
+	POLY_IFMA_LAZY_ACC	%r8, 256, 6
+	POLY_IFMA_LAZY_ACC	%r8, 384, 7
+	POLY_IFMA_LAZY_FOLD
+	addq		$512, %r8
+	subq		$4, %rcx
+	cmpq		$1, %rcx
+	je		.Lp44_bi_last
+.Lp44_bi_std_tail:
+.Lp44_bi_std:
 	vpbroadcastq	C5_RK8+0(%rbp),   %zmm19
 	vpbroadcastq	C5_RK8+64(%rbp),  %zmm20
 	vpbroadcastq	C5_RK8+128(%rbp), %zmm21
@@ -2321,6 +2578,11 @@ hw_poly1305_ifma_asm:
 	vmovdqa64	%zmm0, C5_RK8(%rbp)
 	vmovdqa64	%zmm0, C5_RK8+64(%rbp)
 	vmovdqa64	%zmm0, C5_RK8+128(%rbp)
+	vmovdqa64	%zmm0, C5_RKL+0(%rbp)
+	vmovdqa64	%zmm0, C5_RKL+64(%rbp)
+	vmovdqa64	%zmm0, C5_RKL+128(%rbp)
+	vmovdqa64	%zmm0, C5_RKL+192(%rbp)
+	vmovdqa64	%zmm0, C5_RKL+256(%rbp)
 	ret
 
 /*
@@ -3536,74 +3798,83 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	cmpq		$1024, %r14
 	jb		.Lc5s_tail_chacha
 
-	/* Build r^1..r^8 and preload IFMA constants into %zmm16..%zmm23, %zmm30 */
-	pushq		%rax
-	call		.Lp44_build_rk8
-	popq		%rax
+	/* Build r^1..r^8 + lazy r^8..r^64 table (zero pre_loop: iter 1 absorbs 7x128B out[0..896)
+	 * while ChaCha20 encrypts out[960..1984), disjoint even when in == out!). */
+	call		.Lp44_build_rkl
 
-	/* Run 1st v16 un-stitched so mac_avail becomes 960+1024 = 1984 B (>= 1024 B)! */
-	leaq		C5_ST(%rbp), %rdi
-	CC_LOAD_ST512	%rdi
-	movl		$10, %ecx
-.p2align 4
-.Lc5s_pre_loop:
-	CC_DROUND512
-	decl		%ecx
-	jnz		.Lc5s_pre_loop
-	CC_ADD_ST512	%rdi
-	CC_TRANSPOSE_STORE512 %r12, %r13
-	addl		$16, C5_ST+48(%rbp)
-	addq		$1024, %r12
-	addq		$1024, %r13
-	subq		$1024, %r14
-	addq		$1024, %rax		/* mac_avail = 1984 */
-
-	cmpq		$1024, %r14
-	jb		.Lc5s_tail_chacha
-
-	/* Load Poly1305 IFMA state into %zmm16..%zmm23, %zmm30 (stays live across entire loop!) */
+	/* Load Poly1305 IFMA state into %zmm16..%zmm18 (lane 0 = C5_H, lanes 1..7 = 0). */
 	vpxorq		%zmm16, %zmm16, %zmm16
 	vpxorq		%zmm17, %zmm17, %zmm17
 	vpxorq		%zmm18, %zmm18, %zmm18
 	vmovq		C5_H+0(%rbp),  %xmm16
 	vmovq		C5_H+8(%rbp),  %xmm17
 	vmovq		C5_H+16(%rbp), %xmm18
-	vpbroadcastq	C5_RK8+0(%rbp),   %zmm19
-	vpbroadcastq	C5_RK8+64(%rbp),  %zmm20
-	vpbroadcastq	C5_RK8+128(%rbp), %zmm21
-	vpsllq		$2, %zmm20, %zmm22
-	vpsllq		$4, %zmm20, %zmm31
-	vpaddq		%zmm31, %zmm22, %zmm22
-	vpsllq		$2, %zmm21, %zmm23
-	vpsllq		$4, %zmm21, %zmm31
-	vpaddq		%zmm31, %zmm23, %zmm23
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
 
-	/* Save mac_avail across loop (always >= 1024 B while looping) */
-	movq		%rax, %r15
+	/* Iteration 1: encrypt out[960..1984) while absorbing 7x128B out[0..896) (slots 1..7: r^56..r^8). */
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   1
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 2
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 3
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 4
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 5
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 6
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 7
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_FOLD
+	.rept 6
+	CC_DROUND512_INT
+	.endr
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r12
+	addq		$1024, %r13
+	addq		$896, %rbx
+	subq		$1024, %r14
+	/* mac_avail is now 960 + 1024 - 896 = 1088 B (>= 1024 B)! */
+	movl		$1088, %r15d
+	cmpq		$1024, %r14
+	jb		.Lc5s_drain_1088
 
 .p2align 5
 .Lc5s_stitched_loop:
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
 	leaq		C5_ST(%rbp), %rdi
 	CC_LOAD_ST512	%rdi
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 0
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 128
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 256
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 384
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 512
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 640
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 768
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 896
-	CC_DROUND512
-	CC_DROUND512
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   0
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 1
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 2
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 3
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 4
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 5
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 6
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 896, 7
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FOLD
+	CC_DIAG512_INT
+	.rept 5
+	CC_DROUND512_INT
+	.endr
 	CC_ADD_ST512	%rdi
 	CC_TRANSPOSE_STORE512 %r12, %r13
 
@@ -3612,23 +3883,23 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	addq		$1024, %r13
 	addq		$1024, %rbx
 	subq		$1024, %r14
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
 	cmpq		$1024, %r14
 	jae		.Lc5s_stitched_loop
 
-	/* Flush final 128 B-aligned batch from %zmm16..%zmm18 back to C5_H. */
-	cmpq		$256, %r15
-	jb		.Lc5s_last_128
-.p2align 4
-.Lc5s_drain_loop:
-	POLY_IFMA_STEP	%rbx, 0
-	addq		$128, %rbx
-	subq		$128, %r15
-	cmpq		$256, %r15
-	jae		.Lc5s_drain_loop
-.Lc5s_last_128:
-	cmpq		$128, %r15
-	jb		.Lc5s_reduce_only
+.Lc5s_drain_1088:
+	/* Drain 1088B = 7x128B lazy (r^56..r^8) + 1x128B C5_RK8, leaving 64B! */
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   1
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 2
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 3
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 4
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 5
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 6
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 7
+	POLY_IFMA_LAZY_FOLD
+	addq		$896, %rbx
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
 	vmovdqa64	C5_RK8+0(%rbp),   %zmm19
 	vmovdqa64	C5_RK8+64(%rbp),  %zmm20
 	vmovdqa64	C5_RK8+128(%rbp), %zmm21
@@ -3640,8 +3911,7 @@ hw_chacha20poly1305_seal_avx512ifma_asm:
 	vpaddq		%zmm31, %zmm23, %zmm23
 	POLY_IFMA_STEP	%rbx, 0
 	addq		$128, %rbx
-	subq		$128, %r15
-.Lc5s_reduce_only:
+	subq		$1024, %r15
 	call		.Lp44_reduce_vec
 	movq		%r15, %rax
 
@@ -3865,29 +4135,8 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 	cmpq		$1024, %r14
 	jb		.Lc5sp1_tail_body
 
-	pushq		%rax
-	call		.Lp44_build_rk8
-	popq		%rax
-
-	/* Prime 1st v16 un-stitched so mac_avail becomes 1984 B */
-	leaq		C5_ST(%rbp), %rdi
-	CC_LOAD_ST512	%rdi
-	movl		$10, %ecx
-.p2align 4
-.Lc5sp1_pre_loop:
-	CC_DROUND512
-	decl		%ecx
-	jnz		.Lc5sp1_pre_loop
-	CC_ADD_ST512	%rdi
-	CC_TRANSPOSE_STORE512 %r12, %r13
-	addl		$16, C5_ST+48(%rbp)
-	addq		$1024, %r12
-	addq		$1024, %r13
-	subq		$1024, %r14
-	addq		$1024, %rax
-
-	cmpq		$1024, %r14
-	jb		.Lc5sp1_tail_body
+	/* Build r^1..r^8 + lazy r^8..r^64 table (zero pre_loop). */
+	call		.Lp44_build_rkl
 
 	vpxorq		%zmm16, %zmm16, %zmm16
 	vpxorq		%zmm17, %zmm17, %zmm17
@@ -3895,40 +4144,70 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 	vmovq		C5_H+0(%rbp),  %xmm16
 	vmovq		C5_H+8(%rbp),  %xmm17
 	vmovq		C5_H+16(%rbp), %xmm18
-	vpbroadcastq	C5_RK8+0(%rbp),   %zmm19
-	vpbroadcastq	C5_RK8+64(%rbp),  %zmm20
-	vpbroadcastq	C5_RK8+128(%rbp), %zmm21
-	vpsllq		$2, %zmm20, %zmm22
-	vpsllq		$4, %zmm20, %zmm31
-	vpaddq		%zmm31, %zmm22, %zmm22
-	vpsllq		$2, %zmm21, %zmm23
-	vpsllq		$4, %zmm21, %zmm31
-	vpaddq		%zmm31, %zmm23, %zmm23
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
-	movq		%rax, %r15		/* mac_avail */
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
+
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   1
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 2
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 3
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 4
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 5
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 6
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 7
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_FOLD
+	.rept 6
+	CC_DROUND512_INT
+	.endr
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r12
+	addq		$1024, %r13
+	addq		$896, %rbx
+	subq		$1024, %r14
+	movl		$1088, %r15d
+	cmpq		$1024, %r14
+	jb		.Lc5sp1_drain_1088
 
 .p2align 5
 .Lc5sp1_stitched_loop:
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
 	leaq		C5_ST(%rbp), %rdi
 	CC_LOAD_ST512	%rdi
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 0
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 128
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 256
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 384
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 512
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 640
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 768
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 896
-	CC_DROUND512
-	CC_DROUND512
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   0
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 1
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 2
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 3
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 4
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 5
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 6
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 896, 7
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FOLD
+	CC_DIAG512_INT
+	.rept 5
+	CC_DROUND512_INT
+	.endr
 	CC_ADD_ST512	%rdi
 	CC_TRANSPOSE_STORE512 %r12, %r13
 
@@ -3937,23 +4216,22 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 	addq		$1024, %r13
 	addq		$1024, %rbx
 	subq		$1024, %r14
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
 	cmpq		$1024, %r14
 	jae		.Lc5sp1_stitched_loop
 
-	/* Drain buffered ciphertext from %zmm16..%zmm18 back to C5_H */
-	cmpq		$256, %r15
-	jb		.Lc5sp1_last_128
-.p2align 4
-.Lc5sp1_drain_loop:
-	POLY_IFMA_STEP	%rbx, 0
-	addq		$128, %rbx
-	subq		$128, %r15
-	cmpq		$256, %r15
-	jae		.Lc5sp1_drain_loop
-.Lc5sp1_last_128:
-	cmpq		$128, %r15
-	jb		.Lc5sp1_reduce_only
+.Lc5sp1_drain_1088:
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   1
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 2
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 3
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 4
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 5
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 6
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 7
+	POLY_IFMA_LAZY_FOLD
+	addq		$896, %rbx
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
 	vmovdqa64	C5_RK8+0(%rbp),   %zmm19
 	vmovdqa64	C5_RK8+64(%rbp),  %zmm20
 	vmovdqa64	C5_RK8+128(%rbp), %zmm21
@@ -3965,8 +4243,7 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 	vpaddq		%zmm31, %zmm23, %zmm23
 	POLY_IFMA_STEP	%rbx, 0
 	addq		$128, %rbx
-	subq		$128, %r15
-.Lc5sp1_reduce_only:
+	subq		$1024, %r15
 	call		.Lp44_reduce_vec
 	movq		%r15, %rax
 
@@ -4417,83 +4694,86 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 	cmpq		$1024, %r14
 	jb		.Lc5spg_tail
 
-	pushq		%rax
 	pushq		%r10
-	call		.Lp44_build_rk8
+	call		.Lp44_build_rkl
 	popq		%r10
-	popq		%rax
 
-	/* Prime 1st 1024B chunk */
-	pushq		%rax
-	pushq		%r10
-	movl		$1024, %r9d
-	call		.Lc5sp_get_chunk
-	leaq		C5_ST(%rbp), %rdi
-	CC_LOAD_ST512	%rdi
-	movl		$10, %ecx
-.p2align 4
-.Lc5spg_pre_loop:
-	CC_DROUND512
-	decl		%ecx
-	jnz		.Lc5spg_pre_loop
-	CC_ADD_ST512	%rdi
-	CC_TRANSPOSE_STORE512 %r12, %r13
-	popq		%r10
-	popq		%rax
-	addl		$16, C5_ST+48(%rbp)
-	addq		$1024, %r10
-	addq		$1024, %r13
-	subq		$1024, %r14
-	addq		$1024, %rax
-
-	cmpq		$1024, %r14
-	jb		.Lc5spg_tail
-
-	/* Load Poly1305 IFMA state into %zmm16..%zmm23, %zmm30 (stays live across entire loop!) */
-	pushq		%rax
+	/* Zero pre_loop: iter 1 absorbs 7x128B out[0..896) while encrypting pos=960..1984. */
 	vpxorq		%zmm16, %zmm16, %zmm16
 	vpxorq		%zmm17, %zmm17, %zmm17
 	vpxorq		%zmm18, %zmm18, %zmm18
 	vmovq		C5_H+0(%rbp),  %xmm16
 	vmovq		C5_H+8(%rbp),  %xmm17
 	vmovq		C5_H+16(%rbp), %xmm18
-	vpbroadcastq	C5_RK8+0(%rbp),   %zmm19
-	vpbroadcastq	C5_RK8+64(%rbp),  %zmm20
-	vpbroadcastq	C5_RK8+128(%rbp), %zmm21
-	vpsllq		$2, %zmm20, %zmm22
-	vpsllq		$4, %zmm20, %zmm31
-	vpaddq		%zmm31, %zmm22, %zmm22
-	vpsllq		$2, %zmm21, %zmm23
-	vpsllq		$4, %zmm21, %zmm31
-	vpaddq		%zmm31, %zmm23, %zmm23
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
-	popq		%r15
+	movl		$1024, %r9d
+	call		.Lc5sp_get_chunk
+	pushq		%r10
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   1
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 2
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 3
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 4
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 5
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 6
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 7
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_FOLD
+	.rept 6
+	CC_DROUND512_INT
+	.endr
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+	popq		%r10
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r10
+	addq		$1024, %r13
+	addq		$896, %rbx
+	subq		$1024, %r14
+	movl		$1088, %r15d
+	cmpq		$1024, %r14
+	jb		.Lc5spg_drain_1088
 
 .p2align 5
 .Lc5spg_stitched:
 	movl		$1024, %r9d
 	call		.Lc5sp_get_chunk
 	pushq		%r10
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
 	leaq		C5_ST(%rbp), %rdi
 	CC_LOAD_ST512	%rdi
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 0
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 128
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 256
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 384
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 512
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 640
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 768
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 896
-	CC_DROUND512
-	CC_DROUND512
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   0
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 1
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 2
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 3
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 4
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 5
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 6
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 896, 7
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FOLD
+	CC_DIAG512_INT
+	.rept 5
+	CC_DROUND512_INT
+	.endr
 	CC_ADD_ST512	%rdi
 	CC_TRANSPOSE_STORE512 %r12, %r13
 	popq		%r10
@@ -4502,22 +4782,22 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 	addq		$1024, %r13
 	addq		$1024, %rbx
 	subq		$1024, %r14
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
 	cmpq		$1024, %r14
 	jae		.Lc5spg_stitched
 
-	cmpq		$256, %r15
-	jb		.Lc5spg_last_128
-.p2align 4
-.Lc5spg_drain:
-	POLY_IFMA_STEP	%rbx, 0
-	addq		$128, %rbx
-	subq		$128, %r15
-	cmpq		$256, %r15
-	jae		.Lc5spg_drain
-.Lc5spg_last_128:
-	cmpq		$128, %r15
-	jb		.Lc5spg_red
+.Lc5spg_drain_1088:
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   1
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 2
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 3
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 4
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 5
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 6
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 7
+	POLY_IFMA_LAZY_FOLD
+	addq		$896, %rbx
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
 	vmovdqa64	C5_RK8+0(%rbp),   %zmm19
 	vmovdqa64	C5_RK8+64(%rbp),  %zmm20
 	vmovdqa64	C5_RK8+128(%rbp), %zmm21
@@ -4529,8 +4809,7 @@ hw_chacha20poly1305_seal_pieces_avx512ifma_asm:
 	vpaddq		%zmm31, %zmm23, %zmm23
 	POLY_IFMA_STEP	%rbx, 0
 	addq		$128, %rbx
-	subq		$128, %r15
-.Lc5spg_red:
+	subq		$1024, %r15
 	pushq		%r10
 	call		.Lp44_reduce_vec
 	popq		%r10
@@ -4726,8 +5005,8 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 .Lc5o_disjoint:
 	cmpq		$1984, %r9
 	jb		.Lc5o_verify_first
-	/* Stitched verify + decrypt: compute Poly1305 IFMA over in[] in parallel with ChaCha20! */
-	call		.Lp44_build_rk8
+	/* Stitched verify + decrypt: lazy 8x128B Poly1305 IFMA + 4-way interleaved ChaCha20! */
+	call		.Lp44_build_rkl
 	movq		C5_IN(%rbp), %rbx	/* mac_ptr = in */
 	movq		C5_LEN(%rbp), %r15	/* mac_rem = len */
 	leaq		960(%rbx), %r12		/* cur_in = in + 960 */
@@ -4742,6 +5021,61 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	vmovq		C5_H+0(%rbp),  %xmm16
 	vmovq		C5_H+8(%rbp),  %xmm17
 	vmovq		C5_H+16(%rbp), %xmm18
+
+.p2align 5
+.Lc5o_stitched_loop:
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
+	leaq		C5_ST(%rbp), %rdi
+	CC_LOAD_ST512	%rdi
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   0
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 1
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 2
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 3
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 4
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 5
+	CC_COL512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 768, 6
+	CC_DIAG512_INT
+	POLY_IFMA_LAZY_ACC	%rbx, 896, 7
+	CC_COL512_INT
+	POLY_IFMA_LAZY_FOLD
+	CC_DIAG512_INT
+	.rept 5
+	CC_DROUND512_INT
+	.endr
+	CC_ADD_ST512	%rdi
+	CC_TRANSPOSE_STORE512 %r12, %r13
+	addl		$16, C5_ST+48(%rbp)
+	addq		$1024, %r12
+	addq		$1024, %r13
+	addq		$1024, %rbx
+	subq		$1024, %r14
+	subq		$1024, %r15
+	cmpq		$1024, %r14
+	jae		.Lc5o_stitched_loop
+
+	/* Flush remaining mac_rem >= 960 B in %rbx: 6x128B lazy (768B) + 1x128B C5_RK8 = 896B! */
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm24
+	vpbroadcastq	.Lcc512_hibit(%rip),  %zmm29
+	POLY_IFMA_LAZY_FIRST	%rbx, 0,   2
+	POLY_IFMA_LAZY_ACC	%rbx, 128, 3
+	POLY_IFMA_LAZY_ACC	%rbx, 256, 4
+	POLY_IFMA_LAZY_ACC	%rbx, 384, 5
+	POLY_IFMA_LAZY_ACC	%rbx, 512, 6
+	POLY_IFMA_LAZY_ACC	%rbx, 640, 7
+	POLY_IFMA_LAZY_FOLD
+	addq		$768, %rbx
+	subq		$768, %r15
+	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
+	cmpq		$256, %r15
+	jb		.Lc5o_last_128
 	vpbroadcastq	C5_RK8+0(%rbp),   %zmm19
 	vpbroadcastq	C5_RK8+64(%rbp),  %zmm20
 	vpbroadcastq	C5_RK8+128(%rbp), %zmm21
@@ -4751,45 +5085,6 @@ hw_chacha20poly1305_open_avx512ifma_asm:
 	vpsllq		$2, %zmm21, %zmm23
 	vpsllq		$4, %zmm21, %zmm31
 	vpaddq		%zmm31, %zmm23, %zmm23
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
-
-.p2align 5
-.Lc5o_stitched_loop:
-	leaq		C5_ST(%rbp), %rdi
-	CC_LOAD_ST512	%rdi
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 0
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 128
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 256
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 384
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 512
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 640
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 768
-	CC_DROUND512
-	POLY_IFMA_STEP	%rbx, 896
-	CC_DROUND512
-	CC_DROUND512
-	CC_ADD_ST512	%rdi
-	CC_TRANSPOSE_STORE512 %r12, %r13
-	addl		$16, C5_ST+48(%rbp)
-	addq		$1024, %r12
-	addq		$1024, %r13
-	addq		$1024, %rbx
-	subq		$1024, %r14
-	subq		$1024, %r15
-	vpbroadcastq	.Lcc512_mask44(%rip), %zmm30
-	cmpq		$1024, %r14
-	jae		.Lc5o_stitched_loop
-
-	/* Flush remaining mac_rem >= 1024 B in %rbx */
-	cmpq		$256, %r15
-	jb		.Lc5o_last_128
 .p2align 4
 .Lc5o_drain_loop:
 	POLY_IFMA_STEP	%rbx, 0

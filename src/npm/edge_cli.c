@@ -1714,7 +1714,7 @@ int hw_edge_cmd_list(int argc, char **argv, const char *proc_root_override, cons
 				copy_str(r->name, sizeof(r->name), disp);
 				if (procs[i].container[0]) {
 					copy_str(r->container, sizeof(r->container), procs[i].container);
-					snprintf(r->kind, sizeof(r->kind), "container:%s", procs[i].container);
+					snprintf(r->kind, sizeof(r->kind), "container:%.21s", procs[i].container);
 				} else {
 					copy_str(r->kind, sizeof(r->kind), "process");
 				}
@@ -4119,7 +4119,7 @@ static size_t svc_collect_local_rows(hw_edge_service_row *rows, size_t max_rows)
 			copy_str(r->name, sizeof(r->name), disp);
 			if (procs[i].container[0]) {
 				copy_str(r->container, sizeof(r->container), procs[i].container);
-				snprintf(r->kind, sizeof(r->kind), "container:%s", procs[i].container);
+				snprintf(r->kind, sizeof(r->kind), "container:%.21s", procs[i].container);
 			} else {
 				copy_str(r->kind, sizeof(r->kind), "process");
 			}

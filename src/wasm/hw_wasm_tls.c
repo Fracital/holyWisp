@@ -653,6 +653,9 @@ typedef struct {
 	uint8_t th[TLS_TH_CAP];
 	uint8_t pt_tmp[HW_WASM_MAX_TLS_REC];
 	uint8_t err_len;
+	uint8_t cr_seen;
+	uint8_t ccs_count;
+	uint8_t has_resumption_secret;
 	char err[96];
 } hw_tls_sess;
 
@@ -706,19 +709,29 @@ static int tls13_hkdf_expand(uint16_t cipher, const uint8_t secret[48], const ch
 	return hw_wasm_hkdf_expand_label_raw(secret, label, llen, ctx, clen, out, olen);
 }
 
+static void tls_wipe_secrets(hw_tls_sess *s) {
+	_Static_assert(__builtin_offsetof(hw_tls_sess, c_app_secret) + sizeof(s->c_app_secret) -
+	                       __builtin_offsetof(hw_tls_sess, early_secret) ==
+	                   8u * sizeof(s->early_secret),
+	               "TLS 1.3 secret fields must stay contiguous");
+	hw_wasm_wipe(s->priv, sizeof(s->priv));
+	hw_wasm_wipe(s->p256_priv, sizeof(s->p256_priv));
+	hw_wasm_wipe(s->p384_priv, sizeof(s->p384_priv));
+	hw_wasm_wipe(s->mlkem_dk, sizeof(s->mlkem_dk));
+	hw_wasm_wipe(s->psk_val, sizeof(s->psk_val));
+	hw_wasm_wipe(s->pms, sizeof(s->pms));
+	hw_wasm_wipe(s->early_secret, 8u * sizeof(s->early_secret));
+	hw_wasm_wipe(s->rd_key, sizeof(s->rd_key));
+	hw_wasm_wipe(s->wr_key, sizeof(s->wr_key));
+}
+
 // Zero g_tls on reset() because wasm_reset rewinds the bump heap that holds allocated sessions.
 void hw_wasm_tls_reset_pool(void) {
 	hw_wasm_inflate_reset_pool();
 	hw_wasm_zstd_reset_pool();
 	for (uint32_t i = 0; i < TLS_MAX_SESSIONS; i++) {
 		if (g_tls[i]) {
-			hw_wasm_wipe(g_tls[i]->priv, sizeof(g_tls[i]->priv));
-			hw_wasm_wipe(g_tls[i]->p256_priv, sizeof(g_tls[i]->p256_priv));
-			hw_wasm_wipe(g_tls[i]->p384_priv, sizeof(g_tls[i]->p384_priv));
-			hw_wasm_wipe(g_tls[i]->mlkem_dk, sizeof(g_tls[i]->mlkem_dk));
-			hw_wasm_wipe(g_tls[i]->pms, sizeof(g_tls[i]->pms));
-			hw_wasm_wipe(g_tls[i]->rd_key, sizeof(g_tls[i]->rd_key));
-			hw_wasm_wipe(g_tls[i]->wr_key, sizeof(g_tls[i]->wr_key));
+			tls_wipe_secrets(g_tls[i]);
 			g_tls[i] = NULL;
 		}
 	}
@@ -794,7 +807,7 @@ static int tls_ensure_group_key(hw_tls_sess *s, uint16_t group) {
 	return -1;
 }
 
-static void tls_set_err(hw_tls_sess *s, const char *msg) {
+__attribute__((noinline)) static int tls_set_err(hw_tls_sess *s, const char *msg) {
 	size_t n = 0;
 	while (msg[n] && n < sizeof(s->err) - 1u) {
 		s->err[n] = msg[n];
@@ -803,6 +816,25 @@ static void tls_set_err(hw_tls_sess *s, const char *msg) {
 	s->err[n] = '\0';
 	s->err_len = (uint8_t)n;
 	s->state = TS_ERR;
+	return -1;
+}
+
+__attribute__((noinline)) static int tls_set_alert_err(hw_tls_sess *s, uint8_t desc) {
+	static const char hex[] = "0123456789abcdef";
+	char abuf[20] = "server alert 0x00";
+	abuf[15] = hex[desc >> 4];
+	abuf[16] = hex[desc & 0xfu];
+	return tls_set_err(s, abuf);
+}
+
+static int tls_send_record(hw_tls_sess *s, uint8_t ctype, const uint8_t *pt, uint32_t len);
+
+__attribute__((noinline)) static int tls_fail_alert(hw_tls_sess *s, uint8_t desc, const char *msg) {
+	if (s->state != TS_EOF && s->state != TS_ERR) {
+		uint8_t alert[2] = {2u, desc};
+		(void)tls_send_record(s, 0x15u, alert, 2u);
+	}
+	return tls_set_err(s, msg);
 }
 
 static hw_tls_sess *tls_get(uint32_t id) {
@@ -1381,6 +1413,16 @@ static int tls_save_and_verify_cert_list(hw_tls_sess *s, const uint8_t *list, ui
 	return tls_verify_cert_chain(s, ptrs, lens, count);
 }
 
+static void tls_parse_alpn_ext(hw_tls_sess *s, const uint8_t *p, uint32_t el) {
+	if (el < 4u) return;
+	uint32_t plen = p[2u];
+	if (plen == 2u && el >= 5u && p[3u] == 'h' && p[4u] == '2') {
+		s->alpn = 2;
+	} else if (plen == 8u && el >= 11u) {
+		s->alpn = 1;
+	}
+}
+
 static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
 	if (body_len < 38u) {
 		tls_set_err(s, "short ServerHello");
@@ -1444,19 +1486,20 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 				got_psk = 1;
 			} else if (et == 0x0017u && el == 0u) {
 				s->tls12_ems = 1;
-			} else if (et == 0x0010u && el >= 4u) {
-				uint32_t plen = b[pos + 2u];
-				if (plen == 2u && el >= 5u && b[pos + 3u] == 'h' && b[pos + 4u] == '2') {
-					s->alpn = 2;
-				} else if (plen == 8u && el >= 11u) {
-					s->alpn = 1;
-				}
+			} else if (et == 0x0010u) {
+				tls_parse_alpn_ext(s, b + pos, el);
 			}
 			pos += el;
 		}
 	}
+	if (pos != body_len) {
+		return tls_fail_alert(s, 50u, "bad SH trailing bytes");
+	}
 	// RFC 8446 section 4.1.4: HelloRetryRequest detection.
 	if (got_v13 && hw_wasm_ct_equal(s->server_random, HRR_RANDOM, 32u)) {
+		if (legacy_ver != 0x0303u) {
+			return tls_fail_alert(s, 70u, "bad TLS1.3 legacy_version");
+		}
 		if (s->hrr_seen) {
 			tls_set_err(s, "multiple HRRs");
 			return -1;
@@ -1493,9 +1536,15 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 		return tls_build_client_hello(s, target_grp, 0, 1);
 	}
 	if (got_v13) {
+		if (legacy_ver != 0x0303u) {
+			return tls_fail_alert(s, 70u, "bad TLS1.3 legacy_version");
+		}
 		if (cipher != 0x1303u && cipher != 0x1301u && cipher != 0x1302u) {
 			tls_set_err(s, "unsupported cipher");
 			return -1;
+		}
+		if (s->hrr_seen && cipher != s->cipher) {
+			return tls_fail_alert(s, 47u, "HRR cipher mismatch");
 		}
 		if (!got_ks) {
 			tls_set_err(s, "SH missing key_share");
@@ -1587,6 +1636,9 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 		return 0;
 	}
 	// TLS 1.2 (0x0303) fallback
+	if (s->hrr_seen) {
+		return tls_fail_alert(s, 10u, "unexpected TLS1.2 after HRR");
+	}
 	if (legacy_ver != 0x0303u || !tls12_is_supported(cipher) || (got_v12 && got_v13)) {
 		tls_set_err(s, "unsupported version or cipher");
 		return -1;
@@ -1599,12 +1651,13 @@ static int tls_handle_sh(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 }
 
 static int tls_handle_ee(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
-	if (body_len < 2u) return -1;
+	if (body_len < 2u) {
+		return tls_fail_alert(s, 50u, "bad EE len");
+	}
 	const uint8_t *b = msg + 4;
 	uint32_t ext_len = ((uint32_t)b[0] << 8) | b[1];
-	if (2u + ext_len > body_len) {
-		tls_set_err(s, "bad EE len");
-		return -1;
+	if (2u + ext_len != body_len) {
+		return tls_fail_alert(s, 50u, "bad EE len");
 	}
 	uint32_t pos = 2u, end = 2u + ext_len;
 	s->alps_negotiated = 0;
@@ -1616,13 +1669,8 @@ static int tls_handle_ee(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 			tls_set_err(s, "bad EE ext");
 			return -1;
 		}
-		if (et == 0x0010u && el >= 4u) {
-			uint32_t plen = b[pos + 2u];
-			if (plen == 2u && el >= 5u && b[pos + 3u] == 'h' && b[pos + 4u] == '2') {
-				s->alpn = 2;
-			} else if (plen == 8u && el >= 11u) {
-				s->alpn = 1;
-			}
+		if (et == 0x0010u) {
+			tls_parse_alpn_ext(s, b + pos, el);
 		} else if (et == 0x44cdu) {
 			s->alps_negotiated = 1;
 		}
@@ -1641,15 +1689,19 @@ static int tls_handle_ee(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) 
 static int tls_handle_nst(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
 	// RFC 8446 section 4.6.1: NewSessionTicket
 	const uint8_t *b = msg + 4;
-	if (body_len < 13u || s->host_len == 0) return 0;
+	if (body_len < 13u) return tls_fail_alert(s, 50u, "bad NewSessionTicket");
 	uint32_t lifetime = hw_wasm_be32(b);
 	uint32_t age_add = hw_wasm_be32(b + 4u);
 	uint32_t nonce_len = b[8u];
 	uint32_t pos = 9u + nonce_len;
-	if (pos + 2u > body_len) return 0;
+	if (pos + 2u > body_len) return tls_fail_alert(s, 50u, "bad NewSessionTicket");
 	uint32_t tlen = ((uint32_t)b[pos] << 8) | b[pos + 1u];
 	pos += 2u;
-	if (tlen == 0 || tlen > TLS_TICKET_MAX || pos + tlen + 2u > body_len) return 0;
+	if (tlen == 0u || pos + tlen + 2u > body_len) return tls_fail_alert(s, 50u, "bad NewSessionTicket");
+	uint32_t ext_len = ((uint32_t)b[pos + tlen] << 8) | b[pos + tlen + 1u];
+	if (pos + tlen + 2u + ext_len != body_len) return tls_fail_alert(s, 50u, "bad NewSessionTicket");
+	if (lifetime == 0u || s->host_len == 0u || tlen > TLS_TICKET_MAX || !s->has_resumption_secret) return 0;
+	if (lifetime > 604800u) lifetime = 604800u;
 	const uint8_t *tbytes = b + pos;
 	// Pick a slot (replace existing ticket for same host or slot 0 round-robin).
 	hw_tls_ticket *dst = &g_tickets[0];
@@ -1694,13 +1746,11 @@ static int tls_ratchet_secret(uint16_t cipher, uint8_t secret[48], uint8_t key[3
 
 static int tls_handle_key_update(hw_tls_sess *s, const uint8_t *msg, uint32_t body_len) {
 	if (body_len != 1u || s->is_tls12 || s->state != TS_ESTABLISHED) {
-		tls_set_err(s, "bad KeyUpdate");
-		return -1;
+		return tls_fail_alert(s, 10u, "bad KeyUpdate");
 	}
 	uint8_t req = msg[4u];
 	if (req != 0u && req != 1u) {
-		tls_set_err(s, "bad KeyUpdate request");
-		return -1;
+		return tls_fail_alert(s, 47u, "bad KeyUpdate request");
 	}
 	if (tls_ratchet_secret(s->cipher, s->s_app_secret, s->rd_key, s->rd_iv, &s->rd_seq) != 0) {
 		tls_set_err(s, "KeyUpdate rd ratchet failed");
@@ -1731,9 +1781,8 @@ static int tls_handle_cert_body_ex(hw_tls_sess *s, const uint8_t *b, uint32_t bo
 	}
 	uint32_t list_len = ((uint32_t)b[pos] << 16) | ((uint32_t)b[pos + 1u] << 8) | b[pos + 2u];
 	pos += 3u;
-	if (list_len < 3u || pos + list_len > body_len) {
-		tls_set_err(s, "bad Certificate list");
-		return -1;
+	if (list_len < 3u || pos + list_len != body_len) {
+		return tls_fail_alert(s, 50u, "bad Certificate list");
 	}
 	if (tls_save_and_verify_cert_list(s, b + pos, list_len, 1) != 0) return -1;
 	if (raw_msg && tls_th_append(s, raw_msg, raw_len) != 0) return -1;
@@ -2082,6 +2131,7 @@ static int tls_handle_finished(hw_tls_sess *s, const uint8_t *msg, uint32_t body
 		tls_hash_raw(s->cipher, s->th, s->th_len, res_th);
 		(void)tls13_hkdf_expand(s->cipher, s->master_secret, "res master", 10u, res_th, hlen, s->resumption_secret,
 		                        hlen);
+		s->has_resumption_secret = 1u;
 	}
 	tls_derive_traffic(s->cipher, s->s_app_secret, s->rd_key, s->rd_iv);
 	tls_derive_traffic(s->cipher, s->c_app_secret, s->wr_key, s->wr_iv);
@@ -2107,13 +2157,19 @@ static int tls_process_hs(hw_tls_sess *s, const uint8_t *data, uint32_t len) {
 		const uint8_t *msg = s->hs + off;
 		uint8_t ht = msg[0];
 		uint32_t blen = ((uint32_t)msg[1] << 16) | ((uint32_t)msg[2] << 8) | msg[3];
+		if (blen > TLS_HS_CAP - 4u) {
+			return tls_fail_alert(s, 10u, "handshake msg too large");
+		}
 		if (s->hs_len - off < 4u + blen) break;
+		int prev_state = s->state;
+		int prev_hrr = s->hrr_seen;
 		int rc = 0;
 		if (s->state == TS_WAIT_SH && ht == 0x02u) {
 			rc = tls_handle_sh(s, msg, blen);
 		} else if (s->state == TS_WAIT_EE && ht == 0x08u) {
 			rc = tls_handle_ee(s, msg, blen);
-		} else if (s->state == TS_WAIT_CERT_OR_CR && ht == 0x0du) {
+		} else if (s->state == TS_WAIT_CERT_OR_CR && ht == 0x0du && !s->cr_seen) {
+			s->cr_seen = 1u;
 			rc = tls_th_append(s, msg, 4u + blen);
 		} else if (s->state == TS_WAIT_CERT_OR_CR && ht == 0x0bu) {
 			rc = tls_handle_cert(s, msg, blen);
@@ -2135,16 +2191,22 @@ static int tls_process_hs(hw_tls_sess *s, const uint8_t *data, uint32_t len) {
 			rc = tls_th_append(s, msg, 4u + blen); // RFC 5077 TLS 1.2 NewSessionTicket
 		} else if (s->state == TS12_WAIT_FIN && ht == 0x14u) {
 			rc = tls12_handle_finished(s, msg, blen);
-		} else if (s->state == TS_ESTABLISHED && ht == 0x04u) {
+		} else if (s->state == TS_ESTABLISHED && !s->is_tls12 && ht == 0x04u) {
 			rc = tls_handle_nst(s, msg, blen);
-		} else if (s->state == TS_ESTABLISHED && ht == 0x18u) {
+		} else if (s->state == TS_ESTABLISHED && !s->is_tls12 && ht == 0x18u) {
 			rc = tls_handle_key_update(s, msg, blen);
 		} else {
-			tls_set_err(s, "unexpected handshake msg");
-			return -1;
+			return tls_fail_alert(s, 10u, "unexpected handshake msg");
 		}
 		if (rc != 0) return -1;
 		off += 4u + blen;
+		// RFC 8446 section 5.1: handshake messages must not span key-change boundaries.
+		if (((prev_state == TS_WAIT_SH && (s->rd_encrypted || s->hrr_seen != prev_hrr)) ||
+		     (prev_state == TS_WAIT_FIN && s->state == TS_ESTABLISHED) ||
+		     (prev_state == TS_ESTABLISHED && ht == 0x18u)) &&
+		    off != s->hs_len) {
+			return tls_fail_alert(s, 10u, "handshake spans key change");
+		}
 	}
 	if (off > 0) {
 		s->hs_len -= off;
@@ -2267,6 +2329,7 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 	hw_tls_sess *s = tls_get(id);
 	if (!s || s->state == TS_ERR) return -1;
 	if (!hw_wasm_in_bounds(in_ptr, in_len)) return -1;
+	if (s->state == TS_EOF) return 0;
 	if (in_len > TLS_RX_CAP - s->rx_len) {
 		tls_set_err(s, "rx overflow");
 		return -1;
@@ -2282,37 +2345,40 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 		const uint8_t *rec = s->rx + off;
 		uint8_t rtype = rec[0];
 		uint32_t rlen = ((uint32_t)rec[3] << 8) | rec[4];
+		if (rec[1] != 0x03u) {
+			return tls_fail_alert(s, 70u, "bad record version");
+		}
 		if (s->rx_len - off < 5u + rlen) break;
 		if (rtype == 0x14u) {
+			if (s->hs_len != 0u || rlen != 1u || rec[5] != 0x01u) {
+				return tls_fail_alert(s, 10u, "unexpected ChangeCipherSpec");
+			}
 			if (s->is_tls12) {
-				if (s->state != TS12_WAIT_CCS || rlen != 1u || rec[5] != 0x01u) {
-					tls_set_err(s, "unexpected ChangeCipherSpec");
-					return -1;
+				if (s->state != TS12_WAIT_CCS) {
+					return tls_fail_alert(s, 10u, "unexpected ChangeCipherSpec");
 				}
 				s->rd_encrypted = 1;
 				s->rd_seq = 0;
 				s->state = TS12_WAIT_FIN;
+			} else {
+				if (s->state < TS_WAIT_SH || s->state > TS_WAIT_FIN || s->ccs_count >= 2u) {
+					return tls_fail_alert(s, 10u, "unexpected ChangeCipherSpec");
+				}
+				s->ccs_count++;
 			}
 			off += 5u + rlen;
 			continue;
 		}
 		if (!s->rd_encrypted) {
 			if (rtype == 0x16u) {
+				if (rlen == 0u) return tls_fail_alert(s, 10u, "empty handshake record");
+				if (rlen > 16384u) return tls_fail_alert(s, 22u, "handshake record overflow");
 				if (tls_process_hs(s, rec + 5u, rlen) != 0) return -1;
 			} else if (rtype == 0x15u) {
-				if (rlen >= 2u) {
-					static const char hex[] = "0123456789abcdef";
-					char abuf[20] = "server alert 0x00";
-					abuf[15] = hex[rec[6u] >> 4];
-					abuf[16] = hex[rec[6u] & 0xfu];
-					tls_set_err(s, abuf);
-				} else {
-					tls_set_err(s, "server alert");
-				}
-				return -1;
+				if (rlen != 2u) return tls_fail_alert(s, 10u, "bad alert len");
+				return tls_set_alert_err(s, rec[6u]);
 			} else {
-				tls_set_err(s, "bad plaintext record");
-				return -1;
+				return tls_fail_alert(s, 10u, "bad plaintext record");
 			}
 			off += 5u + rlen;
 			continue;
@@ -2327,16 +2393,25 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 		                   : hw_wasm_tls13_open_raw(s->cipher, s->rd_key, s->rd_iv, s->rd_seq++, rec, s->rx_len - off,
 		                                            pt_buf, &ctype, &consumed);
 		if (plen < 0) {
-			tls_set_err(s, "record decrypt failed");
 			if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-			return -1;
+			return tls_fail_alert(s, 20u, "record decrypt failed");
 		}
 		if (ctype == 0x16u) {
+			if (plen == 0) {
+				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
+				return tls_fail_alert(s, 10u, "empty handshake record");
+			}
 			if (tls_process_hs(s, pt_buf, (uint32_t)plen) != 0) {
 				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
 				return -1;
 			}
 		} else if (ctype == 0x17u) {
+			// RFC 8446 section 5.1 / RFC 5246: reject application data before handshake completes
+			// (also keeps s->app empty for tls_handle_comp_cert during TS_WAIT_CERT_OR_CR).
+			if (s->state != TS_ESTABLISHED || s->hs_len != 0u) {
+				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
+				return tls_fail_alert(s, 10u, "unexpected app data");
+			}
 			if (s->app_off == s->app_len) s->app_off = s->app_len = 0;
 			if ((uint32_t)plen > TLS_APP_CAP - (s->app_len - s->app_off)) {
 				tls_set_err(s, "app buffer full");
@@ -2351,17 +2426,19 @@ int32_t hw_tls_feed_net(uint32_t id, uint32_t in_ptr, uint32_t in_len) {
 			__builtin_memcpy(s->app + s->app_len, pt_buf, (uint32_t)plen);
 			s->app_len += (uint32_t)plen;
 		} else if (ctype == 0x15u) {
-			if (plen >= 2 && pt_buf[1] == 0u) {
+			if (plen != 2) {
+				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
+				return tls_fail_alert(s, 10u, "bad alert len");
+			}
+			if (pt_buf[1] == 0u) {
 				s->state = TS_EOF;
 			} else {
-				tls_set_err(s, "fatal alert");
 				if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-				return -1;
+				return tls_set_alert_err(s, pt_buf[1]);
 			}
 		} else {
-			tls_set_err(s, "bad inner content type");
 			if (max_pt_wipe) hw_wasm_wipe(pt_buf, max_pt_wipe);
-			return -1;
+			return tls_fail_alert(s, 10u, "bad inner content type");
 		}
 		off += consumed;
 	}
@@ -2435,22 +2512,7 @@ HW_WASM_EXPORT("hw_tls_free")
 void hw_tls_free(uint32_t id) {
 	hw_tls_sess *s = tls_get(id);
 	if (!s) return;
-	hw_wasm_wipe(s->priv, sizeof(s->priv));
-	hw_wasm_wipe(s->p256_priv, sizeof(s->p256_priv));
-	hw_wasm_wipe(s->p384_priv, sizeof(s->p384_priv));
-	hw_wasm_wipe(s->mlkem_dk, sizeof(s->mlkem_dk));
-	hw_wasm_wipe(s->psk_val, sizeof(s->psk_val));
-	hw_wasm_wipe(s->pms, sizeof(s->pms));
-	hw_wasm_wipe(s->early_secret, sizeof(s->early_secret));
-	hw_wasm_wipe(s->hs_secret, sizeof(s->hs_secret));
-	hw_wasm_wipe(s->master_secret, sizeof(s->master_secret));
-	hw_wasm_wipe(s->resumption_secret, sizeof(s->resumption_secret));
-	hw_wasm_wipe(s->s_hs_secret, sizeof(s->s_hs_secret));
-	hw_wasm_wipe(s->c_hs_secret, sizeof(s->c_hs_secret));
-	hw_wasm_wipe(s->s_app_secret, sizeof(s->s_app_secret));
-	hw_wasm_wipe(s->c_app_secret, sizeof(s->c_app_secret));
-	hw_wasm_wipe(s->rd_key, sizeof(s->rd_key));
-	hw_wasm_wipe(s->wr_key, sizeof(s->wr_key));
+	tls_wipe_secrets(s);
 	hw_wasm_wipe(&s->rsa_sc, sizeof(s->rsa_sc));
 	s->used = 0;
 }

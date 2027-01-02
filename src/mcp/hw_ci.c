@@ -5104,7 +5104,7 @@ static void execute_ci_run(ci_run *r) {
 			clock_gettime(CLOCK_REALTIME, &rt0);
 			sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
 			long sdur = 0;
-			char hdr[768];
+			char hdr[PATH_MAX + 256];
 			snprintf(hdr, sizeof(hdr), "[step:%s] sandbox=%s cwd=%s\n", sr->name, use_bwrap ? "bwrap" : "env-scrub",
 			         cwd);
 			persist_run_files(r, hdr);
@@ -5143,7 +5143,7 @@ static void execute_ci_run(ci_run *r) {
 			clock_gettime(CLOCK_REALTIME, &rt0);
 			sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
 			long sdur = 0;
-			char hdr[768];
+			char hdr[PATH_MAX + 256];
 			snprintf(hdr, sizeof(hdr), "[step:%s] sandbox=%s cwd=%s\n", sr->name, use_bwrap ? "bwrap" : "env-scrub",
 			         cwd);
 			persist_run_files(r, hdr);
@@ -5200,7 +5200,7 @@ static void execute_ci_run(ci_run *r) {
 				struct timespec rt0;
 				clock_gettime(CLOCK_REALTIME, &rt0);
 				sr->started_at_ms = (long long)rt0.tv_sec * 1000LL + (long long)(rt0.tv_nsec / 1000000L);
-				char hdr[768];
+				char hdr[PATH_MAX + 256];
 				snprintf(hdr, sizeof(hdr), "[step:%s] sandbox=%s cwd=%s parallel=1\n", sr->name,
 				         use_bwrap ? "bwrap" : "env-scrub", cwd);
 				persist_run_files(r, hdr);
@@ -7531,11 +7531,13 @@ static int ci_oauth_verify_state(const char *state) {
 	const char *exp_s = dot1 + 1;
 	const char *sig = dot2 + 1;
 	if (strlen(buf) != 32 || strlen(sig) != 64) return 0;
+	size_t exp_len = strlen(exp_s);
+	if (exp_len == 0 || exp_len > 20) return 0;
 	char *endp = NULL;
 	long long exp_unix = strtoll(exp_s, &endp, 10);
 	if (!endp || *endp != '\0' || exp_unix <= (long long)time(NULL)) return 0;
 	char payload[96];
-	snprintf(payload, sizeof(payload), "%s.%s", buf, exp_s);
+	snprintf(payload, sizeof(payload), "%.32s.%.20s", buf, exp_s);
 	char expected[65];
 	if (ci_hmac_domain_hex("hw-ci-oauth-state-v1:", payload, expected) != 0) return 0;
 	return hw_ci_ct_equal(expected, sig);
@@ -7658,7 +7660,7 @@ int hw_ci_engine_handle_oauth(const char *method, const char *path, const char *
 			return set_json_resp(503, "{\"ok\":false,\"error\":\"GitHub OAuth not configured\"}\n", out_status, out_ct,
 			                     ct_cap, out_body, out_body_len);
 		}
-		char cb_url[320], cb_enc[512], code_enc[512], csec_enc[512], form[1600];
+		char cb_url[320], cb_enc[512], code_enc[512], csec_enc[512], form[2048];
 		snprintf(cb_url, sizeof(cb_url), "%s/github/callback", pub);
 		ci_url_encode_name(cb_url, cb_enc, sizeof(cb_enc));
 		ci_url_encode_name(code, code_enc, sizeof(code_enc));

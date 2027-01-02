@@ -6703,6 +6703,18 @@ static compat_universe_cfg *compat_universe_cfg_get_or_create_locked(compat_stat
 	return &st->universe_cfgs[idx];
 }
 
+static void compat_copy_cstr(char *dst, size_t dst_cap, const char *src) {
+	if (!dst || dst_cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strlen(src);
+	if (n >= dst_cap) n = dst_cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
 static int handle_universe_configuration(compat_state *st, int64_t uid, const hw_app_http_req *req,
                                          hw_app_http_resp *resp, int is_head) {
 	compat_universe_cfg cfg;
@@ -6715,20 +6727,20 @@ static int handle_universe_configuration(compat_state *st, int64_t uid, const hw
 			char tmp[256];
 			int bval = 0;
 			if (json_extract_str(js, req->body_len, "name", tmp, sizeof(tmp)) && tmp[0]) {
-				snprintf(c->name, sizeof(c->name), "%s", tmp);
+				compat_copy_cstr(c->name, sizeof(c->name), tmp);
 			}
 			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
-				snprintf(c->description, sizeof(c->description), "%s", tmp);
+				compat_copy_cstr(c->description, sizeof(c->description), tmp);
 			}
 			if (json_extract_str(js, req->body_len, "genre", tmp, sizeof(tmp)) && tmp[0]) {
-				snprintf(c->genre, sizeof(c->genre), "%s", tmp);
+				compat_copy_cstr(c->genre, sizeof(c->genre), tmp);
 			}
 			if (json_extract_str(js, req->body_len, "privacyType", tmp, sizeof(tmp)) && tmp[0]) {
-				snprintf(c->privacy_type, sizeof(c->privacy_type), "%s", tmp);
+				compat_copy_cstr(c->privacy_type, sizeof(c->privacy_type), tmp);
 				c->is_active = (strcasecmp(tmp, "Private") != 0);
 			}
 			if (json_extract_str(js, req->body_len, "universeAvatarType", tmp, sizeof(tmp)) && tmp[0]) {
-				snprintf(c->avatar_type, sizeof(c->avatar_type), "%s", tmp);
+				compat_copy_cstr(c->avatar_type, sizeof(c->avatar_type), tmp);
 			}
 			if (compat_json_extract_bool(js, req->body_len, "isForSale", &bval)) c->is_for_sale = bval;
 			if (compat_json_extract_bool(js, req->body_len, "studioAccessToApisAllowed", &bval))
@@ -6788,10 +6800,10 @@ static int handle_place_v1_v2(compat_state *st, int64_t place_id, const hw_app_h
 			int64_t mp = 0;
 			int bval = 0;
 			if (json_extract_str(js, req->body_len, "name", tmp, sizeof(tmp)) && tmp[0]) {
-				snprintf(c->name, sizeof(c->name), "%s", tmp);
+				compat_copy_cstr(c->name, sizeof(c->name), tmp);
 			}
 			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
-				snprintf(c->description, sizeof(c->description), "%s", tmp);
+				compat_copy_cstr(c->description, sizeof(c->description), tmp);
 			}
 			if (json_extract_i64(js, req->body_len, "maxPlayerCount", &mp) && mp >= 1 && mp <= 700) {
 				c->max_player_count = (int)mp;
@@ -6846,10 +6858,10 @@ static int handle_cloud_v2_place(compat_state *st, int64_t uid, int64_t pid, con
 			char tmp[256];
 			int64_t sz = 0;
 			if (json_extract_str(js, req->body_len, "displayName", tmp, sizeof(tmp)) && tmp[0]) {
-				snprintf(c->name, sizeof(c->name), "%s", tmp);
+				compat_copy_cstr(c->name, sizeof(c->name), tmp);
 			}
 			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
-				snprintf(c->description, sizeof(c->description), "%s", tmp);
+				compat_copy_cstr(c->description, sizeof(c->description), tmp);
 			}
 			if (json_extract_i64(js, req->body_len, "serverSize", &sz) && sz >= 1 && sz <= 700) {
 				c->max_player_count = (int)sz;
@@ -6899,10 +6911,10 @@ static int handle_cloud_v2_universe(compat_state *st, int64_t uid, const hw_app_
 			const char *js = (const char *)req->body;
 			char tmp[256];
 			if (json_extract_str(js, req->body_len, "displayName", tmp, sizeof(tmp)) && tmp[0]) {
-				snprintf(c->name, sizeof(c->name), "%s", tmp);
+				compat_copy_cstr(c->name, sizeof(c->name), tmp);
 			}
 			if (json_extract_str(js, req->body_len, "description", tmp, sizeof(tmp))) {
-				snprintf(c->description, sizeof(c->description), "%s", tmp);
+				compat_copy_cstr(c->description, sizeof(c->description), tmp);
 			}
 			if (json_extract_str(js, req->body_len, "visibility", tmp, sizeof(tmp)) && tmp[0]) {
 				int is_priv = (strcasecmp(tmp, "PRIVATE") == 0);

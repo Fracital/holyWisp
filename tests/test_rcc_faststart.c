@@ -3255,7 +3255,7 @@ static void shape_ws_close(hw_app_ws_conn *conn, uint16_t code, const char *reas
 }
 
 static void test_dynpart_shape_live_dd_update(const char *base_dir) {
-	char places_dir[320], data_dir[320], path[384], arg[768];
+	char places_dir[320], data_dir[320], path[384], arg[1536];
 	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
 	snprintf(data_dir, sizeof(data_dir), "%s/shape_dd_data", base_dir);
 	CHECK_EQ(mkdir(data_dir, 0700), 0);
@@ -3639,7 +3639,7 @@ static void luau_mut_ws_close(hw_app_ws_conn *conn, uint16_t code, const char *r
 }
 
 static void test_luau_exec_live_mutation_bcast(const char *base_dir) {
-	char places_dir[320], data_dir[320], path[384], arg[768];
+	char places_dir[320], data_dir[320], path[384], arg[1536];
 	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
 	snprintf(data_dir, sizeof(data_dir), "%s/luau_mut_data", base_dir);
 	CHECK_EQ(mkdir(data_dir, 0700), 0);
@@ -3754,7 +3754,7 @@ static void test_luau_exec_live_mutation_bcast(const char *base_dir) {
 }
 
 static void test_click_detector_and_prompt_ws_routing(const char *base_dir) {
-	char places_dir[320], data_dir[320], path[384], arg[768];
+	char places_dir[320], data_dir[320], path[384], arg[1536];
 	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
 	snprintf(data_dir, sizeof(data_dir), "%s/cd_pp_data", base_dir);
 	CHECK_EQ(mkdir(data_dir, 0700), 0);
@@ -3924,7 +3924,7 @@ static int wave10_dd_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode,
 }
 
 static void test_wave10_prop_dd_replication(const char *base_dir) {
-	char places_dir[320], data_dir[320], path[384], arg[768];
+	char places_dir[320], data_dir[320], path[384], arg[1536];
 	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
 	snprintf(data_dir, sizeof(data_dir), "%s/wave10_mut_data", base_dir);
 	CHECK_EQ(mkdir(data_dir, 0700), 0);
@@ -4071,7 +4071,7 @@ static int wave23_inv_ws_send(hw_app_ws_conn *conn, enum hw_app_ws_opcode opcode
 }
 
 static void test_wave23_remote_invoke_ws(const char *base_dir) {
-	char places_dir[320], data_dir[320], path[384], arg[768];
+	char places_dir[320], data_dir[320], path[384], arg[1536];
 	snprintf(places_dir, sizeof(places_dir), "%s/places", base_dir);
 	snprintf(data_dir, sizeof(data_dir), "%s/wave23_inv_data", base_dir);
 	CHECK_EQ(mkdir(data_dir, 0700), 0);

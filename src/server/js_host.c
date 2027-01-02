@@ -512,7 +512,8 @@ void hw_js_host_sanitize_slug(const char *slug, char *out, size_t out_cap) {
 
 void hw_js_host_set_redis_prefix(hw_js_host_ctx *ctx, const char *site_slug) {
 	if (!ctx) return;
-	char clean[64];
+	// hw_js_host_sanitize_slug caps output at 48 bytes; "hw:site:" + 48 + ":" + NUL = 58 <= 64.
+	char clean[49];
 	hw_js_host_sanitize_slug(site_slug, clean, sizeof(clean));
 	pthread_mutex_lock(&ctx->mu);
 	snprintf(ctx->redis_prefix, sizeof(ctx->redis_prefix), "hw:site:%s:", clean);

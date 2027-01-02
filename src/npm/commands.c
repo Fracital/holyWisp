@@ -1003,7 +1003,7 @@ static void *hnpm_lock_mat_worker(void *arg) {
 				pthread_mutex_lock(&ctx->mu);
 				if (!ctx->failed) {
 					ctx->failed = 1;
-					snprintf(ctx->err, sizeof(ctx->err), "failed to fetch %s (HTTP %ld)", fetch_url, status);
+					snprintf(ctx->err, sizeof(ctx->err), "failed to fetch %.460s (HTTP %ld)", fetch_url, status);
 				}
 				pthread_mutex_unlock(&ctx->mu);
 				break;

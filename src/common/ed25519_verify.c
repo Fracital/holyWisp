@@ -156,45 +156,7 @@ static void scalar_reduce(uint8_t r[64]) {
  * Self-contained inside ed25519_verify.c (zero dependency on hw_crypto_asym
  * so libholywisp.a stays link-clean for every standalone consumer and test).
  * ========================================================================== */
-#if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM)
-#include <cpuid.h>
-#include <stdatomic.h>
-
-static _Atomic int g_ed_bmi2_adx = -1;
-static _Atomic int g_ed_avx512_ifma = -1;
-
-static int ed_has_bmi2_adx(void) {
-	int v = atomic_load_explicit(&g_ed_bmi2_adx, memory_order_relaxed);
-	if (v >= 0) return v;
-	unsigned a = 0, b = 0, c = 0, d = 0;
-	int ok = 0;
-	if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
-		ok = ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0);
-	}
-	atomic_store_explicit(&g_ed_bmi2_adx, ok, memory_order_relaxed);
-	return ok;
-}
-
-static int ed_has_avx512_ifma(void) {
-	int v = atomic_load_explicit(&g_ed_avx512_ifma, memory_order_relaxed);
-	if (v >= 0) return v;
-	int ok = 0;
-	unsigned a = 0, b = 0, c = 0, d = 0;
-	if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27))) {
-		uint32_t xlo = 0, xhi = 0;
-		__asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
-		if ((xlo & 0xe6u) == 0xe6u && __get_cpuid_count(7, 0, &a, &b, &c, &d)) {
-			const unsigned need = (1u << 16) | (1u << 17) | (1u << 21) | (1u << 31);
-			ok = (b & need) == need;
-		}
-	}
-	atomic_store_explicit(&g_ed_avx512_ifma, ok, memory_order_relaxed);
-	return ok;
-}
-
-extern int hw_ed25519_verify_ifma_core(const uint8_t sig[64], const uint8_t pub[32], const int8_t ws[257],
-                                       const int8_t wh[257], int top);
-
+#if ((defined(__x86_64__) && defined(__linux__)) || defined(__aarch64__)) && !defined(HW_ECC_NO_ASM)
 /* Compute wNAF with window width w (w in 2..8) using 64-bit word scanning. */
 static inline void compute_wnaf_w(int8_t out[257], const uint8_t s[32], unsigned w) {
 	uint64_t words[5];
@@ -240,6 +202,46 @@ static inline void compute_wnaf_w(int8_t out[257], const uint8_t s[32], unsigned
 	}
 	if (words[4] & 1ULL) out[256] = 1;
 }
+#endif
+
+#if defined(__x86_64__) && defined(__linux__) && !defined(HW_ECC_NO_ASM)
+#include <cpuid.h>
+#include <stdatomic.h>
+
+static _Atomic int g_ed_bmi2_adx = -1;
+static _Atomic int g_ed_avx512_ifma = -1;
+
+static int ed_has_bmi2_adx(void) {
+	int v = atomic_load_explicit(&g_ed_bmi2_adx, memory_order_relaxed);
+	if (v >= 0) return v;
+	unsigned a = 0, b = 0, c = 0, d = 0;
+	int ok = 0;
+	if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+		ok = ((b & bit_BMI2) != 0) && ((b & bit_ADX) != 0);
+	}
+	atomic_store_explicit(&g_ed_bmi2_adx, ok, memory_order_relaxed);
+	return ok;
+}
+
+static int ed_has_avx512_ifma(void) {
+	int v = atomic_load_explicit(&g_ed_avx512_ifma, memory_order_relaxed);
+	if (v >= 0) return v;
+	int ok = 0;
+	unsigned a = 0, b = 0, c = 0, d = 0;
+	if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27))) {
+		uint32_t xlo = 0, xhi = 0;
+		__asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
+		if ((xlo & 0xe6u) == 0xe6u && __get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+			const unsigned need = (1u << 16) | (1u << 17) | (1u << 21) | (1u << 31);
+			ok = (b & need) == need;
+		}
+	}
+	atomic_store_explicit(&g_ed_avx512_ifma, ok, memory_order_relaxed);
+	return ok;
+}
+
+extern int hw_ed25519_verify_ifma_core(const uint8_t sig[64], const uint8_t pub[32], const int8_t ws[257],
+                                       const int8_t wh[257], int top);
 
 /* Compute wNAF with window width w=8 (digits in {0, +/-1, +/-3, ..., +/-127}). */
 static void compute_wnaf8(int8_t out[257], const uint8_t s[32]) {
@@ -880,33 +882,6 @@ static int ed25519_verify_bmi2(const uint8_t sig[HW_ED25519_SIG_LEN], const uint
 #elif defined(__aarch64__) && !defined(HW_ECC_NO_ASM)
 extern int hw_ed25519_verify_core_arm64(const uint8_t sig[64], const uint8_t pub[32], const int8_t ws[257],
                                         const int8_t wh[257], int top);
-
-static void compute_wnaf5_arm64(int8_t out[257], const uint8_t s[32]) {
-	uint8_t bits[257];
-	memset(bits, 0, sizeof(bits));
-	for (int i = 0; i < 256; i++) bits[i] = (uint8_t)((s[i >> 3] >> (i & 7)) & 1);
-	memset(out, 0, 257);
-	for (int i = 0; i < 256;) {
-		if (bits[i] == 0) {
-			i++;
-			continue;
-		}
-		int val = 0;
-		for (int j = 0; j < 5 && (i + j) <= 256; j++) val |= (int)bits[i + j] << j;
-		if (val >= 16) {
-			val -= 32;
-			int p = i + 5;
-			while (p <= 256 && bits[p] == 1) {
-				bits[p] = 0;
-				p++;
-			}
-			if (p <= 256) bits[p] = 1;
-		}
-		out[i] = (int8_t)val;
-		i += 5;
-	}
-	if (bits[256]) out[256] = 1;
-}
 #endif
 
 /* ==========================================================================
@@ -1233,8 +1208,8 @@ int hw_ed25519_verify(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg,
 		scalar_reduce(h);
 
 		int8_t ws[257], wh[257];
-		compute_wnaf5_arm64(ws, sig + 32);
-		compute_wnaf5_arm64(wh, h);
+		compute_wnaf_w(ws, sig + 32, 8);
+		compute_wnaf_w(wh, h, 5);
 		int top = 256;
 		while (top >= 0 && ws[top] == 0 && wh[top] == 0) top--;
 		return hw_ed25519_verify_core_arm64(sig, pub, ws, wh, top);
