@@ -1334,11 +1334,23 @@ static void build_pg_text_array(const jv *arr1, const jv *arr2, char *out, size_
 			hw_buf elem;
 			hw_buf_init(&elem);
 			int eok = (buf_putc(&elem, '"') == 0);
-			for (const unsigned char *p = (const unsigned char *)s; eok && *p; p++) {
-				if (*p < 0x20u) continue;
-				if (*p == '"' || *p == '\\') eok = (buf_putc(&elem, '\\') == 0);
-				if (eok) eok = (hw_buf_append_u8(&elem, *p) == 0);
+			const unsigned char *p = (const unsigned char *)s;
+			const unsigned char *run = p;
+			while (eok && *p) {
+				unsigned char c = *p;
+				if (c < 0x20u || c == '"' || c == '\\') {
+					if (p > run) eok = (hw_buf_append(&elem, run, (size_t)(p - run)) == 0);
+					if (eok && (c == '"' || c == '\\')) {
+						char esc[2] = {'\\', (char)c};
+						eok = (hw_buf_append(&elem, esc, 2) == 0);
+					}
+					p++;
+					run = p;
+				} else {
+					p++;
+				}
 			}
+			if (eok && p > run) eok = (hw_buf_append(&elem, run, (size_t)(p - run)) == 0);
 			if (eok) eok = (buf_putc(&elem, '"') == 0);
 			size_t need = hw_buf_avail(&elem) + (count > 0 ? 1u : 0u);
 			// Reserve 2 bytes for closing '}' and NUL terminator.

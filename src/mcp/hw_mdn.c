@@ -880,6 +880,11 @@ static const char *j_skip_value(const char *p, int depth) {
 }
 
 static int j_unescape_str(const char *s, hw_buf *out) {
+	static const int8_t hexv[256] = {
+	    ['0'] = 0,  ['1'] = 1,  ['2'] = 2,  ['3'] = 3,  ['4'] = 4,  ['5'] = 5,  ['6'] = 6,  ['7'] = 7,
+	    ['8'] = 8,  ['9'] = 9,  ['a'] = 10, ['b'] = 11, ['c'] = 12, ['d'] = 13, ['e'] = 14, ['f'] = 15,
+	    ['A'] = 10, ['B'] = 11, ['C'] = 12, ['D'] = 13, ['E'] = 14, ['F'] = 15,
+	};
 	if (!s || *s != '"' || !out) return -1;
 	hw_buf_clear(out);
 	const char *p = s + 1;
@@ -918,10 +923,9 @@ static int j_unescape_str(const char *s, hw_buf *out) {
 				unsigned cp = 0;
 				p++;
 				for (int i = 0; i < 4; i++) {
-					if (!isxdigit((unsigned char)p[i])) return -1;
-					unsigned d = (p[i] >= '0' && p[i] <= '9') ? (unsigned)(p[i] - '0')
-					                                          : (unsigned)((tolower((unsigned char)p[i]) - 'a') + 10);
-					cp = (cp << 4) | d;
+					unsigned char ch = (unsigned char)p[i];
+					if (ch != '0' && hexv[ch] == 0) return -1;
+					cp = (cp << 4) | (unsigned)hexv[ch];
 				}
 				p += 4;
 				if (cp < 0x80) {
@@ -942,8 +946,9 @@ static int j_unescape_str(const char *s, hw_buf *out) {
 				break;
 			}
 		} else {
-			if (hw_buf_append_u8(out, (uint8_t)*p) != 0) return -1;
-			p++;
+			const char *run = p;
+			while (*p && *p != '"' && *p != '\\') p++;
+			if (hw_buf_append(out, run, (size_t)(p - run)) != 0) return -1;
 		}
 	}
 	if (*p != '"') return -1;

@@ -1055,9 +1055,16 @@ static void strip_html_fragment(const char *html, char *out, size_t cap) {
 			p++;
 			continue;
 		}
-		(void)hw_buf_append_u8(&b, (uint8_t)*p);
-		prev_ws = 0;
-		p++;
+		const char *run = p;
+		size_t rem = cap - b.len - 1;
+		while (*p && (size_t)(p - run) < rem && *p != '<' && *p != '&' && *p != ' ' && *p != '\t' && *p != '\r' &&
+		       *p != '\n') {
+			p++;
+		}
+		if (p > run) {
+			(void)hw_buf_append(&b, run, (size_t)(p - run));
+			prev_ws = 0;
+		}
 	}
 	size_t n = hw_buf_avail(&b);
 	if (n >= cap) n = cap - 1;
