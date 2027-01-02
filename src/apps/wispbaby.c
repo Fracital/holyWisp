@@ -327,14 +327,25 @@ static void add_hdr(hw_app_http_resp *resp, const char *line) {
 }
 
 static void json_escape(const char *in, char *out, size_t cap) {
+	if (!cap) return;
 	size_t o = 0;
-	for (const char *p = in ? in : ""; *p && o + 2 < cap; p++) {
-		if (*p == '"' || *p == '\\') {
-			if (o + 2 >= cap) break;
+	const unsigned char *p = (const unsigned char *)(in ? in : "");
+	while (*p && o + 2 < cap) {
+		const unsigned char *run = p;
+		while (*p >= 0x20u && *p != '"' && *p != '\\') p++;
+		size_t rlen = (size_t)(p - run);
+		if (rlen > 0) {
+			size_t room = cap - 1 - o;
+			if (rlen > room) rlen = room;
+			memcpy(out + o, run, rlen);
+			o += rlen;
+			if (rlen < (size_t)(p - run)) break;
+		}
+		if (!*p || o + 2 >= cap) break;
+		unsigned char c = *p++;
+		if (c == '"' || c == '\\') {
 			out[o++] = '\\';
-			out[o++] = *p;
-		} else if ((unsigned char)*p >= 0x20) {
-			out[o++] = *p;
+			out[o++] = (char)c;
 		}
 	}
 	out[o] = '\0';

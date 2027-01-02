@@ -2547,60 +2547,55 @@ static int json_append_escaped_str(char *out, size_t cap, size_t *pos, const cha
 	static const char HEX[] = "0123456789abcdef";
 	if (*pos + 1 >= cap) return -1;
 	out[(*pos)++] = '"';
-	for (const unsigned char *p = (const unsigned char *)s; p && *p; p++) {
-		unsigned char c = *p;
+	const unsigned char *p = (const unsigned char *)s;
+	while (p && *p) {
+		const unsigned char *run = p;
+		while (*p >= 0x20u && *p != '"' && *p != '\\') p++;
+		if (p > run) {
+			size_t rlen = (size_t)(p - run);
+			if (*pos + rlen >= cap) return -1;
+			memcpy(out + *pos, run, rlen);
+			*pos += rlen;
+		}
+		if (!*p) break;
+		unsigned char c = *p++;
 		const char *rep = NULL;
-		size_t rlen = 0;
 		switch (c) {
 		case '"':
 			rep = "\\\"";
-			rlen = 2;
 			break;
 		case '\\':
 			rep = "\\\\";
-			rlen = 2;
 			break;
 		case '\b':
 			rep = "\\b";
-			rlen = 2;
 			break;
 		case '\f':
 			rep = "\\f";
-			rlen = 2;
 			break;
 		case '\n':
 			rep = "\\n";
-			rlen = 2;
 			break;
 		case '\r':
 			rep = "\\r";
-			rlen = 2;
 			break;
 		case '\t':
 			rep = "\\t";
-			rlen = 2;
 			break;
 		default:
-			if (c < 0x20) {
-				if (*pos + 6 >= cap) return -1;
-				out[(*pos)++] = '\\';
-				out[(*pos)++] = 'u';
-				out[(*pos)++] = '0';
-				out[(*pos)++] = '0';
-				out[(*pos)++] = HEX[(c >> 4) & 0x0fu];
-				out[(*pos)++] = HEX[c & 0x0fu];
-				continue;
-			}
-			break;
+			if (*pos + 6 >= cap) return -1;
+			out[*pos] = '\\';
+			out[*pos + 1] = 'u';
+			out[*pos + 2] = '0';
+			out[*pos + 3] = '0';
+			out[*pos + 4] = HEX[(c >> 4) & 0x0fu];
+			out[*pos + 5] = HEX[c & 0x0fu];
+			*pos += 6;
+			continue;
 		}
-		if (rep) {
-			if (*pos + rlen >= cap) return -1;
-			memcpy(out + *pos, rep, rlen);
-			*pos += rlen;
-		} else {
-			if (*pos + 1 >= cap) return -1;
-			out[(*pos)++] = (char)c;
-		}
+		if (*pos + 2 >= cap) return -1;
+		memcpy(out + *pos, rep, 2);
+		*pos += 2;
 	}
 	if (*pos + 1 >= cap) return -1;
 	out[(*pos)++] = '"';

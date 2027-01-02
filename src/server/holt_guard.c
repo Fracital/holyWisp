@@ -1157,8 +1157,20 @@ static size_t html_escape_str(const char *src, char *dst, size_t cap) {
 	if (!dst || cap == 0) return 0;
 	size_t o = 0;
 	if (src) {
-		for (const char *p = src; *p && o + 6 < cap; p++) {
-			switch (*p) {
+		const char *p = src;
+		while (*p && o + 6 < cap) {
+			const char *run = p;
+			while (*p && *p != '&' && *p != '<' && *p != '>' && *p != '"' && *p != '\'') p++;
+			size_t rlen = (size_t)(p - run);
+			if (rlen > 0) {
+				size_t room = cap - 1 - o;
+				if (rlen > room) rlen = room;
+				memcpy(dst + o, run, rlen);
+				o += rlen;
+				if (rlen < (size_t)(p - run)) break;
+			}
+			if (!*p || o + 6 >= cap) break;
+			switch (*p++) {
 			case '&':
 				memcpy(dst + o, "&amp;", 5);
 				o += 5;
@@ -1180,7 +1192,6 @@ static size_t html_escape_str(const char *src, char *dst, size_t cap) {
 				o += 5;
 				break;
 			default:
-				dst[o++] = *p;
 				break;
 			}
 		}
