@@ -598,13 +598,15 @@ static void lru_clear(blk_state *st) {
 
 static blk_lru_entry *lru_get_ref(blk_state *st, const char *hash, uint8_t want_deflate) {
 	if (st->cache_max_bytes == 0 || !hash[0]) return NULL;
-	pthread_mutex_lock(&st->cache_mu);
 	uint32_t b = lru_bucket(hash, want_deflate);
+	pthread_mutex_lock(&st->cache_mu);
 	for (blk_lru_entry *e = st->buckets[b]; e; e = e->hnext) {
 		if (e->want_deflate == want_deflate && strcmp(e->hash, hash) == 0) {
 			e->refs++;
-			lru_unlink(st, e);
-			lru_push_front(st, e);
+			if (st->lru_head != e) {
+				lru_unlink(st, e);
+				lru_push_front(st, e);
+			}
 			st->cache_hits++;
 			pthread_mutex_unlock(&st->cache_mu);
 			return e;
@@ -650,19 +652,27 @@ static void lru_put(blk_state *st, const char *hash, uint8_t want_deflate, uint8
 	uint8_t *copy = malloc(len);
 	if (!copy) return;
 	memcpy(copy, payload, len);
-	blk_lru_entry *e = calloc(1, sizeof(*e));
+	blk_lru_entry *e = malloc(sizeof(*e));
 	if (!e) {
 		free(copy);
 		return;
 	}
-	snprintf(e->hash, sizeof(e->hash), "%s", hash);
+	size_t hlen = strlen(hash);
+	if (hlen >= sizeof(e->hash)) hlen = sizeof(e->hash) - 1;
+	memcpy(e->hash, hash, hlen);
+	e->hash[hlen] = '\0';
 	e->want_deflate = want_deflate;
 	e->flags = flags;
 	e->payload = copy;
 	e->payload_len = len;
+	e->refs = 0;
+	e->evicted = 0;
+	e->hnext = NULL;
+	e->prev = NULL;
+	e->next = NULL;
 
-	pthread_mutex_lock(&st->cache_mu);
 	uint32_t b = lru_bucket(hash, want_deflate);
+	pthread_mutex_lock(&st->cache_mu);
 	for (blk_lru_entry *cur = st->buckets[b]; cur; cur = cur->hnext) {
 		if (cur->want_deflate == want_deflate && strcmp(cur->hash, hash) == 0) {
 			pthread_mutex_unlock(&st->cache_mu);
