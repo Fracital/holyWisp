@@ -354,25 +354,25 @@ static int is_safe_name(const char *name) {
 	return 1;
 }
 
-static int host_matches_domain(const char *host, const char *domain) {
-	size_t hlen = strlen(host);
-	size_t dlen = strlen(domain);
-	if (hlen == dlen) return strcmp(host, domain) == 0;
+static inline int host_matches_domain_l(const char *host, size_t hlen, const char *domain, size_t dlen) {
+	if (hlen == dlen) return memcmp(host, domain, dlen) == 0;
 	if (hlen > dlen + 1 && host[hlen - dlen - 1] == '.') {
-		return strcmp(host + (hlen - dlen), domain) == 0;
+		return memcmp(host + (hlen - dlen), domain, dlen) == 0;
 	}
 	return 0;
 }
 
+#define RF_MATCH_DOM(h, hl, lit) host_matches_domain_l((h), (hl), (lit), sizeof(lit) - 1u)
+
 static int is_allowed_roblox_host(const char *host) {
 	if (!host || !host[0]) return 0;
-	if (strcmp(host, "localhost") == 0 || host_matches_domain(host, "localhost") ||
-	    host_matches_domain(host, "local") || host_matches_domain(host, "internal") ||
-	    host_matches_domain(host, "home.arpa")) {
+	size_t hlen = strlen(host);
+	if (RF_MATCH_DOM(host, hlen, "localhost") || RF_MATCH_DOM(host, hlen, "local") ||
+	    RF_MATCH_DOM(host, hlen, "internal") || RF_MATCH_DOM(host, hlen, "home.arpa")) {
 		return 0;
 	}
-	return host_matches_domain(host, "roblox.com") || host_matches_domain(host, "rbxcdn.com") ||
-	       host_matches_domain(host, "robloxlabs.com") || host_matches_domain(host, "rbx.com");
+	return RF_MATCH_DOM(host, hlen, "roblox.com") || RF_MATCH_DOM(host, hlen, "rbxcdn.com") ||
+	       RF_MATCH_DOM(host, hlen, "robloxlabs.com") || RF_MATCH_DOM(host, hlen, "rbx.com");
 }
 
 static int validate_hostname_syntax(const char *host) {
