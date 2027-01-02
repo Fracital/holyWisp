@@ -8937,40 +8937,50 @@ static int rewrite_replay_player_event(const rcc_rooms_state *st, int64_t target
 
 	hw_buf nb = {0};
 	size_t p = 0;
+	size_t run = 0;
 	int err = 0;
 	while (p < mlen && !err) {
 		if (st->template_player_charapp_len > 0 && p + 1u + st->template_player_charapp_len <= mlen &&
 		    body[p] == (uint8_t)st->template_player_charapp_len &&
 		    memcmp(body + p + 1u, st->template_player_charapp, st->template_player_charapp_len) == 0) {
+			if (p > run) err |= hw_buf_append(&nb, body + run, p - run);
 			err |= hw_buf_append_u8(&nb, (uint8_t)new_charapp_len);
 			if (new_charapp_len > 0) err |= hw_buf_append(&nb, new_charapp, new_charapp_len);
 			p += 1u + st->template_player_charapp_len;
+			run = p;
 			continue;
 		}
 		if (st->template_player_name_len > 0 && p + 1u + st->template_player_name_len <= mlen &&
 		    body[p] == (uint8_t)st->template_player_name_len &&
 		    memcmp(body + p + 1u, st->template_player_name, st->template_player_name_len) == 0) {
+			if (p > run) err |= hw_buf_append(&nb, body + run, p - run);
 			err |= hw_buf_append_u8(&nb, (uint8_t)new_name_len);
 			err |= hw_buf_append(&nb, nm, new_name_len);
 			p += 1u + st->template_player_name_len;
+			run = p;
 			continue;
 		}
 		if (st->template_player_uid_str_len > 0 && p + 1u + st->template_player_uid_str_len <= mlen &&
 		    body[p] == (uint8_t)st->template_player_uid_str_len &&
 		    memcmp(body + p + 1u, st->template_player_uid_str, st->template_player_uid_str_len) == 0) {
+			if (p > run) err |= hw_buf_append(&nb, body + run, p - run);
 			err |= hw_buf_append_u8(&nb, (uint8_t)new_uid_str_len);
 			err |= hw_buf_append(&nb, new_uid_str, new_uid_str_len);
 			p += 1u + st->template_player_uid_str_len;
+			run = p;
 			continue;
 		}
 		if (st->template_player_uid_varint_len > 0 && p + st->template_player_uid_varint_len <= mlen &&
 		    memcmp(body + p, st->template_player_uid_varint, st->template_player_uid_varint_len) == 0) {
+			if (p > run) err |= hw_buf_append(&nb, body + run, p - run);
 			err |= hw_buf_append(&nb, new_varint, new_varint_len);
 			p += st->template_player_uid_varint_len;
+			run = p;
 			continue;
 		}
-		err |= hw_buf_append_u8(&nb, body[p++]);
+		p++;
 	}
+	if (!err && mlen > run) err |= hw_buf_append(&nb, body + run, mlen - run);
 	if (!err) {
 		err = hw_rcc_stream_msg_encode(out, flag, hw_buf_head(&nb), hw_buf_avail(&nb));
 	}
@@ -10916,17 +10926,25 @@ static int json_append(hw_buf *b, const char *s) {
 }
 
 static int json_append_escaped(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		if (*p == '"' || *p == '\\') {
-			uint8_t esc[2] = {'\\', *p};
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20u || c == 0x7fu || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
+		if (c == '"' || c == '\\') {
+			uint8_t esc[2] = {'\\', c};
 			if (hw_buf_append(b, esc, 2) != 0) return -1;
-		} else if (*p < 0x20 || *p == 0x7f) {
-			char esc[8];
-			int n = snprintf(esc, sizeof(esc), "\\u%04x", *p);
-			if (n < 0 || hw_buf_append(b, esc, (size_t)n) != 0) return -1;
 		} else {
-			if (hw_buf_append_u8(b, *p) != 0) return -1;
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+			if (hw_buf_append(b, esc, 6) != 0) return -1;
 		}
 	}
 	return hw_buf_append_u8(b, '"');
@@ -15053,23 +15071,31 @@ static int rcc_voice_valid_id(const char *s) {
 }
 
 static void rcc_voice_buf_json_str(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	(void)hw_buf_append_u8(b, '"');
-	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
-		if (*p == '"' || *p == '\\') {
-			(void)hw_buf_append_u8(b, '\\');
-			(void)hw_buf_append_u8(b, *p);
-		} else if (*p == '\n') {
+	const unsigned char *p = (const unsigned char *)(s ? s : "");
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20u || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run) (void)hw_buf_append(b, run, (size_t)(p - run));
+		if (!*p) break;
+		unsigned char c = *p++;
+		if (c == '"' || c == '\\') {
+			uint8_t esc[2] = {'\\', c};
+			(void)hw_buf_append(b, esc, 2);
+		} else if (c == '\n') {
 			(void)hw_buf_append(b, "\\n", 2);
-		} else if (*p == '\r') {
+		} else if (c == '\r') {
 			(void)hw_buf_append(b, "\\r", 2);
-		} else if (*p == '\t') {
+		} else if (c == '\t') {
 			(void)hw_buf_append(b, "\\t", 2);
-		} else if (*p < 0x20u) {
-			char esc[8];
-			snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
-			(void)hw_buf_append(b, esc, 6);
 		} else {
-			(void)hw_buf_append_u8(b, *p);
+			char esc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+			(void)hw_buf_append(b, esc, 6);
 		}
 	}
 	(void)hw_buf_append_u8(b, '"');
