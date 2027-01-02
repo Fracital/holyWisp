@@ -56,9 +56,10 @@ int hw_ops_is_safe_site_name(const char *s) {
 }
 
 int hw_ops_is_safe_unit_name(const char *s) {
-	if (!s || !ends_with(s, ".service")) return 0;
-	size_t base_len = strlen(s) - 8;
-	if (base_len == 0) return 0;
+	if (!s) return 0;
+	size_t slen = strlen(s);
+	if (slen <= 8 || memcmp(s + slen - 8, ".service", 8) != 0) return 0;
+	size_t base_len = slen - 8;
 	for (size_t i = 0; i < base_len; i++) {
 		unsigned char c = (unsigned char)s[i];
 		if (!isalnum(c) && c != '@' && c != '.' && c != '_' && c != '-') return 0;
@@ -67,18 +68,21 @@ int hw_ops_is_safe_unit_name(const char *s) {
 }
 
 int hw_ops_is_safe_domain(const char *s) {
-	if (!s || !s[0] || strstr(s, "..") != NULL) return 0;
+	if (!s || !s[0]) return 0;
 	const char *p = s;
-	if (strncmp(p, "*.", 2) == 0) p += 2;
+	if (p[0] == '*' && p[1] == '.') p += 2;
 	if (!*p || !isalnum((unsigned char)*p)) return 0;
 	int has_dot = 0;
+	unsigned char prev = 0;
 	for (; *p; p++) {
 		unsigned char c = (unsigned char)*p;
 		if (c == '.') {
+			if (prev == '.') return 0;
 			has_dot = 1;
 		} else if (!isalnum(c) && c != '-' && c != '_') {
 			return 0;
 		}
+		prev = c;
 	}
 	return has_dot;
 }
@@ -106,41 +110,53 @@ static void sanitize_site_filename(const char *in, char *out, size_t cap) {
 	out[o] = '\0';
 }
 
+typedef struct svc_lit {
+	const char *s;
+	size_t len;
+} svc_lit;
+
+#define SVC_LIT(x) {x, sizeof(x) - 1}
+
 static int is_protected_unit(const char *base) {
-	static const char *const UNITS[] = {
-	    "abulxt-edge-wisp.service", "abulxt-edge-wisp-green.service",  "abulxt-edge-router.service",
-	    "kr-server.service",        "cloudflared-divide-edge.service", "edge-mail.service",
-	    "kewl-tunnel.service",      "kn-brain-coord.service",          "kn-brain-finder.service",
-	    "kn-rentd.service",
+	static const svc_lit UNITS[] = {
+	    SVC_LIT("abulxt-edge-wisp.service"), SVC_LIT("abulxt-edge-wisp-green.service"),
+	    SVC_LIT("abulxt-edge-router.service"), SVC_LIT("kr-server.service"),
+	    SVC_LIT("cloudflared-divide-edge.service"), SVC_LIT("edge-mail.service"),
+	    SVC_LIT("kewl-tunnel.service"), SVC_LIT("kn-brain-coord.service"),
+	    SVC_LIT("kn-brain-finder.service"), SVC_LIT("kn-rentd.service"),
 	};
+	size_t bl = strlen(base);
+	if (bl >= 3 && base[0] == 'k' && base[1] == 'n' && base[2] == '-') return 1;
 	for (size_t i = 0; i < sizeof(UNITS) / sizeof(UNITS[0]); i++) {
-		if (strcmp(base, UNITS[i]) == 0) return 1;
+		if (bl == UNITS[i].len && memcmp(base, UNITS[i].s, bl) == 0) return 1;
 	}
-	return strncmp(base, "kn-", 3) == 0;
+	return 0;
 }
 
 static int is_never_delete_unit(const char *base) {
-	static const char *const UNITS[] = {
-	    "ssh.service",
-	    "sshd.service",
-	    "dbus.service",
-	    "cron.service",
-	    "systemd-journald.service",
-	    "systemd-logind.service",
-	    "systemd-networkd.service",
-	    "systemd-udevd.service",
+	static const svc_lit UNITS[] = {
+	    SVC_LIT("ssh.service"),
+	    SVC_LIT("sshd.service"),
+	    SVC_LIT("dbus.service"),
+	    SVC_LIT("cron.service"),
+	    SVC_LIT("systemd-journald.service"),
+	    SVC_LIT("systemd-logind.service"),
+	    SVC_LIT("systemd-networkd.service"),
+	    SVC_LIT("systemd-udevd.service"),
 	};
+	size_t bl = strlen(base);
+	if (bl >= 8 && memcmp(base, "systemd-", 8) == 0) return 1;
 	for (size_t i = 0; i < sizeof(UNITS) / sizeof(UNITS[0]); i++) {
-		if (strcmp(base, UNITS[i]) == 0) return 1;
+		if (bl == UNITS[i].len && memcmp(base, UNITS[i].s, bl) == 0) return 1;
 	}
-	return strncmp(base, "systemd-", 8) == 0;
+	return 0;
 }
 
 static int is_int_wildcard_host(const char *host) {
 	if (!host || !host[0]) return 0;
 	size_t hl = strlen(host);
 	while (hl > 0 && host[hl - 1] == '.') hl--;
-	size_t dl = strlen(HW_INT_DOMAIN);
+	size_t dl = sizeof(HW_INT_DOMAIN) - 1;
 	if (hl == dl && strncasecmp(host, HW_INT_DOMAIN, dl) == 0) return 1;
 	if (hl > dl + 1 && host[hl - dl - 1] == '.' && strncasecmp(host + hl - dl, HW_INT_DOMAIN, dl) == 0) return 1;
 	return 0;
@@ -160,7 +176,12 @@ static void write_svc_err(hw_buf *out, const char *stage, const char *msg, char 
 	hw_ops_buf_append_str(out, ",\"errorCount\":0,\"warningCount\":0,\"diagnostics\":[],\"stderrTail\":[");
 	if (msg && msg[0]) hw_ops_buf_append_json_str(out, msg);
 	hw_ops_buf_append_str(out, "],\"stdoutTail\":[]}\n");
-	if (err) snprintf(err, err_cap, "%s", msg);
+	if (err && err_cap > 0) {
+		size_t ml = msg ? strlen(msg) : 0;
+		if (ml >= err_cap) ml = err_cap - 1;
+		if (ml > 0) memcpy(err, msg, ml);
+		err[ml] = '\0';
+	}
 }
 
 static void get_services_file_path(char *out, size_t cap) {
