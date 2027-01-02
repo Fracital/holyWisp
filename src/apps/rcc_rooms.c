@@ -5718,7 +5718,7 @@ static uint32_t room_alloc_dyn_locked(rcc_room *room, uint8_t kind, uint32_t own
 			memcpy(room->dyn_parts[i].vel, vel, 12);
 			room->dyn_parts[i].yaw = yaw;
 			room->dyn_parts[i].transparency = 0.0f;
-			snprintf(room->dyn_parts[i].material, sizeof(room->dyn_parts[i].material), "Plastic");
+			memcpy(room->dyn_parts[i].material, "Plastic", sizeof("Plastic"));
 			room->dyn_parts[i].rgb[0] = 163u;
 			room->dyn_parts[i].rgb[1] = 162u;
 			room->dyn_parts[i].rgb[2] = 165u;
@@ -12416,9 +12416,9 @@ static void room_seed_default_spawn_locked(rcc_room *slot) {
 	for (size_t i = 0; i < RCC_DYN_PARTS_MAX; i++) {
 		if (slot->dyn_parts[i].used && slot->dyn_parts[i].id == sid) {
 			rcc_dyn_part *dp = &slot->dyn_parts[i];
-			snprintf(dp->name, sizeof(dp->name), "SpawnLocation");
-			snprintf(dp->class_name, sizeof(dp->class_name), "SpawnLocation");
-			snprintf(dp->material, sizeof(dp->material), "Plastic");
+			memcpy(dp->name, "SpawnLocation", sizeof("SpawnLocation"));
+			memcpy(dp->class_name, "SpawnLocation", sizeof("SpawnLocation"));
+			memcpy(dp->material, "Plastic", sizeof("Plastic"));
 			dp->size[0] = 12.0f;
 			dp->size[1] = 1.0f;
 			dp->size[2] = 12.0f;
@@ -13106,7 +13106,7 @@ static int handle_spawn_part(rcc_rooms_state *st, const hw_app_http_req *req, co
 		(void)j_object_get_bool(body, body_len, "nearPlayer", &b_near_player);
 		(void)j_object_get_str(body, body_len, "material", material, sizeof(material));
 	}
-	if (!material[0]) snprintf(material, sizeof(material), "Plastic");
+	if (!material[0]) memcpy(material, "Plastic", sizeof("Plastic"));
 
 	uint8_t shape = (ishape < 0) ? 0u : (ishape > 5) ? 5u : (uint8_t)ishape;
 	uint8_t anchored = b_anchored ? 1u : 0u;
@@ -13449,7 +13449,7 @@ static int parse_terrain_blocks(const char *body, size_t body_len, rcc_dyn_part 
 					dp->used = 1;
 					dp->id = 0x70000000u + (uint32_t)count;
 					dp->kind = RCC_TOOL_PART;
-					snprintf(dp->name, sizeof(dp->name), "TerrainBlock");
+					memcpy(dp->name, "TerrainBlock", sizeof("TerrainBlock"));
 					dp->pos[0] = clamp_f32(dx, -2048.0f, 2048.0f, 0.0f);
 					dp->pos[1] = clamp_f32(dy, -512.0f, 2048.0f, 0.0f);
 					dp->pos[2] = clamp_f32(dz, -2048.0f, 2048.0f, 0.0f);

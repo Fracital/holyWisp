@@ -479,9 +479,9 @@ static int parse_headers_obj(ee_json_cursor *c, ee_input *in) {
 /* Returns: 0 = ok, -1 = invalid json, -2 = expected json object. */
 static int parse_email_input(const uint8_t *body, size_t body_len, ee_input *in) {
 	memset(in, 0, sizeof(*in));
-	snprintf(in->spf, sizeof(in->spf), "none");
-	snprintf(in->dkim, sizeof(in->dkim), "none");
-	snprintf(in->dmarc, sizeof(in->dmarc), "none");
+	memcpy(in->spf, "none", sizeof("none"));
+	memcpy(in->dkim, "none", sizeof("none"));
+	memcpy(in->dmarc, "none", sizeof("none"));
 	if (body_len == 0) return 0;
 
 	ee_json_cursor c = {(const char *)body, (const char *)body + body_len};

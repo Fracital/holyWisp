@@ -1585,9 +1585,11 @@ static int path_is_denied(const hw_site *site, const char *rel_path) {
 	char base[PATH_MAX];
 	memcpy(base, norm, n + 1u);
 	size_t blen = n;
-	if (blen > 4 && strcasecmp(base + blen - 4, ".zst") == 0) {
+	unsigned char last = blen ? ((unsigned char)base[blen - 1] | 0x20u) : 0u;
+	if (blen > 4 && last == 't' && strcasecmp(base + blen - 4, ".zst") == 0) {
 		base[blen - 4] = '\0';
-	} else if (blen > 3 && (strcasecmp(base + blen - 3, ".br") == 0 || strcasecmp(base + blen - 3, ".gz") == 0)) {
+	} else if (blen > 3 && ((last == 'r' && strcasecmp(base + blen - 3, ".br") == 0) ||
+	                        (last == 'z' && strcasecmp(base + blen - 3, ".gz") == 0))) {
 		base[blen - 3] = '\0';
 	}
 	for (int i = 0; i < site->deny_glob_count; i++) {

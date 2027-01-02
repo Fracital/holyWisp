@@ -3315,17 +3315,17 @@ static int compat_lookup_user_presence(compat_state *st, int64_t user_id, compat
 		if (res.rows[0].cols[3] && res.rows[0].cols[3][0]) {
 			snprintf(out->last_location, sizeof(out->last_location), "%s", res.rows[0].cols[3]);
 		} else if (ptype == 2) {
-			snprintf(out->last_location, sizeof(out->last_location), "Playing");
+			memcpy(out->last_location, "Playing", sizeof("Playing"));
 		} else if (ptype == 3) {
-			snprintf(out->last_location, sizeof(out->last_location), "Roblox Studio");
+			memcpy(out->last_location, "Roblox Studio", sizeof("Roblox Studio"));
 		} else if (ptype == 1) {
-			snprintf(out->last_location, sizeof(out->last_location), "Website");
+			memcpy(out->last_location, "Website", sizeof("Website"));
 		} else {
-			snprintf(out->last_location, sizeof(out->last_location), "Offline");
+			memcpy(out->last_location, "Offline", sizeof("Offline"));
 		}
 	} else {
 		out->user_presence_type = 0;
-		snprintf(out->last_location, sizeof(out->last_location), "Offline");
+		memcpy(out->last_location, "Offline", sizeof("Offline"));
 	}
 	compat_pg_result_free(&res);
 	return 1;
@@ -3760,8 +3760,8 @@ static size_t parse_thumb_requests(const char *body, size_t len, compat_thumb_re
 			json_extract_str(start, olen, "size", r.size, sizeof(r.size));
 			json_extract_str(start, olen, "format", r.format, sizeof(r.format));
 			json_extract_i64(start, olen, "targetId", &r.target_id);
-			if (!r.type[0]) snprintf(r.type, sizeof(r.type), "GameIcon");
-			if (!r.size[0]) snprintf(r.size, sizeof(r.size), "150x150");
+			if (!r.type[0]) memcpy(r.type, "GameIcon", sizeof("GameIcon"));
+			if (!r.size[0]) memcpy(r.size, "150x150", sizeof("150x150"));
 			if (!r.request_id[0]) {
 				snprintf(r.request_id, sizeof(r.request_id), "%" PRId64 ":%s:%s", r.target_id, r.type, r.size);
 			}
@@ -3784,8 +3784,8 @@ static int handle_thumbnails_batch(compat_state *st, const hw_app_http_req *req,
 	if (tcount == 0 && gcount > 0) {
 		memset(&treqs[0], 0, sizeof(treqs[0]));
 		treqs[0].target_id = games[0].place_id;
-		snprintf(treqs[0].type, sizeof(treqs[0].type), "GameIcon");
-		snprintf(treqs[0].size, sizeof(treqs[0].size), "150x150");
+		memcpy(treqs[0].type, "GameIcon", sizeof("GameIcon"));
+		memcpy(treqs[0].size, "150x150", sizeof("150x150"));
 		snprintf(treqs[0].request_id, sizeof(treqs[0].request_id), "%" PRId64 ":GameIcon:150x150", games[0].place_id);
 		tcount = 1;
 	}
@@ -4212,9 +4212,9 @@ static int handle_chat_conversations(hw_app_http_resp *resp, int is_head) {
 static void compat_load_user_settings(compat_state *st, int64_t uid, compat_user_settings *out) {
 	memset(out, 0, sizeof(*out));
 	out->user_id = uid;
-	snprintf(out->who_can_chat, sizeof(out->who_can_chat), "AllUsers");
-	snprintf(out->who_can_follow, sizeof(out->who_can_follow), "AllUsers");
-	snprintf(out->who_can_invite_party, sizeof(out->who_can_invite_party), "AllUsers");
+	memcpy(out->who_can_chat, "AllUsers", sizeof("AllUsers"));
+	memcpy(out->who_can_follow, "AllUsers", sizeof("AllUsers"));
+	memcpy(out->who_can_invite_party, "AllUsers", sizeof("AllUsers"));
 	out->voice_enabled = 1;
 	if (!st || uid <= 0) return;
 	pthread_rwlock_rdlock(&st->lock);
@@ -4229,25 +4229,47 @@ static void compat_load_user_settings(compat_state *st, int64_t uid, compat_user
 
 static int compat_normalize_privacy_setting(const char *raw, char *out, size_t out_cap) {
 	if (!raw || !raw[0] || !out || out_cap == 0) return 0;
-	if (strcasecmp(raw, "AllUsers") == 0 || strcasecmp(raw, "Everyone") == 0) {
-		snprintf(out, out_cap, "AllUsers");
-		return 1;
-	}
-	if (strcasecmp(raw, "Friends") == 0) {
-		snprintf(out, out_cap, "Friends");
-		return 1;
-	}
-	if (strcasecmp(raw, "Following") == 0) {
-		snprintf(out, out_cap, "Following");
-		return 1;
-	}
-	if (strcasecmp(raw, "Followers") == 0) {
-		snprintf(out, out_cap, "Followers");
-		return 1;
-	}
-	if (strcasecmp(raw, "NoOne") == 0 || strcasecmp(raw, "Off") == 0) {
-		snprintf(out, out_cap, "NoOne");
-		return 1;
+	switch ((unsigned char)raw[0] | 0x20u) {
+	case 'a':
+		if (strcasecmp(raw, "AllUsers") == 0) {
+			snprintf(out, out_cap, "AllUsers");
+			return 1;
+		}
+		break;
+	case 'e':
+		if (strcasecmp(raw, "Everyone") == 0) {
+			snprintf(out, out_cap, "AllUsers");
+			return 1;
+		}
+		break;
+	case 'f':
+		if (strcasecmp(raw, "Friends") == 0) {
+			snprintf(out, out_cap, "Friends");
+			return 1;
+		}
+		if (strcasecmp(raw, "Following") == 0) {
+			snprintf(out, out_cap, "Following");
+			return 1;
+		}
+		if (strcasecmp(raw, "Followers") == 0) {
+			snprintf(out, out_cap, "Followers");
+			return 1;
+		}
+		break;
+	case 'n':
+		if (strcasecmp(raw, "NoOne") == 0) {
+			snprintf(out, out_cap, "NoOne");
+			return 1;
+		}
+		break;
+	case 'o':
+		if (strcasecmp(raw, "Off") == 0) {
+			snprintf(out, out_cap, "NoOne");
+			return 1;
+		}
+		break;
+	default:
+		break;
 	}
 	return 0;
 }
