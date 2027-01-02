@@ -517,7 +517,7 @@ static int serve_contained_file(roblox_portal_state *portal, const char *root_di
 	const char *inm = req_hdr(req, "If-None-Match");
 	if (!has_session && etag_matches(inm, etag)) {
 		close(fd);
-		if (portal) atomic_fetch_add(&portal->not_modified, 1);
+		if (portal) atomic_fetch_add_explicit(&portal->not_modified, 1, memory_order_relaxed);
 		resp->status = 304;
 		add_security_headers(resp, is_html);
 		if (!is_html && needs_coep_asset(rel_path)) {
@@ -765,11 +765,12 @@ static int serve_health_json(const roblox_portal_state *st, const hw_app_http_re
 	                 "{\"ok\":true,\"app\":\"roblox_portal\",\"engine\":\"holywisp-c11\",\"uptime\":%lld,"
 	                 "\"requests\":%llu,\"shell_hits\":%llu,\"static_hits\":%llu,\"not_modified\":%llu,"
 	                 "\"errors\":%llu,\"static_ready\":%s}\n",
-	                 (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests),
-	                 (unsigned long long)atomic_load(&st->shell_hits),
-	                 (unsigned long long)atomic_load(&st->static_hits),
-	                 (unsigned long long)atomic_load(&st->not_modified),
-	                 (unsigned long long)atomic_load(&st->errors),
+	                 (long long)(up > 0 ? up : 0),
+	                 (unsigned long long)atomic_load_explicit(&st->requests, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->shell_hits, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->static_hits, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->not_modified, memory_order_relaxed),
+	                 (unsigned long long)atomic_load_explicit(&st->errors, memory_order_relaxed),
 	                 dir_has_index(st->static_dir) ? "true" : "false");
 	if (n < 0 || (size_t)n >= sizeof(json)) {
 		hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"health response overflow\"}\n");
@@ -778,7 +779,7 @@ static int serve_health_json(const roblox_portal_state *st, const hw_app_http_re
 	size_t len = (size_t)n;
 	if (req && strcmp(req->method, "HEAD") == 0) {
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", 32);
 		resp->head_content_length = (uint64_t)len;
 		resp->has_head_len = 1;
 	} else {
@@ -848,12 +849,12 @@ static int parse_positive_int(const char *s, int *out) {
 }
 
 static int serve_trending_json(roblox_portal_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
-	if (atomic_load(&st->trending_loaded) == 0) {
+	if (atomic_load_explicit(&st->trending_loaded, memory_order_acquire) == 0) {
 		pthread_mutex_lock(&st->trending_mu);
-		if (atomic_load(&st->trending_loaded) == 0) {
+		if (atomic_load_explicit(&st->trending_loaded, memory_order_relaxed) == 0) {
 			const char *tp = st->trending_path[0] ? st->trending_path : HW_ROBLOX_TRENDING_DEFAULT_PATH;
 			if (hw_roblox_trending_load(tp) == 0) {
-				atomic_store(&st->trending_loaded, 1);
+				atomic_store_explicit(&st->trending_loaded, 1, memory_order_release);
 			}
 		}
 		pthread_mutex_unlock(&st->trending_mu);
@@ -871,14 +872,14 @@ static int serve_trending_json(roblox_portal_state *st, const hw_app_http_req *r
 	int page = 1;
 	int limit = HW_ROBLOX_TRENDING_DEFAULT_LIMIT;
 	if (has_page && page_str[0] && !parse_positive_int(page_str, &page)) {
-		atomic_fetch_add(&st->errors, 1);
+		atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid page parameter\"}\n");
 		return 1;
 	}
 	if (has_limit && limit_str[0] && !parse_positive_int(limit_str, &limit)) {
-		atomic_fetch_add(&st->errors, 1);
+		atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid limit parameter\"}\n");
@@ -892,7 +893,7 @@ static int serve_trending_json(roblox_portal_state *st, const hw_app_http_req *r
 	if (rc != 0) {
 		int err = errno;
 		hw_buf_free(&out);
-		atomic_fetch_add(&st->errors, 1);
+		atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		if (err == EINVAL) {
@@ -1585,8 +1586,8 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 	if (!is_trending && !is_config && !is_health && !redirect_to && !is_shell && !asset_rel) return 0;
 
 	if (st->enforce_host && !host_matches_frontend(req->host, st->frontend_host)) {
-		atomic_fetch_add(&st->requests, 1);
-		atomic_fetch_add(&st->errors, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
+		atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		hw_app_http_resp_set_json(resp, 403, "{\"ok\":false,\"error\":\"host does not match configured frontend\"}\n");
@@ -1598,8 +1599,8 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 	if (origin && origin[0] &&
 	    ((strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) || st->enforce_host) &&
 	    !hw_rcc_same_origin(origin, req->host)) {
-		atomic_fetch_add(&st->requests, 1);
-		atomic_fetch_add(&st->errors, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
+		atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		hw_app_http_resp_set_json(resp, 403, "{\"ok\":false,\"error\":\"cross-origin request rejected\"}\n");
@@ -1607,7 +1608,7 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 	}
 
 	if (strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Allow: GET, HEAD");
 		add_hdr(resp, "Cache-Control: no-store");
@@ -1616,31 +1617,31 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 	}
 
 	if (is_trending) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		return serve_trending_json(st, req, resp);
 	}
 
 	if (is_health) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		return serve_health_json(st, req, resp);
 	}
 
 	if (is_config) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		return serve_config_json(st, req, resp);
 	}
 
 	if (redirect_to) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		return serve_redirect(resp, redirect_status, redirect_to, redirect_keep_query ? req->query : NULL);
 	}
 
 	if (is_shell) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		if (strcmp(path, "/") == 0 && has_valid_session_cookie(req)) {
 			return serve_redirect(resp, 302, "/home", req->query);
 		}
-		atomic_fetch_add(&st->shell_hits, 1);
+		atomic_fetch_add_explicit(&st->shell_hits, 1, memory_order_relaxed);
 		int is_studio_shell = path_is_prefix_or_exact(path, "/studio") ||
 		                      path_is_prefix_or_exact(path, "/studioc") ||
 		                      path_is_prefix_or_exact(path, "/studiowin") ||
@@ -1654,7 +1655,7 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 		int rc = serve_astro_shell_route(st, path, req, resp);
 		if (rc == 1) return 1;
 		if (rc < 0) {
-			atomic_fetch_add(&st->errors, 1);
+			atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 			resp->extra_header_count = 0;
 			add_security_headers(resp, 0);
 			add_hdr(resp, "Cache-Control: no-store");
@@ -1662,7 +1663,7 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 			return 1;
 		}
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+		memcpy(resp->content_type, "text/html; charset=utf-8", 25);
 		add_security_headers(resp, 1);
 		add_hdr(resp, "Cache-Control: no-cache");
 		if (strcmp(req->method, "GET") == 0) {
@@ -1677,13 +1678,13 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 
 	int rc = serve_contained_file(st, st->static_dir, asset_rel, req, resp, 0, asset_immutable);
 	if (rc == 1) {
-		atomic_fetch_add(&st->requests, 1);
-		atomic_fetch_add(&st->static_hits, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
+		atomic_fetch_add_explicit(&st->static_hits, 1, memory_order_relaxed);
 		return 1;
 	}
 	if (rc < 0) {
-		atomic_fetch_add(&st->requests, 1);
-		atomic_fetch_add(&st->errors, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
+		atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		hw_app_http_resp_set_json(resp, 400, "{\"ok\":false,\"error\":\"invalid asset path\"}\n");
@@ -1692,7 +1693,7 @@ static int roblox_portal_on_http(void *state, const hw_app_http_req *req, hw_app
 	// Pass through non-exclusive root static files (e.g. /client.js) so sibling apps like roblox_krunk can serve them.
 	if (!asset_exclusive) return 0;
 
-	atomic_fetch_add(&st->requests, 1);
+	atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 	add_security_headers(resp, 0);
 	add_hdr(resp, "Cache-Control: no-store");
 	hw_app_http_resp_set_json(resp, 404, "{\"ok\":false,\"error\":\"asset not found\"}\n");
@@ -1705,9 +1706,9 @@ static int roblox_portal_on_reload(void *state, char *err, size_t err_cap) {
 	pthread_mutex_lock(&st->trending_mu);
 	const char *tp = st->trending_path[0] ? st->trending_path : HW_ROBLOX_TRENDING_DEFAULT_PATH;
 	if (hw_roblox_trending_load(tp) == 0) {
-		atomic_store(&st->trending_loaded, 1);
+		atomic_store_explicit(&st->trending_loaded, 1, memory_order_release);
 	} else {
-		atomic_store(&st->trending_loaded, 0);
+		atomic_store_explicit(&st->trending_loaded, 0, memory_order_release);
 	}
 	pthread_mutex_unlock(&st->trending_mu);
 	(void)err;

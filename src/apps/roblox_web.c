@@ -1585,7 +1585,7 @@ static rw_curl_slist *rw_build_outbound_headers(const hw_app_http_req *req, int 
 
 static void respond_upstream_error(roblox_web_state *st, hw_app_http_resp *resp, int http_status, const char *rule_name,
                                    const char *host, const char *msg, int curl_code) {
-	atomic_fetch_add(&st->errors, 1);
+	atomic_fetch_add_explicit(&st->errors, 1, memory_order_relaxed);
 	add_security_headers(resp, 0);
 	add_hdr(resp, "Cache-Control: no-store");
 	char hdr_rule[128];
@@ -1712,13 +1712,13 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 
 	// Telemetry blackhole: return 200 {} locally, never dial upstream or increment proxied.
 	if (rule->telemetry_blackhole) {
-		atomic_fetch_add(&st->telemetry_dropped, 1);
+		atomic_fetch_add_explicit(&st->telemetry_dropped, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		add_hdr(resp, "X-Roblox-Telemetry: blackholed");
 		if (mb == HW_ROBLOX_WEB_METHOD_HEAD) {
 			resp->status = 200;
-			snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+			memcpy(resp->content_type, "application/json; charset=utf-8", 32);
 			resp->head_content_length = 3ULL;
 			resp->has_head_len = 1;
 		} else {
@@ -2163,7 +2163,7 @@ static int proxy_rewrite_request(roblox_web_state *st, size_t rule_idx, const ch
 			}
 		}
 
-		atomic_fetch_add(&st->proxied, 1);
+		atomic_fetch_add_explicit(&st->proxied, 1, memory_order_relaxed);
 		cres = g_rw_curl.easy_perform(easy);
 		up_status = 0;
 		if (cres == RW_CURLE_OK) {
@@ -2439,14 +2439,16 @@ static int serve_health_json(const roblox_web_state *st, const hw_app_http_req *
 	                  "{\"ok\":true,\"app\":\"roblox_web\",\"engine\":\"holywisp-c11\",\"uptime\":%lld,"
 	                  "\"requests\":%llu,\"proxied\":%llu,\"telemetry_dropped\":%llu,\"errors\":%llu,"
 	                  "\"rules\":%zu,\"stomp_edge\":%s,\"curl_ready\":%s}\n",
-	                  (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests),
-	                  (unsigned long long)atomic_load(&st->proxied),
-	                  (unsigned long long)atomic_load(&st->telemetry_dropped),
-	                  (unsigned long long)atomic_load(&st->errors), RW_RULE_COUNT, pb_on ? "true" : "false",
+	                  (long long)(up > 0 ? up : 0),
+	                  (unsigned long long)atomic_load_explicit(&st->requests, memory_order_relaxed),
+	                  (unsigned long long)atomic_load_explicit(&st->proxied, memory_order_relaxed),
+	                  (unsigned long long)atomic_load_explicit(&st->telemetry_dropped, memory_order_relaxed),
+	                  (unsigned long long)atomic_load_explicit(&st->errors, memory_order_relaxed), RW_RULE_COUNT,
+	                  pb_on ? "true" : "false",
 	                  rw_curl_ready() ? "true" : "false");
 	if (req && strcmp(req->method, "HEAD") == 0 && jn > 0 && (size_t)jn < sizeof(json)) {
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "application/json; charset=utf-8");
+		memcpy(resp->content_type, "application/json; charset=utf-8", 32);
 		resp->head_content_length = (uint64_t)jn;
 		resp->has_head_len = 1;
 	} else {
@@ -2554,9 +2556,9 @@ static int serve_telemetry_beacon(roblox_web_state *st, const hw_app_http_req *r
 		respond_method_not_allowed(resp, "Allow: GET, HEAD, POST", "{\"ok\":false,\"error\":\"method not allowed\"}\n");
 		return 1;
 	}
-	atomic_fetch_add(&st->telemetry_dropped, 1);
+	atomic_fetch_add_explicit(&st->telemetry_dropped, 1, memory_order_relaxed);
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+	memcpy(resp->content_type, "image/png", 10);
 	add_security_headers(resp, 0);
 	add_cors_headers_if_allowed(st, req, resp);
 	add_hdr(resp, "Cache-Control: no-store");
@@ -2796,7 +2798,7 @@ static int roblox_web_on_http(void *state, const hw_app_http_req *req, hw_app_ht
 	}
 
 	if (st->enforce_host && !host_matches_frontend(req->host, st->frontend_host)) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_security_headers(resp, 0);
 		add_hdr(resp, "Cache-Control: no-store");
 		hw_app_http_resp_set_json(resp, 403, "{\"ok\":false,\"error\":\"host does not match configured frontend\"}\n");
@@ -2807,7 +2809,7 @@ static int roblox_web_on_http(void *state, const hw_app_http_req *req, hw_app_ht
 		if (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0) {
 			int rc = serve_contained_file(st->cdn_dir, path + 1, req, resp, 0, 1);
 			if (rc == 1) {
-				atomic_fetch_add(&st->requests, 1);
+				atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 				return 1;
 			}
 		}
@@ -2816,7 +2818,7 @@ static int roblox_web_on_http(void *state, const hw_app_http_req *req, hw_app_ht
 		}
 	}
 
-	atomic_fetch_add(&st->requests, 1);
+	atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 
 	if (is_beacon) {
 		return serve_telemetry_beacon(st, req, resp);

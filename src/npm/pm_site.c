@@ -2511,10 +2511,15 @@ static void str_replace_all(sb *out, const char *src, const char *find, const ch
 
 static int json_get_str(const char *obj, const char *key, char *out, size_t cap) {
 	char needle[128];
-	snprintf(needle, sizeof(needle), "\"%s\"", key);
+	size_t klen = strlen(key);
+	if (klen + 3 > sizeof(needle)) return -1;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	needle[1 + klen] = '"';
+	needle[2 + klen] = '\0';
 	const char *p = strstr(obj, needle);
 	if (!p) return -1;
-	p += strlen(needle);
+	p += klen + 2;
 	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
 	if (*p != ':') return -1;
 	p++;
@@ -3149,13 +3154,19 @@ static void extract_pkg_time_iso(const char *packument, const char *ver, const c
 	long long best = 0;
 	if (ver && ver[0]) {
 		char needle[160];
-		snprintf(needle, sizeof(needle), "\"%s\"", ver);
-		const char *vp = strstr(tp, needle);
-		if (vp && vp < end) {
-			const char *col = strchr(vp + strlen(needle), ':');
-			if (col && col < end) {
-				long long v = strtoll(col + 1, NULL, 10);
-				if (v > 1000000000LL) best = v;
+		size_t vlen = strlen(ver);
+		if (vlen + 3 <= sizeof(needle)) {
+			needle[0] = '"';
+			memcpy(needle + 1, ver, vlen);
+			needle[1 + vlen] = '"';
+			needle[2 + vlen] = '\0';
+			const char *vp = strstr(tp, needle);
+			if (vp && vp < end) {
+				const char *col = strchr(vp + vlen + 2, ':');
+				if (col && col < end) {
+					long long v = strtoll(col + 1, NULL, 10);
+					if (v > 1000000000LL) best = v;
+				}
 			}
 		}
 	}
@@ -3187,10 +3198,15 @@ static void extract_dist_tag(const char *packument, const char *tag, char *out, 
 	const char *end = strchr(dt, '}');
 	if (!end) return;
 	char needle[64];
-	snprintf(needle, sizeof(needle), "\"%s\"", tag);
+	size_t tlen = strlen(tag);
+	if (tlen + 3 > sizeof(needle)) return;
+	needle[0] = '"';
+	memcpy(needle + 1, tag, tlen);
+	needle[1 + tlen] = '"';
+	needle[2 + tlen] = '\0';
 	const char *p = strstr(dt, needle);
 	if (!p || p >= end) return;
-	p = strchr(p + strlen(needle), ':');
+	p = strchr(p + tlen + 2, ':');
 	if (!p || p >= end) return;
 	p++;
 	while (p < end && (*p == ' ' || *p == '\t')) p++;
@@ -3626,11 +3642,15 @@ static int pm_http_get_with_handle(pm_curl_easy *eh, const char *url, const char
 static size_t pm_json_get_size_t(const char *obj, const char *key) {
 	if (!obj || !key) return 0;
 	char needle[64];
-	int nn = snprintf(needle, sizeof(needle), "\"%s\"", key);
-	if (nn <= 0 || (size_t)nn >= sizeof(needle)) return 0;
+	size_t klen = strlen(key);
+	if (klen + 3 > sizeof(needle)) return 0;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	needle[1 + klen] = '"';
+	needle[2 + klen] = '\0';
 	const char *p = strstr(obj, needle);
 	if (!p) return 0;
-	p += (size_t)nn;
+	p += klen + 2;
 	while (*p == ' ' || *p == '\t') p++;
 	if (*p != ':') return 0;
 	p++;

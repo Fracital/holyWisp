@@ -195,12 +195,16 @@ static int extract_json_str(const char *obj, const char *key, char *out, size_t 
 	if (!obj || !key || !out || out_cap == 0) return -1;
 	out[0] = '\0';
 	char needle[128];
-	int nn = snprintf(needle, sizeof(needle), "\"%s\"", key);
-	if (nn <= 0 || (size_t)nn >= sizeof(needle)) return -1;
+	size_t klen = strlen(key);
+	if (klen + 3 > sizeof(needle)) return -1;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	needle[1 + klen] = '"';
+	needle[2 + klen] = '\0';
 
 	const char *p = strstr(obj, needle);
 	if (!p) return -1;
-	p += (size_t)nn;
+	p += klen + 2;
 	while (*p == ' ' || *p == '\t') p++;
 	if (*p != ':') return -1;
 	p++;
@@ -2038,11 +2042,15 @@ static int buf_append_bytes(char **buf, size_t *len, size_t *cap, const char *da
 
 static int json_extract_bool_field(const char *json, const char *key, int *out_val) {
 	char needle[128];
-	int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
-	if (n <= 0 || (size_t)n >= sizeof(needle)) return -1;
+	size_t klen = strlen(key);
+	if (klen + 3 > sizeof(needle)) return -1;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	needle[1 + klen] = '"';
+	needle[2 + klen] = '\0';
 	const char *p = strstr(json, needle);
 	if (!p) return -1;
-	p += n;
+	p += klen + 2;
 	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
 	if (*p != ':') return -1;
 	p++;

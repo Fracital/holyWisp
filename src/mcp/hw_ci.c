@@ -2814,10 +2814,15 @@ static int ci_url_encode_name(const char *src, char *dst, size_t cap) {
 static uint64_t json_get_u64_in(const char *json, const char *key) {
 	if (!json || !key) return 0;
 	char pat[128];
-	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	size_t klen = strlen(key);
+	if (klen + 3 > sizeof(pat)) return 0;
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	pat[1 + klen] = '"';
+	pat[2 + klen] = '\0';
 	const char *p = strstr(json, pat);
 	if (!p) return 0;
-	p = strchr(p + strlen(pat), ':');
+	p = strchr(p + klen + 2, ':');
 	if (!p) return 0;
 	p++;
 	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
@@ -5848,10 +5853,14 @@ static int cmp_long_asc(const void *a, const void *b) {
 
 static long json_get_long_in(const char *json, const char *key) {
 	char pat[128];
-	snprintf(pat, sizeof(pat), "\"%s\":", key);
+	size_t klen = strlen(key);
+	if (klen + 4 > sizeof(pat)) return 0;
+	pat[0] = '"';
+	memcpy(pat + 1, key, klen);
+	memcpy(pat + 1 + klen, "\":", 3);
 	const char *p = strstr(json, pat);
 	if (!p) return 0;
-	p += strlen(pat);
+	p += klen + 3;
 	while (*p == ' ' || *p == '\t') p++;
 	return strtol(p, NULL, 10);
 }

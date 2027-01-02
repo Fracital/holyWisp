@@ -14109,15 +14109,25 @@ static size_t rcc_find_json_end(const char *s, size_t len, size_t start, char op
 }
 
 static const char *rcc_json_find_array(const char *json, size_t len, const char *key, size_t *arr_len_out) {
+	size_t klen = strlen(key);
 	char needle[64];
-	int n = snprintf(needle, sizeof(needle), "\"%s\":[", key);
-	if (n <= 0 || (size_t)n >= sizeof(needle)) return NULL;
+	if (klen + 4 > sizeof(needle)) return NULL;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	memcpy(needle + 1 + klen, "\":[", 3);
+	size_t n = klen + 4;
+	if (len < n) return NULL;
 	const char *p = NULL;
-	for (size_t i = 0; i + (size_t)n <= len; i++) {
-		if (memcmp(json + i, needle, (size_t)n) == 0) {
-			p = json + i + (size_t)n - 1;
+	const char *cur = json;
+	const char *limit = json + len - n + 1;
+	while (cur < limit) {
+		const char *hit = memchr(cur, '"', (size_t)(limit - cur));
+		if (!hit) break;
+		if (hit[n - 1] == '[' && memcmp(hit, needle, n) == 0) {
+			p = hit + n - 1;
 			break;
 		}
+		cur = hit + 1;
 	}
 	if (!p) return NULL;
 	size_t start = (size_t)(p - json);

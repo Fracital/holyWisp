@@ -56,20 +56,20 @@ static int hu_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 	if (!st || !req || !req->path || !resp) return 0;
 
 	if (strcmp(req->path, "/api/status") == 0) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: no-store");
 		int64_t up = (int64_t)time(NULL) - st->started_sec;
 		char json[256];
 		snprintf(json, sizeof(json),
 		         "{\"ok\":true,\"app\":\"holyunblocker\",\"engine\":\"holywisp-c11\",\"uptime\":%lld,"
 		         "\"requests\":%llu}\n",
-		         (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load(&st->requests));
+		         (long long)(up > 0 ? up : 0), (unsigned long long)atomic_load_explicit(&st->requests, memory_order_relaxed));
 		hw_app_http_resp_set_json(resp, 200, json);
 		return 1;
 	}
 
 	if (strcmp(req->path, "/api/config") == 0) {
-		atomic_fetch_add(&st->requests, 1);
+		atomic_fetch_add_explicit(&st->requests, 1, memory_order_relaxed);
 		add_hdr(resp, "Cache-Control: public, max-age=60");
 		char esc_wisp[512];
 		json_escape(st->wisp_url, esc_wisp, sizeof(esc_wisp));

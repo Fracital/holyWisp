@@ -436,10 +436,15 @@ static int cf_json_get_str(const char *json, const char *key, char *out, size_t 
 	if (!json || !key || !out || cap == 0) return -1;
 	out[0] = '\0';
 	char needle[128];
-	snprintf(needle, sizeof(needle), "\"%s\"", key);
+	size_t klen = strlen(key);
+	if (klen + 3 > sizeof(needle)) return -1;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	needle[1 + klen] = '"';
+	needle[2 + klen] = '\0';
 	const char *p = strstr(json, needle);
 	if (!p) return -1;
-	p += strlen(needle);
+	p += klen + 2;
 	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
 	if (*p != ':') return -1;
 	p++;

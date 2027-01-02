@@ -439,7 +439,7 @@ static int pm_http_get_cancel(const char *url, const char *extra_hdrs, int timeo
 	uint16_t port = 80;
 	char path[1024];
 	if (pm_parse_url_parts(url, &secure, host, sizeof(host), &port, path, sizeof(path)) != 0) return -1;
-	if (stop && atomic_load(stop)) return -1;
+	if (stop && atomic_load_explicit(stop, memory_order_relaxed)) return -1;
 
 	char pstr[8];
 	snprintf(pstr, sizeof(pstr), "%u", (unsigned)port);
@@ -455,12 +455,12 @@ static int pm_http_get_cancel(const char *url, const char *extra_hdrs, int timeo
 
 	int fd = -1;
 	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-		if (stop && atomic_load(stop)) break;
+		if (stop && atomic_load_explicit(stop, memory_order_relaxed)) break;
 		fd = hw_sys_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol, 1);
 		if (fd < 0) continue;
 		if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
 		if (errno == EINPROGRESS) {
-			while (!(stop && atomic_load(stop))) {
+			while (!(stop && atomic_load_explicit(stop, memory_order_relaxed))) {
 				struct timespec now;
 				clock_gettime(CLOCK_MONOTONIC, &now);
 				int64_t rem = deadline - ((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
@@ -508,7 +508,7 @@ connected:
 		}
 		SSL_set_fd(ssl, fd);
 		for (;;) {
-			if (stop && atomic_load(stop)) {
+			if (stop && atomic_load_explicit(stop, memory_order_relaxed)) {
 				SSL_free(ssl);
 				SSL_CTX_free(ctx);
 				close(fd);
@@ -551,7 +551,7 @@ connected:
 
 	size_t off = 0;
 	while (off < (size_t)rlen) {
-		if (stop && atomic_load(stop)) goto fail;
+		if (stop && atomic_load_explicit(stop, memory_order_relaxed)) goto fail;
 		ssize_t n;
 #ifdef HW_HAVE_OPENSSL
 		if (ssl) {
@@ -593,7 +593,7 @@ connected:
 	pm_sb raw = {0};
 	uint8_t tmp[8192];
 	for (;;) {
-		if (stop && atomic_load(stop)) goto fail_raw;
+		if (stop && atomic_load_explicit(stop, memory_order_relaxed)) goto fail_raw;
 		ssize_t n;
 #ifdef HW_HAVE_OPENSSL
 		if (ssl) {
@@ -1466,9 +1466,9 @@ static int64_t pm_next_poll_ms_locked(const pm_state *st, int64_t now) {
 
 static void *pm_poller_main(void *arg) {
 	pm_state *st = arg;
-	while (!atomic_load(&st->stop)) {
+	while (!atomic_load_explicit(&st->stop, memory_order_relaxed)) {
 		pm_poll_once(st);
-		if (atomic_load(&st->stop)) break;
+		if (atomic_load_explicit(&st->stop, memory_order_relaxed)) break;
 		pthread_mutex_lock(&st->mu);
 		int64_t now = pm_wall_ms(st);
 		int64_t target = pm_next_poll_ms_locked(st, now);
@@ -1482,7 +1482,7 @@ static void *pm_poller_main(void *arg) {
 			ts.tv_sec++;
 			ts.tv_nsec -= 1000000000L;
 		}
-		if (!atomic_load(&st->stop)) pthread_cond_timedwait(&st->cond, &st->mu, &ts);
+		if (!atomic_load_explicit(&st->stop, memory_order_relaxed)) pthread_cond_timedwait(&st->cond, &st->mu, &ts);
 		pthread_mutex_unlock(&st->mu);
 	}
 	return NULL;
@@ -1490,7 +1490,7 @@ static void *pm_poller_main(void *arg) {
 
 static void pm_ensure_poller(pm_state *st) {
 	pthread_mutex_lock(&st->mu);
-	if (st->polling && !st->poller_started && !atomic_load(&st->stop)) {
+	if (st->polling && !st->poller_started && !atomic_load_explicit(&st->stop, memory_order_relaxed)) {
 		st->poller_started = 1;
 		if (pthread_create(&st->poller_thread, NULL, pm_poller_main, st) != 0) {
 			st->poller_started = 0;
@@ -1782,7 +1782,7 @@ static void *pm_ua_refresh_main(void *arg) {
 	int ok[2] = {0, 0};
 
 	for (int i = 0; i < 2; i++) {
-		if (atomic_load(&st->stop)) break;
+		if (atomic_load_explicit(&st->stop, memory_order_relaxed)) break;
 		char url[512];
 		snprintf(url, sizeof(url), "%s/%s/channels/stable/versions?page_size=1", base, platforms[i]);
 		pm_http_resp resp;
@@ -1807,7 +1807,7 @@ static void *pm_ua_refresh_main(void *arg) {
 }
 
 static void pm_ua_maybe_refresh_locked(pm_state *st) {
-	if (!st->ua_enabled || st->ua_has_fixed || st->ua_refreshing || atomic_load(&st->stop)) return;
+	if (!st->ua_enabled || st->ua_has_fixed || st->ua_refreshing || atomic_load_explicit(&st->stop, memory_order_relaxed)) return;
 	int64_t now = pm_wall_ms(st);
 	if (st->ua_checked_at_ms != 0 && (now - st->ua_checked_at_ms) < PM_UA_TTL_MS) return;
 	if (st->ua_thread_started) {
@@ -1816,7 +1816,7 @@ static void pm_ua_maybe_refresh_locked(pm_state *st) {
 		pthread_mutex_unlock(&st->mu);
 		pthread_join(old, NULL);
 		pthread_mutex_lock(&st->mu);
-		if (!st->ua_enabled || st->ua_has_fixed || st->ua_refreshing || atomic_load(&st->stop)) return;
+		if (!st->ua_enabled || st->ua_has_fixed || st->ua_refreshing || atomic_load_explicit(&st->stop, memory_order_relaxed)) return;
 		now = pm_wall_ms(st);
 		if (st->ua_checked_at_ms != 0 && (now - st->ua_checked_at_ms) < PM_UA_TTL_MS) return;
 	}
@@ -1956,7 +1956,7 @@ static int pm_sse_open(void *app_ud, hw_app_sse_stream *stream) {
 	sub->stream = stream;
 	sub->sending_init = 1;
 	pthread_mutex_lock(&st->mu);
-	if (atomic_load(&st->stop)) {
+	if (atomic_load_explicit(&st->stop, memory_order_relaxed)) {
 		pthread_mutex_unlock(&st->mu);
 		free(sub);
 		return -1;

@@ -535,8 +535,13 @@ static char *read_file_text(const char *path) {
 // while preserving surrounding formatting.
 static int replace_dep_spec(hw_buf *doc, const char *pkg_name, const char *old_spec, const char *new_ver) {
 	char needle[512];
-	int nlen = snprintf(needle, sizeof(needle), "\"%s\"", pkg_name);
-	if (nlen <= 0 || (size_t)nlen >= sizeof(needle)) return 0;
+	size_t plen = strlen(pkg_name);
+	if (plen + 3 > sizeof(needle)) return 0;
+	needle[0] = '"';
+	memcpy(needle + 1, pkg_name, plen);
+	needle[1 + plen] = '"';
+	needle[2 + plen] = '\0';
+	size_t nlen = plen + 2;
 	const char *text = (const char *)hw_buf_head(doc);
 	const char *p = text;
 	while ((p = strstr(p, needle)) != NULL) {
