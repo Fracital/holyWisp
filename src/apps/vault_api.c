@@ -126,10 +126,74 @@ static int query_get_param_api(const char *query, const char *key, char *out, si
 	return -1;
 }
 
+static size_t fmt_u64_str(char out[24], uint64_t uv) {
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (uv % 10u));
+		uv /= 10u;
+	} while (uv != 0);
+	for (size_t i = 0; i < n; i++) out[i] = tmp[n - 1u - i];
+	out[n] = '\0';
+	return n;
+}
+
+static int fmt_path2(char *out, size_t cap, const char *a, const char *b) {
+	size_t alen = strlen(a);
+	size_t blen = strlen(b);
+	if (alen + 1u + blen + 1u > cap) return -1;
+	memcpy(out, a, alen);
+	out[alen] = '/';
+	memcpy(out + alen + 1u, b, blen);
+	out[alen + 1u + blen] = '\0';
+	return (int)(alen + 1u + blen);
+}
+
+static int fmt_path3(char *out, size_t cap, const char *a, const char *b, const char *c) {
+	size_t alen = strlen(a);
+	size_t blen = strlen(b);
+	size_t clen = strlen(c);
+	if (alen + 1u + blen + 1u + clen + 1u > cap) return -1;
+	size_t pos = 0;
+	memcpy(out + pos, a, alen);
+	pos += alen;
+	out[pos++] = '/';
+	memcpy(out + pos, b, blen);
+	pos += blen;
+	out[pos++] = '/';
+	memcpy(out + pos, c, clen);
+	pos += clen;
+	out[pos] = '\0';
+	return (int)pos;
+}
+
+static int fmt_scoped_url(char *out, size_t cap, const char *origin, const char *scope, size_t scope_len,
+                          const char *a, const char *b) {
+	size_t olen = (origin && origin[0]) ? strlen(origin) : 0;
+	size_t alen = strlen(a);
+	size_t blen = strlen(b);
+	if (olen + scope_len + alen + 1u + blen + 1u > cap) return -1;
+	size_t pos = 0;
+	if (olen > 0) {
+		memcpy(out + pos, origin, olen);
+		pos += olen;
+	}
+	memcpy(out + pos, scope, scope_len);
+	pos += scope_len;
+	memcpy(out + pos, a, alen);
+	pos += alen;
+	out[pos++] = '/';
+	memcpy(out + pos, b, blen);
+	pos += blen;
+	out[pos] = '\0';
+	return (int)pos;
+}
+
 static void format_size_name(int64_t bytes, char out[32]) {
 	if (bytes < 0) bytes = 0;
 	if (bytes < 1024) {
-		snprintf(out, 32, "%" PRId64 " Bytes", bytes);
+		size_t n = fmt_u64_str(out, (uint64_t)bytes);
+		memcpy(out + n, " Bytes", 7);
 	} else if (bytes < 1024LL * 1024LL) {
 		snprintf(out, 32, "%.2f KB", (double)bytes / 1024.0);
 	} else if (bytes < 1024LL * 1024LL * 1024LL) {
@@ -285,13 +349,13 @@ static int write_binary_file(const char *base_dir, const char *sub_id, const cha
                              size_t len) {
 	if (ensure_dir(base_dir) != 0) return -1;
 	char sub_dir[800];
-	int sn = snprintf(sub_dir, sizeof(sub_dir), "%s/%s", base_dir, sub_id);
-	if (sn < 0 || (size_t)sn >= sizeof(sub_dir)) return -1;
+	int sn = fmt_path2(sub_dir, sizeof(sub_dir), base_dir, sub_id);
+	if (sn < 0) return -1;
 	if (ensure_dir(sub_dir) != 0) return -1;
 
 	char fpath[1024];
-	int fn = snprintf(fpath, sizeof(fpath), "%s/%s", sub_dir, file_id);
-	if (fn < 0 || (size_t)fn >= sizeof(fpath)) return -1;
+	int fn = fmt_path2(fpath, sizeof(fpath), sub_dir, file_id);
+	if (fn < 0) return -1;
 
 	int fd = open(fpath, O_WRONLY | O_CREAT | O_TRUNC, 0640);
 	if (fd < 0) return -1;
@@ -365,15 +429,13 @@ static void unlink_cipher_attachments_locked(vault_state *st, const char *cipher
 			const char *aid = col_text_or_null(st, stmt, 0);
 			if (aid && valid_id_segment(aid, strlen(aid))) {
 				char fpath[900];
-				int fn = snprintf(fpath, sizeof(fpath), "%s/%s/%s", st->attachments_dir, cipher_id, aid);
-				if (fn > 0 && (size_t)fn < sizeof(fpath)) (void)unlink(fpath);
+				if (fmt_path3(fpath, sizeof(fpath), st->attachments_dir, cipher_id, aid) > 0) (void)unlink(fpath);
 			}
 		}
 		st->sql.finalize(stmt);
 	}
 	char dir_path[800];
-	int dn = snprintf(dir_path, sizeof(dir_path), "%s/%s", st->attachments_dir, cipher_id);
-	if (dn > 0 && (size_t)dn < sizeof(dir_path)) (void)rmdir(dir_path);
+	if (fmt_path2(dir_path, sizeof(dir_path), st->attachments_dir, cipher_id) > 0) (void)rmdir(dir_path);
 }
 
 static void unlink_send_file(const vault_state *st, const char *send_id, const char *data_json) {
@@ -381,22 +443,20 @@ static void unlink_send_file(const vault_state *st, const char *send_id, const c
 	char fid[64] = "";
 	if (vault_json_get_str(data_json, strlen(data_json), "id", fid, sizeof(fid)) == 0 &&
 	    valid_id_segment(fid, strlen(fid))) {
-		char fpath[900];
-		int fn = snprintf(fpath, sizeof(fpath), "%s/sends/%s/%s", st->data_dir, send_id, fid);
-		if (fn > 0 && (size_t)fn < sizeof(fpath)) (void)unlink(fpath);
 		char dir_path[800];
-		int dn = snprintf(dir_path, sizeof(dir_path), "%s/sends/%s", st->data_dir, send_id);
-		if (dn > 0 && (size_t)dn < sizeof(dir_path)) (void)rmdir(dir_path);
+		if (fmt_path3(dir_path, sizeof(dir_path), st->data_dir, "sends", send_id) > 0) {
+			char fpath[900];
+			if (fmt_path2(fpath, sizeof(fpath), dir_path, fid) > 0) (void)unlink(fpath);
+			(void)rmdir(dir_path);
+		}
 	}
 }
 
 static int build_attachment_json(const vault_state *st, hw_buf *out, const char *cid, const char *aid,
                                  const char *file_name, int64_t file_size, const char *akey) {
 	char url[512];
-	if (st && st->domain_origin[0]) {
-		snprintf(url, sizeof(url), "%s/attachments/%s/%s", st->domain_origin, cid, aid);
-	} else {
-		snprintf(url, sizeof(url), "/attachments/%s/%s", cid, aid);
+	if (fmt_scoped_url(url, sizeof(url), st ? st->domain_origin : NULL, "/attachments/", 13u, cid, aid) < 0) {
+		url[0] = '\0';
 	}
 	char size_str[32];
 	{
@@ -560,12 +620,17 @@ static int json_array_next(const char **pos, const char *end, const char **elem_
 	"WHERE cc.cipher_uuid = c.uuid AND uc.user_uuid = ?1)))))"
 
 static int prepare_cipher_select_locked(vault_state *st, const char *where_clause, sqlite3_stmt **stmt_out) {
+	static const char pfx_arch[] = CIPHER_SELECT_COLS_ARCHIVES;
+	static const char pfx_no_arch[] = CIPHER_SELECT_COLS_NO_ARCHIVES;
 	char sql[2048];
-	int n = snprintf(sql, sizeof(sql), CIPHER_SELECT_COLS_ARCHIVES "%s", where_clause);
-	if (n < 0 || (size_t)n >= sizeof(sql)) return -1;
+	size_t wlen = strlen(where_clause);
+	if (sizeof(pfx_arch) - 1u + wlen + 1u > sizeof(sql)) return -1;
+	memcpy(sql, pfx_arch, sizeof(pfx_arch) - 1u);
+	memcpy(sql + sizeof(pfx_arch) - 1u, where_clause, wlen + 1u);
 	if (st->sql.prepare_v2(st->db, sql, -1, stmt_out, NULL) == HW_SQLITE_OK) return 0;
-	n = snprintf(sql, sizeof(sql), CIPHER_SELECT_COLS_NO_ARCHIVES "%s", where_clause);
-	if (n < 0 || (size_t)n >= sizeof(sql)) return -1;
+	if (sizeof(pfx_no_arch) - 1u + wlen + 1u > sizeof(sql)) return -1;
+	memcpy(sql, pfx_no_arch, sizeof(pfx_no_arch) - 1u);
+	memcpy(sql + sizeof(pfx_no_arch) - 1u, where_clause, wlen + 1u);
 	return st->sql.prepare_v2(st->db, sql, -1, stmt_out, NULL) == HW_SQLITE_OK ? 0 : -1;
 }
 
@@ -3088,8 +3153,7 @@ static int handle_attachment_download(vault_state *st, const hw_app_http_req *re
 	}
 
 	char fpath[900];
-	int fn = snprintf(fpath, sizeof(fpath), "%s/%s/%s", st->attachments_dir, cipher_id, aid);
-	if (fn < 0 || (size_t)fn >= sizeof(fpath)) {
+	if (fmt_path3(fpath, sizeof(fpath), st->attachments_dir, cipher_id, aid) < 0) {
 		return vault_resp_err(resp, 400, "Invalid attachment path") == 0 ? 1 : -1;
 	}
 	return read_binary_file_resp(fpath, resp);
@@ -3148,8 +3212,7 @@ static int handle_attachment_delete(vault_state *st, hw_app_http_resp *resp, con
 	if (deleted == 0) return vault_resp_err(resp, 404, "Attachment doesn't exist") == 0 ? 1 : -1;
 
 	char fpath[900];
-	int fn = snprintf(fpath, sizeof(fpath), "%s/%s/%s", st->attachments_dir, cipher_id, aid);
-	if (fn > 0 && (size_t)fn < sizeof(fpath)) (void)unlink(fpath);
+	if (fmt_path3(fpath, sizeof(fpath), st->attachments_dir, cipher_id, aid) > 0) (void)unlink(fpath);
 
 	if (org_uuid[0]) {
 		vault_ws_notify_org(st, org_uuid, claims->device_uuid, VAULT_UPD_CIPHER_UPDATE, cipher_id);
@@ -4109,8 +4172,8 @@ static int handle_send_file_create_v2(vault_state *st, const hw_app_http_req *re
 		return vault_resp_err(resp, 500, "Failed to generate file id") == 0 ? 1 : -1;
 	}
 
-	char size_str[32];
-	snprintf(size_str, sizeof(size_str), "%" PRId64, file_len);
+	char size_str[24];
+	fmt_u64_str(size_str, (uint64_t)(file_len >= 0 ? file_len : 0));
 	char size_name[32];
 	format_size_name(file_len, size_name);
 
@@ -4243,8 +4306,8 @@ static int handle_send_file_upload(vault_state *st, const hw_app_http_req *req, 
 	}
 
 	char sends_dir[640];
-	int sn = snprintf(sends_dir, sizeof(sends_dir), "%s/sends", st->data_dir);
-	if (sn < 0 || (size_t)sn >= sizeof(sends_dir) || write_binary_file(sends_dir, send_id, fid, fdata, flen) != 0) {
+	if (fmt_path2(sends_dir, sizeof(sends_dir), st->data_dir, "sends") < 0 ||
+	    write_binary_file(sends_dir, send_id, fid, fdata, flen) != 0) {
 		free(existing_data);
 		return vault_resp_err(resp, 500, "Failed to write send file") == 0 ? 1 : -1;
 	}
@@ -4255,8 +4318,8 @@ static int handle_send_file_upload(vault_state *st, const hw_app_http_req *req, 
 	}
 	free(existing_data);
 
-	char size_str[32];
-	snprintf(size_str, sizeof(size_str), "%" PRId64, (int64_t)flen);
+	char size_str[24];
+	fmt_u64_str(size_str, (uint64_t)flen);
 	char size_name[32];
 	format_size_name((int64_t)flen, size_name);
 
@@ -4577,10 +4640,8 @@ static int handle_send_access_file(vault_state *st, const hw_app_http_req *req, 
 	}
 
 	char url[512];
-	if (st->domain_origin[0]) {
-		snprintf(url, sizeof(url), "%s/sends/%s/%s", st->domain_origin, send_uuid, fid);
-	} else {
-		snprintf(url, sizeof(url), "/sends/%s/%s", send_uuid, fid);
+	if (fmt_scoped_url(url, sizeof(url), st->domain_origin, "/sends/", 7u, send_uuid, fid) < 0) {
+		url[0] = '\0';
 	}
 
 	hw_buf out;
