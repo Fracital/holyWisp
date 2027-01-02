@@ -606,6 +606,21 @@ static int consume_close_tag(xml_src *s, char *name_out, size_t cap) {
 	return src_get(s) == '>' ? 0 : -1;
 }
 
+static inline int append_text_run(xml_src *s, hw_buf *out) {
+	size_t avail = hw_buf_avail(out);
+	if (avail >= XML_MAX_PROP_BYTES) return -1;
+	size_t max_take = XML_MAX_PROP_BYTES - avail;
+	size_t start = s->pos - 1;
+	size_t cur = s->pos;
+	while (cur < s->len && (cur - start) < max_take && s->buf[cur] != '<' && s->buf[cur] != '&' &&
+	       s->buf[cur] != '\r') {
+		cur++;
+	}
+	if (hw_buf_append(out, s->buf + start, cur - start) != 0) return -1;
+	s->pos = cur;
+	return 0;
+}
+
 // Read text content (including entities and CDATA) of a leaf element until its closing `</tag>`.
 // Ignores comments/PIs; if an unexpected child element appears, skips it cleanly.
 // When `close_tag` is non-NULL, verifies the outer closing tag matches `close_tag`.
@@ -649,17 +664,7 @@ static int read_elem_text(xml_src *s, const char *close_tag, hw_buf *out, hw_buf
 				if (src_peek(s) == '\n') (void)src_get(s);
 				if (hw_buf_append_u8(out, '\n') != 0) return -1;
 			} else {
-				size_t avail = hw_buf_avail(out);
-				if (avail >= XML_MAX_PROP_BYTES) return -1;
-				size_t max_take = XML_MAX_PROP_BYTES - avail;
-				size_t start = s->pos - 1;
-				size_t cur = s->pos;
-				while (cur < s->len && (cur - start) < max_take && s->buf[cur] != '<' && s->buf[cur] != '&' &&
-				       s->buf[cur] != '\r') {
-					cur++;
-				}
-				if (hw_buf_append(out, s->buf + start, cur - start) != 0) return -1;
-				s->pos = cur;
+				if (append_text_run(s, out) != 0) return -1;
 			}
 		}
 	}
@@ -672,7 +677,13 @@ static int skip_elem_body(xml_src *s, const char *close_tag, hw_buf *scratch) {
 	while (depth > 0) {
 		int ch = src_get(s);
 		if (ch < 0) return -1;
-		if (ch != '<') continue;
+		if (ch != '<') {
+			if (s->pos < s->len) {
+				const uint8_t *lt = memchr(s->buf + s->pos, '<', s->len - s->pos);
+				s->pos = lt ? (size_t)(lt - s->buf) : s->len;
+			}
+			continue;
+		}
 		int next = src_peek(s);
 		if (next == '!') {
 			(void)src_get(s);
@@ -1119,11 +1130,14 @@ static int parse_vec_children(xml_parser *p, const char *close_tag, float *out, 
 					out[2] = v;
 			}
 		} else if (!saw_child) {
-			if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 			if (ch == '&') {
+				if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 				if (read_entity(&p->src, &p->text) != 0) return -1;
+			} else if (ch == '\r') {
+				if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
+				if (hw_buf_append_u8(&p->text, '\r') != 0) return -1;
 			} else {
-				if (hw_buf_append_u8(&p->text, (uint8_t)ch) != 0) return -1;
+				if (append_text_run(&p->src, &p->text) != 0) return -1;
 			}
 		}
 	}
@@ -1490,14 +1504,15 @@ static int parse_property(xml_parser *p, size_t inst_idx, size_t *prop_cap, cons
 					if (skip_elem_body(&p->src, ctag, &p->scratch) != 0) return -1;
 				}
 			} else if (!saw_child) {
-				if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 				if (ch == '&') {
+					if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 					if (read_entity(&p->src, &p->text) != 0) return -1;
 				} else if (ch == '\r') {
+					if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 					if (src_peek(&p->src) == '\n') (void)src_get(&p->src);
 					if (hw_buf_append_u8(&p->text, '\n') != 0) return -1;
 				} else {
-					if (hw_buf_append_u8(&p->text, (uint8_t)ch) != 0) return -1;
+					if (append_text_run(&p->src, &p->text) != 0) return -1;
 				}
 			}
 		}
@@ -1632,14 +1647,15 @@ static int parse_property(xml_parser *p, size_t inst_idx, size_t *prop_cap, cons
 							if (skip_elem_body(&p->src, ftag, &p->scratch) != 0) return -1;
 						}
 					} else if (!saw_fchild) {
-						if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 						if (ch == '&') {
+							if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 							if (read_entity(&p->src, &p->text) != 0) return -1;
 						} else if (ch == '\r') {
+							if (hw_buf_avail(&p->text) >= XML_MAX_PROP_BYTES) return -1;
 							if (src_peek(&p->src) == '\n') (void)src_get(&p->src);
 							if (hw_buf_append_u8(&p->text, '\n') != 0) return -1;
 						} else {
-							if (hw_buf_append_u8(&p->text, (uint8_t)ch) != 0) return -1;
+							if (append_text_run(&p->src, &p->text) != 0) return -1;
 						}
 					}
 				}
