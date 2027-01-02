@@ -27,7 +27,64 @@
 #endif
 
 #define HW_STOMP_QUEUE_CAP   128
+#define HW_STOMP_QUEUE_MASK  (HW_STOMP_QUEUE_CAP - 1u)
 #define HW_STOMP_MAX_WORKERS 16
+
+_Static_assert((HW_STOMP_QUEUE_CAP & HW_STOMP_QUEUE_MASK) == 0u, "HW_STOMP_QUEUE_CAP must be a power of 2");
+
+static inline void copy_str_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strnlen(src, cap - 1);
+	if (n > 0) memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+static inline void set_err_lit(char *err, size_t err_cap, const char *msg) {
+	if (err && err_cap) copy_str_trunc(err, err_cap, msg);
+}
+
+static const uint8_t HEX_LOWER_LUT[256] = {
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1,
+    ['8'] = 1, ['9'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1,
+};
+
+static int parse_ipv4_strict(const char *s, struct in_addr *out) {
+	uint32_t octets[4];
+	const unsigned char *p = (const unsigned char *)s;
+	for (int i = 0; i < 4; i++) {
+		unsigned char c = *p;
+		if (c < '0' || c > '9') return 0;
+		uint32_t v = (uint32_t)(c - '0');
+		p++;
+		if (v == 0) {
+			if (*p >= '0' && *p <= '9') return 0;
+		} else {
+			if (*p >= '0' && *p <= '9') {
+				v = v * 10u + (uint32_t)(*p - '0');
+				p++;
+				if (*p >= '0' && *p <= '9') {
+					v = v * 10u + (uint32_t)(*p - '0');
+					p++;
+					if (v > 255u) return 0;
+				}
+			}
+		}
+		octets[i] = v;
+		if (i < 3) {
+			if (*p != '.') return 0;
+			p++;
+		} else if (*p != '\0') {
+			return 0;
+		}
+	}
+	uint32_t addr = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+	out->s_addr = htonl(addr);
+	return 1;
+}
 
 typedef struct stomp_edge_gen {
 	uint64_t generation;
@@ -49,8 +106,9 @@ typedef struct stomp_job {
 } stomp_job;
 
 struct hw_stomp_edge_mgr {
-	pthread_mutex_t mu;
+	pthread_rwlock_t rw;
 	stomp_edge_gen *active;
+	_Atomic uint64_t active_gen;
 	uint64_t next_gen;
 	char so_path[512];
 	char config_json[4096];
@@ -82,16 +140,16 @@ void hw_stomp_edge_set_global(hw_stomp_edge_mgr *mgr) {
 
 void hw_stomp_edge_set_redis(hw_stomp_edge_mgr *mgr, hw_app_redis *shared_redis) {
 	if (!mgr) return;
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_wrlock(&mgr->rw);
 	mgr->redis = shared_redis;
-	pthread_mutex_unlock(&mgr->mu);
+	pthread_rwlock_unlock(&mgr->rw);
 }
 
 void hw_stomp_edge_clear_redis_if(hw_stomp_edge_mgr *mgr, hw_app_redis *expected) {
 	if (!mgr || !expected) return;
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_wrlock(&mgr->rw);
 	if (mgr->redis == expected) mgr->redis = NULL;
-	pthread_mutex_unlock(&mgr->mu);
+	pthread_rwlock_unlock(&mgr->rw);
 }
 
 // ---- Refcounted generation lifecycle (zero-drop HMR) ------------------------------------------
@@ -113,10 +171,10 @@ static void gen_unref(stomp_edge_gen *g) {
 
 static stomp_edge_gen *mgr_acquire_active(hw_stomp_edge_mgr *mgr) {
 	if (!mgr) return NULL;
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_rdlock(&mgr->rw);
 	stomp_edge_gen *g = mgr->active;
 	if (g) gen_ref(g);
-	pthread_mutex_unlock(&mgr->mu);
+	pthread_rwlock_unlock(&mgr->rw);
 	return g;
 }
 
@@ -126,17 +184,19 @@ static int host_egress_check_addr(void *host_ctx, const char *ip_str) {
 	(void)host_ctx;
 	if (!ip_str || !*ip_str) return -1;
 	struct sockaddr_storage ss;
-	memset(&ss, 0, sizeof(ss));
 	struct sockaddr_in *v4 = (struct sockaddr_in *)&ss;
-	struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&ss;
-	if (inet_pton(AF_INET, ip_str, &v4->sin_addr) == 1) {
+	if (parse_ipv4_strict(ip_str, &v4->sin_addr)) {
 		v4->sin_family = AF_INET;
-	} else if (inet_pton(AF_INET6, ip_str, &v6->sin6_addr) == 1) {
-		v6->sin6_family = AF_INET6;
-	} else {
-		return -1;
+		v4->sin_port = 0;
+		return hw_addr_classify((const struct sockaddr *)&ss) == HW_ADDR_PUBLIC ? 1 : 0;
 	}
-	return hw_addr_classify((const struct sockaddr *)&ss) == HW_ADDR_PUBLIC ? 1 : 0;
+	memset(&ss, 0, sizeof(ss));
+	struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&ss;
+	if (inet_pton(AF_INET6, ip_str, &v6->sin6_addr) == 1) {
+		v6->sin6_family = AF_INET6;
+		return hw_addr_classify((const struct sockaddr *)&ss) == HW_ADDR_PUBLIC ? 1 : 0;
+	}
+	return -1;
 }
 
 static int host_redis_get(void *host_ctx, const char *key, char **val_out, size_t *len_out) {
@@ -144,15 +204,15 @@ static int host_redis_get(void *host_ctx, const char *key, char **val_out, size_
 	if (!mgr || !key || !val_out || !len_out) return -1;
 	*val_out = NULL;
 	*len_out = 0;
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_rdlock(&mgr->rw);
 	hw_app_redis *r = mgr->redis;
 	if (!r || !r->ops || !r->ops->get) {
-		pthread_mutex_unlock(&mgr->mu);
+		pthread_rwlock_unlock(&mgr->rw);
 		return -1;
 	}
 	// app_pools.c ar_get() returns 1 on hit, 0 on miss, -1 on error; stomp_edge.h expects 0 on hit, -1 on miss/error.
 	int rc = r->ops->get(r->impl, key, val_out, len_out);
-	pthread_mutex_unlock(&mgr->mu);
+	pthread_rwlock_unlock(&mgr->rw);
 	if (rc == 1 && *val_out) return 0;
 	free(*val_out);
 	*val_out = NULL;
@@ -163,14 +223,14 @@ static int host_redis_get(void *host_ctx, const char *key, char **val_out, size_
 static int host_redis_set(void *host_ctx, const char *key, const void *val, size_t len, uint64_t ttl_ms) {
 	hw_stomp_edge_mgr *mgr = (hw_stomp_edge_mgr *)host_ctx;
 	if (!mgr || !key) return -1;
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_rdlock(&mgr->rw);
 	hw_app_redis *r = mgr->redis;
 	if (!r || !r->ops || !r->ops->set) {
-		pthread_mutex_unlock(&mgr->mu);
+		pthread_rwlock_unlock(&mgr->rw);
 		return -1;
 	}
 	int rc = r->ops->set(r->impl, key, val, len, ttl_ms);
-	pthread_mutex_unlock(&mgr->mu);
+	pthread_rwlock_unlock(&mgr->rw);
 	return rc;
 }
 
@@ -340,17 +400,17 @@ static int copy_so_to_temp(const char *src_path, uint64_t gen, char *tmp_out, si
 int hw_stomp_edge_load(hw_stomp_edge_mgr *mgr, const char *so_path, const char *config_json, char *err,
                        size_t err_cap) {
 	if (!mgr || !so_path || !*so_path) {
-		if (err && err_cap) snprintf(err, err_cap, "invalid stomp_edge so_path");
+		set_err_lit(err, err_cap, "invalid stomp_edge so_path");
 		return -1;
 	}
 #if !HW_STOMP_HAVE_DLOPEN
 	(void)config_json;
-	if (err && err_cap) snprintf(err, err_cap, "dlopen not supported on this platform");
+	set_err_lit(err, err_cap, "dlopen not supported on this platform");
 	return -1;
 #else
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_wrlock(&mgr->rw);
 	uint64_t gen_id = ++mgr->next_gen;
-	pthread_mutex_unlock(&mgr->mu);
+	pthread_rwlock_unlock(&mgr->rw);
 
 	char tmp_path[256];
 	if (copy_so_to_temp(so_path, gen_id, tmp_path, sizeof(tmp_path), err, err_cap) != 0) return -1;
@@ -372,14 +432,14 @@ int hw_stomp_edge_load(hw_stomp_edge_mgr *mgr, const char *so_path, const char *
 	}
 	const hw_stomp_edge_v1 *vt = entry();
 	if (!vt || vt->abi_version != HW_STOMP_EDGE_ABI_VERSION || !vt->init || !vt->bundle_page) {
-		if (err && err_cap) snprintf(err, err_cap, "invalid hw_stomp_edge_v1 vtable or ABI version");
+		set_err_lit(err, err_cap, "invalid hw_stomp_edge_v1 vtable or ABI version");
 		dlclose(dl);
 		return -1;
 	}
 
 	void *state = vt->init(&mgr->host_vt, config_json ? config_json : "{}", err, err_cap);
 	if (!state) {
-		if (err && err_cap && !err[0]) snprintf(err, err_cap, "stomp_edge init() returned NULL");
+		if (err && err_cap && !err[0]) copy_str_trunc(err, err_cap, "stomp_edge init() returned NULL");
 		dlclose(dl);
 		return -1;
 	}
@@ -403,12 +463,13 @@ int hw_stomp_edge_load(hw_stomp_edge_mgr *mgr, const char *so_path, const char *
 	g->state = state;
 	atomic_init(&g->refs, 1);
 
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_wrlock(&mgr->rw);
 	stomp_edge_gen *old = mgr->active;
 	mgr->active = g;
-	snprintf(mgr->so_path, sizeof(mgr->so_path), "%s", so_path);
-	snprintf(mgr->config_json, sizeof(mgr->config_json), "%s", config_json ? config_json : "{}");
-	pthread_mutex_unlock(&mgr->mu);
+	atomic_store_explicit(&mgr->active_gen, gen_id, memory_order_release);
+	copy_str_trunc(mgr->so_path, sizeof(mgr->so_path), so_path);
+	copy_str_trunc(mgr->config_json, sizeof(mgr->config_json), config_json ? config_json : "{}");
+	pthread_rwlock_unlock(&mgr->rw);
 
 	// Drain & destroy old generation once all in-flight bundle_page() calls complete.
 	gen_unref(old);
@@ -421,12 +482,12 @@ int hw_stomp_edge_reload(hw_stomp_edge_mgr *mgr, char *err, size_t err_cap) {
 	if (!mgr) return -1;
 	char path_copy[512];
 	char cfg_copy[4096];
-	pthread_mutex_lock(&mgr->mu);
-	snprintf(path_copy, sizeof(path_copy), "%s", mgr->so_path);
-	snprintf(cfg_copy, sizeof(cfg_copy), "%s", mgr->config_json);
-	pthread_mutex_unlock(&mgr->mu);
+	pthread_rwlock_rdlock(&mgr->rw);
+	copy_str_trunc(path_copy, sizeof(path_copy), mgr->so_path);
+	copy_str_trunc(cfg_copy, sizeof(cfg_copy), mgr->config_json);
+	pthread_rwlock_unlock(&mgr->rw);
 	if (!path_copy[0]) {
-		if (err && err_cap) snprintf(err, err_cap, "no stomp_edge .so path configured");
+		set_err_lit(err, err_cap, "no stomp_edge .so path configured");
 		return -1;
 	}
 	return hw_stomp_edge_load(mgr, path_copy, cfg_copy, err, err_cap);
@@ -434,20 +495,12 @@ int hw_stomp_edge_reload(hw_stomp_edge_mgr *mgr, char *err, size_t err_cap) {
 
 int hw_stomp_edge_is_loaded(const hw_stomp_edge_mgr *mgr) {
 	if (!mgr) return 0;
-	hw_stomp_edge_mgr *m = (hw_stomp_edge_mgr *)mgr;
-	pthread_mutex_lock(&m->mu);
-	int loaded = m->active != NULL;
-	pthread_mutex_unlock(&m->mu);
-	return loaded;
+	return atomic_load_explicit(&mgr->active_gen, memory_order_acquire) != 0;
 }
 
 uint64_t hw_stomp_edge_generation(const hw_stomp_edge_mgr *mgr) {
 	if (!mgr) return 0;
-	hw_stomp_edge_mgr *m = (hw_stomp_edge_mgr *)mgr;
-	pthread_mutex_lock(&m->mu);
-	uint64_t gen = m->active ? m->active->generation : 0;
-	pthread_mutex_unlock(&m->mu);
-	return gen;
+	return atomic_load_explicit(&mgr->active_gen, memory_order_acquire);
 }
 
 // ---- Sync + Async worker-pool execution -------------------------------------------------------
@@ -455,12 +508,12 @@ uint64_t hw_stomp_edge_generation(const hw_stomp_edge_mgr *mgr) {
 int hw_stomp_edge_bundle_sync(hw_stomp_edge_mgr *mgr, const uint8_t *req_buf, size_t req_len, const char *client_ip,
                               hw_stomp_emit_fn emit_chunk, void *emit_ud, char *err, size_t err_cap) {
 	if (!mgr || !req_buf || req_len == 0 || !emit_chunk) {
-		if (err && err_cap) snprintf(err, err_cap, "invalid bundle_page arguments");
+		set_err_lit(err, err_cap, "invalid bundle_page arguments");
 		return -1;
 	}
 	stomp_edge_gen *g = mgr_acquire_active(mgr);
 	if (!g) {
-		if (err && err_cap) snprintf(err, err_cap, "stomp_edge plugin not loaded");
+		set_err_lit(err, err_cap, "stomp_edge plugin not loaded");
 		return -1;
 	}
 	int rc = g->vt->bundle_page(g->state, req_buf, req_len, client_ip ? client_ip : "", emit_chunk, emit_ud, err,
@@ -472,8 +525,7 @@ int hw_stomp_edge_bundle_sync(hw_stomp_edge_mgr *mgr, const uint8_t *req_buf, si
 static int valid_ws_token(const char *token) {
 	if (!token) return 0;
 	for (size_t i = 0; i < 32; i++) {
-		char ch = token[i];
-		if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return 0;
+		if (!HEX_LOWER_LUT[(unsigned char)token[i]]) return 0;
 	}
 	return token[32] == '\0';
 }
@@ -531,7 +583,7 @@ static void *stomp_worker_main(void *arg) {
 			break;
 		}
 		stomp_job job = mgr->queue[mgr->q_head];
-		mgr->q_head = (mgr->q_head + 1) % HW_STOMP_QUEUE_CAP;
+		mgr->q_head = (mgr->q_head + 1u) & HW_STOMP_QUEUE_MASK;
 		mgr->q_count--;
 		pthread_mutex_unlock(&mgr->q_mu);
 
@@ -560,11 +612,11 @@ int hw_stomp_edge_submit(hw_stomp_edge_mgr *mgr, const uint8_t *req_buf, size_t 
 	stomp_job *slot = &mgr->queue[mgr->q_tail];
 	slot->req_buf = copy;
 	slot->req_len = req_len;
-	snprintf(slot->client_ip, sizeof(slot->client_ip), "%s", client_ip ? client_ip : "");
+	copy_str_trunc(slot->client_ip, sizeof(slot->client_ip), client_ip);
 	slot->emit_chunk = emit_chunk;
 	slot->on_done = on_done;
 	slot->ud = ud;
-	mgr->q_tail = (mgr->q_tail + 1) % HW_STOMP_QUEUE_CAP;
+	mgr->q_tail = (mgr->q_tail + 1u) & HW_STOMP_QUEUE_MASK;
 	mgr->q_count++;
 	pthread_cond_signal(&mgr->q_cv);
 	pthread_mutex_unlock(&mgr->q_mu);
@@ -574,9 +626,10 @@ int hw_stomp_edge_submit(hw_stomp_edge_mgr *mgr, const uint8_t *req_buf, size_t 
 hw_stomp_edge_mgr *hw_stomp_edge_new(hw_app_redis *shared_redis, int worker_threads) {
 	hw_stomp_edge_mgr *mgr = calloc(1, sizeof(*mgr));
 	if (!mgr) return NULL;
-	pthread_mutex_init(&mgr->mu, NULL);
+	pthread_rwlock_init(&mgr->rw, NULL);
 	pthread_mutex_init(&mgr->q_mu, NULL);
 	pthread_cond_init(&mgr->q_cv, NULL);
+	atomic_init(&mgr->active_gen, 0);
 	mgr->redis = shared_redis;
 	mgr->host_vt.abi_version = HW_STOMP_EDGE_ABI_VERSION;
 	mgr->host_vt.host_ctx = mgr;
@@ -611,18 +664,19 @@ void hw_stomp_edge_free(hw_stomp_edge_mgr *mgr) {
 	// Free any unstarted queued jobs (if any remained).
 	while (mgr->q_count > 0) {
 		free(mgr->queue[mgr->q_head].req_buf);
-		mgr->q_head = (mgr->q_head + 1) % HW_STOMP_QUEUE_CAP;
+		mgr->q_head = (mgr->q_head + 1u) & HW_STOMP_QUEUE_MASK;
 		mgr->q_count--;
 	}
 
-	pthread_mutex_lock(&mgr->mu);
+	pthread_rwlock_wrlock(&mgr->rw);
 	stomp_edge_gen *old = mgr->active;
 	mgr->active = NULL;
-	pthread_mutex_unlock(&mgr->mu);
+	atomic_store_explicit(&mgr->active_gen, 0, memory_order_release);
+	pthread_rwlock_unlock(&mgr->rw);
 	gen_unref(old);
 
 	pthread_cond_destroy(&mgr->q_cv);
 	pthread_mutex_destroy(&mgr->q_mu);
-	pthread_mutex_destroy(&mgr->mu);
+	pthread_rwlock_destroy(&mgr->rw);
 	free(mgr);
 }

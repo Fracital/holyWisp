@@ -63,12 +63,62 @@ struct hw_worktree_watch {
 	pthread_mutex_t mu;
 	hw_watch_entry entries[HW_WATCH_MAX_TARGETS];
 	int count;
+	_Atomic int count_atomic;
 
 	int inotify_fd;
 	int wake_pipe[2];
 	pthread_t thr;
 	int started;
 	_Atomic int stopping;
+};
+
+static inline void copy_str_trunc(char *dst, size_t cap, const char *src) {
+	if (!dst || cap == 0) return;
+	if (!src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t n = strnlen(src, cap - 1);
+	if (n > 0) memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+static inline size_t fmt_rev_str(char out[32], uint64_t rev) {
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (rev % 10u));
+		rev /= 10u;
+	} while (rev > 0);
+	out[0] = 'r';
+	for (size_t i = 0; i < n; i++) out[1 + i] = tmp[n - 1 - i];
+	out[1 + n] = '\0';
+	return 1 + n;
+}
+
+static inline int join_path(char *dst, size_t cap, const char *dir, size_t dlen, const char *name, size_t nlen) {
+	if (dlen + 1 + nlen >= cap) return -1;
+	memcpy(dst, dir, dlen);
+	dst[dlen] = '/';
+	memcpy(dst + dlen + 1, name, nlen);
+	dst[dlen + 1 + nlen] = '\0';
+	return 0;
+}
+
+static const uint8_t WATCH_HOST_LUT[256] = {
+    ['-'] = 1, ['.'] = 1, ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1,
+    ['8'] = 1, ['9'] = 1, [':'] = 1, ['@'] = 1, ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1,
+    ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1, ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1,
+    ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1, ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+    ['_'] = 1, ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1,
+    ['j'] = 1, ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1,
+    ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
+
+static const uint8_t WATCH_PATH_BAD_LUT[256] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    ['"'] = 1, ['$'] = 1, ['&'] = 1, ['\''] = 1, ['('] = 1, [')'] = 1, ['*'] = 1, [';'] = 1, ['<'] = 1,
+    ['>'] = 1, ['?'] = 1, ['\\'] = 1, ['`'] = 1, ['{'] = 1, ['|'] = 1, ['}'] = 1, ['~'] = 1, [0x7f] = 1,
 };
 
 static uint64_t now_ms(void) {
@@ -87,30 +137,24 @@ void hw_watch_target_cfg_defaults(hw_watch_target_cfg *cfg) {
 
 int hw_watch_validate_host(const char *host) {
 	if (!host || !*host || host[0] == '-') return 0;
-	size_t n = strlen(host);
-	if (n >= 256) return 0;
-	for (size_t i = 0; i < n; i++) {
+	for (size_t i = 0;; i++) {
 		unsigned char c = (unsigned char)host[i];
-		if (!(isalnum(c) || c == '.' || c == '-' || c == '_' || c == '@' || c == ':')) return 0;
+		if (c == '\0') return i < 256;
+		if (i >= 255 || !WATCH_HOST_LUT[c]) return 0;
 	}
-	return 1;
 }
 
 int hw_watch_validate_path(const char *path) {
 	if (!path || path[0] != '/') return 0;
-	size_t n = strlen(path);
-	if (n >= 512) return 0;
-	for (size_t i = 0; i < n; i++) {
+	for (size_t i = 1;; i++) {
 		unsigned char c = (unsigned char)path[i];
-		if (c <= 0x20 || c == 0x7f || c == '\'' || c == '"' || c == '`' || c == '$' || c == ';' || c == '|' ||
-		    c == '&' || c == '\\' || c == '<' || c == '>' || c == '(' || c == ')' || c == '*' || c == '?' || c == '{' ||
-		    c == '}' || c == '~') {
-			return 0;
+		if (c == '\0') {
+			if (i >= 3 && path[i - 3] == '/' && path[i - 2] == '.' && path[i - 1] == '.') return 0;
+			return i < 512;
 		}
+		if (i >= 511 || WATCH_PATH_BAD_LUT[c]) return 0;
+		if (c == '/' && i >= 3 && path[i - 3] == '/' && path[i - 2] == '.' && path[i - 1] == '.') return 0;
 	}
-	// Reject path traversal segments.
-	if (strstr(path, "/../") != NULL || (n >= 3 && strcmp(path + n - 3, "/..") == 0)) return 0;
-	return 1;
 }
 
 int hw_watch_parse_spec(const char *spec, hw_watch_target_cfg *out) {
@@ -140,26 +184,37 @@ int hw_watch_parse_spec(const char *spec, hw_watch_target_cfg *out) {
 
 		if (!hw_watch_validate_host(hostport) || !hw_watch_validate_path(slash)) return -1;
 		out->kind = HW_WATCH_SSH;
-		snprintf(out->ssh_host, sizeof(out->ssh_host), "%s", hostport);
-		snprintf(out->source, sizeof(out->source), "%s", slash);
+		copy_str_trunc(out->ssh_host, sizeof(out->ssh_host), hostport);
+		copy_str_trunc(out->source, sizeof(out->source), slash);
 		return 0;
 	}
 
 	if (!hw_watch_validate_path(spec)) return -1;
 	out->kind = HW_WATCH_LOCAL;
-	snprintf(out->source, sizeof(out->source), "%s", spec);
+	copy_str_trunc(out->source, sizeof(out->source), spec);
 	return 0;
 }
 
 // Skip heavy build/dependency directories so inotify never wastes watch descriptors or CPU.
 static int should_skip_dir_name(const char *name) {
 	if (!name || !*name) return 1;
-	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 1;
-	if (strcmp(name, "node_modules") == 0 || strcmp(name, "target") == 0 || strcmp(name, "build") == 0 ||
-	    strcmp(name, ".turbo") == 0 || strcmp(name, ".cache") == 0 || strcmp(name, "objects") == 0) {
-		return 1;
+	switch (name[0]) {
+	case '.':
+		if (name[1] == '\0') return 1;
+		if (name[1] == '.' && name[2] == '\0') return 1;
+		if (strcmp(name + 1, "turbo") == 0 || strcmp(name + 1, "cache") == 0) return 1;
+		return 0;
+	case 'b':
+		return strcmp(name + 1, "uild") == 0;
+	case 'n':
+		return strcmp(name + 1, "ode_modules") == 0;
+	case 'o':
+		return strcmp(name + 1, "bjects") == 0;
+	case 't':
+		return strcmp(name + 1, "arget") == 0;
+	default:
+		return 0;
 	}
-	return 0;
 }
 
 // Compute a fast FNV-1a metadata fingerprint over key files/dirs (mtime + size + inode).
@@ -182,20 +237,21 @@ static uint64_t stat_fingerprint_rec(const char *path, int depth, uint64_t h) {
 
 	DIR *d = opendir(path);
 	if (!d) return h;
+	size_t dlen = strlen(path);
 	struct dirent *de;
 	while ((de = readdir(d)) != NULL) {
-		if (should_skip_dir_name(de->d_name)) continue;
+		const char *nm = de->d_name;
+		if (should_skip_dir_name(nm)) continue;
 		// For .git, only watch HEAD and refs/ so packfile churn doesn't spam reloads.
-		if (strcmp(de->d_name, ".git") == 0) {
+		if (nm[0] == '.' && strcmp(nm, ".git") == 0) {
 			char ghead[PATH_MAX];
-			if (snprintf(ghead, sizeof(ghead), "%s/.git/HEAD", path) < (int)sizeof(ghead)) {
+			if (join_path(ghead, sizeof(ghead), path, dlen, ".git/HEAD", 9) == 0) {
 				h = stat_fingerprint_rec(ghead, depth + 1, h);
 			}
 			continue;
 		}
 		char child[PATH_MAX];
-		int n = snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
-		if (n > 0 && (size_t)n < sizeof(child)) {
+		if (join_path(child, sizeof(child), path, dlen, nm, strlen(nm)) == 0) {
 			h = stat_fingerprint_rec(child, depth + 1, h);
 		}
 	}
@@ -220,16 +276,23 @@ static void inotify_add_tree(hw_worktree_watch *w, hw_watch_entry *e, const char
 	}
 	DIR *d = opendir(dir);
 	if (!d) return;
+	size_t dlen = strlen(dir);
 	struct dirent *de;
 	while ((de = readdir(d)) != NULL && e->wd_count < HW_WATCH_MAX_WDS) {
-		if (should_skip_dir_name(de->d_name)) continue;
-		if (strcmp(de->d_name, ".git") == 0) continue;
+		const char *nm = de->d_name;
+		if (should_skip_dir_name(nm)) continue;
+		if (nm[0] == '.' && strcmp(nm, ".git") == 0) continue;
+		unsigned char dt = de->d_type;
+		if (dt != DT_DIR && dt != DT_UNKNOWN) continue;
 		char child[PATH_MAX];
-		int n = snprintf(child, sizeof(child), "%s/%s", dir, de->d_name);
-		if (n <= 0 || (size_t)n >= sizeof(child)) continue;
-		struct stat st;
-		if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+		if (join_path(child, sizeof(child), dir, dlen, nm, strlen(nm)) != 0) continue;
+		if (dt == DT_DIR) {
 			inotify_add_tree(w, e, child, depth + 1);
+		} else {
+			struct stat st;
+			if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+				inotify_add_tree(w, e, child, depth + 1);
+			}
 		}
 	}
 	closedir(d);
@@ -414,6 +477,7 @@ int hw_worktree_watch_add(hw_worktree_watch *w, const hw_watch_target_cfg *cfg, 
 		inotify_add_tree(w, e, e->cfg.source, 0);
 #endif
 	}
+	atomic_store_explicit(&w->count_atomic, w->count, memory_order_release);
 	pthread_mutex_unlock(&w->mu);
 	return idx;
 }
@@ -429,7 +493,7 @@ typedef struct watch_dispatch_item {
 } watch_dispatch_item;
 
 int hw_worktree_watch_poll_once(hw_worktree_watch *w) {
-	if (!w) return 0;
+	if (!w || atomic_load_explicit(&w->count_atomic, memory_order_acquire) == 0) return 0;
 	int changed_total = 0;
 	uint64_t now = now_ms();
 
@@ -516,8 +580,8 @@ int hw_worktree_watch_poll_once(hw_worktree_watch *w) {
 		if (fire && dispatch_n < HW_WATCH_MAX_TARGETS) {
 			e->rev++;
 			watch_dispatch_item *di = &to_dispatch[dispatch_n++];
-			snprintf(di->name, sizeof(di->name), "%s", e->cfg.name);
-			snprintf(di->active_path, sizeof(di->active_path), "%s", e->cfg.source);
+			copy_str_trunc(di->name, sizeof(di->name), e->cfg.name);
+			copy_str_trunc(di->active_path, sizeof(di->active_path), e->cfg.source);
 			di->rev = e->rev;
 			di->nextjs = e->nextjs;
 			di->hmr = e->hmr;
@@ -534,13 +598,13 @@ int hw_worktree_watch_poll_once(hw_worktree_watch *w) {
 			int idx = ssh_indices[s];
 			if (idx < w->count) {
 				hw_watch_entry *e = &w->entries[idx];
-				snprintf(e->last_remote_fp, sizeof(e->last_remote_fp), "%s", ssh_copies[s].last_remote_fp);
+				copy_str_trunc(e->last_remote_fp, sizeof(e->last_remote_fp), ssh_copies[s].last_remote_fp);
 				e->rev++;
 				if (dispatch_n < HW_WATCH_MAX_TARGETS) {
 					watch_dispatch_item *di = &to_dispatch[dispatch_n++];
-					snprintf(di->name, sizeof(di->name), "%s", e->cfg.name);
-					snprintf(di->active_path, sizeof(di->active_path), "%s",
-					         e->cfg.local_dest[0] ? e->cfg.local_dest : e->cfg.source);
+					copy_str_trunc(di->name, sizeof(di->name), e->cfg.name);
+					copy_str_trunc(di->active_path, sizeof(di->active_path),
+					               e->cfg.local_dest[0] ? e->cfg.local_dest : e->cfg.source);
 					di->rev = e->rev;
 					di->nextjs = e->nextjs;
 					di->hmr = e->hmr;
@@ -556,7 +620,7 @@ int hw_worktree_watch_poll_once(hw_worktree_watch *w) {
 	for (int d = 0; d < dispatch_n; d++) {
 		watch_dispatch_item *di = &to_dispatch[d];
 		char rev_str[32];
-		snprintf(rev_str, sizeof(rev_str), "r%llu", (unsigned long long)di->rev);
+		fmt_rev_str(rev_str, di->rev);
 		if (di->nextjs) {
 			char nerr[256] = "";
 			if (hw_nextjs_reload(di->nextjs, nerr, sizeof(nerr)) != 0) {
