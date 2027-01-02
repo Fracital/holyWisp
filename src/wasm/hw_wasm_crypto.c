@@ -131,25 +131,29 @@ static int chacha20_xor_raw(const uint8_t key[32], uint32_t counter, const uint8
 	uint32_t s[16];
 	chacha20_init_state(s, key, counter, nonce);
 	v128_t c_inc = wasm_i32x4_make(0, 1, 2, 3);
+	v128_t s0 = wasm_i32x4_splat((int32_t)s[0]);
+	v128_t s1 = wasm_i32x4_splat((int32_t)s[1]);
+	v128_t s2 = wasm_i32x4_splat((int32_t)s[2]);
+	v128_t s3 = wasm_i32x4_splat((int32_t)s[3]);
+	v128_t s4 = wasm_i32x4_splat((int32_t)s[4]);
+	v128_t s5 = wasm_i32x4_splat((int32_t)s[5]);
+	v128_t s6 = wasm_i32x4_splat((int32_t)s[6]);
+	v128_t s7 = wasm_i32x4_splat((int32_t)s[7]);
+	v128_t s8 = wasm_i32x4_splat((int32_t)s[8]);
+	v128_t s9 = wasm_i32x4_splat((int32_t)s[9]);
+	v128_t s10 = wasm_i32x4_splat((int32_t)s[10]);
+	v128_t s11 = wasm_i32x4_splat((int32_t)s[11]);
+	v128_t s13 = wasm_i32x4_splat((int32_t)s[13]);
+	v128_t s14 = wasm_i32x4_splat((int32_t)s[14]);
+	v128_t s15 = wasm_i32x4_splat((int32_t)s[15]);
 	uint32_t pos = 0;
 	while (len - pos >= 256u) {
-		v128_t vx0 = wasm_i32x4_splat((int32_t)s[0]);
-		v128_t vx1 = wasm_i32x4_splat((int32_t)s[1]);
-		v128_t vx2 = wasm_i32x4_splat((int32_t)s[2]);
-		v128_t vx3 = wasm_i32x4_splat((int32_t)s[3]);
-		v128_t vx4 = wasm_i32x4_splat((int32_t)s[4]);
-		v128_t vx5 = wasm_i32x4_splat((int32_t)s[5]);
-		v128_t vx6 = wasm_i32x4_splat((int32_t)s[6]);
-		v128_t vx7 = wasm_i32x4_splat((int32_t)s[7]);
-		v128_t vx8 = wasm_i32x4_splat((int32_t)s[8]);
-		v128_t vx9 = wasm_i32x4_splat((int32_t)s[9]);
-		v128_t vx10 = wasm_i32x4_splat((int32_t)s[10]);
-		v128_t vx11 = wasm_i32x4_splat((int32_t)s[11]);
+		v128_t vx0 = s0, vx1 = s1, vx2 = s2, vx3 = s3;
+		v128_t vx4 = s4, vx5 = s5, vx6 = s6, vx7 = s7;
+		v128_t vx8 = s8, vx9 = s9, vx10 = s10, vx11 = s11;
 		v128_t vc12 = wasm_i32x4_add(wasm_i32x4_splat((int32_t)s[12]), c_inc);
 		v128_t vx12 = vc12;
-		v128_t vx13 = wasm_i32x4_splat((int32_t)s[13]);
-		v128_t vx14 = wasm_i32x4_splat((int32_t)s[14]);
-		v128_t vx15 = wasm_i32x4_splat((int32_t)s[15]);
+		v128_t vx13 = s13, vx14 = s14, vx15 = s15;
 		for (int i = 0; i < 10; i++) {
 			QR_V128(vx0, vx4, vx8, vx12);
 			QR_V128(vx1, vx5, vx9, vx13);
@@ -160,25 +164,25 @@ static int chacha20_xor_raw(const uint8_t key[32], uint32_t counter, const uint8
 			QR_V128(vx2, vx7, vx8, vx13);
 			QR_V128(vx3, vx4, vx9, vx14);
 		}
-		vx0 = wasm_i32x4_add(vx0, wasm_i32x4_splat((int32_t)s[0]));
-		vx1 = wasm_i32x4_add(vx1, wasm_i32x4_splat((int32_t)s[1]));
-		vx2 = wasm_i32x4_add(vx2, wasm_i32x4_splat((int32_t)s[2]));
-		vx3 = wasm_i32x4_add(vx3, wasm_i32x4_splat((int32_t)s[3]));
+		vx0 = wasm_i32x4_add(vx0, s0);
+		vx1 = wasm_i32x4_add(vx1, s1);
+		vx2 = wasm_i32x4_add(vx2, s2);
+		vx3 = wasm_i32x4_add(vx3, s3);
 		chacha_transpose_xor4(vx0, vx1, vx2, vx3, in + pos, out + pos, 0);
-		vx4 = wasm_i32x4_add(vx4, wasm_i32x4_splat((int32_t)s[4]));
-		vx5 = wasm_i32x4_add(vx5, wasm_i32x4_splat((int32_t)s[5]));
-		vx6 = wasm_i32x4_add(vx6, wasm_i32x4_splat((int32_t)s[6]));
-		vx7 = wasm_i32x4_add(vx7, wasm_i32x4_splat((int32_t)s[7]));
+		vx4 = wasm_i32x4_add(vx4, s4);
+		vx5 = wasm_i32x4_add(vx5, s5);
+		vx6 = wasm_i32x4_add(vx6, s6);
+		vx7 = wasm_i32x4_add(vx7, s7);
 		chacha_transpose_xor4(vx4, vx5, vx6, vx7, in + pos, out + pos, 16);
-		vx8 = wasm_i32x4_add(vx8, wasm_i32x4_splat((int32_t)s[8]));
-		vx9 = wasm_i32x4_add(vx9, wasm_i32x4_splat((int32_t)s[9]));
-		vx10 = wasm_i32x4_add(vx10, wasm_i32x4_splat((int32_t)s[10]));
-		vx11 = wasm_i32x4_add(vx11, wasm_i32x4_splat((int32_t)s[11]));
+		vx8 = wasm_i32x4_add(vx8, s8);
+		vx9 = wasm_i32x4_add(vx9, s9);
+		vx10 = wasm_i32x4_add(vx10, s10);
+		vx11 = wasm_i32x4_add(vx11, s11);
 		chacha_transpose_xor4(vx8, vx9, vx10, vx11, in + pos, out + pos, 32);
 		vx12 = wasm_i32x4_add(vx12, vc12);
-		vx13 = wasm_i32x4_add(vx13, wasm_i32x4_splat((int32_t)s[13]));
-		vx14 = wasm_i32x4_add(vx14, wasm_i32x4_splat((int32_t)s[14]));
-		vx15 = wasm_i32x4_add(vx15, wasm_i32x4_splat((int32_t)s[15]));
+		vx13 = wasm_i32x4_add(vx13, s13);
+		vx14 = wasm_i32x4_add(vx14, s14);
+		vx15 = wasm_i32x4_add(vx15, s15);
 		chacha_transpose_xor4(vx12, vx13, vx14, vx15, in + pos, out + pos, 48);
 		s[12] += 4u;
 		pos += 256u;
@@ -355,6 +359,7 @@ static inline v128_t poly1305_dot2(v128_t a, v128_t b, v128_t acc) {
 }
 
 // Absorbs 4 consecutive 16-byte blocks (c0..c3) in parallel using r^4, r^3, r^2, r^1.
+// Loads k->R/S directly from L1 cache instead of pinning 9 XMM regs across the loop (avoids V8 spills).
 static __attribute__((noinline)) void poly1305_x4_absorb(uint32_t h[5], const poly1305_x4_keys *k, v128_t c0, v128_t c1,
                                                          v128_t c2, v128_t c3) {
 	v128_t t0 = wasm_i32x4_shuffle(c0, c1, 0, 4, 1, 5);
@@ -580,145 +585,6 @@ static inline int hw_ranges_overlap(const uint8_t *a, uint32_t alen, const uint8
 	return a0 < b0 + blen && b0 < a0 + alen;
 }
 
-// Single-pass fused 4-block SIMD128 ChaCha20 + 4-way SIMD128 Poly1305.
-// Caller ensures `out` is either disjoint from `in` or exact in-place (`out == in`),
-// and does not overlap `key`, `nonce`, or `aad` (for `open`, `expected_tag` is copied first).
-static int chacha20_poly1305_fused(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, uint32_t aad_len,
-                                   const uint8_t *in, uint32_t len, uint8_t *out, int is_open, uint8_t tag_out[16]) {
-	if (len > 0 && (((len - 1u) >> 6) > (0xffffffffu - 1u))) return -1;
-	uint32_t s[16];
-	uint8_t otk[64];
-	chacha20_init_state(s, key, 0u, nonce);
-	chacha20_core_block(s, otk);
-	poly1305_ctx st;
-	poly1305_init(&st, otk);
-	poly1305_x4_keys pk;
-	poly1305_x4_prep(st.r, &pk);
-	poly1305_update_fast(&st, &pk, aad, aad_len);
-	poly1305_pad16(&st, aad_len);
-
-	s[12] = 1u;
-	v128_t c_inc = wasm_i32x4_make(0, 1, 2, 3);
-	v128_t s0 = wasm_i32x4_splat((int32_t)s[0]);
-	v128_t s1 = wasm_i32x4_splat((int32_t)s[1]);
-	v128_t s2 = wasm_i32x4_splat((int32_t)s[2]);
-	v128_t s3 = wasm_i32x4_splat((int32_t)s[3]);
-	v128_t s4 = wasm_i32x4_splat((int32_t)s[4]);
-	v128_t s5 = wasm_i32x4_splat((int32_t)s[5]);
-	v128_t s6 = wasm_i32x4_splat((int32_t)s[6]);
-	v128_t s7 = wasm_i32x4_splat((int32_t)s[7]);
-	v128_t s8 = wasm_i32x4_splat((int32_t)s[8]);
-	v128_t s9 = wasm_i32x4_splat((int32_t)s[9]);
-	v128_t s10 = wasm_i32x4_splat((int32_t)s[10]);
-	v128_t s11 = wasm_i32x4_splat((int32_t)s[11]);
-	v128_t s13 = wasm_i32x4_splat((int32_t)s[13]);
-	v128_t s14 = wasm_i32x4_splat((int32_t)s[14]);
-	v128_t s15 = wasm_i32x4_splat((int32_t)s[15]);
-
-	uint32_t pos = 0;
-	while (len - pos >= 256u) {
-		v128_t vx0 = s0, vx1 = s1, vx2 = s2, vx3 = s3;
-		v128_t vx4 = s4, vx5 = s5, vx6 = s6, vx7 = s7;
-		v128_t vx8 = s8, vx9 = s9, vx10 = s10, vx11 = s11;
-		v128_t vc12 = wasm_i32x4_add(wasm_i32x4_splat((int32_t)s[12]), c_inc);
-		v128_t vx12 = vc12;
-		v128_t vx13 = s13, vx14 = s14, vx15 = s15;
-		for (int i = 0; i < 10; i++) {
-			QR_V128(vx0, vx4, vx8, vx12);
-			QR_V128(vx1, vx5, vx9, vx13);
-			QR_V128(vx2, vx6, vx10, vx14);
-			QR_V128(vx3, vx7, vx11, vx15);
-			QR_V128(vx0, vx5, vx10, vx15);
-			QR_V128(vx1, vx6, vx11, vx12);
-			QR_V128(vx2, vx7, vx8, vx13);
-			QR_V128(vx3, vx4, vx9, vx14);
-		}
-		if (is_open) {
-			// Authenticate the ciphertext blocks in registers BEFORE storing plaintext.
-			for (int j = 0; j < 4; j++) {
-				const uint8_t *cp = in + pos + (uint32_t)j * 64u;
-				poly1305_x4_absorb(st.h, &pk, wasm_v128_load(cp + 0), wasm_v128_load(cp + 16), wasm_v128_load(cp + 32),
-				                   wasm_v128_load(cp + 48));
-			}
-
-			vx0 = wasm_i32x4_add(vx0, s0);
-			vx1 = wasm_i32x4_add(vx1, s1);
-			vx2 = wasm_i32x4_add(vx2, s2);
-			vx3 = wasm_i32x4_add(vx3, s3);
-			chacha_transpose_xor4(vx0, vx1, vx2, vx3, in + pos, out + pos, 0);
-			vx4 = wasm_i32x4_add(vx4, s4);
-			vx5 = wasm_i32x4_add(vx5, s5);
-			vx6 = wasm_i32x4_add(vx6, s6);
-			vx7 = wasm_i32x4_add(vx7, s7);
-			chacha_transpose_xor4(vx4, vx5, vx6, vx7, in + pos, out + pos, 16);
-			vx8 = wasm_i32x4_add(vx8, s8);
-			vx9 = wasm_i32x4_add(vx9, s9);
-			vx10 = wasm_i32x4_add(vx10, s10);
-			vx11 = wasm_i32x4_add(vx11, s11);
-			chacha_transpose_xor4(vx8, vx9, vx10, vx11, in + pos, out + pos, 32);
-			vx12 = wasm_i32x4_add(vx12, vc12);
-			vx13 = wasm_i32x4_add(vx13, s13);
-			vx14 = wasm_i32x4_add(vx14, s14);
-			vx15 = wasm_i32x4_add(vx15, s15);
-			chacha_transpose_xor4(vx12, vx13, vx14, vx15, in + pos, out + pos, 48);
-		} else {
-			vx0 = wasm_i32x4_add(vx0, s0);
-			vx1 = wasm_i32x4_add(vx1, s1);
-			vx2 = wasm_i32x4_add(vx2, s2);
-			vx3 = wasm_i32x4_add(vx3, s3);
-			chacha_transpose_xor4(vx0, vx1, vx2, vx3, in + pos, out + pos, 0);
-			vx4 = wasm_i32x4_add(vx4, s4);
-			vx5 = wasm_i32x4_add(vx5, s5);
-			vx6 = wasm_i32x4_add(vx6, s6);
-			vx7 = wasm_i32x4_add(vx7, s7);
-			chacha_transpose_xor4(vx4, vx5, vx6, vx7, in + pos, out + pos, 16);
-			vx8 = wasm_i32x4_add(vx8, s8);
-			vx9 = wasm_i32x4_add(vx9, s9);
-			vx10 = wasm_i32x4_add(vx10, s10);
-			vx11 = wasm_i32x4_add(vx11, s11);
-			chacha_transpose_xor4(vx8, vx9, vx10, vx11, in + pos, out + pos, 32);
-			vx12 = wasm_i32x4_add(vx12, vc12);
-			vx13 = wasm_i32x4_add(vx13, s13);
-			vx14 = wasm_i32x4_add(vx14, s14);
-			vx15 = wasm_i32x4_add(vx15, s15);
-			chacha_transpose_xor4(vx12, vx13, vx14, vx15, in + pos, out + pos, 48);
-
-			// Feed freshly written ciphertext (L1-hot) directly into 4-way SIMD128 Poly1305.
-			for (int j = 0; j < 4; j++) {
-				const uint8_t *cp = out + pos + (uint32_t)j * 64u;
-				poly1305_x4_absorb(st.h, &pk, wasm_v128_load(cp + 0), wasm_v128_load(cp + 16), wasm_v128_load(cp + 32),
-				                   wasm_v128_load(cp + 48));
-			}
-		}
-		s[12] += 4u;
-		pos += 256u;
-	}
-	uint8_t ks[64];
-	while (pos < len) {
-		chacha20_core_block(s, ks);
-		uint32_t n = len - pos;
-		if (n > 64u) n = 64u;
-		if (is_open) poly1305_update_fast(&st, &pk, in + pos, n);
-		uint32_t i = 0;
-		for (; i + 16u <= n; i += 16u) {
-			wasm_v128_store(out + pos + i, wasm_v128_xor(wasm_v128_load(in + pos + i), wasm_v128_load(ks + i)));
-		}
-		for (; i < n; i++) out[pos + i] = (uint8_t)(in[pos + i] ^ ks[i]);
-		if (!is_open) poly1305_update_fast(&st, &pk, out + pos, n);
-		s[12]++;
-		pos += n;
-	}
-	poly1305_pad16(&st, len);
-	uint8_t lens[16];
-	hw_wasm_put_le32(lens, aad_len);
-	hw_wasm_put_le32(lens + 4, 0);
-	hw_wasm_put_le32(lens + 8, len);
-	hw_wasm_put_le32(lens + 12, 0);
-	poly1305_update_fast(&st, &pk, lens, 16);
-	poly1305_finish(&st, tag_out);
-	return 0;
-}
-
 static void chacha20_poly1305_tag(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, uint32_t aad_len,
                                   const uint8_t *ct, uint32_t ct_len, uint8_t tag[16]) {
 	uint32_t s[16];
@@ -727,16 +593,37 @@ static void chacha20_poly1305_tag(const uint8_t key[32], const uint8_t nonce[12]
 	chacha20_core_block(s, otk);
 	poly1305_ctx st;
 	poly1305_init(&st, otk);
-	poly1305_update(&st, aad, aad_len);
-	poly1305_pad16(&st, aad_len);
-	poly1305_update(&st, ct, ct_len);
-	poly1305_pad16(&st, ct_len);
-	uint8_t lens[16];
-	hw_wasm_put_le32(lens, aad_len);
-	hw_wasm_put_le32(lens + 4, 0);
-	hw_wasm_put_le32(lens + 8, ct_len);
-	hw_wasm_put_le32(lens + 12, 0);
-	poly1305_update(&st, lens, 16);
+	if (aad_len + ct_len >= 256u) {
+		poly1305_x4_keys pk;
+		poly1305_x4_prep(st.r, &pk);
+		poly1305_update_fast(&st, &pk, aad, aad_len);
+		if (aad_len & 15u) {
+			static const uint8_t z[16] = {0};
+			poly1305_update_fast(&st, &pk, z, 16u - (aad_len & 15u));
+		}
+		poly1305_update_fast(&st, &pk, ct, ct_len);
+		if (ct_len & 15u) {
+			static const uint8_t z[16] = {0};
+			poly1305_update_fast(&st, &pk, z, 16u - (ct_len & 15u));
+		}
+		uint8_t lens[16];
+		hw_wasm_put_le32(lens, aad_len);
+		hw_wasm_put_le32(lens + 4, 0);
+		hw_wasm_put_le32(lens + 8, ct_len);
+		hw_wasm_put_le32(lens + 12, 0);
+		poly1305_update_fast(&st, &pk, lens, 16);
+	} else {
+		poly1305_update(&st, aad, aad_len);
+		poly1305_pad16(&st, aad_len);
+		poly1305_update(&st, ct, ct_len);
+		poly1305_pad16(&st, ct_len);
+		uint8_t lens[16];
+		hw_wasm_put_le32(lens, aad_len);
+		hw_wasm_put_le32(lens + 4, 0);
+		hw_wasm_put_le32(lens + 8, ct_len);
+		hw_wasm_put_le32(lens + 12, 0);
+		poly1305_update(&st, lens, 16);
+	}
 	poly1305_finish(&st, tag);
 }
 
@@ -767,11 +654,6 @@ int32_t chacha20_poly1305_seal(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aa
 	const uint8_t *aad = (const uint8_t *)(uintptr_t)aad_ptr;
 	const uint8_t *pt = (const uint8_t *)(uintptr_t)pt_ptr;
 	uint8_t *ct = (uint8_t *)(uintptr_t)ct_out_ptr;
-	if ((ct == pt || !hw_ranges_overlap(ct, pt_len, pt, pt_len)) && !hw_ranges_overlap(ct, pt_len, aad, aad_len)) {
-		if (chacha20_poly1305_fused(key_buf, nonce_buf, aad, aad_len, pt, pt_len, ct, 0, tag_buf) != 0) return -1;
-		__builtin_memcpy((uint8_t *)(uintptr_t)tag_out_ptr, tag_buf, 16u);
-		return 0;
-	}
 	if (hw_ranges_overlap(ct, pt_len, aad, aad_len)) {
 		uint32_t s[16];
 		uint8_t otk[64];
@@ -815,17 +697,6 @@ int32_t chacha20_poly1305_open(uint32_t key_ptr, uint32_t nonce_ptr, uint32_t aa
 	const uint8_t *aad = (const uint8_t *)(uintptr_t)aad_ptr;
 	const uint8_t *ct = (const uint8_t *)(uintptr_t)ct_ptr;
 	uint8_t *pt = (uint8_t *)(uintptr_t)pt_out_ptr;
-	if ((pt == ct || !hw_ranges_overlap(pt, ct_len, ct, ct_len)) && !hw_ranges_overlap(pt, ct_len, aad, aad_len)) {
-		if (chacha20_poly1305_fused(key_buf, nonce_buf, aad, aad_len, ct, ct_len, pt, 1, calc) != 0) {
-			hw_wasm_zero(pt, ct_len);
-			return -1;
-		}
-		if (!hw_wasm_ct_equal(calc, tag_buf, 16u)) {
-			hw_wasm_zero(pt, ct_len);
-			return -1;
-		}
-		return 0;
-	}
 	chacha20_poly1305_tag(key_buf, nonce_buf, aad, aad_len, ct, ct_len, calc);
 	if (!hw_wasm_ct_equal(calc, tag_buf, 16u)) {
 		hw_wasm_zero(pt, ct_len);
@@ -979,26 +850,49 @@ static inline v128_t aes_sr_row_to_col_bs8(v128_t v) {
 }
 
 static inline void aes_bs8_sr_mc_addkey_row(v128_t q[8], const v128_t rk[8]) {
-	v128_t s0 = aes_sr_row_bs8(q[0]), s1 = aes_sr_row_bs8(q[1]);
-	v128_t s2 = aes_sr_row_bs8(q[2]), s3 = aes_sr_row_bs8(q[3]);
-	v128_t s4 = aes_sr_row_bs8(q[4]), s5 = aes_sr_row_bs8(q[5]);
-	v128_t s6 = aes_sr_row_bs8(q[6]), s7 = aes_sr_row_bs8(q[7]);
-	v128_t r0 = wasm_v128_xor(s0, wasm_i32x4_shuffle(s0, s0, 1, 2, 3, 0));
-	v128_t r1 = wasm_v128_xor(s1, wasm_i32x4_shuffle(s1, s1, 1, 2, 3, 0));
-	v128_t r2 = wasm_v128_xor(s2, wasm_i32x4_shuffle(s2, s2, 1, 2, 3, 0));
-	v128_t r3 = wasm_v128_xor(s3, wasm_i32x4_shuffle(s3, s3, 1, 2, 3, 0));
-	v128_t r4 = wasm_v128_xor(s4, wasm_i32x4_shuffle(s4, s4, 1, 2, 3, 0));
-	v128_t r5 = wasm_v128_xor(s5, wasm_i32x4_shuffle(s5, s5, 1, 2, 3, 0));
-	v128_t r6 = wasm_v128_xor(s6, wasm_i32x4_shuffle(s6, s6, 1, 2, 3, 0));
-	v128_t r7 = wasm_v128_xor(s7, wasm_i32x4_shuffle(s7, s7, 1, 2, 3, 0));
-	q[0] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s0, r0), wasm_i32x4_shuffle(r0, r0, 2, 3, 0, 1)), r7), rk[0]);
-	q[1] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s1, r1), wasm_i32x4_shuffle(r1, r1, 2, 3, 0, 1)), r0), r7), rk[1]);
-	q[2] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s2, r2), wasm_i32x4_shuffle(r2, r2, 2, 3, 0, 1)), r1), rk[2]);
-	q[3] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s3, r3), wasm_i32x4_shuffle(r3, r3, 2, 3, 0, 1)), r2), r7), rk[3]);
-	q[4] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s4, r4), wasm_i32x4_shuffle(r4, r4, 2, 3, 0, 1)), r3), r7), rk[4]);
-	q[5] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s5, r5), wasm_i32x4_shuffle(r5, r5, 2, 3, 0, 1)), r4), rk[5]);
-	q[6] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s6, r6), wasm_i32x4_shuffle(r6, r6, 2, 3, 0, 1)), r5), rk[6]);
-	q[7] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(s7, r7), wasm_i32x4_shuffle(r7, r7, 2, 3, 0, 1)), r6), rk[7]);
+	// Keep peak live XMMs low (process k=0..6 sequentially with only r7 and prev_r live)
+	// and reuse u = rotl1(s) directly since s ^ (s ^ u) == u (saves 8 v128.xor per round).
+	v128_t s7 = aes_sr_row_bs8(q[7]);
+	v128_t u7 = wasm_i32x4_shuffle(s7, s7, 1, 2, 3, 0);
+	v128_t r7 = wasm_v128_xor(s7, u7);
+	v128_t m7 = wasm_v128_xor(wasm_v128_xor(u7, wasm_i32x4_shuffle(r7, r7, 2, 3, 0, 1)), rk[7]);
+
+	v128_t s = aes_sr_row_bs8(q[0]);
+	v128_t u = wasm_i32x4_shuffle(s, s, 1, 2, 3, 0);
+	v128_t r = wasm_v128_xor(s, u);
+	q[0] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(u, wasm_i32x4_shuffle(r, r, 2, 3, 0, 1)), r7), rk[0]);
+
+	s = aes_sr_row_bs8(q[1]);
+	u = wasm_i32x4_shuffle(s, s, 1, 2, 3, 0);
+	v128_t r1 = wasm_v128_xor(s, u);
+	q[1] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(u, wasm_i32x4_shuffle(r1, r1, 2, 3, 0, 1)), r), r7), rk[1]);
+
+	s = aes_sr_row_bs8(q[2]);
+	u = wasm_i32x4_shuffle(s, s, 1, 2, 3, 0);
+	r = wasm_v128_xor(s, u);
+	q[2] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(u, wasm_i32x4_shuffle(r, r, 2, 3, 0, 1)), r1), rk[2]);
+
+	s = aes_sr_row_bs8(q[3]);
+	u = wasm_i32x4_shuffle(s, s, 1, 2, 3, 0);
+	r1 = wasm_v128_xor(s, u);
+	q[3] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(u, wasm_i32x4_shuffle(r1, r1, 2, 3, 0, 1)), r), r7), rk[3]);
+
+	s = aes_sr_row_bs8(q[4]);
+	u = wasm_i32x4_shuffle(s, s, 1, 2, 3, 0);
+	r = wasm_v128_xor(s, u);
+	q[4] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(u, wasm_i32x4_shuffle(r, r, 2, 3, 0, 1)), r1), r7), rk[4]);
+
+	s = aes_sr_row_bs8(q[5]);
+	u = wasm_i32x4_shuffle(s, s, 1, 2, 3, 0);
+	r1 = wasm_v128_xor(s, u);
+	q[5] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(u, wasm_i32x4_shuffle(r1, r1, 2, 3, 0, 1)), r), rk[5]);
+
+	s = aes_sr_row_bs8(q[6]);
+	u = wasm_i32x4_shuffle(s, s, 1, 2, 3, 0);
+	r = wasm_v128_xor(s, u);
+	q[6] = wasm_v128_xor(wasm_v128_xor(wasm_v128_xor(u, wasm_i32x4_shuffle(r, r, 2, 3, 0, 1)), r1), rk[6]);
+
+	q[7] = wasm_v128_xor(m7, r);
 }
 
 // Rounds 1..rounds on already-transposed row-major state using 2-pass S-box + MC.
@@ -1316,57 +1210,10 @@ static void ghash_update(uint64_t *yh, uint64_t *yl, const ghash_key *k, const u
 	}
 }
 
-// Parallel SIMD128 Shoup-8 GHASH (1x / 4x / 16x blocks) with inline reduction.
-// Table lives in .bss (64 KiB max) to stay clear of the 24 KiB shadow stack and add 0 B to the .wasm binary.
-// Wiped immediately after each tag computation so no powers of H persist in linear memory.
-static v128_t g_ghash_s8v[16][256];
-
-static void ghash_s8v_init(const uint8_t h[16], int count) {
-	uint64_t h0 = hw_wasm_be64(h), h1 = hw_wasm_be64(h + 8), h2 = h0 ^ h1;
-	uint64_t r0 = ghash_rev64(h0), r1 = ghash_rev64(h1), r2 = r0 ^ r1;
-	uint64_t ph = h0, pl = h1;
-	for (int p = 0; p < count; p++) {
-		v128_t *t = g_ghash_s8v[p];
-		t[0] = wasm_i64x2_splat(0);
-		t[128] = wasm_i64x2_make((int64_t)pl, (int64_t)ph);
-		uint64_t xh = ph, xl = pl;
-		for (int bit = 64; bit >= 1; bit >>= 1) {
-			uint64_t c = 0ull - (xl & 1ull);
-			xl = (xl >> 1) | (xh << 63);
-			xh = (xh >> 1) ^ (c & 0xe100000000000000ull);
-			t[bit] = wasm_i64x2_make((int64_t)xl, (int64_t)xh);
-		}
-		for (int b = 2; b < 256; b <<= 1) {
-			v128_t vb = t[b];
-			for (int j = 1; j < b; j++) t[b + j] = wasm_v128_xor(vb, t[j]);
-		}
-		if (p + 1 < count) {
-			uint64_t a = ph, b = pl;
-			uint64_t ra = ghash_rev64(a), rb = ghash_rev64(b);
-			uint64_t l0 = ghash_bmul64_lo(b, h1);
-			uint64_t k0 = ghash_bmul64_lo(a, h0);
-			uint64_t m0 = ghash_bmul64_lo(a ^ b, h2) ^ l0 ^ k0;
-			uint64_t l1 = ghash_rev64(ghash_bmul64_lo(rb, r1)) >> 1;
-			uint64_t k1 = ghash_rev64(ghash_bmul64_lo(ra, r0)) >> 1;
-			uint64_t m1 = (ghash_rev64(ghash_bmul64_lo(ra ^ rb, r2)) >> 1) ^ l1 ^ k1;
-			uint64_t z3 = k1, z2 = k0 ^ m1, z1 = l1 ^ m0, z0 = l0;
-			z3 = (z3 << 1) | (z2 >> 63);
-			z2 = (z2 << 1) | (z1 >> 63);
-			z1 = (z1 << 1) | (z0 >> 63);
-			z0 <<= 1;
-			uint64_t s = (z0 << 63) ^ (z0 << 62) ^ (z0 << 57);
-			ph = z3 ^ z1 ^ (z1 >> 1) ^ (z1 >> 2) ^ (z1 >> 7) ^ s ^ (s >> 1) ^ (s >> 2) ^ (s >> 7);
-			pl = z2 ^ z0 ^ ((z0 >> 1) | (z1 << 63)) ^ ((z0 >> 2) | (z1 << 62)) ^ ((z0 >> 7) | (z1 << 57));
-		}
-	}
-}
-
-static inline void ghash_s8v_wipe(int count) {
-	v128_t z = wasm_i8x16_splat(0);
-	v128_t *p = &g_ghash_s8v[0][0];
-	size_t n = (size_t)count * 256u;
-	for (size_t i = 0; i < n; i++) *(volatile v128_t *)(p + i) = z;
-}
+// Parallel SIMD128 Shoup-8 GHASH (1x / 4x / 8x blocks) with inline reduction.
+// Table lives in .bss (32 KiB max -> fits inside Zen 4 L1d) to stay clear of the 24 KiB shadow stack
+// and add 0 B to the .wasm binary. Wiped immediately after each tag computation via bulk memory.fill.
+static v128_t g_ghash_s8v[8][256];
 
 static inline v128_t ghash_bswap128(v128_t v) {
 	return wasm_i8x16_shuffle(v, v, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
@@ -1397,32 +1244,42 @@ static inline v128_t ghash_s8v_block1(v128_t y, const uint8_t b[16], v128_t zero
 	return ghash_red128_deferred(z_hi, z_lo);
 }
 
+static void ghash_s8v_init(const uint8_t h[16], int count) {
+	static const uint8_t zero16[16] = {0};
+	const v128_t zero = wasm_i64x2_splat(0);
+	uint64_t ph = hw_wasm_be64(h), pl = hw_wasm_be64(h + 8);
+	for (int p = 0; p < count; p++) {
+		v128_t *t = g_ghash_s8v[p];
+		t[0] = zero;
+		t[128] = wasm_i64x2_make((int64_t)pl, (int64_t)ph);
+		uint64_t xh = ph, xl = pl;
+		for (int bit = 64; bit >= 1; bit >>= 1) {
+			uint64_t c = 0ull - (xl & 1ull);
+			xl = (xl >> 1) | (xh << 63);
+			xh = (xh >> 1) ^ (c & 0xe100000000000000ull);
+			t[bit] = wasm_i64x2_make((int64_t)xl, (int64_t)xh);
+		}
+		for (int b = 2; b < 256; b <<= 1) {
+			v128_t vb = t[b];
+			for (int j = 1; j < b; j++) t[b + j] = wasm_v128_xor(vb, t[j]);
+		}
+		if (p + 1 < count) {
+			// Reuse freshly populated g_ghash_s8v[0] (H) instead of scalar 64-bit hole multiplies.
+			v128_t next = ghash_s8v_block1(t[128], zero16, zero);
+			pl = (uint64_t)wasm_i64x2_extract_lane(next, 0);
+			ph = (uint64_t)wasm_i64x2_extract_lane(next, 1);
+		}
+	}
+}
+
+static inline void ghash_s8v_wipe(int count) {
+	__builtin_memset(&g_ghash_s8v[0][0], 0, (size_t)count * 256u * sizeof(v128_t));
+	__asm__ volatile("" ::: "memory");
+}
+
 static void ghash_s8v_update(v128_t *y_ptr, int ntables, const uint8_t *p, uint32_t len) {
 	v128_t y = *y_ptr;
 	const v128_t zero = wasm_i8x16_splat(0);
-	if (ntables >= 16) {
-		while (len >= 256u) {
-			uint8_t b0[16];
-			wasm_v128_store(b0, wasm_v128_xor(wasm_v128_load(p), ghash_bswap128(y)));
-			v128_t z_hi = zero, z_lo = zero;
-			for (int k = 15; k >= 0; k--) {
-				z_lo = wasm_i8x16_shuffle(z_lo, z_hi, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
-				z_hi = wasm_i8x16_shuffle(z_hi, zero, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
-				v128_t a = wasm_v128_xor(wasm_v128_xor(g_ghash_s8v[15][b0[k]], g_ghash_s8v[14][p[16 + k]]),
-				                         wasm_v128_xor(g_ghash_s8v[13][p[32 + k]], g_ghash_s8v[12][p[48 + k]]));
-				v128_t b = wasm_v128_xor(wasm_v128_xor(g_ghash_s8v[11][p[64 + k]], g_ghash_s8v[10][p[80 + k]]),
-				                         wasm_v128_xor(g_ghash_s8v[9][p[96 + k]], g_ghash_s8v[8][p[112 + k]]));
-				v128_t c = wasm_v128_xor(wasm_v128_xor(g_ghash_s8v[7][p[128 + k]], g_ghash_s8v[6][p[144 + k]]),
-				                         wasm_v128_xor(g_ghash_s8v[5][p[160 + k]], g_ghash_s8v[4][p[176 + k]]));
-				v128_t d = wasm_v128_xor(wasm_v128_xor(g_ghash_s8v[3][p[192 + k]], g_ghash_s8v[2][p[208 + k]]),
-				                         wasm_v128_xor(g_ghash_s8v[1][p[224 + k]], g_ghash_s8v[0][p[240 + k]]));
-				z_hi = wasm_v128_xor(z_hi, wasm_v128_xor(wasm_v128_xor(a, b), wasm_v128_xor(c, d)));
-			}
-			y = ghash_red128_deferred(z_hi, z_lo);
-			p += 256u;
-			len -= 256u;
-		}
-	}
 	if (ntables >= 8) {
 		while (len >= 128u) {
 			uint8_t b0[16];
@@ -1479,7 +1336,7 @@ static void aesgcm_tag(const aes_bs_key *ks, const uint8_t j0[16], const uint8_t
 	aes_encrypt_two(ks, zero, h, j0, sblk);
 	uint64_t total = (uint64_t)aad_len + (uint64_t)ct_len;
 	if (total >= 128u) {
-		int ntables = (total >= 4096u) ? 16 : ((total >= 1024u) ? 8 : 1);
+		int ntables = (total >= 6144u) ? 8 : ((total >= 768u) ? 4 : 1);
 		ghash_s8v_init(h, ntables);
 		v128_t y = wasm_i8x16_splat(0);
 		if (aad_len) ghash_s8v_update(&y, ntables, aad, aad_len);
@@ -2210,30 +2067,18 @@ int32_t tls13_make_nonce(uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi, uint
 	return 0;
 }
 
-HW_WASM_EXPORT("tls13_chacha20_seal_record")
-int32_t tls13_chacha20_seal_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi,
-                                   uint32_t content_type, uint32_t pt_ptr, uint32_t pt_len, uint32_t out_ptr) {
-	if (pt_len > 16384u) return -1;
+static int32_t tls13_chacha20_seal_impl(const uint8_t key[32], const uint8_t iv[12], uint32_t seq_lo, uint32_t seq_hi,
+                                        uint8_t ctype, const uint8_t *pt, uint32_t pt_len, uint8_t *out) {
 	uint32_t inner_len = pt_len + 1u;
 	uint32_t rec_payload = inner_len + 16u;
 	uint32_t total = 5u + rec_payload;
-	if (!hw_wasm_in_bounds(key_ptr, 32u) || !hw_wasm_in_bounds(iv_ptr, 12u) || !hw_wasm_in_bounds(pt_ptr, pt_len) ||
-	    !hw_wasm_ensure_range(out_ptr, total)) {
-		return -1;
-	}
 	uint8_t nonce[12];
-	make_tls13_nonce((const uint8_t *)(uintptr_t)iv_ptr, seq_lo, seq_hi, nonce);
-	const uint8_t *key = (const uint8_t *)(uintptr_t)key_ptr;
-	const uint8_t *pt = (const uint8_t *)(uintptr_t)pt_ptr;
-	uint8_t *out = (uint8_t *)(uintptr_t)out_ptr;
-	// Encrypt full blocks and the stack-buffered tail before writing the 5-byte header so any
-	// overlap between [out, out+total) and [pt, pt+pt_len) (including out == pt) is preserved,
-	// while keeping pt == out + 5 and disjoint buffers single-pass and zero-copy.
+	make_tls13_nonce(iv, seq_lo, seq_hi, nonce);
 	uint32_t full = pt_len & ~63u;
 	uint32_t tail_len = pt_len - full;
 	uint8_t tail[64];
 	if (tail_len) __builtin_memcpy(tail, pt + full, tail_len);
-	tail[tail_len] = (uint8_t)content_type;
+	tail[tail_len] = ctype;
 	if (full && chacha20_xor_raw(key, 1u, nonce, pt, full, out + 5) != 0) return -1;
 	if (chacha20_xor_raw(key, 1u + (full >> 6), nonce, tail, tail_len + 1u, out + 5u + full) != 0) return -1;
 	out[0] = 0x17;
@@ -2243,6 +2088,35 @@ int32_t tls13_chacha20_seal_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t s
 	out[4] = (uint8_t)rec_payload;
 	chacha20_poly1305_tag(key, nonce, out, 5u, out + 5, inner_len, out + 5u + inner_len);
 	return (int32_t)total;
+}
+
+static int32_t tls13_chacha20_open_impl(const uint8_t key[32], const uint8_t iv[12], uint32_t seq_lo, uint32_t seq_hi,
+                                        const uint8_t *rec, uint32_t plen, uint8_t *pt) {
+	uint32_t inner_len = plen - 16u;
+	uint8_t nonce[12], tag_exp[16], calc[16];
+	make_tls13_nonce(iv, seq_lo, seq_hi, nonce);
+	__builtin_memcpy(tag_exp, rec + 5u + inner_len, 16u);
+	chacha20_poly1305_tag(key, nonce, rec, 5u, rec + 5, inner_len, calc);
+	if (!hw_wasm_ct_equal(calc, tag_exp, 16u)) {
+		hw_wasm_zero(pt, inner_len);
+		return -2;
+	}
+	if (chacha20_xor_raw(key, 1u, nonce, rec + 5, inner_len, pt) != 0) return -2;
+	return (int32_t)inner_len;
+}
+
+HW_WASM_EXPORT("tls13_chacha20_seal_record")
+int32_t tls13_chacha20_seal_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t seq_lo, uint32_t seq_hi,
+                                   uint32_t content_type, uint32_t pt_ptr, uint32_t pt_len, uint32_t out_ptr) {
+	if (pt_len > 16384u) return -1;
+	uint32_t total = 5u + pt_len + 17u;
+	if (!hw_wasm_in_bounds(key_ptr, 32u) || !hw_wasm_in_bounds(iv_ptr, 12u) || !hw_wasm_in_bounds(pt_ptr, pt_len) ||
+	    !hw_wasm_ensure_range(out_ptr, total)) {
+		return -1;
+	}
+	return tls13_chacha20_seal_impl((const uint8_t *)(uintptr_t)key_ptr, (const uint8_t *)(uintptr_t)iv_ptr, seq_lo,
+	                                seq_hi, (uint8_t)content_type, (const uint8_t *)(uintptr_t)pt_ptr, pt_len,
+	                                (uint8_t *)(uintptr_t)out_ptr);
 }
 
 HW_WASM_EXPORT("tls13_chacha20_open_record")
@@ -2258,16 +2132,11 @@ int32_t tls13_chacha20_open_record(uint32_t key_ptr, uint32_t iv_ptr, uint32_t s
 	if (rec_len < 5u + plen) return -1;
 	uint32_t inner_len = plen - 16u;
 	if (!hw_wasm_ensure_range(pt_out_ptr, inner_len)) return -2;
-	uint8_t nonce[12], calc[16];
-	make_tls13_nonce((const uint8_t *)(uintptr_t)iv_ptr, seq_lo, seq_hi, nonce);
-	const uint8_t *key = (const uint8_t *)(uintptr_t)key_ptr;
 	uint8_t *pt = (uint8_t *)(uintptr_t)pt_out_ptr;
-	chacha20_poly1305_tag(key, nonce, rec, 5u, rec + 5, inner_len, calc);
-	if (!hw_wasm_ct_equal(calc, rec + 5u + inner_len, 16u)) {
-		hw_wasm_zero(pt, inner_len);
+	if (tls13_chacha20_open_impl((const uint8_t *)(uintptr_t)key_ptr, (const uint8_t *)(uintptr_t)iv_ptr, seq_lo,
+	                             seq_hi, rec, plen, pt) < 0) {
 		return -2;
 	}
-	if (chacha20_xor_raw(key, 1u, nonce, rec + 5, inner_len, pt) != 0) return -2;
 	return strip_tls13_inner(pt, inner_len, out_ct_ptr, 5u + plen, 0x1303u);
 }
 
@@ -2469,26 +2338,8 @@ int hw_wasm_hkdf_expand_label_raw(const uint8_t secret[32], const char *label, s
 int32_t hw_wasm_tls13_seal_raw(uint16_t cipher, const uint8_t *key, const uint8_t iv[12], uint64_t seq, uint8_t ctype,
                                const uint8_t *pt, uint32_t pt_len, uint8_t *out) {
 	if (pt_len > 16384u) return -1;
-	uint32_t inner_len = pt_len + 1u;
-	uint32_t rec_payload = inner_len + 16u;
-	uint32_t total = 5u + rec_payload;
-	uint8_t nonce[12];
-	make_tls13_nonce(iv, (uint32_t)seq, (uint32_t)(seq >> 32), nonce);
 	if (cipher == 0x1303u) {
-		uint32_t full = pt_len & ~63u;
-		uint32_t tail_len = pt_len - full;
-		uint8_t tail[64];
-		if (tail_len) __builtin_memcpy(tail, pt + full, tail_len);
-		tail[tail_len] = ctype;
-		if (full && chacha20_xor_raw(key, 1u, nonce, pt, full, out + 5) != 0) return -1;
-		if (chacha20_xor_raw(key, 1u + (full >> 6), nonce, tail, tail_len + 1u, out + 5u + full) != 0) return -1;
-		out[0] = 0x17;
-		out[1] = 0x03;
-		out[2] = 0x03;
-		out[3] = (uint8_t)(rec_payload >> 8);
-		out[4] = (uint8_t)rec_payload;
-		chacha20_poly1305_tag(key, nonce, out, 5u, out + 5, inner_len, out + 5u + inner_len);
-		return (int32_t)total;
+		return tls13_chacha20_seal_impl(key, iv, (uint32_t)seq, (uint32_t)(seq >> 32), ctype, pt, pt_len, out);
 	}
 	if (cipher == 0x1301u || cipher == 0x1302u) {
 		aes_bs_key ks;
@@ -2510,15 +2361,10 @@ int32_t hw_wasm_tls13_open_raw(uint16_t cipher, const uint8_t *key, const uint8_
 	if (rec[0] != 0x17 || rec[1] != 0x03 || rec[2] != 0x03 || plen < 17u || plen > HW_WASM_MAX_TLS_REC) return -2;
 	if (rec_len < 5u + plen) return -1;
 	uint32_t inner_len = plen - 16u;
-	uint8_t nonce[12], calc[16];
-	make_tls13_nonce(iv, (uint32_t)seq, (uint32_t)(seq >> 32), nonce);
 	if (cipher == 0x1303u) {
-		chacha20_poly1305_tag(key, nonce, rec, 5u, rec + 5, inner_len, calc);
-		if (!hw_wasm_ct_equal(calc, rec + 5u + inner_len, 16u)) {
-			hw_wasm_zero(pt_out, inner_len);
+		if (tls13_chacha20_open_impl(key, iv, (uint32_t)seq, (uint32_t)(seq >> 32), rec, plen, pt_out) < 0) {
 			return -2;
 		}
-		if (chacha20_xor_raw(key, 1u, nonce, rec + 5, inner_len, pt_out) != 0) return -2;
 	} else if (cipher == 0x1301u || cipher == 0x1302u) {
 		aes_bs_key ks;
 		if (cipher == 0x1301u) {

@@ -2148,6 +2148,8 @@ typedef struct {
 	int bg_started;
 	int bg_stop;
 	int reconcile_pending;
+	int startup_sweep_pending;
+	int startup_reconcile_pending;
 	int bench_cache_valid;
 	hw_ci_bench_probe_result bench_cache;
 	pthread_mutex_t bg_mu;
@@ -5582,14 +5584,36 @@ static int enqueue_ci_run(const char *repo_name, const char *branch, const char 
 
 // --- HTTP/1.1 API & static Astro UI server ---
 
-static void write_all_fd(int fd, const void *buf, size_t len) {
+#define HW_CI_HTTP_RCVTIMEO_S       5
+#define HW_CI_HTTP_SNDTIMEO_S       5
+#define HW_CI_HTTP_READ_DEADLINE_S  10
+#define HW_CI_HTTP_WRITE_DEADLINE_S 10
+#define HW_CI_HTTP_IDLE_MS          5000
+#define HW_CI_HTTP_WORKERS          16
+#define HW_CI_HTTP_QUEUE_CAP        64
+#define HW_CI_HTTP_MAX_PENDING      128
+
+static long long ci_monotonic_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000LL);
+}
+
+static int write_all_fd(int fd, const void *buf, size_t len) {
 	const char *p = (const char *)buf;
 	size_t off = 0;
+	long long deadline_ms = ci_monotonic_ms() + HW_CI_HTTP_WRITE_DEADLINE_S * 1000LL;
 	while (off < len) {
-		ssize_t w = write(fd, p + off, len - off);
-		if (w <= 0) break;
+		if (ci_monotonic_ms() >= deadline_ms) return -1;
+		ssize_t w = send(fd, p + off, len - off, MSG_NOSIGNAL);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+		if (w == 0) return -1;
 		off += (size_t)w;
 	}
+	return 0;
 }
 
 static void send_http_typed_cc(int fd, int status, const char *status_text, const char *content_type,
@@ -5604,8 +5628,9 @@ static void send_http_typed_cc(int fd, int status, const char *status_text, cons
 	                    "Connection: close\r\n\r\n",
 	                    status, status_text, content_type, blen, cache_control ? "Cache-Control: " : "",
 	                    cache_control ? cache_control : "", cache_control ? "\r\n" : "");
-	if (hlen > 0) write_all_fd(fd, hdr, (size_t)hlen);
-	if (blen > 0) write_all_fd(fd, body, blen);
+	if (hlen > 0 && write_all_fd(fd, hdr, (size_t)hlen) == 0 && blen > 0) {
+		(void)write_all_fd(fd, body, blen);
+	}
 }
 
 static void send_http_typed(int fd, int status, const char *status_text, const char *content_type, const void *body,
@@ -6080,9 +6105,13 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 
 	if (strcmp(method, "GET") == 0 &&
 	    (strcmp(path, "/health") == 0 || strcmp(path, "/api/health") == 0 || strcmp(path, "/api/status") == 0)) {
+		char pub_url[512];
 		pthread_mutex_lock(&g_ci.mu);
 		int active = g_ci.active, queued = g_ci.queued, bwrap = g_ci.bwrap_ok, b_act = g_ci.bench_active;
 		int draining = g_ci.draining || g_ci.stop;
+		int wh_ok = strlen(g_ci.secrets.webhook_secret) >= 16;
+		int api_ok = strlen(g_ci.secrets.api_token) >= 16;
+		snprintf(pub_url, sizeof(pub_url), "%s", g_ci.secrets.public_url);
 		hw_ci_bench_probe_result bi = g_ci.bench_cache;
 		int b_cached = g_ci.bench_cache_valid;
 		pthread_mutex_unlock(&g_ci.mu);
@@ -6098,12 +6127,11 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 			         "\"cached\":true,\"cacheAgeSec\":%lld,"
 			         "\"load1\":%.2f,\"memAvailGiB\":%.2f,\"diskFreeGiB\":%.0f,\"checkedAt\":%lld,\"reason\":\"%s\"},"
 			         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
-			         draining ? "true" : "false", g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
+			         draining ? "true" : "false", pub_url, bwrap ? "true" : "false", active, queued,
 			         (b_cached && bi.state == HW_BENCH_OK) ? "true" : "false",
 			         b_cached ? hw_ci_bench_state_name(bi.state) : "unknown", b_act, HW_CI_BENCH_MAX_CONCURRENT, age_s,
 			         bi.load1, bi.mem_available_gib, bi.disk_free_gib, (long long)bi.checked_at, r_esc,
-			         g_pinned_repo_count, strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
-			         strlen(g_ci.secrets.api_token) >= 16 ? "true" : "false");
+			         g_pinned_repo_count, wh_ok ? "true" : "false", api_ok ? "true" : "false");
 		} else {
 			// Trim host telemetry (load1, memAvailGiB, diskFreeGiB, bench.reason) for unauthenticated callers.
 			snprintf(resp, sizeof(resp),
@@ -6112,11 +6140,10 @@ int hw_ci_engine_handle_http_ex(const char *method, const char *path, const char
 			         "\"concurrency\":{\"active\":%d,\"queued\":%d},"
 			         "\"bench\":{\"available\":%s,\"state\":\"%s\",\"active\":%d,\"max\":%d,\"cached\":true},"
 			         "\"repos\":%zu,\"webhookConfigured\":%s,\"apiAuthConfigured\":%s}\n",
-			         draining ? "true" : "false", g_ci.secrets.public_url, bwrap ? "true" : "false", active, queued,
+			         draining ? "true" : "false", pub_url, bwrap ? "true" : "false", active, queued,
 			         (b_cached && bi.state == HW_BENCH_OK) ? "true" : "false",
 			         b_cached ? hw_ci_bench_state_name(bi.state) : "unknown", b_act, HW_CI_BENCH_MAX_CONCURRENT,
-			         g_pinned_repo_count, strlen(g_ci.secrets.webhook_secret) >= 16 ? "true" : "false",
-			         strlen(g_ci.secrets.api_token) >= 16 ? "true" : "false");
+			         g_pinned_repo_count, wh_ok ? "true" : "false", api_ok ? "true" : "false");
 		}
 		return set_json_resp(200, resp, out_status, out_ct, ct_cap, out_body, out_body_len);
 	}
@@ -6639,7 +6666,15 @@ static void handle_http_conn(int fd) {
 	int too_large = 0;
 	int oom_grow = 0;
 	char *hdr_end = NULL;
-	while (total + 1 < cap && (n = read(fd, req + total, cap - 1 - total)) > 0) {
+	long long read_deadline_ms = ci_monotonic_ms() + HW_CI_HTTP_READ_DEADLINE_S * 1000LL;
+	while (total + 1 < cap) {
+		if (ci_monotonic_ms() >= read_deadline_ms) break;
+		n = read(fd, req + total, cap - 1 - total);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (n == 0) break;
 		total += (size_t)n;
 		req[total] = '\0';
 		if (!hdr_end) {
@@ -6658,7 +6693,7 @@ static void handle_http_conn(int fd) {
 				if (!sent_100 && get_hdr(req, "Expect", exp_hdr, sizeof(exp_hdr)) &&
 				    strcasecmp(exp_hdr, "100-continue") == 0) {
 					static const char c100[] = "HTTP/1.1 100 Continue\r\n\r\n";
-					write_all_fd(fd, c100, sizeof(c100) - 1);
+					if (write_all_fd(fd, c100, sizeof(c100) - 1) != 0) break;
 					sent_100 = 1;
 				}
 				size_t hdr_bytes = (size_t)((hdr_end + 4) - req);
@@ -6779,18 +6814,21 @@ static void handle_http_conn(int fd) {
 		                              "Cache-Control: no-cache, no-transform\r\n"
 		                              "Connection: keep-alive\r\n"
 		                              "X-Accel-Buffering: no\r\n\r\n";
-		write_all_fd(fd, sse_hdr, sizeof(sse_hdr) - 1);
-		char *snap_json = NULL;
-		size_t snap_len = 0;
-		if (hw_ci_engine_snapshot_json(&snap_json, &snap_len) == 0 && snap_json) {
-			static const char pre[] = "event: snapshot\ndata: ";
-			static const char suf[] = "\n\n";
-			write_all_fd(fd, pre, sizeof(pre) - 1);
-			write_all_fd(fd, snap_json, snap_len);
-			write_all_fd(fd, suf, sizeof(suf) - 1);
-			free(snap_json);
+		int sse_ok = (write_all_fd(fd, sse_hdr, sizeof(sse_hdr) - 1) == 0);
+		if (sse_ok) {
+			char *snap_json = NULL;
+			size_t snap_len = 0;
+			if (hw_ci_engine_snapshot_json(&snap_json, &snap_len) == 0 && snap_json) {
+				static const char pre[] = "event: snapshot\ndata: ";
+				static const char suf[] = "\n\n";
+				if (write_all_fd(fd, pre, sizeof(pre) - 1) != 0 || write_all_fd(fd, snap_json, snap_len) != 0 ||
+				    write_all_fd(fd, suf, sizeof(suf) - 1) != 0) {
+					sse_ok = 0;
+				}
+				free(snap_json);
+			}
 		}
-		if (sse_add_client(fd)) {
+		if (sse_ok && sse_add_client(fd)) {
 			free(req);
 			return; // Keep socket open in non-blocking SSE subscriber pool.
 		}
@@ -6828,8 +6866,9 @@ static void handle_http_conn(int fd) {
 			}
 			if (off > 0 && (size_t)off < sizeof(hdr)) {
 				off += snprintf(hdr + off, sizeof(hdr) - (size_t)off, "\r\n");
-				write_all_fd(fd, hdr, (size_t)off);
-				if (obody && obody_len > 0) write_all_fd(fd, obody, obody_len);
+				if (write_all_fd(fd, hdr, (size_t)off) == 0 && obody && obody_len > 0) {
+					(void)write_all_fd(fd, obody, obody_len);
+				}
 			}
 			free(obody);
 			free(decoded_body);
@@ -6892,11 +6931,14 @@ static void handle_http_conn(int fd) {
 		snprintf(idx, sizeof(idx), "%s/index.html", g_ci.ui_dir);
 		if (!send_http_file(fd, idx)) {
 			char resp[4096];
+			char pub_url[512];
 			pthread_mutex_lock(&g_ci.mu);
 			int active = g_ci.active, queued = g_ci.queued, bwrap = g_ci.bwrap_ok;
+			int wh_ok = strlen(g_ci.secrets.webhook_secret) >= 16;
+			int api_ok = strlen(g_ci.secrets.api_token) >= 16;
+			snprintf(pub_url, sizeof(pub_url), "%s", g_ci.secrets.public_url);
 			pthread_mutex_unlock(&g_ci.mu);
-			hw_ci_status_json(g_ci.secrets.public_url, bwrap, strlen(g_ci.secrets.webhook_secret) >= 16,
-			                  strlen(g_ci.secrets.api_token) >= 16, active, queued, resp, sizeof(resp));
+			hw_ci_status_json(pub_url, bwrap, wh_ok, api_ok, active, queued, resp, sizeof(resp));
 			send_http(fd, 200, "OK", resp);
 		}
 	} else if (strcmp(method, "GET") == 0 && path[0] == '/' && strstr(path, "..") == NULL) {
@@ -7024,12 +7066,15 @@ static void *ci_bg_thread(void *arg) {
 	time_t last_prune = 0;
 	time_t probe_interval = HW_CI_BENCH_PROBE_TTL_S;
 	for (;;) {
+		int do_startup_reconcile = 0;
+		int do_startup_sweep = 0;
 		int do_reconcile = 0;
 		int do_probe = 0;
 		int do_prune = 0;
 		time_t now = time(NULL);
 		pthread_mutex_lock(&g_ci.bg_mu);
-		if (!g_ci.bg_stop && !g_ci.reconcile_pending && (now - last_probe) < probe_interval) {
+		if (!g_ci.bg_stop && !g_ci.reconcile_pending && !g_ci.startup_sweep_pending &&
+		    !g_ci.startup_reconcile_pending && (now - last_probe) < probe_interval) {
 			struct timespec ts;
 			clock_gettime(CLOCK_REALTIME, &ts);
 			ts.tv_sec += 10;
@@ -7038,6 +7083,14 @@ static void *ci_bg_thread(void *arg) {
 		if (g_ci.bg_stop) {
 			pthread_mutex_unlock(&g_ci.bg_mu);
 			break;
+		}
+		if (g_ci.startup_reconcile_pending) {
+			do_startup_reconcile = 1;
+			g_ci.startup_reconcile_pending = 0;
+		}
+		if (g_ci.startup_sweep_pending) {
+			do_startup_sweep = 1;
+			g_ci.startup_sweep_pending = 0;
 		}
 		if (g_ci.reconcile_pending) {
 			do_reconcile = 1;
@@ -7054,10 +7107,38 @@ static void *ci_bg_thread(void *arg) {
 		}
 		pthread_mutex_unlock(&g_ci.bg_mu);
 
-		if (do_reconcile) {
+		if (do_startup_reconcile) {
+			int reconciled = reconcile_orphaned_runs(1);
+			if (reconciled > 0) {
+				fprintf(stdout, "holywisp-ci: reconciled %d orphaned running/queued runs on startup\n", reconciled);
+				fflush(stdout);
+			}
+		} else if (do_reconcile) {
 			(void)reconcile_orphaned_runs(0);
 		}
-		if (do_prune) {
+		if (do_startup_sweep) {
+			if (pthread_mutex_trylock(&g_ci_prune_mu) == 0) {
+				char wdir[512], odir[512], wndir[512];
+				ci_work_dir(wdir, sizeof(wdir));
+				ci_out_root(odir, sizeof(odir));
+				ci_wine_root(wndir, sizeof(wndir));
+				mkdir_p(wdir);
+				mkdir_p(odir);
+				mkdir_p(wndir);
+				unsigned long ttl_s = hw_ci_work_ttl_sec();
+				size_t max_keep = hw_ci_work_max_keep();
+				size_t po = ci_prune_dir_stale(odir, NULL, 0, (time_t)ttl_s);
+				size_t pw = ci_prune_dir_stale(wndir, NULL, 0, (time_t)ttl_s);
+				size_t pwt = ci_prune_worktrees(wdir, NULL, 0);
+				if (pwt > 0) ci_git_prune_all_worktrees();
+				if (pwt > 0 || po > 0 || pw > 0) {
+					fprintf(stderr,
+					        "[holywisp-ci] startup sweep pruned work=%zu out=%zu wine=%zu (ttl=%lus max_keep=%zu)\n",
+					        pwt, po, pw, ttl_s, max_keep);
+				}
+				pthread_mutex_unlock(&g_ci_prune_mu);
+			}
+		} else if (do_prune) {
 			ci_prune_worktrees_now();
 		}
 		if (do_probe) {
@@ -7106,25 +7187,6 @@ int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir
 	         (runs_dir && runs_dir[0]) ? runs_dir : ((env_runs && env_runs[0]) ? env_runs : HW_CI_DEFAULT_RUNS_DIR));
 	g_ci.bwrap_ok = probe_bwrap();
 	mkdir_p(g_ci.runs_dir);
-	{
-		char wdir[512], odir[512], wndir[512];
-		ci_work_dir(wdir, sizeof(wdir));
-		ci_out_root(odir, sizeof(odir));
-		ci_wine_root(wndir, sizeof(wndir));
-		mkdir_p(wdir);
-		mkdir_p(odir);
-		mkdir_p(wndir);
-		unsigned long ttl_s = hw_ci_work_ttl_sec();
-		size_t max_keep = hw_ci_work_max_keep();
-		size_t po = ci_prune_dir_stale(odir, NULL, 0, (time_t)ttl_s);
-		size_t pw = ci_prune_dir_stale(wndir, NULL, 0, (time_t)ttl_s);
-		size_t pwt = ci_prune_worktrees(wdir, NULL, 0);
-		if (pwt > 0) ci_git_prune_all_worktrees();
-		if (pwt > 0 || po > 0 || pw > 0) {
-			fprintf(stderr, "[holywisp-ci] startup sweep pruned work=%zu out=%zu wine=%zu (ttl=%lus max_keep=%zu)\n",
-			        pwt, po, pw, ttl_s, max_keep);
-		}
-	}
 	int nworkers = concurrency > 0 ? concurrency : 1;
 	if (nworkers > HW_CI_MAX_CONCURRENCY) nworkers = HW_CI_MAX_CONCURRENCY;
 	g_ci.workers = calloc((size_t)nworkers, sizeof(pthread_t));
@@ -7138,6 +7200,9 @@ int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir
 	}
 	g_ci.bench_cache.state = HW_BENCH_DOWN;
 	snprintf(g_ci.bench_cache.reason, sizeof(g_ci.bench_cache.reason), "probe pending");
+	// Defer startup filesystem sweep (work/out/wine prune + git worktree prune) to ci_bg_thread
+	// so bind()/listen() returns immediately without blocking on disk or git subprocesses.
+	g_ci.startup_sweep_pending = 1;
 	g_ci.bg_started = (pthread_create(&g_ci.bg_tid, NULL, ci_bg_thread, NULL) == 0);
 	g_ci.engine_refs = 1;
 	pthread_mutex_unlock(&g_ci_life_mu);
@@ -7762,12 +7827,82 @@ int hw_ci_engine_cancel(const char *run_id) {
 	return result;
 }
 
+typedef struct ci_http_pool {
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	int q[HW_CI_HTTP_QUEUE_CAP];
+	int head;
+	int tail;
+	int count;
+	int stop;
+} ci_http_pool;
+
+typedef struct ci_pending_http {
+	int fd;
+	long long accepted_ms;
+} ci_pending_http;
+
+static void ci_http_set_timeouts(int fd) {
+	struct timeval rtv = {.tv_sec = HW_CI_HTTP_RCVTIMEO_S, .tv_usec = 0};
+	struct timeval stv = {.tv_sec = HW_CI_HTTP_SNDTIMEO_S, .tv_usec = 0};
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+	(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv));
+}
+
+static void ci_http_send_busy(int fd) {
+	static const char body[] = "{\"ok\":false,\"error\":\"http server busy\"}\n";
+	char hdr[256];
+	int hlen = snprintf(hdr, sizeof(hdr),
+	                    "HTTP/1.1 503 Service Unavailable\r\n"
+	                    "Content-Type: application/json; charset=utf-8\r\n"
+	                    "Content-Length: %zu\r\n"
+	                    "Connection: close\r\n\r\n",
+	                    sizeof(body) - 1);
+	if (hlen > 0) (void)send(fd, hdr, (size_t)hlen, MSG_NOSIGNAL | MSG_DONTWAIT);
+	(void)send(fd, body, sizeof(body) - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+	close(fd);
+}
+
+static void *ci_http_worker_thread(void *arg) {
+	ci_http_pool *pool = arg;
+	for (;;) {
+		pthread_mutex_lock(&pool->mu);
+		while (pool->count == 0 && !pool->stop) {
+			pthread_cond_wait(&pool->cv, &pool->mu);
+		}
+		if (pool->count == 0 && pool->stop) {
+			pthread_mutex_unlock(&pool->mu);
+			break;
+		}
+		int cfd = pool->q[pool->head];
+		pool->head = (pool->head + 1) % HW_CI_HTTP_QUEUE_CAP;
+		pool->count--;
+		pthread_mutex_unlock(&pool->mu);
+
+		int fl = fcntl(cfd, F_GETFL, 0);
+		if (fl >= 0 && (fl & O_NONBLOCK)) (void)fcntl(cfd, F_SETFL, fl & ~O_NONBLOCK);
+		ci_http_set_timeouts(cfd);
+		handle_http_conn(cfd);
+	}
+	return NULL;
+}
+
+static int ci_http_pool_push(ci_http_pool *pool, int cfd) {
+	pthread_mutex_lock(&pool->mu);
+	if (pool->count >= HW_CI_HTTP_QUEUE_CAP) {
+		pthread_mutex_unlock(&pool->mu);
+		return -1;
+	}
+	pool->q[pool->tail] = cfd;
+	pool->tail = (pool->tail + 1) % HW_CI_HTTP_QUEUE_CAP;
+	pool->count++;
+	pthread_cond_signal(&pool->cv);
+	pthread_mutex_unlock(&pool->mu);
+	return 0;
+}
+
 static int ci_serve(const char *host, int port, int concurrency, const char *ui_dir) {
 	if (hw_ci_engine_start(concurrency, ui_dir, NULL) != 0) return 1;
-	int reconciled = reconcile_orphaned_runs(1);
-	if (reconciled > 0) {
-		fprintf(stdout, "holywisp-ci: reconciled %d orphaned running/queued runs on startup\n", reconciled);
-	}
 
 	pthread_t hb_tid;
 	pthread_create(&hb_tid, NULL, sse_heartbeat_thread, NULL);
@@ -7808,21 +7943,106 @@ static int ci_serve(const char *host, int port, int concurrency, const char *ui_
 			return 1;
 		}
 	}
+
+	// Arm startup orphan reconcile asynchronously after listen() so /api/status responds immediately.
+	pthread_mutex_lock(&g_ci.bg_mu);
+	g_ci.startup_reconcile_pending = 1;
+	pthread_cond_signal(&g_ci.bg_cv);
+	pthread_mutex_unlock(&g_ci.bg_mu);
+
+	ci_http_pool pool;
+	memset(&pool, 0, sizeof(pool));
+	pthread_mutex_init(&pool.mu, NULL);
+	pthread_cond_init(&pool.cv, NULL);
+	pthread_t http_tids[HW_CI_HTTP_WORKERS];
+	int n_http_workers = 0;
+	for (int i = 0; i < HW_CI_HTTP_WORKERS; i++) {
+		if (pthread_create(&http_tids[i], NULL, ci_http_worker_thread, &pool) == 0) {
+			n_http_workers++;
+		}
+	}
+	if (n_http_workers == 0) {
+		fprintf(stderr, "holywisp ci: failed to start HTTP worker pool\n");
+		pthread_cond_destroy(&pool.cv);
+		pthread_mutex_destroy(&pool.mu);
+		close(sfd);
+		hw_ci_engine_stop();
+		return 1;
+	}
+
 	fprintf(stdout,
-	        "holywisp-ci (C11) listening on http://%s:%d (public=%s bwrap=%d repos=%zu workers=%d inherited=%d)\n",
-	        host, port, g_ci.secrets.public_url, g_ci.bwrap_ok, g_pinned_repo_count, g_ci.nworkers, inherited_socket);
+	        "holywisp-ci (C11) listening on http://%s:%d (public=%s bwrap=%d repos=%zu workers=%d http=%d "
+	        "inherited=%d)\n",
+	        host, port, g_ci.secrets.public_url, g_ci.bwrap_ok, g_pinned_repo_count, g_ci.nworkers, n_http_workers,
+	        inherited_socket);
 	fflush(stdout);
 
+	// Hold newly accepted sockets in a non-blocking poll set until their first byte arrives so
+	// idle/0-byte connections never tie up HTTP worker threads or stall /api/status.
+	ci_pending_http pending[HW_CI_HTTP_MAX_PENDING];
+	int npending = 0;
+	struct pollfd pfds[1 + HW_CI_HTTP_MAX_PENDING];
 	for (;;) {
-		int cfd = accept(sfd, NULL, NULL);
-		if (cfd < 0) {
+		pfds[0].fd = sfd;
+		pfds[0].events = POLLIN;
+		pfds[0].revents = 0;
+		for (int i = 0; i < npending; i++) {
+			pfds[1 + i].fd = pending[i].fd;
+			pfds[1 + i].events = POLLIN;
+			pfds[1 + i].revents = 0;
+		}
+		int pr = poll(pfds, (nfds_t)(1 + npending), 500);
+		if (pr < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
-		struct timeval tv = {.tv_sec = 15, .tv_usec = 0};
-		setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-		handle_http_conn(cfd);
+		long long now_ms = ci_monotonic_ms();
+		int keep = 0;
+		for (int i = 0; i < npending; i++) {
+			short rev = pfds[1 + i].revents;
+			int pfd = pending[i].fd;
+			if (rev & POLLIN) {
+				if (ci_http_pool_push(&pool, pfd) != 0) ci_http_send_busy(pfd);
+				continue;
+			}
+			if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+				close(pfd);
+				continue;
+			}
+			if (now_ms - pending[i].accepted_ms >= HW_CI_HTTP_IDLE_MS) {
+				close(pfd);
+				continue;
+			}
+			pending[keep++] = pending[i];
+		}
+		npending = keep;
+
+		if (pfds[0].revents & (POLLERR | POLLNVAL)) break;
+		if (pfds[0].revents & POLLIN) {
+			int cfd = accept(sfd, NULL, NULL);
+			if (cfd >= 0) {
+				int fl = fcntl(cfd, F_GETFL, 0);
+				if (fl >= 0) (void)fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+				if (npending >= HW_CI_HTTP_MAX_PENDING) {
+					// Evict oldest silent connection so idle peers cannot lock out probes.
+					close(pending[0].fd);
+					memmove(&pending[0], &pending[1], (size_t)(npending - 1) * sizeof(pending[0]));
+					npending--;
+				}
+				pending[npending].fd = cfd;
+				pending[npending].accepted_ms = now_ms;
+				npending++;
+			}
+		}
 	}
+	for (int i = 0; i < npending; i++) close(pending[i].fd);
+	pthread_mutex_lock(&pool.mu);
+	pool.stop = 1;
+	pthread_cond_broadcast(&pool.cv);
+	pthread_mutex_unlock(&pool.mu);
+	for (int i = 0; i < n_http_workers; i++) pthread_join(http_tids[i], NULL);
+	pthread_cond_destroy(&pool.cv);
+	pthread_mutex_destroy(&pool.mu);
 	close(sfd);
 	hw_ci_engine_stop();
 	return 0;

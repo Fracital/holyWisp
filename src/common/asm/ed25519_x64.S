@@ -376,6 +376,8 @@
 	FE5X4_SQR_REGS
 
 	/* V = [E, G, F, H] = [E', B, B, 0] + 4p - [A+B, A, A+2C', A+B] */
+	movl	$0xd, %eax
+	kmovw	%eax, %k7		/* lanes 0, 2, 3 */
 	.irp p, "0,5,1", "1,6,0", "2,7,0", "3,8,0", "4,9,0"
 	_PT5_DBL_LIMB \p
 	.endr
@@ -398,12 +400,10 @@
 
 .macro _PT5_DBL_LIMB s, p, is0
 	vpermq	$0x17, %ymm\s, %ymm\p{%k2}{z}
-	vpermq	$0x00, %ymm\s, %ymm10
-	vpermq	$0x55, %ymm\s, %ymm11
-	vpermq	$0xaa, %ymm\s, %ymm12
-	vpaddq	%ymm12, %ymm12, %ymm12
-	vpaddq	%ymm11, %ymm10, %ymm10{%k4}
-	vpaddq	%ymm12, %ymm10, %ymm10{%k3}
+	vpermq	$0x00, %ymm\s, %ymm10		/* [A, A, A, A] */
+	vpermq	$0x65, %ymm\s, %ymm11		/* [B, B, C', B] */
+	vpaddq	%ymm11, %ymm11, %ymm11{%k3}	/* [B, B, 2C', B] */
+	vpaddq	%ymm11, %ymm10, %ymm10{%k7}	/* [A+B, A, A+2C', A+B] */
 	.if \is0
 	vpaddq	.Led_4p0(%rip){1to4}, %ymm\p, %ymm\p
 	.else

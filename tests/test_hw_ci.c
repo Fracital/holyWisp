@@ -7,6 +7,7 @@
 #include "test.h"
 
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,11 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 // A run orphaned by an engine restart must be reconciled by whichever endpoint the
@@ -761,6 +766,15 @@ static void test_work_max_keep_lru_and_startup_sweep(void) {
 	setenv("HW_CI_WORK_MAX_KEEP", "1", 1);
 	setenv("HW_CI_WORK_TTL_MIN", "30", 1);
 	CHECK_EQ(hw_ci_engine_start(1, NULL, runs_dir), 0);
+
+	// Startup sweep runs asynchronously on ci_bg_thread so bind()/listen() is never delayed.
+	for (int i = 0; i < 100; i++) {
+		if (stat(d_orphan_excess, &st) != 0 && stat(d_active_name, &st) != 0 && stat(d_out_stale, &st) != 0 &&
+		    stat(d_wine_stale, &st) != 0) {
+			break;
+		}
+		usleep(50000);
+	}
 	hw_ci_engine_stop();
 
 	CHECK(stat(d_keep_newest, &st) == 0, "startup sweep kept newest dir within max_keep=1");
@@ -793,6 +807,202 @@ static void test_work_max_keep_lru_and_startup_sweep(void) {
 		unsetenv("HW_CI_TMP_ROOT");
 }
 
+static long long test_monotonic_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000LL);
+}
+
+static int test_pick_ephemeral_port(void) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	int one = 1;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = 0;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		close(fd);
+		return -1;
+	}
+	socklen_t len = sizeof(addr);
+	if (getsockname(fd, (struct sockaddr *)&addr, &len) != 0) {
+		close(fd);
+		return -1;
+	}
+	int port = (int)ntohs(addr.sin_port);
+	close(fd);
+	return port;
+}
+
+static int test_connect_loopback(int port) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons((uint16_t)port);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int test_http_get_fast(int port, const char *path, char *out, size_t cap, long long *elapsed_ms) {
+	long long t0 = test_monotonic_ms();
+	int fd = test_connect_loopback(port);
+	if (fd < 0) return -1;
+	struct timeval tv = {.tv_sec = 2, .tv_usec = 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	char req[256];
+	int rlen = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", path);
+	if (rlen <= 0 || send(fd, req, (size_t)rlen, 0) != rlen) {
+		close(fd);
+		return -1;
+	}
+	size_t used = 0;
+	while (used + 1 < cap) {
+		ssize_t n = recv(fd, out + used, cap - 1 - used, 0);
+		if (n <= 0) break;
+		used += (size_t)n;
+	}
+	out[used] = '\0';
+	close(fd);
+	if (elapsed_ms) *elapsed_ms = test_monotonic_ms() - t0;
+	return (int)used;
+}
+
+static void test_serve_responsive_with_stalled_clients(void) {
+	char root_tmpl[] = "/tmp/hw-ci-serve-XXXXXX";
+	char *tmp_root = mkdtemp(root_tmpl);
+	CHECK(tmp_root != NULL, "mkdtemp tmp_root for serve test succeeded");
+	char runs_dir[512], ui_dir[512];
+	snprintf(runs_dir, sizeof(runs_dir), "%s/runs", tmp_root);
+	snprintf(ui_dir, sizeof(ui_dir), "%s/ui", tmp_root);
+	CHECK_EQ(mkdir(runs_dir, 0700), 0);
+	CHECK_EQ(mkdir(ui_dir, 0700), 0);
+
+	// Seed an orphaned run file to ensure startup reconcile does not block bind()/listen().
+	char orphan_path[640];
+	snprintf(orphan_path, sizeof(orphan_path), "%s/startup-orphan.json", runs_dir);
+	FILE *of = fopen(orphan_path, "w");
+	CHECK(of != NULL, "startup orphan json created");
+	if (of) {
+		long long old = (long long)time(NULL) - 3600;
+		fprintf(of,
+		        "{\"id\":\"startup-orphan\",\"repo\":\"x/y\",\"slug\":\"y\",\"branch\":\"main\",\"sha\":\"abc\","
+		        "\"event\":\"push\",\"state\":\"running\",\"runner\":\"devbox\",\"workerPid\":4194303,"
+		        "\"createdAt\":%lld,\"startedAt\":%lld,\"heartbeatAt\":%lld}\n",
+		        old, old, old);
+		fclose(of);
+	}
+
+	int port = test_pick_ephemeral_port();
+	CHECK(port > 0, "picked ephemeral port");
+	char port_str[16];
+	snprintf(port_str, sizeof(port_str), "%d", port);
+
+	pid_t child = fork();
+	CHECK(child >= 0, "fork ci serve child succeeded");
+	if (child == 0) {
+		int dn = open("/dev/null", O_WRONLY);
+		if (dn >= 0) {
+			dup2(dn, STDOUT_FILENO);
+			dup2(dn, STDERR_FILENO);
+			close(dn);
+		}
+		setenv("HW_CI_DISABLE_GH_STATUS", "1", 1);
+		setenv("HW_CI_BENCH_DISABLED", "1", 1);
+		setenv("HW_CI_TMP_ROOT", tmp_root, 1);
+		setenv("HW_CI_RUNS_DIR", runs_dir, 1);
+		setenv("HW_CI_UI_DIR", ui_dir, 1);
+		char *argv[] = {(char *)"holywisp", (char *)"ci",        (char *)"serve",       (char *)"--host",
+		                (char *)"127.0.0.1", (char *)"--port",   port_str,              (char *)"--concurrency",
+		                (char *)"1",         (char *)"--ui-dir", ui_dir,                NULL};
+		_exit(hw_ci_dispatch(11, argv));
+	}
+
+	// Wait for listen() to come up (should be well under 2 seconds).
+	int probe_fd = -1;
+	for (int i = 0; i < 100; i++) {
+		probe_fd = test_connect_loopback(port);
+		if (probe_fd >= 0) break;
+		usleep(20000);
+	}
+	CHECK(probe_fd >= 0, "ci serve bound and accepted TCP connection");
+	if (probe_fd >= 0) close(probe_fd);
+
+	// Hold 8 completely silent (0-byte) clients, 2 partial slowloris clients, and 1 stalled SSE reader.
+	int stalled[11];
+	for (int i = 0; i < 11; i++) stalled[i] = -1;
+	for (int i = 0; i < 8; i++) {
+		stalled[i] = test_connect_loopback(port);
+		CHECK(stalled[i] >= 0, "stalled 0-byte client %d connected", i);
+	}
+	for (int i = 8; i < 10; i++) {
+		stalled[i] = test_connect_loopback(port);
+		CHECK(stalled[i] >= 0, "slowloris client %d connected", i);
+		if (stalled[i] >= 0) {
+			static const char partial[] = "GET /api/sta";
+			ssize_t sw = send(stalled[i], partial, sizeof(partial) - 1, 0);
+			(void)sw;
+		}
+	}
+	stalled[10] = test_connect_loopback(port);
+	CHECK(stalled[10] >= 0, "stalled SSE client connected");
+	if (stalled[10] >= 0) {
+		static const char sse_req[] = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+		ssize_t sw = send(stalled[10], sse_req, sizeof(sse_req) - 1, 0);
+		(void)sw;
+	}
+
+	char resp[4096];
+	long long status_ms = -1, health_ms = -1;
+	int n_status = test_http_get_fast(port, "/api/status", resp, sizeof(resp), &status_ms);
+	CHECK(n_status > 0, "/api/status returned response");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "/api/status returned HTTP 200");
+	CHECK(strstr(resp, "\"service\":\"holywisp-ci\"") != NULL, "/api/status body valid");
+	CHECK(status_ms >= 0 && status_ms < 500, "/api/status responded in < 500ms (got %lldms)", status_ms);
+
+	resp[0] = '\0';
+	int n_health = test_http_get_fast(port, "/health", resp, sizeof(resp), &health_ms);
+	CHECK(n_health > 0, "/health returned response");
+	CHECK(strstr(resp, "HTTP/1.1 200 OK") != NULL, "/health returned HTTP 200");
+	CHECK(health_ms >= 0 && health_ms < 500, "/health responded in < 500ms (got %lldms)", health_ms);
+
+	// Async startup reconcile should also transition the orphan run without blocking startup.
+	char obuf[4096] = "";
+	for (int i = 0; i < 60; i++) {
+		obuf[0] = '\0';
+		FILE *rf = fopen(orphan_path, "r");
+		if (rf) {
+			size_t rn = fread(obuf, 1, sizeof(obuf) - 1, rf);
+			obuf[rn] = '\0';
+			fclose(rf);
+		}
+		if (strstr(obuf, "\"state\":\"interrupted\"") != NULL) break;
+		usleep(50000);
+	}
+	CHECK(strstr(obuf, "\"state\":\"interrupted\"") != NULL, "async startup reconcile marked orphan interrupted");
+
+	for (int i = 0; i < 11; i++) {
+		if (stalled[i] >= 0) close(stalled[i]);
+	}
+	kill(child, SIGTERM);
+	int wstatus = 0;
+	(void)waitpid(child, &wstatus, 0);
+
+	char rm_cmd[640];
+	snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", tmp_root);
+	int rm_rc = system(rm_cmd);
+	CHECK_EQ(rm_rc, 0);
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
@@ -807,5 +1017,6 @@ int main(void) {
 	RUN(test_reclaim_warm_git_worktrees_and_report_unfreed);
 	RUN(test_wine_runtime_dir_setup);
 	RUN(test_single_run_poll_reconciles_orphans);
+	RUN(test_serve_responsive_with_stalled_clients);
 	return 0;
 }

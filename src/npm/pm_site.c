@@ -137,6 +137,7 @@ static int pm_sri_sha512_to_hex(const char *sri, char out_hex[129]) {
 #define PM_JS2WASM_ICON_SRC  "/home/dev/src/holyWisp/tools/pm-site/brand/js2wasm.svg"
 
 const char *hw_pm_site_default_favicon_src(void);
+const char *hw_pm_site_resolve_icon_src_buf(const char *pkg_name, char *out, size_t cap);
 const char *hw_pm_site_resolve_icon_src(const char *pkg_name);
 int hw_pm_site_icon_has_white_bg(const char *pkg_name);
 const char *hw_pm_site_icon_css_override(void);
@@ -1759,14 +1760,40 @@ static const pm_pkg_meta *find_meta(const char *name) {
 	return NULL;
 }
 
-const char *hw_pm_site_default_favicon_src(void) {
-	static char buf[PATH_MAX];
-	return pm_resolve_src_path(PM_HOLYWISP_ICON_SRC, buf, sizeof(buf));
+/* Immutable per-path storage so consecutive callers of hw_pm_site_resolve_icon_src()
+ * never alias or overwrite each other's returned pointers across threads or calls. */
+static pthread_mutex_t g_pm_icon_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_pm_icon_slots[32][PATH_MAX];
+static size_t g_pm_icon_slot_count = 0;
+
+static const char *pm_intern_icon_path(const char *resolved) {
+	if (!resolved || !resolved[0]) return NULL;
+	pthread_mutex_lock(&g_pm_icon_mu);
+	for (size_t i = 0; i < g_pm_icon_slot_count; i++) {
+		if (strcmp(g_pm_icon_slots[i], resolved) == 0) {
+			const char *p = g_pm_icon_slots[i];
+			pthread_mutex_unlock(&g_pm_icon_mu);
+			return p;
+		}
+	}
+	if (g_pm_icon_slot_count < sizeof(g_pm_icon_slots) / sizeof(g_pm_icon_slots[0])) {
+		size_t idx = g_pm_icon_slot_count++;
+		snprintf(g_pm_icon_slots[idx], sizeof(g_pm_icon_slots[idx]), "%s", resolved);
+		const char *p = g_pm_icon_slots[idx];
+		pthread_mutex_unlock(&g_pm_icon_mu);
+		return p;
+	}
+	pthread_mutex_unlock(&g_pm_icon_mu);
+	return NULL;
 }
 
-const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
-	static char buf[PATH_MAX];
-	if (!pkg_name || !pkg_name[0]) return NULL;
+const char *hw_pm_site_default_favicon_src(void) {
+	char tmp[PATH_MAX];
+	return pm_intern_icon_path(pm_resolve_src_path(PM_HOLYWISP_ICON_SRC, tmp, sizeof(tmp)));
+}
+
+const char *hw_pm_site_resolve_icon_src_buf(const char *pkg_name, char *out, size_t cap) {
+	if (!pkg_name || !pkg_name[0] || !out || cap == 0) return NULL;
 	const char *raw = NULL;
 	/* holywisp uses the rounded holyWisp logo. */
 	if (strcmp(pkg_name, "holywisp") == 0) raw = PM_HOLYWISP_ICON_SRC;
@@ -1785,7 +1812,12 @@ const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
 		const pm_pkg_meta *meta = find_meta(pkg_name);
 		raw = meta ? meta->icon_src : NULL;
 	}
-	return raw ? pm_resolve_src_path(raw, buf, sizeof(buf)) : NULL;
+	return raw ? pm_resolve_src_path(raw, out, cap) : NULL;
+}
+
+const char *hw_pm_site_resolve_icon_src(const char *pkg_name) {
+	char tmp[PATH_MAX];
+	return pm_intern_icon_path(hw_pm_site_resolve_icon_src_buf(pkg_name, tmp, sizeof(tmp)));
 }
 
 int hw_pm_site_icon_has_white_bg(const char *pkg_name) {
@@ -3423,10 +3455,13 @@ typedef struct {
 #define PM_CURLOPT_FOLLOWLOCATION  52
 #define PM_CURLOPT_CONNECTTIMEOUT  78
 #define PM_CURLOPT_HTTP_VERSION    84
+#define PM_CURLOPT_BUFFERSIZE      98
 #define PM_CURLOPT_NOSIGNAL        99
 #define PM_CURLOPT_WRITEFUNCTION   20011
 #define PM_CURL_HTTP_VERSION_1_1   2L
 #define PM_CURLINFO_RESPONSE_CODE  0x200002
+#define PM_CURL_RECV_BUF_BYTES     (512L * 1024L)
+#define PM_CURL_MAX_BODY_BYTES     (64u * 1024u * 1024u)
 
 static pthread_once_t g_pm_curl_once = PTHREAD_ONCE_INIT;
 static pm_curl_api g_pm_curl;
@@ -3490,8 +3525,8 @@ static size_t pm_curl_write_cb(const char *ptr, size_t size, size_t nmemb, void 
 	return add;
 }
 
-static int pm_http_get_with_handle(pm_curl_easy *eh, const char *url, const char *accept, uint8_t **out_body,
-                                   size_t *out_len, long *out_status) {
+static int pm_http_get_with_handle(pm_curl_easy *eh, const char *url, const char *accept, size_t size_hint,
+                                   uint8_t **out_body, size_t *out_len, long *out_status) {
 	if (!url || !out_body || !out_len) return -1;
 	*out_body = NULL;
 	*out_len = 0;
@@ -3500,6 +3535,14 @@ static int pm_http_get_with_handle(pm_curl_easy *eh, const char *url, const char
 		return hw_hnpm_http_get_accept(url, accept, NULL, out_body, out_len, out_status);
 	}
 	pm_curl_buf buf = {NULL, 0, 0};
+	if (size_hint > 0 && size_hint <= PM_CURL_MAX_BODY_BYTES) {
+		uint8_t *pre = malloc(size_hint + 1);
+		if (pre) {
+			pre[0] = '\0';
+			buf.data = pre;
+			buf.cap = size_hint + 1;
+		}
+	}
 	struct curl_slist *hdrs = NULL;
 	if (accept && accept[0]) {
 		char hline[192];
@@ -3515,7 +3558,10 @@ static int pm_http_get_with_handle(pm_curl_easy *eh, const char *url, const char
 	g_pm_curl.easy_setopt(eh, PM_CURLOPT_TIMEOUT, 300L);
 	g_pm_curl.easy_setopt(eh, PM_CURLOPT_LOW_SPEED_LIMIT, 1024L);
 	g_pm_curl.easy_setopt(eh, PM_CURLOPT_LOW_SPEED_TIME, 30L);
+	/* Keep HTTP/1.1: probed on pm.eli.gift 2027-01-02, H1 (417/577 KB/s) beat or matched H2 (306/446 KB/s) and H3
+	 * (289 KB/s), and Cloudflare Pages ignores Range headers (returns HTTP 200 with full body). */
 	g_pm_curl.easy_setopt(eh, PM_CURLOPT_HTTP_VERSION, PM_CURL_HTTP_VERSION_1_1);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_BUFFERSIZE, PM_CURL_RECV_BUF_BYTES);
 	g_pm_curl.easy_setopt(eh, PM_CURLOPT_NOSIGNAL, 1L);
 	g_pm_curl.easy_setopt(eh, PM_CURLOPT_HTTPHEADER, hdrs);
 
@@ -3631,7 +3677,7 @@ static void *pm_packument_worker(void *arg) {
 		uint8_t *mraw = NULL;
 		size_t mlen = 0;
 		long mst = 0;
-		int rc = pm_http_get_with_handle(eh, murl, "application/json", &mraw, &mlen, &mst);
+		int rc = pm_http_get_with_handle(eh, murl, "application/json", 0, &mraw, &mlen, &mst);
 		if (rc == 0 && mst == 200 && mraw) {
 			p->mraw = mraw;
 			p->mlen = mlen;
@@ -3853,8 +3899,8 @@ static void *pm_tgz_worker(void *arg) {
 			uint8_t *traw = NULL;
 			size_t tlen = 0;
 			long tst = 0;
-			if (pm_http_get_with_handle(eh, fetch_t, "application/gzip", &traw, &tlen, &tst) == 0 && tst == 200 &&
-			    traw && tlen > 0) {
+			if (pm_http_get_with_handle(eh, fetch_t, "application/gzip", j->size_hint, &traw, &tlen, &tst) == 0 &&
+			    tst == 200 && traw && tlen > 0) {
 				if (j->hex[0] && !pm_bytes_match_sha512(traw, tlen, j->hex)) {
 					j->status = -1;
 					j->http_status = 200;
@@ -4537,7 +4583,8 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		}
 
 		char icon_rel[256] = "";
-		const char *resolved_icon_src = hw_pm_site_resolve_icon_src(name);
+		char icon_src_buf[PATH_MAX];
+		const char *resolved_icon_src = hw_pm_site_resolve_icon_src_buf(name, icon_src_buf, sizeof(icon_src_buf));
 		if (meta && meta->inline_svg) {
 			const char *svg = NULL;
 			if (strcmp(meta->inline_svg, "tor") == 0) svg = PM_TOR_ONION_SVG;

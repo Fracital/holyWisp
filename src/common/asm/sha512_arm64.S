@@ -36,16 +36,14 @@
  *
  * State layout (lane0 = [63:0], lane1 = [127:64]):
  *   ab = [a, b], cd = [c, d], ef = [e, f], gh = [g, h]
- * Writes new_ab = [a_new1, a_new0] into gh and new_ef = [e_new1, e_new0] into cd.
- * Rotating (ab, cd, ef, gh) across 4 calls uses zero state copies.
- * Wait: H2 takes q-register name (q24..q27), so pass q-prefix or copy cd -> q21.
+ * 5-register rotation (ab, cd, ef, gh, tmp) eliminates all 40 state-copy movs per block:
+ *   new_ab lands in gh, new_ef lands in tmp, next step receives (gh, ab, tmp, ef, cd).
+ * Pair-ahead wk calculation (add + ext) hides message+K prep behind previous sha512h/h2.
  */
-.macro SHA512_HW_PAIR_Q vab, qab, vcd, qcd, vef, qef, vhg, qhg, m, k, m1, m4, m5, m7, do_sched
-	add	v16.2d, \m\().2d, \k\().2d
+.macro SHA512_HW_PAIR5 vab, qab, vcd, qcd, vef, qef, vhg, qhg, vtmp, qtmp, m, wk_cur, m1, m4, m5, m7, do_sched, m_nxt, k_nxt, wk_nxt
 	ext	v18.16b, \vef\().16b, \vhg\().16b, #8	/* x = [f, g] */
 	ext	v19.16b, \vcd\().16b, \vef\().16b, #8	/* y = [d, e] */
-	ext	v17.16b, v16.16b, v16.16b, #8		/* [W[t+1]+K[t+1], W[t]+K[t]] */
-	add	\vhg\().2d, \vhg\().2d, v17.2d		/* w = [g+W[t+1]+K[t+1], h+W[t]+K[t]] */
+	add	\vhg\().2d, \vhg\().2d, \wk_cur\().2d	/* w = [g+W[t+1]+K[t+1], h+W[t]+K[t]] */
 .if \do_sched
 	sha512su0 \m\().2d, \m1\().2d
 .endif
@@ -53,33 +51,31 @@
 .if \do_sched
 	ext	v17.16b, \m4\().16b, \m5\().16b, #8
 .endif
-	add	v20.2d, \vhg\().2d, \vcd\().2d		/* new ef = [c+t1_1, d+t1_0] */
-	sha512h2 \qhg, \qcd, \vab\().2d			/* qhg = [a_new1, a_new0] */
+	add	\vtmp\().2d, \vhg\().2d, \vcd\().2d	/* new ef = [c+t1_1, d+t1_0] */
+	sha512h2 \qhg, \qcd, \vab\().2d		/* qhg = [a_new1, a_new0] */
 .if \do_sched
 	sha512su1 \m\().2d, \m7\().2d, v17.2d
 .endif
-	mov	\vcd\().16b, v20.16b
+.ifnb \m_nxt
+	add	\wk_nxt\().2d, \m_nxt\().2d, \k_nxt\().2d
+	ext	\wk_nxt\().16b, \wk_nxt\().16b, \wk_nxt\().16b, #8
+.endif
 .endm
 
+/* Fully unrolled 80-round FEAT_SHA512 loop (40 pairs = lcm(8, 5), zero state copies). */
 FUNC_START SYM(hw_sha512_blocks_arm64_sha512_asm), 4
 	cbz	x2, LSYM(s512hw_ret)
 
-	/* Save callee-saved SIMD registers? Only caller-saved v0..v7 and v16..v31 used. */
+	/* Only caller-saved v0..v7 and v16..v31 used (no stack frame, x18 untouched). */
 	ldp	q0, q1, [x0]
 	ldp	q2, q3, [x0, #32]
 	LOAD_ADDR x3, LSYM(sha512_k)
-
-	.p2align 4
-LSYM(s512hw_loop):
-	mov	v24.16b, v0.16b
-	mov	v25.16b, v1.16b
-	mov	v26.16b, v2.16b
-	mov	v27.16b, v3.16b
 
 	ldp	q4, q5, [x1, #0]
 	ldp	q6, q7, [x1, #32]
 	ldp	q16, q17, [x1, #64]
 	ldp	q18, q19, [x1, #96]
+	add	x1, x1, #128
 	rev64	v4.16b, v4.16b			/* m0 = W[0..1] */
 	rev64	v5.16b, v5.16b			/* m1 = W[2..3] */
 	rev64	v6.16b, v6.16b			/* m2 = W[4..5] */
@@ -88,39 +84,87 @@ LSYM(s512hw_loop):
 	rev64	v29.16b, v17.16b		/* m5 = W[10..11] */
 	rev64	v30.16b, v18.16b		/* m6 = W[12..13] */
 	rev64	v31.16b, v19.16b		/* m7 = W[14..15] */
-	add	x1, x1, #128
 
-	mov	x4, x3
-	mov	x5, #4
 	.p2align 4
-LSYM(s512hw_mid):
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v4,  v22, v5,  v28, v29, v31, 1
-	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v5,  v23, v6,  v29, v30, v4,  1
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v6,  v22, v7,  v30, v31, v5,  1
-	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v7,  v23, v28, v31, v4,  v6,  1
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v28, v22, v29, v4,  v5,  v7,  1
-	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v29, v23, v30, v5,  v6,  v28, 1
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v30, v22, v31, v6,  v7,  v29, 1
-	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v31, v23, v4,  v7,  v28, v30, 1
-	subs	x5, x5, #1
-	b.ne	LSYM(s512hw_mid)
+LSYM(s512hw_loop):
+	mov	v24.16b, v0.16b
+	mov	v25.16b, v1.16b
+	mov	v26.16b, v2.16b
+	mov	v27.16b, v3.16b
 
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v4,  v22, v5,  v28, v29, v31, 0
-	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v5,  v23, v6,  v29, v30, v4,  0
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v6,  v22, v7,  v30, v31, v5,  0
-	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v7,  v23, v28, v31, v4,  v6,  0
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v24, q24, v25, q25, v26, q26, v27, q27, v28, v22, v29, v4,  v5,  v7,  0
-	SHA512_HW_PAIR_Q v27, q27, v24, q24, v25, q25, v26, q26, v29, v23, v30, v5,  v6,  v28, 0
-	ldp	q22, q23, [x4], #32
-	SHA512_HW_PAIR_Q v26, q26, v27, q27, v24, q24, v25, q25, v30, v22, v31, v6,  v7,  v29, 0
-	SHA512_HW_PAIR_Q v25, q25, v26, q26, v27, q27, v24, q24, v31, v23, v4,  v7,  v28, v30, 0
+	/* Prime wk0 in v16 and load K[0..3] */
+	ldp	q22, q23, [x3, #0]
+	add	v16.2d, v4.2d, v22.2d
+	ext	v16.16b, v16.16b, v16.16b, #8
+
+	/* --- Rounds 0..15 (K at 0..127) --- */
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v4,  v16, v5,  v28, v29, v31, 1, v5,  v23, v21
+	ldp	q22, q23, [x3, #32]
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v5,  v21, v6,  v29, v30, v4,  1, v6,  v22, v16
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v6,  v16, v7,  v30, v31, v5,  1, v7,  v23, v21
+	ldp	q22, q23, [x3, #64]
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v7,  v21, v28, v31, v4,  v6,  1, v28, v22, v16
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v28, v16, v29, v4,  v5,  v7,  1, v29, v23, v21
+	ldp	q22, q23, [x3, #96]
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v29, v21, v30, v5,  v6,  v28, 1, v30, v22, v16
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v30, v16, v31, v6,  v7,  v29, 1, v31, v23, v21
+	ldp	q22, q23, [x3, #128]
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v31, v21, v4,  v7,  v28, v30, 1, v4,  v22, v16
+
+	/* --- Rounds 16..31 (K at 128..255) --- */
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v4,  v16, v5,  v28, v29, v31, 1, v5,  v23, v21
+	ldp	q22, q23, [x3, #160]
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v5,  v21, v6,  v29, v30, v4,  1, v6,  v22, v16
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v6,  v16, v7,  v30, v31, v5,  1, v7,  v23, v21
+	ldp	q22, q23, [x3, #192]
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v7,  v21, v28, v31, v4,  v6,  1, v28, v22, v16
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v28, v16, v29, v4,  v5,  v7,  1, v29, v23, v21
+	ldp	q22, q23, [x3, #224]
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v29, v21, v30, v5,  v6,  v28, 1, v30, v22, v16
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v30, v16, v31, v6,  v7,  v29, 1, v31, v23, v21
+	ldp	q22, q23, [x3, #256]
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v31, v21, v4,  v7,  v28, v30, 1, v4,  v22, v16
+
+	/* --- Rounds 32..47 (K at 256..383) --- */
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v4,  v16, v5,  v28, v29, v31, 1, v5,  v23, v21
+	ldp	q22, q23, [x3, #288]
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v5,  v21, v6,  v29, v30, v4,  1, v6,  v22, v16
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v6,  v16, v7,  v30, v31, v5,  1, v7,  v23, v21
+	ldp	q22, q23, [x3, #320]
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v7,  v21, v28, v31, v4,  v6,  1, v28, v22, v16
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v28, v16, v29, v4,  v5,  v7,  1, v29, v23, v21
+	ldp	q22, q23, [x3, #352]
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v29, v21, v30, v5,  v6,  v28, 1, v30, v22, v16
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v30, v16, v31, v6,  v7,  v29, 1, v31, v23, v21
+	ldp	q22, q23, [x3, #384]
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v31, v21, v4,  v7,  v28, v30, 1, v4,  v22, v16
+
+	/* --- Rounds 48..63 (K at 384..511) --- */
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v4,  v16, v5,  v28, v29, v31, 1, v5,  v23, v21
+	ldp	q22, q23, [x3, #416]
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v5,  v21, v6,  v29, v30, v4,  1, v6,  v22, v16
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v6,  v16, v7,  v30, v31, v5,  1, v7,  v23, v21
+	ldp	q22, q23, [x3, #448]
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v7,  v21, v28, v31, v4,  v6,  1, v28, v22, v16
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v28, v16, v29, v4,  v5,  v7,  1, v29, v23, v21
+	ldp	q22, q23, [x3, #480]
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v29, v21, v30, v5,  v6,  v28, 1, v30, v22, v16
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v30, v16, v31, v6,  v7,  v29, 1, v31, v23, v21
+	ldp	q22, q23, [x3, #512]
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v31, v21, v4,  v7,  v28, v30, 1, v4,  v22, v16
+
+	/* --- Rounds 64..79 (K at 512..639, no schedule update; rotate back to v24..v27) --- */
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v4,  v16, v5,  v28, v29, v31, 0, v5,  v23, v21
+	ldp	q22, q23, [x3, #544]
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v5,  v21, v6,  v29, v30, v4,  0, v6,  v22, v16
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v6,  v16, v7,  v30, v31, v5,  0, v7,  v23, v21
+	ldp	q22, q23, [x3, #576]
+	SHA512_HW_PAIR5 v24,q24, v25,q25, v26,q26, v27,q27, v20,q20, v7,  v21, v28, v31, v4,  v6,  0, v28, v22, v16
+	SHA512_HW_PAIR5 v27,q27, v24,q24, v20,q20, v26,q26, v25,q25, v28, v16, v29, v4,  v5,  v7,  0, v29, v23, v21
+	ldp	q22, q23, [x3, #608]
+	SHA512_HW_PAIR5 v26,q26, v27,q27, v25,q25, v20,q20, v24,q24, v29, v21, v30, v5,  v6,  v28, 0, v30, v22, v16
+	SHA512_HW_PAIR5 v20,q20, v26,q26, v24,q24, v25,q25, v27,q27, v30, v16, v31, v6,  v7,  v29, 0, v31, v23, v21
+	SHA512_HW_PAIR5 v25,q25, v20,q20, v27,q27, v24,q24, v26,q26, v31, v21, v4,  v7,  v28, v30, 0
 
 	add	v0.2d, v0.2d, v24.2d
 	add	v1.2d, v1.2d, v25.2d
@@ -128,8 +172,25 @@ LSYM(s512hw_mid):
 	add	v3.2d, v3.2d, v27.2d
 
 	subs	x2, x2, #1
-	b.ne	LSYM(s512hw_loop)
+	b.eq	LSYM(s512hw_done)
 
+	/* Load next block */
+	ldp	q4, q5, [x1, #0]
+	ldp	q6, q7, [x1, #32]
+	ldp	q16, q17, [x1, #64]
+	ldp	q18, q19, [x1, #96]
+	add	x1, x1, #128
+	rev64	v4.16b, v4.16b
+	rev64	v5.16b, v5.16b
+	rev64	v6.16b, v6.16b
+	rev64	v7.16b, v7.16b
+	rev64	v28.16b, v16.16b
+	rev64	v29.16b, v17.16b
+	rev64	v30.16b, v18.16b
+	rev64	v31.16b, v19.16b
+	b	LSYM(s512hw_loop)
+
+LSYM(s512hw_done):
 	stp	q0, q1, [x0]
 	stp	q2, q3, [x0, #32]
 

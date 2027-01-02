@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 extern const char *hw_pm_site_default_favicon_src(void);
+extern const char *hw_pm_site_resolve_icon_src_buf(const char *pkg_name, char *out, size_t cap);
 extern const char *hw_pm_site_resolve_icon_src(const char *pkg_name);
 extern int hw_pm_site_icon_has_white_bg(const char *pkg_name);
 extern const char *hw_pm_site_icon_css_override(void);
@@ -89,9 +90,17 @@ static void test_sysce_scope_and_holywisp_icon(void) {
 	CHECK(hw_pm_site_resolve_icon_src("js2wasm") != NULL &&
 	          strstr(hw_pm_site_resolve_icon_src("js2wasm"), "brand/js2wasm.svg") != NULL,
 	      "js2wasm must declare its own icon");
+	CHECK(stomp != hw && est != hw && est != stomp, "distinct icon paths must not alias");
 	CHECK_STR(vos, stomp);
 	CHECK_STR(vbox, stomp);
 	CHECK_STR(future, stomp);
+
+	char b1[4096], b2[4096];
+	const char *r1 = hw_pm_site_resolve_icon_src_buf("holywisp", b1, sizeof(b1));
+	const char *r2 = hw_pm_site_resolve_icon_src_buf("@sysce/stomp", b2, sizeof(b2));
+	CHECK(r1 == b1 && r2 == b2, "resolve_icon_src_buf must write into caller buffers");
+	CHECK(strstr(r1, "brand/holywisp.png") != NULL && strstr(r2, "src/npm/assets/systemya-blue.svg") != NULL,
+	      "resolve_icon_src_buf results must remain independent");
 
 	size_t slen = 0;
 	char *svg = read_all_file(stomp, &slen);

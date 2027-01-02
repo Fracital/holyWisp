@@ -195,32 +195,55 @@ static int ed_has_avx512_ifma(void) {
 extern int hw_ed25519_verify_ifma_core(const uint8_t sig[64], const uint8_t pub[32], const int8_t ws[257],
                                        const int8_t wh[257], int top);
 
-/* Compute wNAF with window width w=8 (digits in {0, +/-1, +/-3, ..., +/-127}). */
-static void compute_wnaf8(int8_t out[257], const uint8_t s[32]) {
-	uint8_t bits[257];
-	memset(bits, 0, sizeof(bits));
-	for (int i = 0; i < 256; i++) bits[i] = (uint8_t)((s[i >> 3] >> (i & 7)) & 1);
+/* Compute wNAF with window width w (w in 2..8) using 64-bit word scanning. */
+static inline void compute_wnaf_w(int8_t out[257], const uint8_t s[32], unsigned w) {
+	uint64_t words[5];
+	memcpy(words, s, 32);
+	words[4] = 0;
 	memset(out, 0, 257);
-	for (int i = 0; i < 256;) {
-		if (bits[i] == 0) {
-			i++;
+
+	const int half = 1 << (w - 1);
+	const int full = 1 << w;
+	const uint64_t mask = (uint64_t)(full - 1);
+	unsigned i = 0;
+	while (i < 256) {
+		unsigned wi = i >> 6;
+		unsigned bi = i & 63;
+		uint64_t cur = words[wi] >> bi;
+		if (cur == 0) {
+			i = (wi + 1) << 6;
 			continue;
 		}
-		int val = 0;
-		for (int j = 0; j < 8 && (i + j) <= 256; j++) val |= (int)bits[i + j] << j;
-		if (val >= 128) {
-			val -= 256;
-			int p = i + 8;
-			while (p <= 256 && bits[p] == 1) {
-				bits[p] = 0;
-				p++;
+		if ((cur & 1ULL) == 0) {
+			i += (unsigned)__builtin_ctzll(cur);
+			continue;
+		}
+		uint64_t hi = (bi > 64u - w && wi < 4u) ? (words[wi + 1] << (64u - bi)) : 0;
+		int val = (int)((cur | hi) & mask);
+		if (val >= half) {
+			val -= full;
+			unsigned p = i + w;
+			if (p <= 256) {
+				unsigned pw = p >> 6;
+				uint64_t inc = 1ULL << (p & 63);
+				while (pw <= 4) {
+					uint64_t old = words[pw];
+					words[pw] = old + inc;
+					if (words[pw] >= old) break;
+					inc = 1;
+					pw++;
+				}
 			}
-			if (p <= 256) bits[p] = 1;
 		}
 		out[i] = (int8_t)val;
-		i += 8;
+		i += w;
 	}
-	if (bits[256]) out[256] = 1;
+	if (words[4] & 1ULL) out[256] = 1;
+}
+
+/* Compute wNAF with window width w=8 (digits in {0, +/-1, +/-3, ..., +/-127}). */
+static void compute_wnaf8(int8_t out[257], const uint8_t s[32]) {
+	compute_wnaf_w(out, s, 8);
 }
 
 typedef uint64_t fe4[4];
@@ -780,30 +803,7 @@ static int pt4_unpackneg(pt4_ext *r, const uint8_t p[32]) {
 
 /* Compute wNAF with window width w=5 (digits in {0, +/-1, +/-3, ..., +/-15}). */
 static void compute_wnaf5(int8_t out[257], const uint8_t s[32]) {
-	uint8_t bits[257];
-	memset(bits, 0, sizeof(bits));
-	for (int i = 0; i < 256; i++) bits[i] = (uint8_t)((s[i >> 3] >> (i & 7)) & 1);
-	memset(out, 0, 257);
-	for (int i = 0; i < 256;) {
-		if (bits[i] == 0) {
-			i++;
-			continue;
-		}
-		int val = 0;
-		for (int j = 0; j < 5 && (i + j) <= 256; j++) val |= (int)bits[i + j] << j;
-		if (val >= 16) {
-			val -= 32;
-			int p = i + 5;
-			while (p <= 256 && bits[p] == 1) {
-				bits[p] = 0;
-				p++;
-			}
-			if (p <= 256) bits[p] = 1;
-		}
-		out[i] = (int8_t)val;
-		i += 5;
-	}
-	if (bits[256]) out[256] = 1;
+	compute_wnaf_w(out, s, 5);
 }
 
 static int ed25519_verify_bmi2(const uint8_t sig[HW_ED25519_SIG_LEN], const uint8_t *msg, size_t msg_len,

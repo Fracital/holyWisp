@@ -40,125 +40,136 @@ FUNC_START SYM(hw_sha256_blocks_arm64_asm), 4
 	rev32	v7.16b, v7.16b
 	b.eq	LSYM(sha_single_block)
 
-	/* Multi-block fast path: keep K[0..47] resident in v18..v29 */
+	/* Multi-block fast path: save q8..q10 once to pin all 64 K constants
+	 * (K[0..55] in v18..v31, K[56..63] in v8..v9) and double-buffer w+K in v16/v10. */
+	stp	q8, q9, [sp, #-48]!
+	str	q10, [sp, #32]
 	ldp	q22, q23, [x3, #64]
 	ldp	q24, q25, [x3, #96]
 	ldp	q26, q27, [x3, #128]
 	ldp	q28, q29, [x3, #160]
 	ldp	q30, q31, [x3, #192]
+	ldp	q8, q9, [x3, #224]
 
 	.p2align 4
 LSYM(sha_block_loop):
 	mov	v2.16b, v0.16b
 	mov	v3.16b, v1.16b
-
-	/* Rounds 0..15 with interleaved message schedule */
 	add	v16.4s, v4.4s, v18.4s
+
+	/* Rounds 0..15 with lookahead w+K (alternating v16/v10) */
 	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v19.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-	add	v16.4s, v5.4s, v19.4s
 	sha256su0 v4.4s, v5.4s
+
 	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
 	add	v16.4s, v6.4s, v20.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
 	sha256su1 v4.4s, v6.4s, v7.4s
 	sha256su0 v5.4s, v6.4s
+
 	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v21.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-	add	v16.4s, v7.4s, v21.4s
 	sha256su1 v5.4s, v7.4s, v4.4s
 	sha256su0 v6.4s, v7.4s
+
 	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v4.4s, v22.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
 
 	/* Rounds 16..31 */
-	add	v16.4s, v4.4s, v22.4s
-	sha256su1 v6.4s, v4.4s, v5.4s
-	sha256su0 v7.4s, v4.4s
 	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v23.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-	add	v16.4s, v5.4s, v23.4s
 	sha256su1 v7.4s, v5.4s, v6.4s
 	sha256su0 v4.4s, v5.4s
+
 	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
 	add	v16.4s, v6.4s, v24.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
 	sha256su1 v4.4s, v6.4s, v7.4s
 	sha256su0 v5.4s, v6.4s
+
 	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v25.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-	add	v16.4s, v7.4s, v25.4s
 	sha256su1 v5.4s, v7.4s, v4.4s
 	sha256su0 v6.4s, v7.4s
+
 	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
+	add	v16.4s, v4.4s, v26.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
 
 	/* Rounds 32..47 */
-	add	v16.4s, v4.4s, v26.4s
-	sha256su1 v6.4s, v4.4s, v5.4s
-	sha256su0 v7.4s, v4.4s
 	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v27.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-	add	v16.4s, v5.4s, v27.4s
 	sha256su1 v7.4s, v5.4s, v6.4s
 	sha256su0 v4.4s, v5.4s
+
 	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
 	add	v16.4s, v6.4s, v28.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
 	sha256su1 v4.4s, v6.4s, v7.4s
 	sha256su0 v5.4s, v6.4s
+
 	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v29.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-	add	v16.4s, v7.4s, v29.4s
 	sha256su1 v5.4s, v7.4s, v4.4s
 	sha256su0 v6.4s, v7.4s
-	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
 
-	/* Rounds 48..63 — overlap load of K[56..63] and next block message words */
+	mov	v17.16b, v2.16b
 	add	v16.4s, v4.4s, v30.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
 	sha256su1 v6.4s, v4.4s, v5.4s
 	sha256su0 v7.4s, v4.4s
+
+	/* Rounds 48..63 — zero K reloads (K[56..63] pinned in v8..v9); load next block early */
 	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v31.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-
-	add	v16.4s, v5.4s, v31.4s
 	sha256su1 v7.4s, v5.4s, v6.4s
-	ldp	q30, q31, [x3, #224]
-	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
 
-	add	v16.4s, v6.4s, v30.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v6.4s, v8.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
 	ldp	q4, q5, [x1, #0]
 	rev32	v4.16b, v4.16b
 	rev32	v5.16b, v5.16b
+
 	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v9.4s
 	sha256h	q2, q3, v16.4s
 	sha256h2 q3, q17, v16.4s
-
-	add	v16.4s, v7.4s, v31.4s
 	ldp	q6, q7, [x1, #32]
 	add	x1, x1, #64
 	rev32	v6.16b, v6.16b
 	rev32	v7.16b, v7.16b
-	ldp	q30, q31, [x3, #192]
+
 	mov	v17.16b, v2.16b
-	sha256h	q2, q3, v16.4s
-	sha256h2 q3, q17, v16.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
 
 	add	v0.4s, v0.4s, v2.4s
 	add	v1.4s, v1.4s, v3.4s
@@ -166,9 +177,107 @@ LSYM(sha_block_loop):
 	subs	x2, x2, #1
 	b.ne	LSYM(sha_block_loop)
 
+	/* Last block (all 64 K constants already pinned in v18..v31, v8..v9) */
 	mov	v2.16b, v0.16b
 	mov	v3.16b, v1.16b
-	b	LSYM(sha_last_body)
+	add	v16.4s, v4.4s, v18.4s
+	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v19.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v6.4s, v20.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v21.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v4.4s, v22.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+
+	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v23.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v6.4s, v24.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v25.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v4.4s, v26.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+
+	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v27.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	sha256su0 v4.4s, v5.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v6.4s, v28.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v4.4s, v6.4s, v7.4s
+	sha256su0 v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v29.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	sha256su1 v5.4s, v7.4s, v4.4s
+	sha256su0 v6.4s, v7.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v4.4s, v30.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	sha256su1 v6.4s, v4.4s, v5.4s
+	sha256su0 v7.4s, v4.4s
+
+	mov	v17.16b, v2.16b
+	add	v10.4s, v5.4s, v31.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	sha256su1 v7.4s, v5.4s, v6.4s
+	mov	v17.16b, v2.16b
+	add	v16.4s, v6.4s, v8.4s
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+	mov	v17.16b, v2.16b
+	add	v10.4s, v7.4s, v9.4s
+	sha256h	q2, q3, v16.4s
+	sha256h2 q3, q17, v16.4s
+	mov	v17.16b, v2.16b
+	sha256h	q2, q3, v10.4s
+	sha256h2 q3, q17, v10.4s
+
+	add	v0.4s, v0.4s, v2.4s
+	add	v1.4s, v1.4s, v3.4s
+	stp	q0, q1, [x0]
+	ldr	q10, [sp, #32]
+	ldp	q8, q9, [sp], #48
+	ret
 
 LSYM(sha_single_block):
 	ldp	q22, q23, [x3, #64]

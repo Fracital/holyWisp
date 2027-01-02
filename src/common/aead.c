@@ -2346,11 +2346,19 @@ static void aes_hw_encrypt(const hw_aes128 *k, const uint8_t in[16], uint8_t out
 }
 
 static void gcm_hw_init(hw_aes128gcm *g) {
-	// Store H^1..H^8 in reflected little-endian order matching aes_gcm_arm64.S (offset 208).
+	// Store H'^1..H'^8 = (H^k << 1) mod (x^128 + x^127 + x^126 + x^121 + 1) in
+	// reflected order for 2-PMULL reduction in aes_gcm_arm64.S (offset 208),
+	// plus pre-XORed Karatsuba halves (lo ^ hi) in swapped pair order at offset 336
+	// so 2-block CLMUL_ACC2_PX loads {H'^(2j+2)_x, H'^(2j+1)_x} with zero ext.
 	uint64_t p[2] = {g->htable[0], g->htable[1]};
 	for (int i = 0; i < GCM_HW_WIDE; i++) {
-		g->htable[GCM_HW_POWERS + 2 * i] = p[1];
-		g->htable[GCM_HW_POWERS + 2 * i + 1] = p[0];
+		uint64_t hi = p[0], lo = p[1];
+		uint64_t m = 0ULL - (hi >> 63);
+		uint64_t s_hi = ((hi << 1) | (lo >> 63)) ^ (m & 0xc200000000000000ULL);
+		uint64_t s_lo = (lo << 1) ^ (m & 1ULL);
+		g->htable[GCM_HW_POWERS + 2 * i] = s_lo;
+		g->htable[GCM_HW_POWERS + 2 * i + 1] = s_hi;
+		g->htable[GCM_HW_POWERS + 16 + (i ^ 1)] = s_lo ^ s_hi;
 		ghash_mul(p, g->htable);
 	}
 }

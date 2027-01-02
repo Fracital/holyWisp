@@ -1147,8 +1147,8 @@ hw_x25519_bmi2:
 	vpaddq	\tmp, \dst, \dst
 .endm
 
-/* Parallel carry across 5 limbs in ymm registers. Requires ymm0 = MASK51.
- * Clobbers ymm23..ymm27, ymm31. */
+/* Parallel carry across 5 limbs in ymm registers. Requires zmm0 = MASK51, zmm1 = 19.
+ * Clobbers ymm23..ymm27. */
 .macro FE51_CARRY_YMM r0, r1, r2, r3, r4
 	vpsrlq	$51, \r0, %ymm23
 	vpsrlq	$51, \r1, %ymm24
@@ -1164,14 +1164,14 @@ hw_x25519_bmi2:
 	vpaddq	%ymm24, \r2, \r2
 	vpaddq	%ymm25, \r3, \r3
 	vpaddq	%ymm26, \r4, \r4
-	FE51_MUL19_YMM %ymm27, %ymm27, %ymm31
+	vpmullq	%ymm1, %ymm27, %ymm27
 	vpaddq	%ymm27, \r0, \r0
 .endm
 
 /* 4-way parallel 5x51-bit multiplication mod 2^255 - 19.
- * Inputs:  opA = ymm3..ymm7, opB = ymm8..ymm12, ymm0 = MASK51.
+ * Inputs:  opA = ymm3..ymm7, opB = ymm8..ymm12, ymm0 = MASK51, ymm1 = 19.
  * Outputs: ymm3..ymm7 (each limb <= 2^51 + 4863).
- * Clobbers: ymm3..ymm31. */
+ * Clobbers: ymm3..ymm30. */
 .macro FE51_MUL_4X
 	vpxorq	%ymm13, %ymm13, %ymm13
 	vpxorq	%ymm14, %ymm14, %ymm14
@@ -1261,31 +1261,31 @@ hw_x25519_bmi2:
 	 */
 	vpaddq	%ymm22, %ymm22, %ymm22
 	vpaddq	%ymm22, %ymm23, %ymm23
-	FE51_MUL19_YMM %ymm23, %ymm23, %ymm31
+	vpmullq	%ymm1, %ymm23, %ymm23
 	vpaddq	%ymm23, %ymm13, %ymm3
 
 	vpaddq	%ymm27, %ymm27, %ymm27
 	vpaddq	%ymm27, %ymm24, %ymm24
-	FE51_MUL19_YMM %ymm24, %ymm24, %ymm31
+	vpmullq	%ymm1, %ymm24, %ymm24
 	vpaddq	%ymm18, %ymm18, %ymm18
 	vpaddq	%ymm18, %ymm14, %ymm4
 	vpaddq	%ymm24, %ymm4, %ymm4
 
 	vpaddq	%ymm28, %ymm28, %ymm28
 	vpaddq	%ymm28, %ymm25, %ymm25
-	FE51_MUL19_YMM %ymm25, %ymm25, %ymm31
+	vpmullq	%ymm1, %ymm25, %ymm25
 	vpaddq	%ymm19, %ymm19, %ymm19
 	vpaddq	%ymm19, %ymm15, %ymm5
 	vpaddq	%ymm25, %ymm5, %ymm5
 
 	vpaddq	%ymm29, %ymm29, %ymm29
 	vpaddq	%ymm29, %ymm26, %ymm26
-	FE51_MUL19_YMM %ymm26, %ymm26, %ymm31
+	vpmullq	%ymm1, %ymm26, %ymm26
 	vpaddq	%ymm20, %ymm20, %ymm20
 	vpaddq	%ymm20, %ymm16, %ymm6
 	vpaddq	%ymm26, %ymm6, %ymm6
 
-	FE51_MUL19_YMM %ymm30, %ymm30, %ymm31
+	vpmullq	%ymm1, %ymm30, %ymm30
 	vpaddq	%ymm30, %ymm30, %ymm30
 	vpaddq	%ymm21, %ymm21, %ymm21
 	vpaddq	%ymm21, %ymm17, %ymm7
@@ -1446,10 +1446,20 @@ hw_x25519_avx512ifma:
 	movq	%r12, AV_STATE+128+16(%rsp)
 	movq	%rax, AV_STATE+128+24(%rsp)
 
-	/* Persistent constants in ymm0..ymm2 (full zmm0 for MASK51 in Round 3) */
+	/* Persistent constants in zmm0..zmm2 and zmm31 */
 	vpbroadcastq	.Lfe51_mask51(%rip), %zmm0
-	vpbroadcastq	.Lfe51_2p0(%rip), %ymm1
-	vpbroadcastq	.Lfe51_2p1(%rip), %ymm2
+	vpbroadcastq	.Lfe51_19(%rip), %zmm1
+	vpbroadcastq	.Lfe51_121666(%rip), %ymm2
+	vmovdqa64	.Lfe51_rotl1_idx(%rip), %zmm31
+
+	/* Detect public basepoint u == 9 (bit 255 already cleared in r8..r12). */
+	movq	%r8, %rax
+	xorq	$9, %rax
+	orq	%r9, %rax
+	orq	%r10, %rax
+	orq	%r11, %rax
+	orq	%r12, %rax
+	movq	%rax, %r14		/* r14 == 0 iff u == 9 */
 
 	/* Load constant masks for ZMM 5-lane x1 multiply (k1..k4 stay live) */
 	movl	$0x01, %eax
@@ -1461,8 +1471,17 @@ hw_x25519_avx512ifma:
 	movl	$0x0f, %eax
 	kmovd	%eax, %k4
 
+	/* Keep [x2, z2, x3, z3] resident in ymm3..ymm7 across all 255 iterations. */
+	vmovdqa64	AV_STATE+0(%rsp), %ymm3
+	vmovdqa64	AV_STATE+32(%rsp), %ymm4
+	vmovdqa64	AV_STATE+64(%rsp), %ymm5
+	vmovdqa64	AV_STATE+96(%rsp), %ymm6
+	vmovdqa64	AV_STATE+128(%rsp), %ymm7
+
 	movl	$254, %r12d		/* loop i = 254 downto 0 */
 	xorl	%r13d, %r13d		/* swap = 0 */
+	testq	%r14, %r14
+	jz	.Lav_loop_base9
 
 	.p2align 4
 .Lav_loop:
@@ -1480,20 +1499,15 @@ hw_x25519_avx512ifma:
 	negl	%edx			/* 0 or 0xffffffff */
 	kmovd	%edx, %k5		/* mask: 0x0f if swap else 0 */
 
-	/* Load state [x2, z2, x3, z3] into ymm3..ymm7 and apply branchless cswap */
-	vmovdqa64	AV_STATE+0(%rsp), %ymm3
+	/* Branchless cswap((x2, z2), (x3, z3)) in-register (ymm3..ymm7) */
 	vpermq		$0x4e, %ymm3, %ymm8
 	vpblendmq	%ymm8, %ymm3, %ymm3{%k5}
-	vmovdqa64	AV_STATE+32(%rsp), %ymm4
 	vpermq		$0x4e, %ymm4, %ymm9
 	vpblendmq	%ymm9, %ymm4, %ymm4{%k5}
-	vmovdqa64	AV_STATE+64(%rsp), %ymm5
 	vpermq		$0x4e, %ymm5, %ymm10
 	vpblendmq	%ymm10, %ymm5, %ymm5{%k5}
-	vmovdqa64	AV_STATE+96(%rsp), %ymm6
 	vpermq		$0x4e, %ymm6, %ymm11
 	vpblendmq	%ymm11, %ymm6, %ymm6{%k5}
-	vmovdqa64	AV_STATE+128(%rsp), %ymm7
 	vpermq		$0x4e, %ymm7, %ymm12
 	vpblendmq	%ymm12, %ymm7, %ymm7{%k5}
 
@@ -1509,11 +1523,11 @@ hw_x25519_avx512ifma:
 	vpsubq		\rz, \rx, \rx
 	vpblendmq	\rx, \rsum, \reg{%k5}
 .endm
-	FE51_ABCD_LANE %ymm3, %ymm8,  %ymm13, %ymm18, %ymm1
-	FE51_ABCD_LANE %ymm4, %ymm9,  %ymm14, %ymm19, %ymm2
-	FE51_ABCD_LANE %ymm5, %ymm10, %ymm15, %ymm20, %ymm2
-	FE51_ABCD_LANE %ymm6, %ymm11, %ymm16, %ymm21, %ymm2
-	FE51_ABCD_LANE %ymm7, %ymm12, %ymm17, %ymm22, %ymm2
+	FE51_ABCD_LANE %ymm3, %ymm8,  %ymm13, %ymm18, .Lfe51_2p0(%rip){1to4}
+	FE51_ABCD_LANE %ymm4, %ymm9,  %ymm14, %ymm19, .Lfe51_2p1(%rip){1to4}
+	FE51_ABCD_LANE %ymm5, %ymm10, %ymm15, %ymm20, .Lfe51_2p1(%rip){1to4}
+	FE51_ABCD_LANE %ymm6, %ymm11, %ymm16, %ymm21, .Lfe51_2p1(%rip){1to4}
+	FE51_ABCD_LANE %ymm7, %ymm12, %ymm17, %ymm22, .Lfe51_2p1(%rip){1to4}
 	FE51_CARRY_YMM %ymm3, %ymm4, %ymm5, %ymm6, %ymm7
 
 	/* Round 1: opA = [A, B, D, C] (0xb4), opB = [A, B, A, B] (0x44) */
@@ -1530,15 +1544,14 @@ hw_x25519_avx512ifma:
 	FE51_MUL_4X
 	/* Output R1 = ymm3..ymm7 = [AA, BB, DA, CB] */
 
-	/* Build opA2 = [AA, t1, t2, E] in ymm8..ymm12 and save BB in AV_STATE */
+	/* Build opA2 = [AA, t1, t2, E] in ymm8..ymm12 and keep BB in ymm18..ymm22 (zero spill!) */
 	movl	$0x02, %eax
 	kmovd	%eax, %k5
 	movl	$0x0c, %eax
 	kmovd	%eax, %k6
-.macro FE51_STAGE2_LANE r1, dst, t_a, t_b, t_s, tp, soff
+.macro FE51_STAGE2_LANE r1, dst, t_a, t_b, t_s, tp
 	vpermq		$0xa0, \r1, \t_a		/* [AA, AA, DA, DA] */
 	vpermq		$0xf5, \r1, \t_b		/* [BB, BB, CB, CB] */
-	vmovdqa64	\t_b, \soff(%rsp)		/* save BB in lanes 0,1 */
 	vpaddq		\t_b, \t_a, \t_s		/* sum: lane 2 = t1 */
 	vpaddq		\tp, \t_a, \t_a
 	vpsubq		\t_b, \t_a, \t_a		/* dif: lane 1 = E, lane 3 = t2 */
@@ -1547,53 +1560,47 @@ hw_x25519_avx512ifma:
 	vpblendmq	\t_s, \r1, \dst{%k5}		/* [AA, t1, _, _] */
 	vpblendmq	\t_a, \dst, \dst{%k6}		/* [AA, t1, t2, E] */
 .endm
-	FE51_STAGE2_LANE %ymm3, %ymm8,  %ymm13, %ymm18, %ymm23, %ymm1, AV_STATE+0
-	FE51_STAGE2_LANE %ymm4, %ymm9,  %ymm14, %ymm19, %ymm24, %ymm2, AV_STATE+32
-	FE51_STAGE2_LANE %ymm5, %ymm10, %ymm15, %ymm20, %ymm25, %ymm2, AV_STATE+64
-	FE51_STAGE2_LANE %ymm6, %ymm11, %ymm16, %ymm21, %ymm26, %ymm2, AV_STATE+96
-	FE51_STAGE2_LANE %ymm7, %ymm12, %ymm17, %ymm22, %ymm27, %ymm2, AV_STATE+128
+	FE51_STAGE2_LANE %ymm3, %ymm8,  %ymm13, %ymm18, %ymm23, .Lfe51_2p0(%rip){1to4}
+	FE51_STAGE2_LANE %ymm4, %ymm9,  %ymm14, %ymm19, %ymm24, .Lfe51_2p1(%rip){1to4}
+	FE51_STAGE2_LANE %ymm5, %ymm10, %ymm15, %ymm20, %ymm25, .Lfe51_2p1(%rip){1to4}
+	FE51_STAGE2_LANE %ymm6, %ymm11, %ymm16, %ymm21, %ymm26, .Lfe51_2p1(%rip){1to4}
+	FE51_STAGE2_LANE %ymm7, %ymm12, %ymm17, %ymm22, %ymm27, .Lfe51_2p1(%rip){1to4}
 	FE51_CARRY_YMM %ymm8, %ymm9, %ymm10, %ymm11, %ymm12
 
-	/* Compute t4 = BB + 121666 * E (using opA2 = ymm8..ymm12 where E is in lane 3). */
-	vpbroadcastq	.Lfe51_121666(%rip), %ymm28
+	/* Compute t4 = BB + 121666 * E (preserving BB in ymm18..ymm22, ymm2 = 121666). */
 .macro FE51_MUL_A24 src, lo, hi
 	vpxorq		\lo, \lo, \lo
 	vpxorq		\hi, \hi, \hi
-	vpmadd52luq	%ymm28, \src, \lo
-	vpmadd52huq	%ymm28, \src, \hi
+	vpmadd52luq	%ymm2, \src, \lo
+	vpmadd52huq	%ymm2, \src, \hi
 .endm
-	FE51_MUL_A24 %ymm8,  %ymm13, %ymm18
-	FE51_MUL_A24 %ymm9,  %ymm14, %ymm19
-	FE51_MUL_A24 %ymm10, %ymm15, %ymm20
-	FE51_MUL_A24 %ymm11, %ymm16, %ymm21
-	FE51_MUL_A24 %ymm12, %ymm17, %ymm22
+	FE51_MUL_A24 %ymm8,  %ymm13, %ymm23
+	FE51_MUL_A24 %ymm9,  %ymm14, %ymm24
+	FE51_MUL_A24 %ymm10, %ymm15, %ymm25
+	FE51_MUL_A24 %ymm11, %ymm16, %ymm26
+	FE51_MUL_A24 %ymm12, %ymm17, %ymm27
 
-	/* Combine lo_i + 2*hi_{i-1} (and 38*hi_4 -> lane 0) + BB (from AV_STATE lane 0) */
-	vpaddq	%ymm22, %ymm22, %ymm22
-	FE51_MUL19_YMM %ymm22, %ymm22, %ymm31
-	vpaddq	%ymm22, %ymm13, %ymm13
-	vpaddq	%ymm18, %ymm18, %ymm18
-	vpaddq	%ymm18, %ymm14, %ymm14
-	vpaddq	%ymm19, %ymm19, %ymm19
-	vpaddq	%ymm19, %ymm15, %ymm15
-	vpaddq	%ymm20, %ymm20, %ymm20
-	vpaddq	%ymm20, %ymm16, %ymm16
-	vpaddq	%ymm21, %ymm21, %ymm21
-	vpaddq	%ymm21, %ymm17, %ymm17
+	/* Combine lo_i + 2*hi_{i-1} (and 38*hi_4 -> lane 0) + BB (broadcast from ymm18..22) */
+	vpmullq	%ymm1, %ymm27, %ymm27
+	vpaddq	%ymm27, %ymm27, %ymm27
+	vpaddq	%ymm27, %ymm13, %ymm13
+	vpaddq	%ymm23, %ymm23, %ymm23
+	vpaddq	%ymm23, %ymm14, %ymm14
+	vpaddq	%ymm24, %ymm24, %ymm24
+	vpaddq	%ymm24, %ymm15, %ymm15
+	vpaddq	%ymm25, %ymm25, %ymm25
+	vpaddq	%ymm25, %ymm16, %ymm16
+	vpaddq	%ymm26, %ymm26, %ymm26
+	vpaddq	%ymm26, %ymm17, %ymm17
 
-	vmovdqa64	AV_STATE+0(%rsp), %ymm18
 	vpermq		$0x00, %ymm18, %ymm18
 	vpaddq		%ymm18, %ymm13, %ymm13
-	vmovdqa64	AV_STATE+32(%rsp), %ymm19
 	vpermq		$0x00, %ymm19, %ymm19
 	vpaddq		%ymm19, %ymm14, %ymm14
-	vmovdqa64	AV_STATE+64(%rsp), %ymm20
 	vpermq		$0x00, %ymm20, %ymm20
 	vpaddq		%ymm20, %ymm15, %ymm15
-	vmovdqa64	AV_STATE+96(%rsp), %ymm21
 	vpermq		$0x00, %ymm21, %ymm21
 	vpaddq		%ymm21, %ymm16, %ymm16
-	vmovdqa64	AV_STATE+128(%rsp), %ymm22
 	vpermq		$0x00, %ymm22, %ymm22
 	vpaddq		%ymm22, %ymm17, %ymm17
 	FE51_CARRY_YMM %ymm13, %ymm14, %ymm15, %ymm16, %ymm17
@@ -1617,27 +1624,42 @@ hw_x25519_avx512ifma:
 	/* Output R2 = ymm3..ymm7 = [x2_new, x3_new, t3, z2_new] */
 
 	/* Round 3: z3_new = x1 * t3 in 5-lane ZMM (18 vpmadd52 ops).
-	 * First save [x2_new, z2_new, x3_new, _] into AV_STATE (vpermq $0x9c). */
-	vpxorq	%zmm13, %zmm13, %zmm13	/* lo_main */
-	vpxorq	%zmm14, %zmm14, %zmm14	/* hi_main */
-	vpxorq	%zmm15, %zmm15, %zmm15	/* lo_wrap */
-	vpxorq	%zmm16, %zmm16, %zmm16	/* hi_wrap */
+	 * Split into two independent accumulator chains (i=0,1,2 and i=3,4) to halve RAW latency.
+	 * Permute ymm3..ymm7 in-place to [x2_new, z2_new, x3_new, _] (ZERO AV_STATE spills!). */
+	vpxorq	%zmm13, %zmm13, %zmm13	/* lo_main A */
+	vpxorq	%zmm14, %zmm14, %zmm14	/* hi_main A */
+	vpxorq	%zmm15, %zmm15, %zmm15	/* lo_wrap A */
+	vpxorq	%zmm16, %zmm16, %zmm16	/* hi_wrap A */
+	vpxorq	%zmm21, %zmm21, %zmm21	/* lo_main B */
+	vpxorq	%zmm22, %zmm22, %zmm22	/* hi_main B */
+	vpxorq	%zmm23, %zmm23, %zmm23	/* lo_wrap B */
+	vpxorq	%zmm24, %zmm24, %zmm24	/* hi_wrap B */
 
 	/* i = 0: all 5 lanes in main (no wrap) */
-	vpermq		$0x9c, %ymm3, %ymm17
-	vmovdqa64	%ymm17, AV_STATE+0(%rsp)
 	vextracti64x2	$1, %ymm3, %xmm18
+	vpermq		$0x9c, %ymm3, %ymm3
 	vpbroadcastq	%xmm18, %zmm18
 	vmovdqa64	AV_X1R+0(%rsp), %zmm19
 	vpmadd52luq	%zmm19, %zmm18, %zmm13
 	vpmadd52huq	%zmm19, %zmm18, %zmm14
 
-	/* i = 1: wrap k1 = 0x01, main k5 = 0x1e */
+	/* i = 3: wrap k3 = 0x07, main k5 = 0x18 (chain B) */
+	movl		$0x18, %eax
+	kmovd		%eax, %k5
+	vextracti64x2	$1, %ymm6, %xmm20
+	vpermq		$0x9c, %ymm6, %ymm6
+	vpbroadcastq	%xmm20, %zmm20
+	vmovdqa64	AV_X1R+192(%rsp), %zmm25
+	vpmadd52luq	%zmm25, %zmm20, %zmm21{%k5}
+	vpmadd52huq	%zmm25, %zmm20, %zmm22{%k5}
+	vpmadd52luq	%zmm25, %zmm20, %zmm23{%k3}
+	vpmadd52huq	%zmm25, %zmm20, %zmm24{%k3}
+
+	/* i = 1: wrap k1 = 0x01, main k5 = 0x1e (chain A) */
 	movl		$0x1e, %eax
 	kmovd		%eax, %k5
-	vpermq		$0x9c, %ymm4, %ymm17
-	vmovdqa64	%ymm17, AV_STATE+32(%rsp)
 	vextracti64x2	$1, %ymm4, %xmm18
+	vpermq		$0x9c, %ymm4, %ymm4
 	vpbroadcastq	%xmm18, %zmm18
 	vmovdqa64	AV_X1R+64(%rsp), %zmm19
 	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
@@ -1645,12 +1667,23 @@ hw_x25519_avx512ifma:
 	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k1}
 	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k1}
 
-	/* i = 2: wrap k2 = 0x03, main k5 = 0x1c */
+	/* i = 4: wrap k4 = 0x0f, main k5 = 0x10 (chain B) */
+	movl		$0x10, %eax
+	kmovd		%eax, %k5
+	vextracti64x2	$1, %ymm7, %xmm20
+	vpermq		$0x9c, %ymm7, %ymm7
+	vpbroadcastq	%xmm20, %zmm20
+	vmovdqa64	AV_X1R+256(%rsp), %zmm25
+	vpmadd52luq	%zmm25, %zmm20, %zmm21{%k5}
+	vpmadd52huq	%zmm25, %zmm20, %zmm22{%k5}
+	vpmadd52luq	%zmm25, %zmm20, %zmm23{%k4}
+	vpmadd52huq	%zmm25, %zmm20, %zmm24{%k4}
+
+	/* i = 2: wrap k2 = 0x03, main k5 = 0x1c (chain A) */
 	movl		$0x1c, %eax
 	kmovd		%eax, %k5
-	vpermq		$0x9c, %ymm5, %ymm17
-	vmovdqa64	%ymm17, AV_STATE+64(%rsp)
 	vextracti64x2	$1, %ymm5, %xmm18
+	vpermq		$0x9c, %ymm5, %ymm5
 	vpbroadcastq	%xmm18, %zmm18
 	vmovdqa64	AV_X1R+128(%rsp), %zmm19
 	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
@@ -1658,102 +1691,193 @@ hw_x25519_avx512ifma:
 	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k2}
 	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k2}
 
-	/* i = 3: wrap k3 = 0x07, main k5 = 0x18 */
-	movl		$0x18, %eax
-	kmovd		%eax, %k5
-	vpermq		$0x9c, %ymm6, %ymm17
-	vmovdqa64	%ymm17, AV_STATE+96(%rsp)
-	vextracti64x2	$1, %ymm6, %xmm18
-	vpbroadcastq	%xmm18, %zmm18
-	vmovdqa64	AV_X1R+192(%rsp), %zmm19
-	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
-	vpmadd52huq	%zmm19, %zmm18, %zmm14{%k5}
-	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k3}
-	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k3}
+	/* Merge chain A + chain B */
+	vpaddq	%zmm21, %zmm13, %zmm13
+	vpaddq	%zmm22, %zmm14, %zmm14
+	vpaddq	%zmm23, %zmm15, %zmm15
+	vpaddq	%zmm24, %zmm16, %zmm16
 
-	/* i = 4: wrap k4 = 0x0f, main k5 = 0x10 */
-	movl		$0x10, %eax
-	kmovd		%eax, %k5
-	vpermq		$0x9c, %ymm7, %ymm17
-	vmovdqa64	%ymm17, AV_STATE+128(%rsp)
-	vextracti64x2	$1, %ymm7, %xmm18
-	vpbroadcastq	%xmm18, %zmm18
-	vmovdqa64	AV_X1R+256(%rsp), %zmm19
-	vpmadd52luq	%zmm19, %zmm18, %zmm13{%k5}
-	vpmadd52huq	%zmm19, %zmm18, %zmm14{%k5}
-	vpmadd52luq	%zmm19, %zmm18, %zmm15{%k4}
-	vpmadd52huq	%zmm19, %zmm18, %zmm16{%k4}
-
-	/* Fold ZMM 5-lane result:
+	/* Fold ZMM 5-lane result using vpmullq by 19 (zmm1 = 19, zmm31 = rotl1_idx):
 	 *   s = lo_main + 19*lo_wrap + rotl1(2*hi_main + 38*hi_wrap)
-	 * where lane 4 of hi_main wraps into lane 0 with factor 38 (= 19*2).
 	 */
-	vpsllq	$1, %zmm15, %zmm17
-	vpaddq	%zmm15, %zmm17, %zmm18
-	vpsllq	$4, %zmm15, %zmm17
-	vpaddq	%zmm17, %zmm18, %zmm18		/* 19 * lo_wrap */
+	vpmullq	%zmm1, %zmm15, %zmm18
 	vpaddq	%zmm18, %zmm13, %zmm13		/* lo_main + 19*lo_wrap */
 
-	vpsllq	$1, %zmm16, %zmm17
-	vpaddq	%zmm16, %zmm17, %zmm18
-	vpsllq	$4, %zmm16, %zmm17
-	vpaddq	%zmm17, %zmm18, %zmm18		/* 19 * hi_wrap */
+	vpmullq	%zmm1, %zmm16, %zmm18
 	vpaddq	%zmm18, %zmm14, %zmm14		/* hi_main + 19*hi_wrap */
 	vpaddq	%zmm14, %zmm14, %zmm14		/* 2 * (hi_main + 19*hi_wrap) */
 
-	vmovdqa64	.Lfe51_rotl1_idx(%rip), %zmm20
-	vpermq		%zmm14, %zmm20, %zmm14		/* lane 4 -> lane 0, shift left 1 */
-	/* Multiply lane 0 (wrapped hi_main[4]) by 19 */
-	vpsllq		$1, %zmm14, %zmm17
-	vpaddq		%zmm14, %zmm17, %zmm18
-	vpsllq		$4, %zmm14, %zmm17
-	vpaddq		%zmm17, %zmm18, %zmm18
-	vpblendmq	%zmm18, %zmm14, %zmm14{%k1}
+	vpermq		%zmm14, %zmm31, %zmm14		/* lane 4 -> lane 0, shift left 1 */
+	vpmullq		%zmm1, %zmm14, %zmm14{%k1}	/* lane 0 *= 19 (in-place!) */
 	vpaddq		%zmm14, %zmm13, %zmm13
 
 	/* Parallel carry across 5 lanes in ZMM */
 	vpsrlq		$51, %zmm13, %zmm14
 	vpandq		%zmm0, %zmm13, %zmm13
-	vpermq		%zmm14, %zmm20, %zmm14
-	vpsllq		$1, %zmm14, %zmm17
-	vpaddq		%zmm14, %zmm17, %zmm18
-	vpsllq		$4, %zmm14, %zmm17
-	vpaddq		%zmm17, %zmm18, %zmm18
-	vpblendmq	%zmm18, %zmm14, %zmm14{%k1}
+	vpermq		%zmm14, %zmm31, %zmm14
+	vpmullq		%zmm1, %zmm14, %zmm14{%k1}
 	vpaddq		%zmm14, %zmm13, %zmm13
 
-	/* Store z3_new limbs into lane 3 (offset +24) of AV_STATE[0..4] */
-	vmovq		%xmm13, AV_STATE+0+24(%rsp)
-	vpextrq		$1, %xmm13, AV_STATE+32+24(%rsp)
+	/* Blend z3_new lanes 0..4 directly into lane 3 (%k6 = 0x08) of ymm3..ymm7! */
+	vpbroadcastq	%xmm13, %ymm3{%k6}
+	vpermq		$0x55, %ymm13, %ymm4{%k6}
 	vextracti64x2	$1, %zmm13, %xmm14
-	vmovq		%xmm14, AV_STATE+64+24(%rsp)
-	vpextrq		$1, %xmm14, AV_STATE+96+24(%rsp)
+	vpbroadcastq	%xmm14, %ymm5{%k6}
+	vpermq		$0x55, %ymm14, %ymm6{%k6}
 	vextracti64x2	$2, %zmm13, %xmm14
-	vmovq		%xmm14, AV_STATE+128+24(%rsp)
+	vpbroadcastq	%xmm14, %ymm7{%k6}
 
 	decl	%r12d
 	jns	.Lav_loop
+	jmp	.Lav_loop_done
 
-	/* Final cswap((x2, z2), (x3, z3), prev_swap) */
+	/* Fast constant-time ladder for public basepoint u == 9:
+	 * replaces Round 3's 18-op ZMM multiply with z3_new = (t3 << 3) + t3 (YMM only!). */
+	.p2align 4
+.Lav_loop_base9:
+	movl	%r12d, %ecx
+	movl	%ecx, %eax
+	shrl	$3, %eax
+	movzbl	AV_K(%rsp, %rax, 1), %eax
+	andl	$7, %ecx
+	shrl	%cl, %eax
+	andl	$1, %eax
+	movl	%eax, %edx
+	xorl	%r13d, %edx
+	movl	%eax, %r13d
+	negl	%edx
+	kmovd	%edx, %k5
+
+	vpermq		$0x4e, %ymm3, %ymm8
+	vpblendmq	%ymm8, %ymm3, %ymm3{%k5}
+	vpermq		$0x4e, %ymm4, %ymm9
+	vpblendmq	%ymm9, %ymm4, %ymm4{%k5}
+	vpermq		$0x4e, %ymm5, %ymm10
+	vpblendmq	%ymm10, %ymm5, %ymm5{%k5}
+	vpermq		$0x4e, %ymm6, %ymm11
+	vpblendmq	%ymm11, %ymm6, %ymm6{%k5}
+	vpermq		$0x4e, %ymm7, %ymm12
+	vpblendmq	%ymm12, %ymm7, %ymm7{%k5}
+
+	movl	$0x0a, %eax
+	kmovd	%eax, %k5
+	FE51_ABCD_LANE %ymm3, %ymm8,  %ymm13, %ymm18, .Lfe51_2p0(%rip){1to4}
+	FE51_ABCD_LANE %ymm4, %ymm9,  %ymm14, %ymm19, .Lfe51_2p1(%rip){1to4}
+	FE51_ABCD_LANE %ymm5, %ymm10, %ymm15, %ymm20, .Lfe51_2p1(%rip){1to4}
+	FE51_ABCD_LANE %ymm6, %ymm11, %ymm16, %ymm21, .Lfe51_2p1(%rip){1to4}
+	FE51_ABCD_LANE %ymm7, %ymm12, %ymm17, %ymm22, .Lfe51_2p1(%rip){1to4}
+	FE51_CARRY_YMM %ymm3, %ymm4, %ymm5, %ymm6, %ymm7
+
+	vpermq	$0x44, %ymm3, %ymm8
+	vpermq	$0xb4, %ymm3, %ymm3
+	vpermq	$0x44, %ymm4, %ymm9
+	vpermq	$0xb4, %ymm4, %ymm4
+	vpermq	$0x44, %ymm5, %ymm10
+	vpermq	$0xb4, %ymm5, %ymm5
+	vpermq	$0x44, %ymm6, %ymm11
+	vpermq	$0xb4, %ymm6, %ymm6
+	vpermq	$0x44, %ymm7, %ymm12
+	vpermq	$0xb4, %ymm7, %ymm7
+	FE51_MUL_4X
+
+	movl	$0x02, %eax
+	kmovd	%eax, %k5
+	movl	$0x0c, %eax
+	kmovd	%eax, %k6
+	FE51_STAGE2_LANE %ymm3, %ymm8,  %ymm13, %ymm18, %ymm23, .Lfe51_2p0(%rip){1to4}
+	FE51_STAGE2_LANE %ymm4, %ymm9,  %ymm14, %ymm19, %ymm24, .Lfe51_2p1(%rip){1to4}
+	FE51_STAGE2_LANE %ymm5, %ymm10, %ymm15, %ymm20, %ymm25, .Lfe51_2p1(%rip){1to4}
+	FE51_STAGE2_LANE %ymm6, %ymm11, %ymm16, %ymm21, %ymm26, .Lfe51_2p1(%rip){1to4}
+	FE51_STAGE2_LANE %ymm7, %ymm12, %ymm17, %ymm22, %ymm27, .Lfe51_2p1(%rip){1to4}
+	FE51_CARRY_YMM %ymm8, %ymm9, %ymm10, %ymm11, %ymm12
+
+	FE51_MUL_A24 %ymm8,  %ymm13, %ymm23
+	FE51_MUL_A24 %ymm9,  %ymm14, %ymm24
+	FE51_MUL_A24 %ymm10, %ymm15, %ymm25
+	FE51_MUL_A24 %ymm11, %ymm16, %ymm26
+	FE51_MUL_A24 %ymm12, %ymm17, %ymm27
+
+	vpmullq	%ymm1, %ymm27, %ymm27
+	vpaddq	%ymm27, %ymm27, %ymm27
+	vpaddq	%ymm27, %ymm13, %ymm13
+	vpaddq	%ymm23, %ymm23, %ymm23
+	vpaddq	%ymm23, %ymm14, %ymm14
+	vpaddq	%ymm24, %ymm24, %ymm24
+	vpaddq	%ymm24, %ymm15, %ymm15
+	vpaddq	%ymm25, %ymm25, %ymm25
+	vpaddq	%ymm25, %ymm16, %ymm16
+	vpaddq	%ymm26, %ymm26, %ymm26
+	vpaddq	%ymm26, %ymm17, %ymm17
+
+	vpermq		$0x00, %ymm18, %ymm18
+	vpaddq		%ymm18, %ymm13, %ymm13
+	vpermq		$0x00, %ymm19, %ymm19
+	vpaddq		%ymm19, %ymm14, %ymm14
+	vpermq		$0x00, %ymm20, %ymm20
+	vpaddq		%ymm20, %ymm15, %ymm15
+	vpermq		$0x00, %ymm21, %ymm21
+	vpaddq		%ymm21, %ymm16, %ymm16
+	vpermq		$0x00, %ymm22, %ymm22
+	vpaddq		%ymm22, %ymm17, %ymm17
+	FE51_CARRY_YMM %ymm13, %ymm14, %ymm15, %ymm16, %ymm17
+
+	movl	$0x01, %eax
+	kmovd	%eax, %k5
+	movl	$0x08, %eax
+	kmovd	%eax, %k6
+	FE51_PACK_R2 %ymm8,  %ymm3, %ymm18, %ymm13
+	FE51_PACK_R2 %ymm9,  %ymm4, %ymm19, %ymm14
+	FE51_PACK_R2 %ymm10, %ymm5, %ymm20, %ymm15
+	FE51_PACK_R2 %ymm11, %ymm6, %ymm21, %ymm16
+	FE51_PACK_R2 %ymm12, %ymm7, %ymm22, %ymm17
+	FE51_MUL_4X
+	/* Output R2 = ymm3..ymm7 = [x2_new, x3_new, t3, z2_new] */
+
+	/* z3_new = 9 * t3 (lane 2), carry in YMM, blend into lane 3 (%k6 = 0x08)! */
+	vpsllq	$3, %ymm3, %ymm13
+	vpaddq	%ymm3, %ymm13, %ymm13
+	vpermq	$0x9c, %ymm3, %ymm3
+	vpsllq	$3, %ymm4, %ymm14
+	vpaddq	%ymm4, %ymm14, %ymm14
+	vpermq	$0x9c, %ymm4, %ymm4
+	vpsllq	$3, %ymm5, %ymm15
+	vpaddq	%ymm5, %ymm15, %ymm15
+	vpermq	$0x9c, %ymm5, %ymm5
+	vpsllq	$3, %ymm6, %ymm16
+	vpaddq	%ymm6, %ymm16, %ymm16
+	vpermq	$0x9c, %ymm6, %ymm6
+	vpsllq	$3, %ymm7, %ymm17
+	vpaddq	%ymm7, %ymm17, %ymm17
+	vpermq	$0x9c, %ymm7, %ymm7
+
+	FE51_CARRY_YMM %ymm13, %ymm14, %ymm15, %ymm16, %ymm17
+
+	vpermq	$0xaa, %ymm13, %ymm3{%k6}
+	vpermq	$0xaa, %ymm14, %ymm4{%k6}
+	vpermq	$0xaa, %ymm15, %ymm5{%k6}
+	vpermq	$0xaa, %ymm16, %ymm6{%k6}
+	vpermq	$0xaa, %ymm17, %ymm7{%k6}
+
+	decl	%r12d
+	jns	.Lav_loop_base9
+
+.Lav_loop_done:
+
+	/* Final cswap((x2, z2), (x3, z3), prev_swap) in-register, then store once */
 	negl	%r13d
 	kmovd	%r13d, %k5
-	vmovdqa64	AV_STATE+0(%rsp), %ymm3
 	vpermq		$0x4e, %ymm3, %ymm8
 	vpblendmq	%ymm8, %ymm3, %ymm3{%k5}
 	vmovdqa64	%ymm3, AV_STATE+0(%rsp)
-	vmovdqa64	AV_STATE+32(%rsp), %ymm4
 	vpermq		$0x4e, %ymm4, %ymm9
 	vpblendmq	%ymm9, %ymm4, %ymm4{%k5}
 	vmovdqa64	%ymm4, AV_STATE+32(%rsp)
-	vmovdqa64	AV_STATE+64(%rsp), %ymm5
 	vpermq		$0x4e, %ymm5, %ymm10
 	vpblendmq	%ymm10, %ymm5, %ymm5{%k5}
 	vmovdqa64	%ymm5, AV_STATE+64(%rsp)
-	vmovdqa64	AV_STATE+96(%rsp), %ymm6
 	vpermq		$0x4e, %ymm6, %ymm11
 	vpblendmq	%ymm11, %ymm6, %ymm6{%k5}
 	vmovdqa64	%ymm6, AV_STATE+96(%rsp)
-	vmovdqa64	AV_STATE+128(%rsp), %ymm7
 	vpermq		$0x4e, %ymm7, %ymm12
 	vpblendmq	%ymm12, %ymm7, %ymm7{%k5}
 	vmovdqa64	%ymm7, AV_STATE+128(%rsp)
@@ -2062,6 +2186,8 @@ hw_x25519_avx512ifma:
 	.quad	0x000ffffffffffffe	/* 2 * (2^51 - 1) */
 .Lfe51_121666:
 	.quad	121666
+.Lfe51_19:
+	.quad	19
 
 #endif /* __x86_64__ && __linux__ */
 
