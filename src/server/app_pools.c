@@ -263,8 +263,31 @@ static const hw_app_redis_ops K_APP_REDIS_OPS = {
     .cmd_json = ar_cmd_json,
 };
 
+typedef struct redis_cache_entry {
+	char *url;
+	hw_app_redis *r;
+	size_t refs;
+} redis_cache_entry;
+
+static pthread_mutex_t g_redis_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+static redis_cache_entry *g_redis_cache = NULL;
+static size_t g_redis_cache_count = 0;
+static size_t g_redis_cache_cap = 0;
+
 hw_app_redis *hw_app_redis_adapter_new(const char *url) {
 	if (!url || !url[0]) return NULL;
+
+	pthread_mutex_lock(&g_redis_cache_mu);
+	for (size_t i = 0; i < g_redis_cache_count; i++) {
+		if (strcmp(g_redis_cache[i].url, url) == 0) {
+			g_redis_cache[i].refs++;
+			hw_app_redis *cached = g_redis_cache[i].r;
+			pthread_mutex_unlock(&g_redis_cache_mu);
+			return cached;
+		}
+	}
+	pthread_mutex_unlock(&g_redis_cache_mu);
+
 	hw_redis_config rcfg;
 	hw_redis_config_defaults(&rcfg);
 	if (hw_redis_parse_url(url, &rcfg) != 0) return NULL;
@@ -272,7 +295,9 @@ hw_app_redis *hw_app_redis_adapter_new(const char *url) {
 	if (!rc) return NULL;
 	app_redis_impl *impl = calloc(1, sizeof(*impl));
 	hw_app_redis *r = calloc(1, sizeof(*r));
-	if (!impl || !r) {
+	char *url_dup = strdup(url);
+	if (!impl || !r || !url_dup) {
+		free(url_dup);
 		free(impl);
 		free(r);
 		hw_redis_free(rc);
@@ -282,11 +307,86 @@ hw_app_redis *hw_app_redis_adapter_new(const char *url) {
 	r->impl = impl;
 	r->ops = &K_APP_REDIS_OPS;
 	r->owns_impl = 0; // modules borrow this pool; host owns lifetime
+
+	pthread_mutex_lock(&g_redis_cache_mu);
+	for (size_t i = 0; i < g_redis_cache_count; i++) {
+		if (strcmp(g_redis_cache[i].url, url) == 0) {
+			g_redis_cache[i].refs++;
+			hw_app_redis *cached = g_redis_cache[i].r;
+			pthread_mutex_unlock(&g_redis_cache_mu);
+			free(url_dup);
+			ar_destroy(r->impl);
+			free(r);
+			return cached;
+		}
+	}
+	if (g_redis_cache_count == g_redis_cache_cap) {
+		size_t ncap = g_redis_cache_cap ? g_redis_cache_cap * 2 : 4;
+		redis_cache_entry *ne = realloc(g_redis_cache, ncap * sizeof(*ne));
+		if (!ne) {
+			pthread_mutex_unlock(&g_redis_cache_mu);
+			free(url_dup);
+			ar_destroy(r->impl);
+			free(r);
+			return NULL;
+		}
+		g_redis_cache = ne;
+		g_redis_cache_cap = ncap;
+	}
+	g_redis_cache[g_redis_cache_count].url = url_dup;
+	g_redis_cache[g_redis_cache_count].r = r;
+	g_redis_cache[g_redis_cache_count].refs = 1;
+	g_redis_cache_count++;
+	pthread_mutex_unlock(&g_redis_cache_mu);
 	return r;
+}
+
+int hw_app_redis_adapter_retain(hw_app_redis *r) {
+	if (!r) return 0;
+	pthread_mutex_lock(&g_redis_cache_mu);
+	for (size_t i = 0; i < g_redis_cache_count; i++) {
+		if (g_redis_cache[i].r == r) {
+			g_redis_cache[i].refs++;
+			pthread_mutex_unlock(&g_redis_cache_mu);
+			return 1;
+		}
+	}
+	pthread_mutex_unlock(&g_redis_cache_mu);
+	return 0;
+}
+
+int hw_app_redis_adapter_is_last(const hw_app_redis *r) {
+	if (!r) return 1;
+	pthread_mutex_lock(&g_redis_cache_mu);
+	for (size_t i = 0; i < g_redis_cache_count; i++) {
+		if (g_redis_cache[i].r == r) {
+			int last = (g_redis_cache[i].refs <= 1);
+			pthread_mutex_unlock(&g_redis_cache_mu);
+			return last;
+		}
+	}
+	pthread_mutex_unlock(&g_redis_cache_mu);
+	return 1;
 }
 
 void hw_app_redis_adapter_free(hw_app_redis *r) {
 	if (!r) return;
+	char *url_free = NULL;
+	pthread_mutex_lock(&g_redis_cache_mu);
+	for (size_t i = 0; i < g_redis_cache_count; i++) {
+		if (g_redis_cache[i].r == r) {
+			if (g_redis_cache[i].refs > 1) {
+				g_redis_cache[i].refs--;
+				pthread_mutex_unlock(&g_redis_cache_mu);
+				return;
+			}
+			url_free = g_redis_cache[i].url;
+			g_redis_cache[i] = g_redis_cache[--g_redis_cache_count];
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_redis_cache_mu);
+	free(url_free);
 	if (r->impl) ar_destroy(r->impl);
 	free(r);
 }
@@ -504,8 +604,33 @@ static const hw_app_pg_ops K_APP_PG_OPS = {
     .release_conn = ap_release_conn,
 };
 
+typedef struct pg_cache_entry {
+	char *dsn;
+	size_t max_conns;
+	hw_app_pg_pool *p;
+	size_t refs;
+} pg_cache_entry;
+
+static pthread_mutex_t g_pg_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+static pg_cache_entry *g_pg_cache = NULL;
+static size_t g_pg_cache_count = 0;
+static size_t g_pg_cache_cap = 0;
+
 hw_app_pg_pool *hw_app_pg_pool_new(const char *dsn, size_t max_conns) {
 	if (!dsn || !dsn[0]) return NULL;
+	size_t eff_max = (max_conns > 0 && max_conns <= PG_MAX_POOL_CAP) ? max_conns : 8;
+
+	pthread_mutex_lock(&g_pg_cache_mu);
+	for (size_t i = 0; i < g_pg_cache_count; i++) {
+		if (g_pg_cache[i].max_conns == eff_max && strcmp(g_pg_cache[i].dsn, dsn) == 0) {
+			g_pg_cache[i].refs++;
+			hw_app_pg_pool *cached = g_pg_cache[i].p;
+			pthread_mutex_unlock(&g_pg_cache_mu);
+			return cached;
+		}
+	}
+	pthread_mutex_unlock(&g_pg_cache_mu);
+
 	static const char *const libs[] = {"libpq.so.5", "libpq.so", "libpq.5.dylib", "libpq.dylib"};
 	void *dl = NULL;
 	for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
@@ -518,7 +643,9 @@ hw_app_pg_pool *hw_app_pg_pool_new(const char *dsn, size_t max_conns) {
 	}
 	app_pg_impl *pg = calloc(1, sizeof(*pg));
 	hw_app_pg_pool *pool = calloc(1, sizeof(*pool));
-	if (!pg || !pool) {
+	char *dsn_dup = strdup(dsn);
+	if (!pg || !pool || !dsn_dup) {
+		free(dsn_dup);
 		free(pg);
 		free(pool);
 		dlclose(dl);
@@ -532,6 +659,7 @@ hw_app_pg_pool *hw_app_pg_pool_new(const char *dsn, size_t max_conns) {
 	    load_pq_sym(dl, "PQgetisnull", &pg->getisnull) != 0 || load_pq_sym(dl, "PQclear", &pg->clear) != 0 ||
 	    load_pq_sym(dl, "PQfinish", &pg->finish) != 0 || load_pq_sym(dl, "PQerrorMessage", &pg->error_msg) != 0) {
 		HW_WARN("app", "libpq missing required symbols; host->pg disabled");
+		free(dsn_dup);
 		free(pg);
 		free(pool);
 		dlclose(dl);
@@ -539,15 +667,77 @@ hw_app_pg_pool *hw_app_pg_pool_new(const char *dsn, size_t max_conns) {
 	}
 	snprintf(pg->dsn, sizeof(pg->dsn), "%s", dsn);
 	pthread_mutex_init(&pg->mu, NULL);
-	pg->max_conns = (max_conns > 0 && max_conns <= PG_MAX_POOL_CAP) ? max_conns : 8;
+	pg->max_conns = eff_max;
 	pool->impl = pg;
 	pool->ops = &K_APP_PG_OPS;
 	pool->owns_impl = 0; // modules borrow this pool; host owns lifetime
+
+	pthread_mutex_lock(&g_pg_cache_mu);
+	for (size_t i = 0; i < g_pg_cache_count; i++) {
+		if (g_pg_cache[i].max_conns == eff_max && strcmp(g_pg_cache[i].dsn, dsn) == 0) {
+			g_pg_cache[i].refs++;
+			hw_app_pg_pool *cached = g_pg_cache[i].p;
+			pthread_mutex_unlock(&g_pg_cache_mu);
+			free(dsn_dup);
+			ap_destroy(pool->impl);
+			free(pool);
+			return cached;
+		}
+	}
+	if (g_pg_cache_count == g_pg_cache_cap) {
+		size_t ncap = g_pg_cache_cap ? g_pg_cache_cap * 2 : 4;
+		pg_cache_entry *ne = realloc(g_pg_cache, ncap * sizeof(*ne));
+		if (!ne) {
+			pthread_mutex_unlock(&g_pg_cache_mu);
+			free(dsn_dup);
+			ap_destroy(pool->impl);
+			free(pool);
+			return NULL;
+		}
+		g_pg_cache = ne;
+		g_pg_cache_cap = ncap;
+	}
+	g_pg_cache[g_pg_cache_count].dsn = dsn_dup;
+	g_pg_cache[g_pg_cache_count].max_conns = eff_max;
+	g_pg_cache[g_pg_cache_count].p = pool;
+	g_pg_cache[g_pg_cache_count].refs = 1;
+	g_pg_cache_count++;
+	pthread_mutex_unlock(&g_pg_cache_mu);
 	return pool;
+}
+
+int hw_app_pg_pool_retain(hw_app_pg_pool *p) {
+	if (!p) return 0;
+	pthread_mutex_lock(&g_pg_cache_mu);
+	for (size_t i = 0; i < g_pg_cache_count; i++) {
+		if (g_pg_cache[i].p == p) {
+			g_pg_cache[i].refs++;
+			pthread_mutex_unlock(&g_pg_cache_mu);
+			return 1;
+		}
+	}
+	pthread_mutex_unlock(&g_pg_cache_mu);
+	return 0;
 }
 
 void hw_app_pg_pool_free(hw_app_pg_pool *p) {
 	if (!p) return;
+	char *dsn_free = NULL;
+	pthread_mutex_lock(&g_pg_cache_mu);
+	for (size_t i = 0; i < g_pg_cache_count; i++) {
+		if (g_pg_cache[i].p == p) {
+			if (g_pg_cache[i].refs > 1) {
+				g_pg_cache[i].refs--;
+				pthread_mutex_unlock(&g_pg_cache_mu);
+				return;
+			}
+			dsn_free = g_pg_cache[i].dsn;
+			g_pg_cache[i] = g_pg_cache[--g_pg_cache_count];
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_pg_cache_mu);
+	free(dsn_free);
 	if (p->impl) ap_destroy(p->impl);
 	free(p);
 }
@@ -558,6 +748,11 @@ hw_app_pg_pool *hw_app_pg_pool_new(const char *dsn, size_t max_conns) {
 	(void)dsn;
 	(void)max_conns;
 	return NULL;
+}
+
+int hw_app_pg_pool_retain(hw_app_pg_pool *p) {
+	(void)p;
+	return 0;
 }
 
 void hw_app_pg_pool_free(hw_app_pg_pool *p) {

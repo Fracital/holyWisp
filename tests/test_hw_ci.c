@@ -645,6 +645,154 @@ static void test_reclaim_warm_git_worktrees_and_report_unfreed(void) {
 	CHECK_EQ(rm_rc, 0);
 }
 
+static void test_work_max_keep_lru_and_startup_sweep(void) {
+	const char *orig_keep = getenv("HW_CI_WORK_MAX_KEEP");
+	char saved_keep[64] = "";
+	if (orig_keep) snprintf(saved_keep, sizeof(saved_keep), "%s", orig_keep);
+	const char *orig_ttl = getenv("HW_CI_WORK_TTL_MIN");
+	char saved_ttl[64] = "";
+	if (orig_ttl) snprintf(saved_ttl, sizeof(saved_ttl), "%s", orig_ttl);
+	const char *orig_tmp = getenv("HW_CI_TMP_ROOT");
+	char saved_tmp[512] = "";
+	if (orig_tmp) snprintf(saved_tmp, sizeof(saved_tmp), "%s", orig_tmp);
+
+	unsetenv("HW_CI_WORK_MAX_KEEP");
+	CHECK_EQ(hw_ci_work_max_keep(), (size_t)4);
+	setenv("HW_CI_WORK_MAX_KEEP", "0", 1);
+	CHECK_EQ(hw_ci_work_max_keep(), (size_t)0);
+	setenv("HW_CI_WORK_MAX_KEEP", "2", 1);
+	CHECK_EQ(hw_ci_work_max_keep(), (size_t)2);
+	setenv("HW_CI_WORK_MAX_KEEP", "9999", 1);
+	CHECK_EQ(hw_ci_work_max_keep(), (size_t)256);
+	setenv("HW_CI_WORK_MAX_KEEP", "-1", 1);
+	CHECK_EQ(hw_ci_work_max_keep(), (size_t)4);
+	setenv("HW_CI_WORK_MAX_KEEP", "abc", 1);
+	CHECK_EQ(hw_ci_work_max_keep(), (size_t)4);
+
+	char root_tmpl[] = "/tmp/hw-ci-lru-XXXXXX";
+	char *tmp_root = mkdtemp(root_tmpl);
+	CHECK(tmp_root != NULL, "mkdtemp tmp_root for LRU test succeeded");
+	char work_dir[512], out_dir[512], wine_dir[512], runs_dir[512];
+	snprintf(work_dir, sizeof(work_dir), "%s/work", tmp_root);
+	snprintf(out_dir, sizeof(out_dir), "%s/out", tmp_root);
+	snprintf(wine_dir, sizeof(wine_dir), "%s/wine", tmp_root);
+	snprintf(runs_dir, sizeof(runs_dir), "%s/runs", tmp_root);
+	CHECK_EQ(mkdir(work_dir, 0700), 0);
+	CHECK_EQ(mkdir(out_dir, 0700), 0);
+	CHECK_EQ(mkdir(wine_dir, 0700), 0);
+	CHECK_EQ(mkdir(runs_dir, 0700), 0);
+
+	time_t now = time(NULL);
+	char d_active_name[600], d_active_lease[600], d_expired[600];
+	char d_fresh[6][600];
+	snprintf(d_active_name, sizeof(d_active_name), "%s/active-by-name", work_dir);
+	snprintf(d_active_lease, sizeof(d_active_lease), "%s/active-by-lease", work_dir);
+	snprintf(d_expired, sizeof(d_expired), "%s/expired-old", work_dir);
+	CHECK_EQ(mkdir(d_active_name, 0700), 0);
+	CHECK_EQ(mkdir(d_active_lease, 0700), 0);
+	CHECK_EQ(mkdir(d_expired, 0700), 0);
+
+	struct utimbuf ts;
+	ts.actime = ts.modtime = now - 500;
+	CHECK_EQ(utime(d_active_name, &ts), 0);
+	CHECK_EQ(hw_ci_touch_dir_lease(d_active_lease, "lease-run-1"), 0);
+	ts.actime = ts.modtime = now - 600;
+	CHECK_EQ(utime(d_active_lease, &ts), 0);
+	ts.actime = ts.modtime = now - 7200;
+	CHECK_EQ(utime(d_expired, &ts), 0);
+
+	// 6 fresh completed dirs younger than TTL=1800: newest is idx 5 (now), oldest is idx 0 (now - 50).
+	for (int i = 0; i < 6; i++) {
+		snprintf(d_fresh[i], sizeof(d_fresh[i]), "%s/fresh-%d", work_dir, i);
+		CHECK_EQ(mkdir(d_fresh[i], 0700), 0);
+		ts.actime = ts.modtime = now - (50 - i * 10);
+		CHECK_EQ(utime(d_fresh[i], &ts), 0);
+	}
+
+	const char *live[] = {"active-by-name"};
+	size_t pruned = hw_ci_prune_work_dirs(work_dir, live, 1, 1800, 2);
+	CHECK_EQ(pruned, (size_t)5); // 4 older fresh dirs + 1 expired dir
+
+	struct stat st;
+	CHECK(stat(d_active_name, &st) == 0, "active-by-name stayed");
+	CHECK(stat(d_active_lease, &st) == 0, "active-by-lease stayed");
+	CHECK(stat(d_expired, &st) != 0, "expired-old pruned");
+	for (int i = 0; i < 4; i++) {
+		CHECK(stat(d_fresh[i], &st) != 0, "older fresh dir %d pruned by LRU cap", i);
+	}
+	CHECK(stat(d_fresh[4], &st) == 0, "2nd newest fresh dir stayed");
+	CHECK(stat(d_fresh[5], &st) == 0, "newest fresh dir stayed");
+
+	// TTL-only expiry still removes dirs even when retained count <= max_keep.
+	ts.actime = ts.modtime = now - 7200;
+	CHECK_EQ(utime(d_fresh[4], &ts), 0);
+	CHECK_EQ(hw_ci_prune_work_dirs(work_dir, live, 1, 1800, 10), (size_t)1);
+	CHECK(stat(d_fresh[4], &st) != 0, "expired dir pruned even under max_keep=10");
+	CHECK(stat(d_fresh[5], &st) == 0, "fresh newest dir kept under max_keep=10");
+
+	// max_keep=0 deletes remaining completed dirs immediately while keeping active dirs untouched.
+	CHECK_EQ(hw_ci_prune_work_dirs(work_dir, live, 1, 1800, 0), (size_t)1);
+	CHECK(stat(d_fresh[5], &st) != 0, "fresh dir deleted immediately when max_keep=0");
+	CHECK(stat(d_active_name, &st) == 0, "active-by-name stayed under max_keep=0");
+	CHECK(stat(d_active_lease, &st) == 0, "active-by-lease stayed under max_keep=0");
+
+	// Startup sweep with HW_CI_TMP_ROOT + HW_CI_WORK_MAX_KEEP=1 + HW_CI_WORK_TTL_MIN=30
+	// prunes orphaned work/out/wine dirs while preserving newest 1 work dir and live-leased dir.
+	char d_keep_newest[600], d_orphan_excess[600], d_out_stale[600], d_wine_stale[600];
+	snprintf(d_keep_newest, sizeof(d_keep_newest), "%s/warm-newest", work_dir);
+	snprintf(d_orphan_excess, sizeof(d_orphan_excess), "%s/warm-orphan-excess", work_dir);
+	snprintf(d_out_stale, sizeof(d_out_stale), "%s/stale-out-run", out_dir);
+	snprintf(d_wine_stale, sizeof(d_wine_stale), "%s/stale-wine-run", wine_dir);
+	CHECK_EQ(mkdir(d_keep_newest, 0700), 0);
+	CHECK_EQ(mkdir(d_orphan_excess, 0700), 0);
+	CHECK_EQ(mkdir(d_out_stale, 0700), 0);
+	CHECK_EQ(mkdir(d_wine_stale, 0700), 0);
+	ts.actime = ts.modtime = now - 30;
+	CHECK_EQ(utime(d_orphan_excess, &ts), 0);
+	ts.actime = ts.modtime = now;
+	CHECK_EQ(utime(d_keep_newest, &ts), 0);
+	ts.actime = ts.modtime = now - 7200;
+	CHECK_EQ(utime(d_out_stale, &ts), 0);
+	CHECK_EQ(utime(d_wine_stale, &ts), 0);
+	// Give active-by-name an old mtime so startup sweep (no live_names) prunes it too.
+	CHECK_EQ(utime(d_active_name, &ts), 0);
+
+	setenv("HW_CI_TMP_ROOT", tmp_root, 1);
+	setenv("HW_CI_WORK_MAX_KEEP", "1", 1);
+	setenv("HW_CI_WORK_TTL_MIN", "30", 1);
+	CHECK_EQ(hw_ci_engine_start(1, NULL, runs_dir), 0);
+	hw_ci_engine_stop();
+
+	CHECK(stat(d_keep_newest, &st) == 0, "startup sweep kept newest dir within max_keep=1");
+	CHECK(stat(d_active_lease, &st) == 0, "startup sweep preserved live-leased dir");
+	CHECK(stat(d_orphan_excess, &st) != 0, "startup sweep pruned excess fresh orphan dir");
+	CHECK(stat(d_active_name, &st) != 0, "startup sweep pruned unleased stale orphan dir");
+	CHECK(stat(d_out_stale, &st) != 0, "startup sweep pruned stale out dir");
+	CHECK(stat(d_wine_stale, &st) != 0, "startup sweep pruned stale wine dir");
+
+	hw_ci_release_dir_lease(d_active_lease, "lease-run-1");
+	CHECK_EQ(hw_ci_prune_work_dirs(work_dir, NULL, 0, 1800, 0), (size_t)2);
+
+	rmdir(work_dir);
+	rmdir(out_dir);
+	rmdir(wine_dir);
+	rmdir(runs_dir);
+	rmdir(tmp_root);
+
+	if (orig_keep)
+		setenv("HW_CI_WORK_MAX_KEEP", saved_keep, 1);
+	else
+		unsetenv("HW_CI_WORK_MAX_KEEP");
+	if (orig_ttl)
+		setenv("HW_CI_WORK_TTL_MIN", saved_ttl, 1);
+	else
+		unsetenv("HW_CI_WORK_TTL_MIN");
+	if (orig_tmp)
+		setenv("HW_CI_TMP_ROOT", saved_tmp, 1);
+	else
+		unsetenv("HW_CI_TMP_ROOT");
+}
+
 int main(void) {
 	RUN(test_hmac_signature);
 	RUN(test_webhook_allowlist_and_fork_rejection);
@@ -654,6 +802,7 @@ int main(void) {
 	RUN(test_resolve_jobs_bounds_and_env_overrides);
 	RUN(test_transient_obj_race_detection);
 	RUN(test_work_ttl_and_prune_and_preflight);
+	RUN(test_work_max_keep_lru_and_startup_sweep);
 	RUN(test_live_build_survives_zero_ttl_prune);
 	RUN(test_reclaim_warm_git_worktrees_and_report_unfreed);
 	RUN(test_wine_runtime_dir_setup);

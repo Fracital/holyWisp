@@ -941,7 +941,6 @@ hw_mlkem768_ntt_avx512_asm:
 	vmovdqu16	64(%rsi),  %zmm24
 	vmovdqu16	128(%rsi), %zmm25
 	vmovdqu16	192(%rsi), %zmm26
-	vmovdqu16	32(%rsi),  %ymm23		/* zetas[16..31] */
 	vmovdqa64	.Lntt512_idx_l6(%rip), %zmm28
 	vmovdqa64	.Lntt512_idx_l7(%rip), %zmm29
 	vpbroadcastw	.Lmlkem_4w(%rip), %zmm22
@@ -1289,30 +1288,32 @@ hw_mlkem768_basemul_acc_avx512_asm:
 	vpxorq		%zmm18, %zmm18, %zmm18
 
 	xorl		%eax, %eax
-.Lbm512_loop:
-	/* Select 8 zetas repeated as [z0,z0,-z0,-z0, ...] */
-	testq		$256, %rax
-	jnz		1f
+.Lbm512_loop_lo:
 	vpermw		%zmm21, %zmm22, %zmm16
-	jmp		2f
-1:
-	vpermw		%zmm20, %zmm22, %zmm16
-2:
 	vpsubw		%zmm16, %zmm18, %zmm16{%k2}
 	vpaddw		%zmm19, %zmm22, %zmm22
-	cmpq		$192, %rax
-	jne		3f
-	vmovdqa64	.Lbm512_zidx(%rip), %zmm22
-3:
 	BASEMUL_ZMM_STEP	0,    0,    %zmm11, 1
 	BASEMUL_ZMM_STEP	512,  512,  %zmm11, 0
 	BASEMUL_ZMM_STEP	1024, 1024, %zmm11, 0
 	BARRETT_AVX512		%zmm11, %zmm2
 	vmovdqu16		%zmm11, (%rdi, %rax)
+	addq		$64, %rax
+	cmpq		$256, %rax
+	jb		.Lbm512_loop_lo
 
+	vmovdqa64	.Lbm512_zidx(%rip), %zmm22
+.Lbm512_loop_hi:
+	vpermw		%zmm20, %zmm22, %zmm16
+	vpsubw		%zmm16, %zmm18, %zmm16{%k2}
+	vpaddw		%zmm19, %zmm22, %zmm22
+	BASEMUL_ZMM_STEP	0,    0,    %zmm11, 1
+	BASEMUL_ZMM_STEP	512,  512,  %zmm11, 0
+	BASEMUL_ZMM_STEP	1024, 1024, %zmm11, 0
+	BARRETT_AVX512		%zmm11, %zmm2
+	vmovdqu16		%zmm11, (%rdi, %rax)
 	addq		$64, %rax
 	cmpq		$512, %rax
-	jb		.Lbm512_loop
+	jb		.Lbm512_loop_hi
 
 	vzeroupper
 	ret
@@ -2074,6 +2075,468 @@ hw_keccak_f1600_x8_avx512_asm:
 .Lmlkem_1664:		.short 1664
 .Lmlkem_315:		.short 315
 .Lmlkem_15:		.short 15
+
+/* ============================================================================
+ * Wave 12: AVX-512BW/VBMI/VBMI2 pack, unpack, CBD, tomsg, and reject-sample
+ * kernels (runtime dispatched only when CPUID reports required features).
+ * ============================================================================ */
+
+.text
+
+/*
+ * void hw_mlkem768_poly_tobytes_avx512_vbmi_asm(uint8_t r[384], const int16_t a[256]);
+ * Uses vpermb + 48B masked store (no vextracti32x4 / vpextrd).
+ */
+.p2align 4
+.globl hw_mlkem768_poly_tobytes_avx512_vbmi_asm
+.type hw_mlkem768_poly_tobytes_avx512_vbmi_asm, @function
+hw_mlkem768_poly_tobytes_avx512_vbmi_asm:
+	vpbroadcastw	.Lmlkem_q(%rip), %zmm31
+	vpbroadcastw	.Lmlkem_barrett(%rip), %zmm29
+	vpbroadcastw	.Lmlkem_512(%rip), %zmm28
+	vmovdqa64	.Ltb512_pack12(%rip), %zmm27
+	vmovdqa64	.Ltb512_vpermb(%rip), %zmm26
+	movabsq		$0x0000FFFFFFFFFFFF, %r8
+	kmovq		%r8, %k7
+	xorl		%eax, %eax
+	xorl		%ecx, %ecx
+.Ltb512v_loop:
+	vmovdqu16	(%rsi, %rax), %zmm0
+	CSUBQ_AVX512	%zmm0, %zmm1
+	vpmaddwd	%zmm27, %zmm0, %zmm0
+	vpermb		%zmm0, %zmm26, %zmm0
+	vmovdqu8	%zmm0, (%rdi, %rcx){%k7}
+	addq		$64, %rax
+	addq		$48, %rcx
+	cmpq		$512, %rax
+	jb		.Ltb512v_loop
+	vzeroupper
+	ret
+.size hw_mlkem768_poly_tobytes_avx512_vbmi_asm, .-hw_mlkem768_poly_tobytes_avx512_vbmi_asm
+
+/*
+ * int hw_mlkem768_poly_frombytes_check_avx512_vbmi_asm(int16_t r[256], const uint8_t a[384], int check_mod);
+ * Returns 0 if valid (or !check_mod), -1 if any coeff >= 3329.
+ */
+.p2align 4
+.globl hw_mlkem768_poly_frombytes_check_avx512_vbmi_asm
+.type hw_mlkem768_poly_frombytes_check_avx512_vbmi_asm, @function
+hw_mlkem768_poly_frombytes_check_avx512_vbmi_asm:
+	vmovdqa64	.Lfb512_vpermb(%rip), %zmm26
+	vpbroadcastw	.Lmlkem_0fff(%rip), %zmm25
+	vpbroadcastw	.Lmlkem_q(%rip), %zmm24
+	movabsq		$0x0000FFFFFFFFFFFF, %r8
+	kmovq		%r8, %k6
+	movl		$0xAAAAAAAA, %r8d
+	kmovd		%r8d, %k2
+	kxorq		%k7, %k7, %k7
+	xorl		%eax, %eax
+	xorl		%ecx, %ecx
+.Lfb512v_loop:
+	vmovdqu8	(%rsi, %rcx), %zmm0{%k6}{z}
+	vpermb		%zmm0, %zmm26, %zmm0
+	vpsrlw		$4, %zmm0, %zmm0{%k2}
+	vpandq		%zmm25, %zmm0, %zmm0
+	vmovdqu16	%zmm0, (%rdi, %rax)
+	vpcmpuw		$5, %zmm24, %zmm0, %k1		/* coeff >= q */
+	korq		%k1, %k7, %k7
+	addq		$64, %rax
+	addq		$48, %rcx
+	cmpq		$512, %rax
+	jb		.Lfb512v_loop
+	xorl		%eax, %eax
+	testl		%edx, %edx
+	jz		1f
+	ktestd		%k7, %k7
+	jz		1f
+	movl		$-1, %eax
+1:
+	vzeroupper
+	ret
+.size hw_mlkem768_poly_frombytes_check_avx512_vbmi_asm, .-hw_mlkem768_poly_frombytes_check_avx512_vbmi_asm
+
+/*
+ * void hw_mlkem768_polyvec_compress10_avx512_vbmi_asm(uint8_t r[960], const int16_t a[3*256]);
+ * Exact 16-bit Compress_10(x) for all x in [0, 3328]:
+ *   hi = vpmulhuw(x, 20159)
+ *   rem = (int16_t)((x << 10) - hi * 3329)   // always in [-17, 3325]
+ *   t = (hi + (rem > 1664)) & 0x3ff
+ * Zero 32-bit multiplies, packed to 40 B with vpermb + masked store.
+ */
+.p2align 4
+.globl hw_mlkem768_polyvec_compress10_avx512_vbmi_asm
+.type hw_mlkem768_polyvec_compress10_avx512_vbmi_asm, @function
+hw_mlkem768_polyvec_compress10_avx512_vbmi_asm:
+	vpbroadcastw	.Lmlkem_q(%rip), %zmm31
+	vpbroadcastw	.Lmlkem_barrett(%rip), %zmm29
+	vpbroadcastw	.Lmlkem_512(%rip), %zmm28
+	vpbroadcastw	.Lmlkem_1664(%rip), %zmm27
+	vpbroadcastw	.Lmlkem_one(%rip), %zmm26
+	vpbroadcastw	.Lmlkem_03ff(%rip), %zmm25
+	vmovdqa64	.Lc10_pack_mul1(%rip), %zmm24
+	vmovdqa64	.Lc10_pack40_vpermb(%rip), %zmm23
+	vpbroadcastq	.Lmlkem_c10_mask20(%rip), %zmm22
+	movabsq		$0x000000FFFFFFFFFF, %r8
+	kmovq		%r8, %k7
+	xorl		%eax, %eax
+	xorl		%ecx, %ecx
+.Lc10_512v_loop:
+	vmovdqu16	(%rsi, %rax), %zmm0
+	CSUBQ_AVX512	%zmm0, %zmm1
+	vpmulhuw	%zmm29, %zmm0, %zmm1		/* hi = floor(x * 20159 / 65536) */
+	vpsllw		$10, %zmm0, %zmm0		/* (x << 10) mod 2^16 */
+	vpmullw		%zmm31, %zmm1, %zmm2		/* (hi * 3329) mod 2^16 */
+	vpsubw		%zmm2, %zmm0, %zmm0		/* rem in [-17, 3325] */
+	vpcmpgtw	%zmm27, %zmm0, %k1		/* rem > 1664 */
+	vpaddw		%zmm26, %zmm1, %zmm1{%k1}	/* hi += (rem > 1664) */
+	vpandq		%zmm25, %zmm1, %zmm0		/* 32 x u16 in [0, 1023] */
+	vpmaddwd	%zmm24, %zmm0, %zmm0		/* 16 dwords, each 20 bits: c0 | (c1 << 10) */
+	vpsrlq		$32, %zmm0, %zmm1		/* odd 20-bit pairs in low 32 bits of each qword */
+	vpandq		%zmm22, %zmm0, %zmm0		/* even 20-bit pairs */
+	vpsllq		$20, %zmm1, %zmm1
+	vporq		%zmm1, %zmm0, %zmm0		/* 8 qwords, each low 5 bytes = 4 x 10-bit */
+	vpermb		%zmm0, %zmm23, %zmm0
+	vmovdqu8	%zmm0, (%rdi, %rcx){%k7}
+	addq		$64, %rax
+	addq		$40, %rcx
+	cmpq		$1536, %rax
+	jb		.Lc10_512v_loop
+	vzeroupper
+	ret
+.size hw_mlkem768_polyvec_compress10_avx512_vbmi_asm, .-hw_mlkem768_polyvec_compress10_avx512_vbmi_asm
+
+/*
+ * void hw_mlkem768_polyvec_decompress10_avx512_vbmi_asm(int16_t r[3*256], const uint8_t a[960]);
+ * Exact Decompress_10(t) = vpmulhrsw(t << 5, 3329) = ((t * 3329) + 512) >> 10.
+ */
+.p2align 4
+.globl hw_mlkem768_polyvec_decompress10_avx512_vbmi_asm
+.type hw_mlkem768_polyvec_decompress10_avx512_vbmi_asm, @function
+hw_mlkem768_polyvec_decompress10_avx512_vbmi_asm:
+	vmovdqa64	.Ld10_unpack_vpermb(%rip), %zmm26
+	vmovdqa64	.Ld10_shifts(%rip), %zmm25
+	vpbroadcastw	.Lmlkem_03ff(%rip), %zmm24
+	vpbroadcastw	.Lmlkem_q(%rip), %zmm23
+	movabsq		$0x000000FFFFFFFFFF, %r8
+	kmovq		%r8, %k7
+	xorl		%eax, %eax
+	xorl		%ecx, %ecx
+.Ld10_512v_loop:
+	vmovdqu8	(%rsi, %rcx), %zmm0{%k7}{z}
+	vpermb		%zmm0, %zmm26, %zmm0
+	vpsrlvw		%zmm25, %zmm0, %zmm0
+	vpandq		%zmm24, %zmm0, %zmm0
+	vpsllw		$5, %zmm0, %zmm0
+	vpmulhrsw	%zmm23, %zmm0, %zmm0
+	vmovdqu16	%zmm0, (%rdi, %rax)
+	addq		$64, %rax
+	addq		$40, %rcx
+	cmpq		$1536, %rax
+	jb		.Ld10_512v_loop
+	vzeroupper
+	ret
+.size hw_mlkem768_polyvec_decompress10_avx512_vbmi_asm, .-hw_mlkem768_polyvec_decompress10_avx512_vbmi_asm
+
+/*
+ * void hw_mlkem768_poly_decompress4_avx512_asm(int16_t r[256], const uint8_t a[128]);
+ * Exact Decompress_4(t) = vpmulhrsw(t << 11, 3329) = ((t * 3329) + 8) >> 4.
+ */
+.p2align 4
+.globl hw_mlkem768_poly_decompress4_avx512_asm
+.type hw_mlkem768_poly_decompress4_avx512_asm, @function
+hw_mlkem768_poly_decompress4_avx512_asm:
+	vpbroadcastw	.Lmlkem_000f(%rip), %zmm24
+	vpbroadcastw	.Lmlkem_q(%rip), %zmm23
+	movl		$0xAAAAAAAA, %r8d
+	kmovd		%r8d, %k2
+	xorl		%eax, %eax
+	xorl		%ecx, %ecx
+.Ld4_512_loop:
+	/* 16 bytes -> 32 nibbles -> 32 int16 */
+	vmovdqu		(%rsi, %rcx), %xmm0
+	vpunpcklbw	%xmm0, %xmm0, %xmm1		/* dup bytes 0..7 */
+	vpunpckhbw	%xmm0, %xmm0, %xmm2		/* dup bytes 8..15 */
+	vinserti128	$1, %xmm2, %ymm1, %ymm0
+	vpmovzxbw	%ymm0, %zmm0			/* 32 words: [b0,b0, b1,b1, ...] */
+	vpsrlw		$4, %zmm0, %zmm0{%k2}		/* odd words: high nibble */
+	vpandq		%zmm24, %zmm0, %zmm0		/* mask 0x0f */
+	vpsllw		$11, %zmm0, %zmm0
+	vpmulhrsw	%zmm23, %zmm0, %zmm0
+	vmovdqu16	%zmm0, (%rdi, %rax)
+	addq		$64, %rax
+	addq		$16, %rcx
+	cmpq		$512, %rax
+	jb		.Ld4_512_loop
+	vzeroupper
+	ret
+.size hw_mlkem768_poly_decompress4_avx512_asm, .-hw_mlkem768_poly_decompress4_avx512_asm
+
+/*
+ * void hw_mlkem768_poly_tomsg_avx512_asm(uint8_t msg[32], const int16_t a[256]);
+ * Exact: bit = 1 iff 833 <= csubq(x) <= 2496  <=>  (uint16_t)(csubq(x) - 833) <= 1663.
+ */
+.p2align 4
+.globl hw_mlkem768_poly_tomsg_avx512_asm
+.type hw_mlkem768_poly_tomsg_avx512_asm, @function
+hw_mlkem768_poly_tomsg_avx512_asm:
+	vpbroadcastw	.Lmlkem_q(%rip), %zmm31
+	vpbroadcastw	.Lmlkem_barrett(%rip), %zmm29
+	vpbroadcastw	.Lmlkem_512(%rip), %zmm28
+	vpbroadcastw	.Lmlkem_833(%rip), %zmm27
+	vpbroadcastw	.Lmlkem_1663(%rip), %zmm26
+	xorl		%eax, %eax
+	xorl		%ecx, %ecx
+.Ltm_msg_loop:
+	vmovdqu16	(%rsi, %rax), %zmm0
+	CSUBQ_AVX512	%zmm0, %zmm1
+	vpsubw		%zmm27, %zmm0, %zmm0
+	vpcmpuw		$2, %zmm26, %zmm0, %k1		/* (u16)(x - 833) <= 1663 */
+	kmovd		%k1, (%rdi, %rcx)
+	addq		$64, %rax
+	addq		$4, %rcx
+	cmpq		$512, %rax
+	jb		.Ltm_msg_loop
+	vzeroupper
+	ret
+.size hw_mlkem768_poly_tomsg_avx512_asm, .-hw_mlkem768_poly_tomsg_avx512_asm
+
+/*
+ * void hw_mlkem768_cbd_eta2_avx512_asm(int16_t r[256], const uint8_t buf[128]);
+ * Processes 64 bytes (128 coeffs) per half; 2 halves = 256 coeffs.
+ */
+.p2align 4
+.globl hw_mlkem768_cbd_eta2_avx512_asm
+.type hw_mlkem768_cbd_eta2_avx512_asm, @function
+hw_mlkem768_cbd_eta2_avx512_asm:
+	vpbroadcastb	.Lcbd_55(%rip), %zmm28
+	vpbroadcastb	.Lcbd_03(%rip), %zmm27
+	vmovdqa64	.Lcbd_t2q_lo(%rip), %zmm26
+	vmovdqa64	.Lcbd_t2q_hi(%rip), %zmm25
+
+	.macro CBD_HALF off_in, off_out
+		vmovdqu8	\off_in(%rsi), %zmm0
+		vpsrlw		$1, %zmm0, %zmm1
+		vpandq		%zmm28, %zmm0, %zmm0
+		vpandq		%zmm28, %zmm1, %zmm1
+		vpaddb		%zmm1, %zmm0, %zmm0		/* d: 2-bit sums in [0,2] */
+
+		vpandq		%zmm27, %zmm0, %zmm1		/* a_even = d & 0x03 */
+		vpsrlw		$2, %zmm0, %zmm2
+		vpandq		%zmm27, %zmm2, %zmm2		/* b_even = (d >> 2) & 0x03 */
+		vpsubb		%zmm2, %zmm1, %zmm1		/* c_even (int8 in [-2,2]) */
+
+		vpsrlw		$4, %zmm0, %zmm3
+		vpandq		%zmm27, %zmm3, %zmm3		/* a_odd = (d >> 4) & 0x03 */
+		vpsrlw		$6, %zmm0, %zmm4
+		vpandq		%zmm27, %zmm4, %zmm4		/* b_odd = (d >> 6) & 0x03 */
+		vpsubb		%zmm4, %zmm3, %zmm3		/* c_odd (int8 in [-2,2]) */
+
+		/* Interleave bytes per 128b lane: a=[0..15,32..47,64..79,96..111], b=[16..31,48..63,80..95,112..127] */
+		vpunpcklbw	%zmm3, %zmm1, %zmm2
+		vpunpckhbw	%zmm3, %zmm1, %zmm4
+		vmovdqa64	%zmm26, %zmm5
+		vpermi2q	%zmm4, %zmm2, %zmm5		/* bytes [0..63] in linear order */
+		vmovdqa64	%zmm25, %zmm6
+		vpermi2q	%zmm4, %zmm2, %zmm6		/* bytes [64..127] in linear order */
+
+		vpmovsxbw	%ymm5, %zmm0
+		vmovdqu16	%zmm0, (\off_out + 0)(%rdi)
+		vextracti64x4	$1, %zmm5, %ymm5
+		vpmovsxbw	%ymm5, %zmm0
+		vmovdqu16	%zmm0, (\off_out + 64)(%rdi)
+		vpmovsxbw	%ymm6, %zmm0
+		vmovdqu16	%zmm0, (\off_out + 128)(%rdi)
+		vextracti64x4	$1, %zmm6, %ymm6
+		vpmovsxbw	%ymm6, %zmm0
+		vmovdqu16	%zmm0, (\off_out + 192)(%rdi)
+	.endm
+
+	CBD_HALF	0,  0
+	CBD_HALF	64, 256
+	.purgem CBD_HALF
+	vzeroupper
+	ret
+.size hw_mlkem768_cbd_eta2_avx512_asm, .-hw_mlkem768_cbd_eta2_avx512_asm
+
+/*
+ * unsigned hw_mlkem768_reject_sample_avx512_vbmi2_asm(int16_t dst[256], unsigned ctr,
+ *                                                     const uint8_t *buf, size_t len);
+ *   %rdi = dst (256 x int16_t)
+ *   %esi = ctr
+ *   %rdx = buf
+ *   %rcx = len
+ * Branchless 48B->32 cand + 24B->16 cand via vpermb + vpcmpuw + vpcompressw.
+ */
+.p2align 4
+.globl hw_mlkem768_reject_sample_avx512_vbmi2_asm
+.type hw_mlkem768_reject_sample_avx512_vbmi2_asm, @function
+hw_mlkem768_reject_sample_avx512_vbmi2_asm:
+	subq		$72, %rsp			/* 64B stack tail buffer */
+	movl		%esi, %eax			/* eax = ctr */
+	xorl		%r8d, %r8d			/* r8 = pos */
+	vmovdqa64	.Lfb512_vpermb(%rip), %zmm26
+	vpbroadcastw	.Lmlkem_0fff(%rip), %zmm25
+	vpbroadcastw	.Lmlkem_q(%rip), %zmm24
+	movabsq		$0x0000FFFFFFFFFFFF, %r9
+	kmovq		%r9, %k6			/* 48B load mask */
+	movl		$0x00FFFFFF, %r9d
+	kmovd		%r9d, %k5			/* 24B load mask */
+	movl		$0xAAAAAAAA, %r9d
+	kmovd		%r9d, %k2			/* odd words >> 4 */
+
+.Lrej_loop48:
+	cmpl		$256, %eax
+	jae		.Lrej_done
+	leaq		48(%r8), %r9
+	cmpq		%rcx, %r9
+	ja		.Lrej_try24
+
+	vmovdqu8	(%rdx, %r8), %zmm0{%k6}{z}
+	vpermb		%zmm0, %zmm26, %zmm0
+	vpsrlw		$4, %zmm0, %zmm0{%k2}
+	vpandq		%zmm25, %zmm0, %zmm0
+	vpcmpuw		$1, %zmm24, %zmm0, %k1		/* cand < 3329 */
+	kmovd		%k1, %r10d
+	popcntl		%r10d, %r10d			/* r10 = count accepted */
+	addq		$48, %r8
+
+	cmpl		$224, %eax
+	ja		.Lrej_tail48
+	vpcompressw	%zmm0, %zmm1{%k1}{z}
+	vmovdqu16	%zmm1, (%rdi, %rax, 2)
+	addl		%r10d, %eax
+	jmp		.Lrej_loop48
+
+.Lrej_tail48:
+	vpcompressw	%zmm0, %zmm1{%k1}{z}
+	vmovdqu16	%zmm1, (%rsp)
+	movl		$256, %r11d
+	subl		%eax, %r11d			/* remaining slots */
+	cmpl		%r11d, %r10d
+	cmovael		%r11d, %r10d			/* copy min(accepted, remaining) */
+	xorl		%r11d, %r11d
+1:
+	cmpl		%r10d, %r11d
+	jae		.Lrej_loop48
+	movw		(%rsp, %r11, 2), %r9w
+	movw		%r9w, (%rdi, %rax, 2)
+	incl		%eax
+	incl		%r11d
+	jmp		1b
+
+.Lrej_try24:
+	leaq		24(%r8), %r9
+	cmpq		%rcx, %r9
+	ja		.Lrej_scalar
+
+	vmovdqu8	(%rdx, %r8), %ymm0{%k5}{z}
+	vpermb		%ymm0, %ymm26, %ymm0
+	vpsrlw		$4, %ymm0, %ymm0{%k2}
+	vpandq		%ymm25, %ymm0, %ymm0
+	vpcmpuw		$1, %ymm24, %ymm0, %k1
+	kmovw		%k1, %r10d
+	popcntl		%r10d, %r10d
+	addq		$24, %r8
+
+	cmpl		$240, %eax
+	ja		.Lrej_tail24
+	vpcompressw	%ymm0, %ymm1{%k1}{z}
+	vmovdqu16	%ymm1, (%rdi, %rax, 2)
+	addl		%r10d, %eax
+	jmp		.Lrej_scalar
+
+.Lrej_tail24:
+	vpcompressw	%ymm0, %ymm1{%k1}{z}
+	vmovdqu16	%ymm1, (%rsp)
+	movl		$256, %r11d
+	subl		%eax, %r11d
+	cmpl		%r11d, %r10d
+	cmovael		%r11d, %r10d
+	xorl		%r11d, %r11d
+2:
+	cmpl		%r10d, %r11d
+	jae		.Lrej_scalar
+	movw		(%rsp, %r11, 2), %r9w
+	movw		%r9w, (%rdi, %rax, 2)
+	incl		%eax
+	incl		%r11d
+	jmp		2b
+
+.Lrej_scalar:
+	cmpl		$256, %eax
+	jae		.Lrej_done
+	leaq		3(%r8), %r9
+	cmpq		%rcx, %r9
+	ja		.Lrej_done
+	movzbl		(%rdx, %r8), %r9d
+	movzbl		1(%rdx, %r8), %r10d
+	movzbl		2(%rdx, %r8), %r11d
+	addq		$3, %r8
+	shll		$8, %r10d
+	orl		%r10d, %r9d
+	movl		%r9d, %r10d
+	andl		$0x0fff, %r9d
+	cmpl		$3329, %r9d
+	jae		3f
+	movw		%r9w, (%rdi, %rax, 2)
+	incl		%eax
+	cmpl		$256, %eax
+	jae		.Lrej_done
+3:
+	shrl		$12, %r10d
+	shll		$4, %r11d
+	orl		%r11d, %r10d
+	cmpl		$3329, %r10d
+	jae		.Lrej_scalar
+	movw		%r10w, (%rdi, %rax, 2)
+	incl		%eax
+	jmp		.Lrej_scalar
+
+.Lrej_done:
+	addq		$72, %rsp
+	vzeroupper
+	ret
+.size hw_mlkem768_reject_sample_avx512_vbmi2_asm, .-hw_mlkem768_reject_sample_avx512_vbmi2_asm
+
+.section .rodata
+.p2align 6
+.Ltb512_vpermb:
+	.byte 0,1,2,4,5,6,8,9,10,12,13,14,16,17,18,20
+	.byte 21,22,24,25,26,28,29,30,32,33,34,36,37,38,40,41
+	.byte 42,44,45,46,48,49,50,52,53,54,56,57,58,60,61,62
+	.byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+.Lfb512_vpermb:
+	.byte 0,1,1,2,3,4,4,5,6,7,7,8,9,10,10,11
+	.byte 12,13,13,14,15,16,16,17,18,19,19,20,21,22,22,23
+	.byte 24,25,25,26,27,28,28,29,30,31,31,32,33,34,34,35
+	.byte 36,37,37,38,39,40,40,41,42,43,43,44,45,46,46,47
+.Lc10_pack40_vpermb:
+	.byte 0,1,2,3,4,8,9,10,11,12,16,17,18,19,20,24
+	.byte 25,26,27,28,32,33,34,35,36,40,41,42,43,44,48,49
+	.byte 50,51,52,56,57,58,59,60,0,0,0,0,0,0,0,0
+	.byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+.Ld10_unpack_vpermb:
+	.byte 0,1,1,2,2,3,3,4,5,6,6,7,7,8,8,9
+	.byte 10,11,11,12,12,13,13,14,15,16,16,17,17,18,18,19
+	.byte 20,21,21,22,22,23,23,24,25,26,26,27,27,28,28,29
+	.byte 30,31,31,32,32,33,33,34,35,36,36,37,37,38,38,39
+.Ld10_shifts:
+	.short 0,2,4,6, 0,2,4,6, 0,2,4,6, 0,2,4,6
+	.short 0,2,4,6, 0,2,4,6, 0,2,4,6, 0,2,4,6
+.Lcbd_t2q_lo:
+	.quad 0,1, 8,9, 2,3, 10,11
+.Lcbd_t2q_hi:
+	.quad 4,5, 12,13, 6,7, 14,15
+.p2align 1
+.Lmlkem_0fff:		.short 0x0fff
+.Lmlkem_03ff:		.short 0x03ff
+.Lmlkem_000f:		.short 0x000f
+.Lmlkem_833:		.short 833
+.Lmlkem_1663:		.short 1663
+.Lmlkem_one:		.short 1
+.p2align 0
+.Lcbd_55:		.byte 0x55
+.Lcbd_03:		.byte 0x03
 
 #endif
 

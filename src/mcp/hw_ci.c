@@ -657,6 +657,11 @@ static void mkdir_p(const char *dir) {
 // pruned ahead of the pre-build free-space floor check. Overridable via HW_CI_WORK_TTL_MIN.
 #define HW_CI_DEFAULT_WORK_TTL_MIN 30UL
 
+// Default max retained completed work directories under the work root (newest-first LRU).
+// Overridable via HW_CI_WORK_MAX_KEEP; 0 removes completed work dirs immediately on run end.
+#define HW_CI_DEFAULT_WORK_MAX_KEEP 4UL
+#define HW_CI_MAX_WORK_MAX_KEEP     256UL
+
 // Age threshold (seconds) before orphaned out/ and wine/ run directories are pruned.
 #define HW_CI_OUT_GRACE_S 3600
 
@@ -695,6 +700,16 @@ unsigned long hw_ci_work_ttl_sec(void) {
 	if (end == v || (end && *end != '\0')) return HW_CI_DEFAULT_WORK_TTL_MIN * 60UL;
 	if (mins > 525600UL) mins = 525600UL;
 	return mins * 60UL;
+}
+
+size_t hw_ci_work_max_keep(void) {
+	const char *v = getenv("HW_CI_WORK_MAX_KEEP");
+	if (!v || v[0] < '0' || v[0] > '9') return (size_t)HW_CI_DEFAULT_WORK_MAX_KEEP;
+	char *end = NULL;
+	unsigned long val = strtoul(v, &end, 10);
+	if (end == v || (end && *end != '\0')) return (size_t)HW_CI_DEFAULT_WORK_MAX_KEEP;
+	if (val > HW_CI_MAX_WORK_MAX_KEEP) val = HW_CI_MAX_WORK_MAX_KEEP;
+	return (size_t)val;
 }
 
 static int ci_check_free_space_mb_ex(const char *path, unsigned long min_mb, unsigned long long unfreed_bytes,
@@ -1061,75 +1076,110 @@ static int ci_rm_rf(const char *path) {
 	return unlink(path);
 }
 
-// A run's worktree is worth keeping for a while: the run page links its log, and a failed
-// run's tree is what a person wants to look at. But the tree is a full checkout with a
-// build directory in it, so a fleet of runs fills the disk. Keep the newest few and drop
-// the rest, oldest first. The count is a floor, not a ceiling: a run in flight is never
-// touched, and a tree younger than the grace period is never touched.
-#define HW_CI_WORKTREE_KEEP    8
-#define HW_CI_WORKTREE_GRACE_S 1800
+// A run's worktree is worth keeping briefly for warm reuse on repeated commits, but on
+// tmpfs-backed hosts keeping unbounded trees exhausts RAM and swap. Enforce both the TTL
+// and the newest-first LRU cap (HW_CI_WORK_MAX_KEEP, default 4; 0 deletes on completion).
 #define HW_CI_WORKTREE_PRUNE_S 300
 
-// Remove the worktrees under `work_dir` that are neither in flight nor among the newest
-// `keep` ones. `live_ids` holds the run ids whose tree is still being used.
-static void ci_prune_worktrees(const char *work_dir, const char *const *live_ids, size_t n_live) {
+typedef struct ci_work_entry {
+	char path[1024];
+	char id[128];
+	time_t mtime;
+} ci_work_entry;
+
+static int cmp_work_entry_newest_first(const void *a, const void *b) {
+	const ci_work_entry *ea = a;
+	const ci_work_entry *eb = b;
+	if (eb->mtime > ea->mtime) return 1;
+	if (eb->mtime < ea->mtime) return -1;
+	return strcmp(ea->id, eb->id);
+}
+
+static int cmp_work_entry_oldest_first(const void *a, const void *b) {
+	const ci_work_entry *ea = a;
+	const ci_work_entry *eb = b;
+	if (ea->mtime < eb->mtime) return -1;
+	if (ea->mtime > eb->mtime) return 1;
+	return strcmp(ea->id, eb->id);
+}
+
+static int ci_name_is_live(const char *name, const char *const *live_ids, size_t n_live) {
+	for (size_t k = 0; k < n_live; k++) {
+		if (live_ids[k] && strcmp(name, live_ids[k]) == 0) return 1;
+	}
+	return 0;
+}
+
+static ci_work_entry *ci_scan_work_entries(const char *work_dir, size_t *out_n) {
+	*out_n = 0;
 	DIR *d = opendir(work_dir);
-	if (!d) return;
-	time_t now = time(NULL);
-	struct {
-		char path[1024];
-		char id[128];
-		time_t mtime;
-	} entries[256];
-	size_t n = 0;
+	if (!d) return NULL;
+	ci_work_entry *entries = NULL;
+	size_t n = 0, cap = 0;
 	struct dirent *de;
-	while ((de = readdir(d)) != NULL && n < 256) {
+	while ((de = readdir(d)) != NULL) {
 		if (de->d_name[0] == '.') continue;
 		char path[1024];
 		if (snprintf(path, sizeof(path), "%s/%s", work_dir, de->d_name) >= (int)sizeof(path)) continue;
 		struct stat st;
 		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+		if (n == cap) {
+			size_t new_cap = cap ? cap * 2 : 32;
+			ci_work_entry *tmp = realloc(entries, new_cap * sizeof(*tmp));
+			if (!tmp) break;
+			entries = tmp;
+			cap = new_cap;
+		}
 		entries[n].mtime = st.st_mtime;
 		snprintf(entries[n].id, sizeof(entries[n].id), "%.127s", de->d_name);
 		snprintf(entries[n].path, sizeof(entries[n].path), "%s", path);
 		n++;
 	}
 	closedir(d);
+	*out_n = n;
+	return entries;
+}
 
-	// Newest first, so the ones past `keep` are the oldest.
-	for (size_t i = 0; i < n; i++) {
-		for (size_t j = i + 1; j < n; j++) {
-			if (entries[j].mtime > entries[i].mtime) {
-				char t_path[1024], t_id[128];
-				time_t t_mtime = entries[i].mtime;
-				memcpy(t_path, entries[i].path, sizeof(t_path));
-				memcpy(t_id, entries[i].id, sizeof(t_id));
-				memcpy(entries[i].path, entries[j].path, sizeof(t_path));
-				memcpy(entries[i].id, entries[j].id, sizeof(t_id));
-				entries[i].mtime = entries[j].mtime;
-				memcpy(entries[j].path, t_path, sizeof(t_path));
-				memcpy(entries[j].id, t_id, sizeof(t_id));
-				entries[j].mtime = t_mtime;
-			}
-		}
+size_t hw_ci_prune_work_dirs(const char *work_dir, const char *const *live_names, size_t n_live, unsigned long ttl_sec,
+                             size_t max_keep) {
+	if (!work_dir || !work_dir[0]) return 0;
+	size_t n = 0;
+	ci_work_entry *entries = ci_scan_work_entries(work_dir, &n);
+	if (!entries || n == 0) {
+		free(entries);
+		return 0;
 	}
-	time_t grace_s = (time_t)hw_ci_work_ttl_sec();
+	qsort(entries, n, sizeof(*entries), cmp_work_entry_newest_first);
+	time_t now = time(NULL);
+	size_t kept = 0;
+	size_t removed = 0;
 	for (size_t i = 0; i < n; i++) {
-		if (i < HW_CI_WORKTREE_KEEP) continue;
-		int live = 0;
-		for (size_t k = 0; k < n_live; k++) {
-			if (strcmp(entries[i].id, live_ids[k]) == 0) {
-				live = 1;
-				break;
-			}
-		}
-		if (live) continue;
+		if (ci_name_is_live(entries[i].id, live_names, n_live)) continue;
 		if (ci_dir_has_live_lease(entries[i].path)) continue;
-		if (grace_s > 0 && now - entries[i].mtime < grace_s) continue;
 		if (ci_dir_in_use_by_process(entries[i].path)) continue;
-		if (ci_git_worktree_has_unpushed_work(entries[i].path)) continue;
-		(void)ci_rm_rf(entries[i].path);
+		int expired = (ttl_sec == 0) || (now - entries[i].mtime >= (time_t)ttl_sec);
+		int over_cap = (kept >= max_keep);
+		if (!expired && !over_cap) {
+			kept++;
+			continue;
+		}
+		if (ci_git_worktree_has_unpushed_work(entries[i].path)) {
+			kept++;
+			continue;
+		}
+		if (ci_rm_rf(entries[i].path) == 0)
+			removed++;
+		else
+			kept++;
 	}
+	free(entries);
+	return removed;
+}
+
+// Remove the worktrees under `work_dir` that are neither in flight nor within the
+// configured TTL and newest-first LRU cap. Returns the number of removed directories.
+static size_t ci_prune_worktrees(const char *work_dir, const char *const *live_ids, size_t n_live) {
+	return hw_ci_prune_work_dirs(work_dir, live_ids, n_live, hw_ci_work_ttl_sec(), hw_ci_work_max_keep());
 }
 
 // Remove non-live run directories under `dir` older than `grace_s`, skipping any
@@ -1147,14 +1197,7 @@ static size_t ci_prune_dir_stale(const char *dir, const char *const *live_ids, s
 		if (snprintf(path, sizeof(path), "%s/%s", dir, de->d_name) >= (int)sizeof(path)) continue;
 		struct stat st;
 		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-		int live = 0;
-		for (size_t k = 0; k < n_live; k++) {
-			if (live_ids[k] && strcmp(de->d_name, live_ids[k]) == 0) {
-				live = 1;
-				break;
-			}
-		}
-		if (live) continue;
+		if (ci_name_is_live(de->d_name, live_ids, n_live)) continue;
 		if (ci_dir_has_live_lease(path)) continue;
 		if (grace_s > 0 && now - st.st_mtime < grace_s) continue;
 		if (ci_dir_in_use_by_process(path)) continue;
@@ -1169,62 +1212,25 @@ static size_t ci_prune_dir_stale(const char *dir, const char *const *live_ids, s
 // regardless of TTL until free space reaches `min_mb` or no eligible candidates remain.
 static size_t ci_prune_work_dirs_for_space(const char *work_dir, const char *const *live_ids, size_t n_live,
                                            unsigned long min_mb) {
-	DIR *d = opendir(work_dir);
-	if (!d) return 0;
-	struct {
-		char path[1024];
-		char id[128];
-		time_t mtime;
-	} entries[256];
 	size_t n = 0;
-	struct dirent *de;
-	while ((de = readdir(d)) != NULL && n < 256) {
-		if (de->d_name[0] == '.') continue;
-		char path[1024];
-		if (snprintf(path, sizeof(path), "%s/%s", work_dir, de->d_name) >= (int)sizeof(path)) continue;
-		struct stat st;
-		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-		entries[n].mtime = st.st_mtime;
-		snprintf(entries[n].id, sizeof(entries[n].id), "%.127s", de->d_name);
-		snprintf(entries[n].path, sizeof(entries[n].path), "%s", path);
-		n++;
+	ci_work_entry *entries = ci_scan_work_entries(work_dir, &n);
+	if (!entries || n == 0) {
+		free(entries);
+		return 0;
 	}
-	closedir(d);
-
 	// Oldest first so the least recently used warm worktrees are reclaimed first.
-	for (size_t i = 0; i < n; i++) {
-		for (size_t j = i + 1; j < n; j++) {
-			if (entries[j].mtime < entries[i].mtime) {
-				char t_path[1024], t_id[128];
-				time_t t_mtime = entries[i].mtime;
-				memcpy(t_path, entries[i].path, sizeof(t_path));
-				memcpy(t_id, entries[i].id, sizeof(t_id));
-				memcpy(entries[i].path, entries[j].path, sizeof(t_path));
-				memcpy(entries[i].id, entries[j].id, sizeof(t_id));
-				entries[i].mtime = entries[j].mtime;
-				memcpy(entries[j].path, t_path, sizeof(t_path));
-				memcpy(entries[j].id, t_id, sizeof(t_id));
-				entries[j].mtime = t_mtime;
-			}
-		}
-	}
+	qsort(entries, n, sizeof(*entries), cmp_work_entry_oldest_first);
 
 	size_t removed = 0;
 	for (size_t i = 0; i < n; i++) {
 		if (ci_check_free_space_mb(work_dir, min_mb, NULL, 0) == 0) break;
-		int live = 0;
-		for (size_t k = 0; k < n_live; k++) {
-			if (live_ids[k] && strcmp(entries[i].id, live_ids[k]) == 0) {
-				live = 1;
-				break;
-			}
-		}
-		if (live) continue;
+		if (ci_name_is_live(entries[i].id, live_ids, n_live)) continue;
 		if (ci_dir_has_live_lease(entries[i].path)) continue;
 		if (ci_dir_in_use_by_process(entries[i].path)) continue;
 		if (ci_git_worktree_has_unpushed_work(entries[i].path)) continue;
 		if (ci_rm_rf(entries[i].path) == 0) removed++;
 	}
+	free(entries);
 	return removed;
 }
 
@@ -2196,8 +2202,11 @@ static void ci_git_prune_all_worktrees(void) {
 	}
 }
 
+static pthread_mutex_t g_ci_prune_mu = PTHREAD_MUTEX_INITIALIZER;
+
 // Prune now, with the run ids and warm worktree names still in flight taken from the run store.
 static void ci_prune_worktrees_now(void) {
+	if (pthread_mutex_trylock(&g_ci_prune_mu) != 0) return;
 	char live_buf[128][128];
 	const char *live[128];
 	size_t n_live = ci_collect_live_work_names(live_buf, live, 128, NULL, NULL);
@@ -2205,10 +2214,17 @@ static void ci_prune_worktrees_now(void) {
 	ci_work_dir(wdir, sizeof(wdir));
 	ci_out_root(odir, sizeof(odir));
 	ci_wine_root(wndir, sizeof(wndir));
-	ci_prune_worktrees(wdir, live, n_live);
-	(void)ci_prune_dir_stale(odir, live, n_live, HW_CI_OUT_GRACE_S);
-	(void)ci_prune_dir_stale(wndir, live, n_live, HW_CI_OUT_GRACE_S);
-	ci_git_prune_all_worktrees();
+	unsigned long ttl_sec = hw_ci_work_ttl_sec();
+	size_t max_keep = hw_ci_work_max_keep();
+	size_t pwt = hw_ci_prune_work_dirs(wdir, live, n_live, ttl_sec, max_keep);
+	size_t po = ci_prune_dir_stale(odir, live, n_live, (time_t)ttl_sec);
+	size_t pw = ci_prune_dir_stale(wndir, live, n_live, (time_t)ttl_sec);
+	if (pwt > 0) ci_git_prune_all_worktrees();
+	if (pwt > 0 || po > 0 || pw > 0) {
+		fprintf(stderr, "[holywisp-ci] pruned work=%zu out=%zu wine=%zu (ttl=%lus max_keep=%zu)\n", pwt, po, pw,
+		        ttl_sec, max_keep);
+	}
+	pthread_mutex_unlock(&g_ci_prune_mu);
 }
 static pthread_mutex_t g_ci_life_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -4747,7 +4763,7 @@ static void execute_ci_run(ci_run *r) {
 		char pre_warm_name[128] = "";
 		if (r->sha[0]) snprintf(pre_warm_name, sizeof(pre_warm_name), "warm-%s-%.40s", repo->slug, r->sha);
 		size_t n_pre_live = ci_collect_live_work_names(pre_live_buf, pre_live, 128, r->id, pre_warm_name);
-		if (hw_ci_prune_stale_work_dirs(ci_wdir, pre_live, n_pre_live, hw_ci_work_ttl_sec()) > 0) {
+		if (hw_ci_prune_work_dirs(ci_wdir, pre_live, n_pre_live, hw_ci_work_ttl_sec(), hw_ci_work_max_keep()) > 0) {
 			ci_git_prune_all_worktrees();
 		}
 	}
@@ -4758,6 +4774,7 @@ static void execute_ci_run(ci_run *r) {
 	r->sandboxed = use_bwrap;
 	int created_wt = 0;
 	int warm_wt = 0;
+	int used_fallback_wt = 0;
 	char warm_path[512];
 	warm_path[0] = '\0';
 	const char *cwd = repo_dir;
@@ -4853,8 +4870,8 @@ static void execute_ci_run(ci_run *r) {
 				r->worktree_setup_ms = (wt1.tv_sec - wt0.tv_sec) * 1000L + (wt1.tv_nsec - wt0.tv_nsec) / 1000000L;
 			} else if (run_exec_capture(NULL, wt_argv, env_store, 0, wt_log, sizeof(wt_log), NULL) == 0) {
 				// The repo+sha-keyed path could not be used, so fall back to a tree named
-				// after the run, which is removed when the run ends.
-				created_wt = 1;
+				// after the run, which is removed immediately when the run ends.
+				used_fallback_wt = 1;
 				cwd = wt_path;
 				(void)hw_ci_touch_dir_lease(cwd, r->id);
 				need_dep_scan = 1;
@@ -5241,13 +5258,12 @@ static void execute_ci_run(ci_run *r) {
 	if (cwd_in_work_root) hw_ci_release_dir_lease(cwd, r->id);
 	if (run_out_dir[0]) hw_ci_release_dir_lease(run_out_dir, r->id);
 
-	if (created_wt) {
-		// The tree that was just checked out is kept: the next run of this same commit
-		// reuses it, and with it the build directory that is already filled in.
-		(void)touch_path(warm_path);
-	} else if (warm_wt) {
-		// The warm tree was reused; mark it as recently used so the pruner leaves it.
-		(void)touch_path(warm_path);
+	if (used_fallback_wt && wt_path[0]) {
+		// Single-use fallback run-id worktree: always remove immediately on run completion.
+		if (ci_rm_rf(wt_path) == 0) ci_git_prune_all_worktrees();
+	} else if (created_wt || warm_wt) {
+		// Keep the warm tree's mtime fresh only when warm retention is enabled.
+		if (hw_ci_work_max_keep() > 0) (void)touch_path(warm_path);
 	}
 	if (created_run_target && run_target_dir[0]) {
 		(void)ci_rm_rf(run_target_dir);
@@ -5457,6 +5473,9 @@ static void *ci_worker_thread(void *arg) {
 		}
 		g_ci.active = g_ci.active > 0 ? g_ci.active - 1 : 0;
 		pthread_mutex_unlock(&g_ci.mu);
+
+		// Enforce work-dir TTL and LRU cap immediately after each run finishes.
+		ci_prune_worktrees_now();
 	}
 	return NULL;
 }
@@ -7095,9 +7114,16 @@ int hw_ci_engine_start(int concurrency, const char *ui_dir, const char *runs_dir
 		mkdir_p(wdir);
 		mkdir_p(odir);
 		mkdir_p(wndir);
-		ci_prune_dir_stale(odir, NULL, 0, HW_CI_OUT_GRACE_S);
-		ci_prune_dir_stale(wndir, NULL, 0, HW_CI_OUT_GRACE_S);
-		ci_prune_worktrees(wdir, NULL, 0);
+		unsigned long ttl_s = hw_ci_work_ttl_sec();
+		size_t max_keep = hw_ci_work_max_keep();
+		size_t po = ci_prune_dir_stale(odir, NULL, 0, (time_t)ttl_s);
+		size_t pw = ci_prune_dir_stale(wndir, NULL, 0, (time_t)ttl_s);
+		size_t pwt = ci_prune_worktrees(wdir, NULL, 0);
+		if (pwt > 0) ci_git_prune_all_worktrees();
+		if (pwt > 0 || po > 0 || pw > 0) {
+			fprintf(stderr, "[holywisp-ci] startup sweep pruned work=%zu out=%zu wine=%zu (ttl=%lus max_keep=%zu)\n",
+			        pwt, po, pw, ttl_s, max_keep);
+		}
 	}
 	int nworkers = concurrency > 0 ? concurrency : 1;
 	if (nworkers > HW_CI_MAX_CONCURRENCY) nworkers = HW_CI_MAX_CONCURRENCY;

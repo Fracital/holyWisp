@@ -151,9 +151,139 @@
 .endm
 
 /*
- * Pipelined version: overlaps load + byte-swap of next block at (%rsi) into
- * %xmm11..%xmm14 during rounds 52..63 so L1/L2/L3 load latency is hidden.
- * Leaves %xmm3..%xmm6 ready for the next iteration and advances %rsi by 64.
+ * Specialized compression for an exact-multiple-of-64 padding block where
+ * %xmm3 = [0x80000000, 0, 0, 0], %xmm4 = 0, %xmm5 = 0, %xmm6 = [0, 0, bitlen_hi, bitlen_lo].
+ * Skips dead loads/adds on the zero halves of W[4..11] and simplifies W[16..19].
+ */
+.macro SHA256_COMPRESS_PAD_BLOCK
+	movdqa	%xmm1, %xmm9
+	movdqa	%xmm2, %xmm10
+
+	/* Rounds 0..3: W[0..3] = [0x80000000, 0, 0, 0] */
+	movdqa	%xmm3, %xmm0
+	paddd	0(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	/* Rounds 4..7: W[4..7] = 0 -> use K[4..7] directly */
+	movdqa	16(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256msg1 %xmm4, %xmm3
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	/* Rounds 8..11: W[8..11] = 0 -> use K[8..11] directly */
+	movdqa	32(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	/* Rounds 12..15: W[12..15] = %xmm6, %xmm5 = 0 */
+	movdqa	%xmm6, %xmm0
+	paddd	48(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm6, %xmm7
+	pslldq	$12, %xmm7
+	paddd	%xmm7, %xmm3
+	sha256msg2 %xmm6, %xmm3
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256msg1 %xmm6, %xmm5
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	/* Rounds 16..47 */
+	.irp rbase, 64, 128
+	movdqa	%xmm3, %xmm0
+	paddd	(\rbase+0)(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm3, %xmm7
+	palignr	$4, %xmm6, %xmm7
+	paddd	%xmm7, %xmm4
+	sha256msg2 %xmm3, %xmm4
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256msg1 %xmm3, %xmm6
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	movdqa	%xmm4, %xmm0
+	paddd	(\rbase+16)(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm4, %xmm7
+	palignr	$4, %xmm3, %xmm7
+	paddd	%xmm7, %xmm5
+	sha256msg2 %xmm4, %xmm5
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256msg1 %xmm4, %xmm3
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	movdqa	%xmm5, %xmm0
+	paddd	(\rbase+32)(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm5, %xmm7
+	palignr	$4, %xmm4, %xmm7
+	paddd	%xmm7, %xmm6
+	sha256msg2 %xmm5, %xmm6
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256msg1 %xmm5, %xmm4
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	movdqa	%xmm6, %xmm0
+	paddd	(\rbase+48)(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm6, %xmm7
+	palignr	$4, %xmm5, %xmm7
+	paddd	%xmm7, %xmm3
+	sha256msg2 %xmm6, %xmm3
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256msg1 %xmm6, %xmm5
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+	.endr
+
+	/* Rounds 48..63 (dead schedule ops omitted) */
+	movdqa	%xmm3, %xmm0
+	paddd	192(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm3, %xmm7
+	palignr	$4, %xmm6, %xmm7
+	paddd	%xmm7, %xmm4
+	sha256msg2 %xmm3, %xmm4
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256msg1 %xmm3, %xmm6
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	movdqa	%xmm4, %xmm0
+	paddd	208(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm4, %xmm7
+	palignr	$4, %xmm3, %xmm7
+	paddd	%xmm7, %xmm5
+	sha256msg2 %xmm4, %xmm5
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	movdqa	%xmm5, %xmm0
+	paddd	224(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	movdqa	%xmm5, %xmm7
+	palignr	$4, %xmm4, %xmm7
+	paddd	%xmm7, %xmm6
+	sha256msg2 %xmm5, %xmm6
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	movdqa	%xmm6, %xmm0
+	paddd	240(%rax), %xmm0
+	sha256rnds2 %xmm0, %xmm1, %xmm2
+	pshufd	$0x0e, %xmm0, %xmm0
+	sha256rnds2 %xmm0, %xmm2, %xmm1
+
+	paddd	%xmm9, %xmm1
+	paddd	%xmm10, %xmm2
+.endm
+
+/*
+ * Pipelined version: overlaps load + byte-swap of next block directly into
+ * %xmm3..%xmm6 as each register becomes dead during rounds 52..63 (no temp
+ * registers or redundant movdqa copies). Advances \ptr by 64.
  */
 .macro SHA256_COMPRESS_AND_PRELOAD ptr
 	movdqa	%xmm1, %xmm9
@@ -253,7 +383,7 @@
 	sha256msg1 %xmm3, %xmm6
 	sha256rnds2 %xmm0, %xmm2, %xmm1
 
-	/* Rounds 52..55 + prefetch/preload next block 0..31 */
+	/* Rounds 52..55 + preload next block 0..15 directly into dead %xmm3 */
 	movdqa	%xmm4, %xmm0
 	paddd	208(%rax), %xmm0
 	sha256rnds2 %xmm0, %xmm1, %xmm2
@@ -262,34 +392,31 @@
 	paddd	%xmm7, %xmm5
 	sha256msg2 %xmm4, %xmm5
 	movdqu	0(\ptr), %xmm3
-	movdqu	16(\ptr), %xmm11
 	pshufb	%xmm8, %xmm3
-	pshufb	%xmm8, %xmm11
 	pshufd	$0x0e, %xmm0, %xmm0
 	sha256rnds2 %xmm0, %xmm2, %xmm1
 
-	/* Rounds 56..59 + preload next block 32..63 */
+	/* Rounds 56..59 + preload next block 16..47 directly into dead %xmm4/%xmm5 */
 	movdqa	%xmm5, %xmm0
 	paddd	224(%rax), %xmm0
 	sha256rnds2 %xmm0, %xmm1, %xmm2
 	movdqa	%xmm5, %xmm7
 	palignr	$4, %xmm4, %xmm7
+	movdqu	16(\ptr), %xmm4
 	paddd	%xmm7, %xmm6
 	sha256msg2 %xmm5, %xmm6
-	movdqu	32(\ptr), %xmm12
-	movdqu	48(\ptr), %xmm13
-	pshufb	%xmm8, %xmm12
-	pshufb	%xmm8, %xmm13
-	movdqa	%xmm11, %xmm4
+	movdqu	32(\ptr), %xmm5
+	pshufb	%xmm8, %xmm4
+	pshufb	%xmm8, %xmm5
 	pshufd	$0x0e, %xmm0, %xmm0
 	sha256rnds2 %xmm0, %xmm2, %xmm1
 
-	/* Rounds 60..63 + prepare next block %xmm5/%xmm6 and %xmm0 (rounds 0..3) */
+	/* Rounds 60..63 + preload next block 48..63 directly into dead %xmm6 */
 	movdqa	%xmm6, %xmm0
 	paddd	240(%rax), %xmm0
 	sha256rnds2 %xmm0, %xmm1, %xmm2
-	movdqa	%xmm12, %xmm5
-	movdqa	%xmm13, %xmm6
+	movdqu	48(\ptr), %xmm6
+	pshufb	%xmm8, %xmm6
 	prefetcht0 512(\ptr)
 	addq	$64, \ptr
 	pshufd	$0x0e, %xmm0, %xmm0
@@ -410,7 +537,7 @@ hw_sha256_shani_oneshot_asm:
 	rorq	$32, %rcx		/* [hi32(bits), lo32(bits)] in LE -> lanes 2, 3 */
 	movq	%rcx, %xmm6
 	pslldq	$8, %xmm6
-	SHA256_COMPRESS_BLOCK
+	SHA256_COMPRESS_PAD_BLOCK
 	jmp	.Loneshot_store
 
 .Loneshot_tail:

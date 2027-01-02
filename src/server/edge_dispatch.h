@@ -16,6 +16,7 @@
 #include "rproxy.h"
 #include "site.h"
 
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -33,6 +34,9 @@ typedef struct hw_acme_client hw_acme_client;
 typedef struct hw_edge_dispatcher {
 	hw_nginx_config *nginx_cfg;
 	hw_site_table *sites;
+	int owns_sites_ref;
+	int sites_mu_init;
+	pthread_mutex_t sites_mu;
 	hw_cert_cache *cert_cache;
 	hw_acme_client *acme;
 	hw_byod_router *byod;
@@ -54,6 +58,11 @@ typedef struct hw_edge_route_result {
 // Zero-initialize `disp`, set default_cache_ttl_ms, and populate the default ACME-forward table
 // (divide.eli.gift -> 172.16.5.1:80, 91.199.82.174 -> 172.16.5.48:80).
 void hw_edge_dispatcher_init(hw_edge_dispatcher *disp);
+
+// Atomically replace `disp->sites` with a refcounted reference to `sites` (or NULL to release).
+void hw_edge_dispatcher_set_sites(hw_edge_dispatcher *disp, hw_site_table *sites);
+// Release any refcounted `sites` pointer and destroy `sites_mu` (optional for stack structs with NULL sites).
+void hw_edge_dispatcher_destroy(hw_edge_dispatcher *disp);
 
 // Add or update an ACME HTTP-01 forwarding entry for `host` -> `upstream_host:upstream_port`.
 // Returns 0 on success, -1 on invalid arguments or table full.

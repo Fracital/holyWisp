@@ -9,8 +9,8 @@
  *   On Zen 4, EVEX vprorq has 2-cycle latency whereas GPR BMI2 rorx has 1-cycle latency and
  *   4/cycle throughput across the integer ALU pipes, completely separate from the FP/SIMD pipes.
  *   We run the 4-wide YMM message schedule (W[i..i+3] + K[i..i+3]) on the SIMD unit in parallel
- *   with pipelined BMI2 rorx scalar rounds on the integer ALU unit, feeding WK through a hot
- *   L1D stack buffer.
+ *   with pipelined BMI2 rorx scalar rounds on the integer ALU unit, feeding WK through a 256-byte
+ *   (4 cache-line) L1D stack ring buffer instead of a 640-byte linear buffer.
  *   Both kernels preserve .note.GNU-stack PROGBITS and exit with vzeroupper.
  *
  * Caller must verify CPU features via CPUID/XGETBV before calling:
@@ -22,11 +22,11 @@
 	.text
 
 /* ==========================================================================
- * Shared BMI2 rorx round macro (classic OpenSSL BMI2 pattern, 4-cyc latency).
+ * Shared BMI2 rorx round macro (classic OpenSSL BMI2 pattern).
  *
  * Invariants on entry:
  *   %rax = b ^ c
- *   %rsp = WK[0..79] (640 bytes, 16-byte aligned)
+ *   %rsp = WK ring buffer (256 bytes = 32 qwords, 16-byte aligned)
  * Clobbers: %rax, %r10, %r11, %r14, %r15.
  * Updates: d <- e_new, h <- a_new, %rax <- a ^ b.
  * ========================================================================== */
@@ -58,12 +58,12 @@
 	addq	%r14, \h			/* a_new = T1 + Maj + s0 */
 .endm
 
-/* Run 4 consecutive rounds at stack offsets base+0, +8, +16, +24. */
+/* Run 4 consecutive rounds at ring offsets (base+0 .. base+24) & 255. */
 .macro SHA512_RORX_4R a, b, c, d, e, f, g, h, base
-	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, (\base + 0)
-	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, (\base + 8)
-	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, (\base + 16)
-	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, (\base + 24)
+	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, ((\base + 0) & 255)
+	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, ((\base + 8) & 255)
+	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, ((\base + 16) & 255)
+	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, ((\base + 24) & 255)
 .endm
 
 /* ==========================================================================
@@ -71,14 +71,14 @@
  * vpternlogq) interleaved inside the BMI2 rorx integer rounds.
  *
  * Schedule for W[k..k+3] runs during rounds (k-16)..(k-13), so every WK word
- * is written to stack 16 rounds (~80-95 cycles) before it is consumed.
+ * is written to the 256-byte ring buffer 16 rounds (~80-95 cycles) before use.
  * ========================================================================== */
 
 .macro SHA512_EVEX_4R_INTERLEAVED a, b, c, d, e, f, g, h, rbase, w0, w1, w2, w3, w0x, outoff
 	/* Round 0 + s0(W[i-15..i-12]) + W[i-16] + W[i-7] */
 	valignq		$1, \w0, \w1, %ymm8
 	valignq		$1, \w2, \w3, %ymm9
-	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, (\rbase + 0)
+	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, ((\rbase + 0) & 255)
 	vprorq		$1, %ymm8, %ymm10
 	vprorq		$8, %ymm8, %ymm11
 	vpsrlq		$7, %ymm8, %ymm8
@@ -88,7 +88,7 @@
 
 	/* Round 1 + s1(W[i-2], W[i-1]) -> [W[i], W[i+1]] */
 	vextracti64x2	$1, \w3, %xmm10
-	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, (\rbase + 8)
+	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, ((\rbase + 8) & 255)
 	vprorq		$19, %xmm10, %xmm11
 	vprorq		$61, %xmm10, %xmm12
 	vpsrlq		$6, %xmm10, %xmm10
@@ -97,7 +97,7 @@
 	vpaddq		\w0x, %xmm10, %xmm10		/* [W[i], W[i+1]] */
 
 	/* Round 2 + s1(W[i], W[i+1]) -> [W[i+2], W[i+3]] */
-	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, (\rbase + 16)
+	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, ((\rbase + 16) & 255)
 	vprorq		$19, %xmm10, %xmm11
 	vprorq		$61, %xmm10, %xmm12
 	vpsrlq		$6, %xmm10, %xmm8
@@ -105,10 +105,10 @@
 	vpaddq		%xmm9, %xmm8, %xmm8		/* [W[i+2], W[i+3]] */
 	vinserti64x2	$1, %xmm8, %ymm10, \w0
 
-	/* Round 3 + add K and store WK[outoff..outoff+31] */
+	/* Round 3 + add K and store WK[outoff..outoff+31] into ring slot */
 	vpaddq		(.Ls512_k + \outoff)(%rip), \w0, %ymm8
-	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, (\rbase + 24)
-	vmovdqu64	%ymm8, \outoff(%rsp)
+	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, ((\rbase + 24) & 255)
+	vmovdqu64	%ymm8, (\outoff & 255)(%rsp)
 .endm
 
 	.p2align 5
@@ -124,10 +124,10 @@ hw_sha512_blocks_avx512_asm:
 	pushq	%r13
 	pushq	%r14
 	pushq	%r15
-	subq	$680, %rsp
-	movq	%rdi, 640(%rsp)
-	movq	%rsi, 648(%rsp)
-	movq	%rdx, 656(%rsp)
+	subq	$280, %rsp
+	movq	%rdi, 256(%rsp)
+	movq	%rsi, 264(%rsp)
+	movq	%rdx, 272(%rsp)
 
 	vmovdqa64	.Ls512_bswap(%rip), %ymm15
 
@@ -136,7 +136,7 @@ hw_sha512_blocks_avx512_asm:
 	movq	8(%rdi), %rdx			/* b */
 	movq	16(%rdi), %rsi			/* c */
 	movq	24(%rdi), %rdi			/* d */
-	movq	640(%rsp), %rbx
+	movq	256(%rsp), %rbx
 	movq	32(%rbx), %r8			/* e */
 	movq	40(%rbx), %r9			/* f */
 	movq	48(%rbx), %r12			/* g */
@@ -144,13 +144,13 @@ hw_sha512_blocks_avx512_asm:
 
 	.p2align 5
 .Ls512_512_loop:
-	movq	648(%rsp), %rax
+	movq	264(%rsp), %rax
 	vmovdqu64	0(%rax), %ymm4
 	vmovdqu64	32(%rax), %ymm5
 	vmovdqu64	64(%rax), %ymm6
 	vmovdqu64	96(%rax), %ymm7
 	addq		$128, %rax
-	movq		%rax, 648(%rsp)
+	movq		%rax, 264(%rsp)
 
 	vpshufb		%ymm15, %ymm4, %ymm4
 	vpshufb		%ymm15, %ymm5, %ymm5
@@ -184,7 +184,7 @@ hw_sha512_blocks_avx512_asm:
 	SHA512_RORX_4R %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, 576
 	SHA512_RORX_4R %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, 608
 
-	movq	640(%rsp), %rbx
+	movq	256(%rsp), %rbx
 	addq	0(%rbx), %rcx
 	addq	8(%rbx), %rdx
 	addq	16(%rbx), %rsi
@@ -202,11 +202,11 @@ hw_sha512_blocks_avx512_asm:
 	movq	%r12, 48(%rbx)
 	movq	%r13, 56(%rbx)
 
-	decq	656(%rsp)
+	decq	272(%rsp)
 	jnz	.Ls512_512_loop
 
 	vzeroupper
-	addq	$680, %rsp
+	addq	$280, %rsp
 	popq	%r15
 	popq	%r14
 	popq	%r13
@@ -228,7 +228,7 @@ hw_sha512_blocks_avx512_asm:
 	vpalignr	$8, \w0, %ymm8, %ymm8
 	vperm2i128	$0x21, \w3, \w2, %ymm9
 	vpalignr	$8, \w2, %ymm9, %ymm9
-	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, (\rbase + 0)
+	SHA512_RORX_ROUND \a, \b, \c, \d, \e, \f, \g, \h, ((\rbase + 0) & 255)
 	vpsrlq		$1, %ymm8, %ymm10
 	vpsllq		$63, %ymm8, %ymm11
 	vpor		%ymm11, %ymm10, %ymm10
@@ -243,7 +243,7 @@ hw_sha512_blocks_avx512_asm:
 
 	/* Round 1 + s1(W[i-2], W[i-1]) -> [W[i], W[i+1]] */
 	vextracti128	$1, \w3, %xmm8
-	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, (\rbase + 8)
+	SHA512_RORX_ROUND \h, \a, \b, \c, \d, \e, \f, \g, ((\rbase + 8) & 255)
 	vpsrlq		$19, %xmm8, %xmm10
 	vpsllq		$45, %xmm8, %xmm11
 	vpor		%xmm11, %xmm10, %xmm10
@@ -257,7 +257,7 @@ hw_sha512_blocks_avx512_asm:
 	vpaddq		%xmm10, %xmm9, %xmm9
 
 	/* Round 2 + s1(W[i], W[i+1]) -> [W[i+2], W[i+3]] */
-	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, (\rbase + 16)
+	SHA512_RORX_ROUND \g, \h, \a, \b, \c, \d, \e, \f, ((\rbase + 16) & 255)
 	vpsrlq		$19, %xmm9, %xmm10
 	vpsllq		$45, %xmm9, %xmm11
 	vpor		%xmm11, %xmm10, %xmm10
@@ -271,10 +271,10 @@ hw_sha512_blocks_avx512_asm:
 	vpaddq		%xmm10, %xmm11, %xmm11
 	vinserti128	$1, %xmm11, %ymm9, \w0
 
-	/* Round 3 + add K and store WK[outoff..outoff+31] */
+	/* Round 3 + add K and store WK[outoff..outoff+31] into ring slot */
 	vpaddq		(.Ls512_k + \outoff)(%rip), \w0, %ymm8
-	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, (\rbase + 24)
-	vmovdqu		%ymm8, \outoff(%rsp)
+	SHA512_RORX_ROUND \f, \g, \h, \a, \b, \c, \d, \e, ((\rbase + 24) & 255)
+	vmovdqu		%ymm8, (\outoff & 255)(%rsp)
 .endm
 
 	.p2align 5
@@ -290,10 +290,10 @@ hw_sha512_blocks_avx2_asm:
 	pushq	%r13
 	pushq	%r14
 	pushq	%r15
-	subq	$680, %rsp
-	movq	%rdi, 640(%rsp)
-	movq	%rsi, 648(%rsp)
-	movq	%rdx, 656(%rsp)
+	subq	$280, %rsp
+	movq	%rdi, 256(%rsp)
+	movq	%rsi, 264(%rsp)
+	movq	%rdx, 272(%rsp)
 
 	vmovdqu	.Ls512_bswap(%rip), %ymm15
 
@@ -301,7 +301,7 @@ hw_sha512_blocks_avx2_asm:
 	movq	8(%rdi), %rdx
 	movq	16(%rdi), %rsi
 	movq	24(%rdi), %rdi
-	movq	640(%rsp), %rbx
+	movq	256(%rsp), %rbx
 	movq	32(%rbx), %r8
 	movq	40(%rbx), %r9
 	movq	48(%rbx), %r12
@@ -309,13 +309,13 @@ hw_sha512_blocks_avx2_asm:
 
 	.p2align 5
 .Ls512_256_loop:
-	movq	648(%rsp), %rax
+	movq	264(%rsp), %rax
 	vmovdqu	0(%rax), %ymm4
 	vmovdqu	32(%rax), %ymm5
 	vmovdqu	64(%rax), %ymm6
 	vmovdqu	96(%rax), %ymm7
 	addq	$128, %rax
-	movq	%rax, 648(%rsp)
+	movq	%rax, 264(%rsp)
 
 	vpshufb	%ymm15, %ymm4, %ymm4
 	vpshufb	%ymm15, %ymm5, %ymm5
@@ -346,7 +346,7 @@ hw_sha512_blocks_avx2_asm:
 	SHA512_RORX_4R %rcx, %rdx, %rsi, %rdi, %r8, %r9, %r12, %r13, 576
 	SHA512_RORX_4R %r8,  %r9,  %r12, %r13, %rcx, %rdx, %rsi, %rdi, 608
 
-	movq	640(%rsp), %rbx
+	movq	256(%rsp), %rbx
 	addq	0(%rbx), %rcx
 	addq	8(%rbx), %rdx
 	addq	16(%rbx), %rsi
@@ -364,11 +364,11 @@ hw_sha512_blocks_avx2_asm:
 	movq	%r12, 48(%rbx)
 	movq	%r13, 56(%rbx)
 
-	decq	656(%rsp)
+	decq	272(%rsp)
 	jnz	.Ls512_256_loop
 
 	vzeroupper
-	addq	$680, %rsp
+	addq	$280, %rsp
 	popq	%r15
 	popq	%r14
 	popq	%r13

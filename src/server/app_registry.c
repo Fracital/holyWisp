@@ -1,13 +1,18 @@
 /*
  * server/app_registry.c - First-party one-line App Integration registry and dispatcher.
  */
+#include "app_registry.h"
+
 #include "holywisp/app.h"
 #include "holywisp/hw.h"
 #include "holywisp/log.h"
 #include "holywisp/sys.h"
 
+#include "app_pools.h"
+
 #include <ctype.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +25,75 @@
 #define HW_APP_HAVE_DLOPEN 0
 #endif
 
+#if HW_APP_HAVE_DLOPEN
+// Process-wide refcounted cache of initialized dynamic `.so` app modules, keyed by
+// (canonical_path, name, arg). Prevents multi-vhost configs and SIGHUP reloads from
+// initializing singleton modules (e.g. libhw_holt.so, libhw_fracital_bot.so) multiple times.
+typedef struct app_so_entry {
+	char key_path[PATH_MAX];
+	char name[64];
+	char *key_arg;
+	void *dl_handle;
+	const hw_app_module *mod;
+	void *state;
+	hw_app_health_fn health_fn;
+	hw_app_filter_check_fn filter_check_fn;
+	hw_app_redis *retained_redis;
+	hw_app_pg_pool *retained_pg;
+	size_t refcount;
+	uint64_t last_reload_gen;
+	int initializing;
+} app_so_entry;
+
+static pthread_mutex_t g_so_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_so_cv = PTHREAD_COND_INITIALIZER;
+static app_so_entry **g_so_entries = NULL;
+static size_t g_so_count = 0;
+static size_t g_so_cap = 0;
+
+static app_so_entry *so_cache_find_locked(const char *key_path, const char *name, const char *key_arg) {
+	for (size_t i = 0; i < g_so_count; i++) {
+		app_so_entry *e = g_so_entries[i];
+		if (strcmp(e->name, name) == 0 && strcmp(e->key_path, key_path) == 0 && strcmp(e->key_arg, key_arg) == 0) {
+			return e;
+		}
+	}
+	return NULL;
+}
+
+static void so_cache_remove_locked(app_so_entry *target) {
+	for (size_t i = 0; i < g_so_count; i++) {
+		if (g_so_entries[i] == target) {
+			g_so_entries[i] = g_so_entries[--g_so_count];
+			return;
+		}
+	}
+}
+
+static void so_entry_release(app_so_entry *entry) {
+	if (!entry) return;
+	pthread_mutex_lock(&g_so_mu);
+	if (entry->refcount > 1) {
+		entry->refcount--;
+		pthread_mutex_unlock(&g_so_mu);
+		return;
+	}
+	so_cache_remove_locked(entry);
+	pthread_cond_broadcast(&g_so_cv);
+	pthread_mutex_unlock(&g_so_mu);
+
+	uint64_t t0 = hw_now_ms();
+	if (entry->mod && entry->mod->destroy) entry->mod->destroy(entry->state);
+	uint64_t took = hw_now_ms() - t0;
+	if (took >= 250) HW_WARN("apps", "module '%s' destroy took %llu ms", entry->name, (unsigned long long)took);
+	if (entry->retained_redis) hw_app_redis_adapter_free(entry->retained_redis);
+	if (entry->retained_pg) hw_app_pg_pool_free(entry->retained_pg);
+	if (entry->dl_handle) dlclose(entry->dl_handle);
+	free(entry->key_arg);
+	free(entry);
+}
+#endif
+
 typedef struct app_instance {
 	const hw_app_module *mod;
 	void *state;
@@ -28,6 +102,9 @@ typedef struct app_instance {
 	hw_app_filter_check_fn filter_check_fn;
 	size_t mount_lens[HW_APP_MAX_MOUNTS];
 	char name[64];
+#if HW_APP_HAVE_DLOPEN
+	app_so_entry *shared;
+#endif
 } app_instance;
 
 struct hw_app_registry {
@@ -123,6 +200,13 @@ void hw_app_registry_free(hw_app_registry *reg) {
 	if (!reg) return;
 	for (size_t i = reg->count; i > 0; i--) {
 		app_instance *inst = &reg->items[i - 1];
+#if HW_APP_HAVE_DLOPEN
+		if (inst->shared) {
+			so_entry_release(inst->shared);
+			inst->shared = NULL;
+			continue;
+		}
+#endif
 		uint64_t t0 = hw_now_ms();
 		if (inst->mod && inst->mod->destroy) inst->mod->destroy(inst->state);
 		uint64_t took = hw_now_ms() - t0;
@@ -196,6 +280,16 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 		if (err && err_cap) snprintf(err, err_cap, "invalid module name or directory");
 		return -1;
 	}
+	if (reg->count >= HW_APP_MAX_MODULES) {
+		if (err && err_cap) snprintf(err, err_cap, "too many app modules (max %d)", HW_APP_MAX_MODULES);
+		return -1;
+	}
+	for (size_t i = 0; i < reg->count; i++) {
+		if (strcmp(reg->items[i].name, name) == 0) {
+			if (err && err_cap) snprintf(err, err_cap, "module '%s' already registered", name);
+			return -1;
+		}
+	}
 #if !HW_APP_HAVE_DLOPEN
 	(void)host;
 	if (err && err_cap) snprintf(err, err_cap, "dynamic modules not supported on this platform");
@@ -207,52 +301,166 @@ int hw_app_registry_load_so(hw_app_registry *reg, const char *module_dir, const 
 		if (err && err_cap) snprintf(err, err_cap, "module path too long");
 		return -1;
 	}
-	void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-	if (!dl) {
-		if (err && err_cap) snprintf(err, err_cap, "dlopen %s: %s", path, dlerror());
-		return -1;
-	}
-	hw_sys_crash_refresh_modules();
-	void *sym = dlsym(dl, "hw_app_module_v1");
-	if (!sym) {
-		if (err && err_cap) snprintf(err, err_cap, "%s: missing hw_app_module_v1 symbol", path);
-		dlclose(dl);
-		return -1;
-	}
-	hw_app_module_entry_fn entry;
-	memcpy(&entry, &sym, sizeof(entry));
-	const hw_app_module *mod = entry();
-	if (!mod) {
-		if (err && err_cap) snprintf(err, err_cap, "%s: hw_app_module_v1 returned NULL", path);
-		dlclose(dl);
-		return -1;
-	}
-	if (!mod->name || strcmp(mod->name, name) != 0) {
-		if (err && err_cap) {
-			snprintf(err, err_cap, "%s: module name '%s' does not match requested '%s'", path,
-			         mod->name ? mod->name : "(null)", name);
+	char resolved[PATH_MAX];
+	const char *key_path = hw_sys_realpath(path, resolved, sizeof(resolved)) ? resolved : path;
+	const char *key_arg = (host && host->arg && host->arg[0]) ? host->arg : "";
+
+	app_so_entry *entry = NULL;
+	int is_owner = 0;
+	pthread_mutex_lock(&g_so_mu);
+	for (;;) {
+		app_so_entry *existing = so_cache_find_locked(key_path, name, key_arg);
+		if (existing) {
+			if (existing->initializing) {
+				pthread_cond_wait(&g_so_cv, &g_so_mu);
+				continue;
+			}
+			existing->refcount++;
+			entry = existing;
+			break;
 		}
-		dlclose(dl);
-		return -1;
+		app_so_entry *slot = calloc(1, sizeof(*slot));
+		char *arg_dup = strdup(key_arg);
+		if (!slot || !arg_dup) {
+			free(arg_dup);
+			free(slot);
+			pthread_mutex_unlock(&g_so_mu);
+			if (err && err_cap) snprintf(err, err_cap, "out of memory loading module '%s'", name);
+			return -1;
+		}
+		if (g_so_count == g_so_cap) {
+			size_t ncap = g_so_cap ? g_so_cap * 2 : 8;
+			app_so_entry **ne = realloc(g_so_entries, ncap * sizeof(*ne));
+			if (!ne) {
+				free(arg_dup);
+				free(slot);
+				pthread_mutex_unlock(&g_so_mu);
+				if (err && err_cap) snprintf(err, err_cap, "out of memory tracking module '%s'", name);
+				return -1;
+			}
+			g_so_entries = ne;
+			g_so_cap = ncap;
+		}
+		snprintf(slot->key_path, sizeof(slot->key_path), "%s", key_path);
+		snprintf(slot->name, sizeof(slot->name), "%s", name);
+		slot->key_arg = arg_dup;
+		slot->refcount = 1;
+		slot->initializing = 1;
+		g_so_entries[g_so_count++] = slot;
+		entry = slot;
+		is_owner = 1;
+		break;
 	}
-	if (hw_app_registry_register(reg, mod, host, err, err_cap) != 0) {
-		dlclose(dl);
-		return -1;
+	pthread_mutex_unlock(&g_so_mu);
+
+	if (is_owner) {
+		void *dl = dlopen(key_path, RTLD_NOW | RTLD_LOCAL);
+		if (!dl) {
+			if (err && err_cap) snprintf(err, err_cap, "dlopen %s: %s", path, dlerror());
+			goto init_fail;
+		}
+		hw_sys_crash_refresh_modules();
+		void *sym = dlsym(dl, "hw_app_module_v1");
+		if (!sym) {
+			if (err && err_cap) snprintf(err, err_cap, "%s: missing hw_app_module_v1 symbol", path);
+			dlclose(dl);
+			goto init_fail;
+		}
+		hw_app_module_entry_fn entry_fn;
+		memcpy(&entry_fn, &sym, sizeof(entry_fn));
+		const hw_app_module *mod = entry_fn();
+		if (!mod) {
+			if (err && err_cap) snprintf(err, err_cap, "%s: hw_app_module_v1 returned NULL", path);
+			dlclose(dl);
+			goto init_fail;
+		}
+		if (!mod->name || strcmp(mod->name, name) != 0) {
+			if (err && err_cap) {
+				snprintf(err, err_cap, "%s: module name '%s' does not match requested '%s'", path,
+				         mod->name ? mod->name : "(null)", name);
+			}
+			dlclose(dl);
+			goto init_fail;
+		}
+		if (mod->abi_version != HW_APP_ABI_VERSION) {
+			if (err && err_cap) {
+				snprintf(err, err_cap, "module '%s': ABI version %u != expected %u", mod->name, mod->abi_version,
+				         HW_APP_ABI_VERSION);
+			}
+			dlclose(dl);
+			goto init_fail;
+		}
+
+		hw_app_host_ctx local_host;
+		if (host) {
+			local_host = *host;
+		} else {
+			memset(&local_host, 0, sizeof(local_host));
+		}
+		local_host.abi_version = HW_APP_ABI_VERSION;
+
+		// Retain managed host pools so reload teardown of the first hw_site_table never frees
+		// redis/pg while this shared module instance remains alive across later reloads.
+		hw_app_redis *ret_redis = (local_host.redis && hw_app_redis_adapter_retain(local_host.redis)) ? local_host.redis : NULL;
+		hw_app_pg_pool *ret_pg = (local_host.pg && hw_app_pg_pool_retain(local_host.pg)) ? local_host.pg : NULL;
+
+		void *state = NULL;
+		if (mod->init) {
+			char ierr[256] = "";
+			state = mod->init(&local_host, ierr, sizeof(ierr));
+			if (!state) {
+				if (err && err_cap) {
+					snprintf(err, err_cap, "module '%s' init failed: %s", mod->name, ierr[0] ? ierr : "error");
+				}
+				if (ret_redis) hw_app_redis_adapter_free(ret_redis);
+				if (ret_pg) hw_app_pg_pool_free(ret_pg);
+				dlclose(dl);
+				goto init_fail;
+			}
+		}
+
+		hw_app_health_fn hfn = NULL;
+		void *hsym = dlsym(dl, "hw_app_health_v1");
+		if (hsym) memcpy(&hfn, &hsym, sizeof(hfn));
+		hw_app_filter_check_fn ffn = NULL;
+		void *fsym = dlsym(dl, "hw_app_filter_check_v1");
+		if (fsym) memcpy(&ffn, &fsym, sizeof(ffn));
+
+		pthread_mutex_lock(&g_so_mu);
+		entry->dl_handle = dl;
+		entry->mod = mod;
+		entry->state = state;
+		entry->health_fn = hfn;
+		entry->filter_check_fn = ffn;
+		entry->retained_redis = ret_redis;
+		entry->retained_pg = ret_pg;
+		entry->initializing = 0;
+		pthread_cond_broadcast(&g_so_cv);
+		pthread_mutex_unlock(&g_so_mu);
 	}
-	reg->items[reg->count - 1].dl_handle = dl;
-	void *hsym = dlsym(dl, "hw_app_health_v1");
-	if (hsym) {
-		hw_app_health_fn hfn;
-		memcpy(&hfn, &hsym, sizeof(hfn));
-		reg->items[reg->count - 1].health_fn = hfn;
+
+	app_instance *inst = &reg->items[reg->count++];
+	memset(inst, 0, sizeof(*inst));
+	inst->mod = entry->mod;
+	inst->state = entry->state;
+	inst->dl_handle = entry->dl_handle;
+	inst->health_fn = entry->health_fn;
+	inst->filter_check_fn = entry->filter_check_fn;
+	inst->shared = entry;
+	for (size_t i = 0; i < entry->mod->default_mount_count && i < HW_APP_MAX_MOUNTS; i++) {
+		inst->mount_lens[i] = entry->mod->default_mounts[i] ? strlen(entry->mod->default_mounts[i]) : 0;
 	}
-	void *fsym = dlsym(dl, "hw_app_filter_check_v1");
-	if (fsym) {
-		hw_app_filter_check_fn ffn;
-		memcpy(&ffn, &fsym, sizeof(ffn));
-		reg->items[reg->count - 1].filter_check_fn = ffn;
-	}
+	snprintf(inst->name, sizeof(inst->name), "%s", entry->mod->name);
 	return 0;
+
+init_fail:
+	pthread_mutex_lock(&g_so_mu);
+	so_cache_remove_locked(entry);
+	pthread_cond_broadcast(&g_so_cv);
+	pthread_mutex_unlock(&g_so_mu);
+	free(entry->key_arg);
+	free(entry);
+	return -1;
 #endif
 }
 
@@ -385,14 +593,29 @@ int hw_app_registry_filter_check(const hw_app_registry *reg, const char *url, co
 	return -1;
 }
 
-int hw_app_registry_reload_all(hw_app_registry *reg, char *err, size_t err_cap) {
+int hw_app_registry_reload_all_gen(hw_app_registry *reg, uint64_t gen, char *err, size_t err_cap) {
 	if (!reg) return 0;
 	for (size_t i = 0; i < reg->count; i++) {
 		app_instance *inst = &reg->items[i];
 		if (!inst->mod || !inst->mod->on_reload) continue;
+#if HW_APP_HAVE_DLOPEN
+		if (gen != 0 && inst->shared) {
+			pthread_mutex_lock(&g_so_mu);
+			int already = (inst->shared->last_reload_gen == gen);
+			if (!already) inst->shared->last_reload_gen = gen;
+			pthread_mutex_unlock(&g_so_mu);
+			if (already) continue;
+		}
+#else
+		(void)gen;
+#endif
 		if (inst->mod->on_reload(inst->state, err, err_cap) != 0) return -1;
 	}
 	return 0;
+}
+
+int hw_app_registry_reload_all(hw_app_registry *reg, char *err, size_t err_cap) {
+	return hw_app_registry_reload_all_gen(reg, 0, err, err_cap);
 }
 
 size_t hw_app_registry_count(const hw_app_registry *reg) {

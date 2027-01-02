@@ -16,6 +16,7 @@
 #include "holywisp/wisp.h"
 
 #include "acme_client.h"
+#include "app_registry.h"
 #include "asset_cache.h"
 #include "byod_router.h"
 #include "config.h"
@@ -1868,6 +1869,9 @@ static void server_reload_tick(hw_server *s) {
 		    s->sites_cur) {
 			// Fast path: config file itself did not change; reload V8/JS bundles in-place
 			// without tearing down hw_site_table, Redis/PG pools, or C11 apps.
+			static _Atomic uint64_t g_app_reload_gen = 1;
+			uint64_t rgen = atomic_fetch_add_explicit(&g_app_reload_gen, 1, memory_order_relaxed);
+			if (rgen == 0) rgen = atomic_fetch_add_explicit(&g_app_reload_gen, 1, memory_order_relaxed);
 			int reloaded = 0, failed = 0;
 			for (int i = 0; i < s->sites_cur->count; i++) {
 				if (s->sites_cur->asset_cache && s->sites_cur->sites[i].name[0]) {
@@ -1882,7 +1886,7 @@ static void server_reload_tick(hw_server *s) {
 				}
 				if (s->sites_cur->sites[i].apps && hw_app_registry_count(s->sites_cur->sites[i].apps) > 0) {
 					char aerr[256] = "";
-					if (hw_app_registry_reload_all(s->sites_cur->sites[i].apps, aerr, sizeof(aerr)) == 0) {
+					if (hw_app_registry_reload_all_gen(s->sites_cur->sites[i].apps, rgen, aerr, sizeof(aerr)) == 0) {
 						reloaded++;
 					} else {
 						HW_ERROR("reload", "app registry reload failed for site '%s': %s", s->sites_cur->sites[i].name,
@@ -1932,7 +1936,7 @@ static void server_reload_tick(hw_server *s) {
 		hw_site_table_stop_watchers(s->sites_cur);
 		hw_site_table *old_sites = s->sites_cur;
 		s->sites_cur = next_sites;
-		if (s->edge_disp) __atomic_store_n(&s->edge_disp->sites, s->sites_cur, __ATOMIC_RELEASE);
+		if (s->edge_disp) hw_edge_dispatcher_set_sites(s->edge_disp, s->sites_cur);
 		if (s->edge_acme) {
 			hw_acme_client_set_sites(s->edge_acme, next_sites);
 		}
@@ -2319,12 +2323,14 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	}
 	if (cfg->site_config_count > 0 || cfg->site_dir[0]) {
 		char serr[512];
-		s->sites_cur = hw_site_table_load(cfg, serr, sizeof(serr));
-		if (!s->sites_cur) {
+		hw_site_table *loaded_sites = hw_site_table_load(cfg, serr, sizeof(serr));
+		if (!loaded_sites) {
 			HW_ERROR("config", "site manifests: %s", serr);
 			errno = EINVAL;
 			goto fail;
 		}
+		hw_site_table_unref(s->sites_cur);
+		s->sites_cur = loaded_sites;
 		// Merge any transparent-domain entries declared in site manifests into the live policy.
 		for (int i = 0; i < s->sites_cur->count; i++) {
 			const hw_hostlist *td = &s->sites_cur->sites[i].transparent_domains;
@@ -2471,7 +2477,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		s->edge_disp = calloc(1, sizeof(*s->edge_disp));
 		if (s->edge_disp) {
 			hw_edge_dispatcher_init(s->edge_disp);
-			s->edge_disp->sites = s->sites_cur;
+			hw_edge_dispatcher_set_sites(s->edge_disp, s->sites_cur);
 			s->edge_disp->cert_cache = s->edge_cert_cache;
 			s->edge_disp->cdn = s->edge_cdn;
 			s->edge_disp->byod = s->edge_byod;
@@ -2619,6 +2625,7 @@ fail: {
 	hw_redis_free(s->edge_acme_redis);
 	hw_wt_sni_cache_free(s->wt_sni_cache);
 	hw_tls_tcp_ctx_free(s->edge_tls_ctx);
+	hw_edge_dispatcher_destroy(s->edge_disp);
 	free(s->edge_disp);
 	hw_cdn_cache_free(s->edge_cdn);
 	hw_byod_router_free(s->edge_byod);
@@ -2801,6 +2808,7 @@ void hw_server_free(hw_server *s) {
 	hw_redis_free(s->edge_acme_redis);
 	hw_wt_sni_cache_free(s->wt_sni_cache);
 	hw_tls_tcp_ctx_free(s->edge_tls_ctx);
+	hw_edge_dispatcher_destroy(s->edge_disp);
 	free(s->edge_disp);
 	hw_cdn_cache_free(s->edge_cdn);
 	hw_byod_router_free(s->edge_byod);

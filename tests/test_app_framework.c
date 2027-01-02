@@ -5,13 +5,18 @@
 #include "holywisp/sha256.h"
 
 #include "../src/server/app_pools.h"
+#include "../src/server/app_registry.h"
+#include "../src/server/edge_dispatch.h"
 #include "../src/server/internal.h"
+#include "../src/server/nginx_conf.h"
 #include "../src/server/site.h"
 #include "test.h"
 
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1124,6 +1129,225 @@ static void test_app_ws_pre101_refusal_and_accept(void) {
 	(void)remove(conf_path);
 }
 
+#if defined(__linux__) || defined(__APPLE__)
+static int write_text_file(const char *path, const char *content) {
+	FILE *f = fopen(path, "wb");
+	if (!f) return -1;
+	size_t n = strlen(content);
+	int ok = (fwrite(content, 1, n, f) == n);
+	if (fclose(f) != 0) ok = 0;
+	return ok ? 0 : -1;
+}
+
+static int read_int_file(const char *path) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	char buf[64] = "";
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	if (n == 0) return -1;
+	return (int)strtol(buf, NULL, 10);
+}
+
+static void test_so_module_dedup_and_reload(void) {
+	char dir_tmpl[] = "/tmp/hw_app_dedup_XXXXXX";
+	char *dir = mkdtemp(dir_tmpl);
+	CHECK(dir != NULL, "mkdtemp failed");
+
+	char sym_dir[PATH_MAX];
+	int sn = snprintf(sym_dir, sizeof(sym_dir), "%s_sym", dir);
+	CHECK(sn > 0 && (size_t)sn < sizeof(sym_dir), "sym_dir snprintf");
+	(void)unlink(sym_dir);
+	CHECK(symlink(dir, sym_dir) == 0, "symlink failed");
+
+	char src_path[PATH_MAX], so_path[PATH_MAX], log_init[PATH_MAX], log_destroy[PATH_MAX], log_reload[PATH_MAX];
+	snprintf(src_path, sizeof(src_path), "%s/dedup_test.c", dir);
+	snprintf(so_path, sizeof(so_path), "%s/libhw_dedup_test.so", dir);
+	snprintf(log_init, sizeof(log_init), "%s/init.count", dir);
+	snprintf(log_destroy, sizeof(log_destroy), "%s/destroy.count", dir);
+	snprintf(log_reload, sizeof(log_reload), "%s/reload.count", dir);
+
+	const char *plugin_src =
+	    "#include \"holywisp/app.h\"\n"
+	    "#include <stdio.h>\n"
+	    "#include <stdlib.h>\n"
+	    "#include <string.h>\n"
+	    "static int g_inits = 0;\n"
+	    "static int g_destroys = 0;\n"
+	    "static int g_reloads = 0;\n"
+	    "static void bump(const char *env, int val) {\n"
+	    "  const char *p = getenv(env);\n"
+	    "  if (!p || !*p) return;\n"
+	    "  FILE *f = fopen(p, \"wb\");\n"
+	    "  if (f) { fprintf(f, \"%d\\n\", val); fclose(f); }\n"
+	    "}\n"
+	    "typedef struct st { char arg[64]; } st;\n"
+	    "static void *dt_init(const hw_app_host_ctx *host, char *err, size_t err_cap) {\n"
+	    "  (void)err; (void)err_cap;\n"
+	    "  st *s = calloc(1, sizeof(*s));\n"
+	    "  if (!s) return NULL;\n"
+	    "  if (host && host->arg) snprintf(s->arg, sizeof(s->arg), \"%s\", host->arg);\n"
+	    "  g_inits++;\n"
+	    "  bump(\"HW_DEDUP_INIT\", g_inits);\n"
+	    "  return s;\n"
+	    "}\n"
+	    "static int dt_http(void *state, const hw_app_http_req *req, hw_app_http_resp *resp) {\n"
+	    "  st *s = state;\n"
+	    "  if (strcmp(req->path, \"/_dedup/stats\") == 0) {\n"
+	    "    char j[256];\n"
+	    "    int len = snprintf(j, sizeof(j), \"{\\\"inits\\\":%d,\\\"destroys\\\":%d,\\\"reloads\\\":%d,\\\"arg\\\":\\\"%s\\\"}\",\n"
+	    "                       g_inits, g_destroys, g_reloads, s->arg);\n"
+	    "    if (len < 0 || (size_t)len >= sizeof(resp->inline_body)) return -1;\n"
+	    "    resp->status = 200;\n"
+	    "    snprintf(resp->content_type, sizeof(resp->content_type), \"application/json; charset=utf-8\");\n"
+	    "    memcpy(resp->inline_body, j, (size_t)len + 1);\n"
+	    "    resp->body = resp->inline_body;\n"
+	    "    resp->body_len = (size_t)len;\n"
+	    "    return 1;\n"
+	    "  }\n"
+	    "  return 0;\n"
+	    "}\n"
+	    "static int dt_reload(void *state, char *err, size_t err_cap) {\n"
+	    "  (void)state; (void)err; (void)err_cap;\n"
+	    "  g_reloads++;\n"
+	    "  bump(\"HW_DEDUP_RELOAD\", g_reloads);\n"
+	    "  return 0;\n"
+	    "}\n"
+	    "static void dt_destroy(void *state) {\n"
+	    "  g_destroys++;\n"
+	    "  bump(\"HW_DEDUP_DESTROY\", g_destroys);\n"
+	    "  free(state);\n"
+	    "}\n"
+	    "static const hw_app_module K_MOD = {\n"
+	    "  .abi_version = HW_APP_ABI_VERSION,\n"
+	    "  .name = \"dedup_test\",\n"
+	    "  .default_mounts = {\"/_dedup/\"},\n"
+	    "  .default_mount_count = 1,\n"
+	    "  .init = dt_init,\n"
+	    "  .on_http = dt_http,\n"
+	    "  .on_reload = dt_reload,\n"
+	    "  .destroy = dt_destroy,\n"
+	    "};\n"
+	    "const hw_app_module *hw_app_module_v1(void) { return &K_MOD; }\n";
+
+	CHECK_EQ(write_text_file(src_path, plugin_src), 0);
+	char cmd[PATH_MAX * 3];
+	const char *cc = getenv("CC");
+	if (!cc || !cc[0]) cc = "cc";
+	const char *inc = "include";
+	if (access("include/holywisp/app.h", R_OK) != 0) {
+		if (access("../include/holywisp/app.h", R_OK) == 0) {
+			inc = "../include";
+		} else if (access("../../include/holywisp/app.h", R_OK) == 0) {
+			inc = "../../include";
+		}
+	}
+	snprintf(cmd, sizeof(cmd), "%s -shared -fPIC -O2 -I'%s' -o '%s' '%s'", cc, inc, so_path, src_path);
+	CHECK_EQ(system(cmd), 0);
+
+	setenv("HW_DEDUP_INIT", log_init, 1);
+	setenv("HW_DEDUP_DESTROY", log_destroy, 1);
+	setenv("HW_DEDUP_RELOAD", log_reload, 1);
+	setenv("HOLYWISP_APP_DIR", dir, 1);
+
+	// 1. 6 vhosts sharing the same .so (including via symlink dir) initialize ONCE.
+	const char *nginx_src =
+	    "http {\n"
+	    "  server { listen 80; server_name a.local; use dedup_test; }\n"
+	    "  server { listen 80; server_name b.local; use dedup_test; }\n"
+	    "  server { listen 80; server_name c.local; use dedup_test; }\n"
+	    "  server { listen 80; server_name d.local; use dedup_test; }\n"
+	    "  server { listen 80; server_name e.local; use dedup_test; }\n"
+	    "  server { listen 80; server_name f.local; use dedup_test; }\n"
+	    "}\n";
+	char err[512] = "";
+	hw_nginx_config *nc1 = hw_nginx_config_parse_str_ex(nginx_src, "dedup1.conf", NULL, 0, err, sizeof(err));
+	CHECK(nc1 != NULL && nc1->sites != NULL && nc1->sites->count == 6, "nc1 parsed: %s", err);
+	CHECK_EQ(read_int_file(log_init), 1);
+	CHECK(access(log_destroy, F_OK) != 0, "destroy not called while live");
+
+	// Symlink path to the same .so still shares the single instance.
+	hw_app_registry *sym_reg = hw_app_registry_new();
+	hw_app_host_ctx host;
+	memset(&host, 0, sizeof(host));
+	host.abi_version = HW_APP_ABI_VERSION;
+	CHECK_EQ(hw_app_registry_load_so(sym_reg, sym_dir, "dedup_test", &host, err, sizeof(err)), 0);
+	CHECK_EQ(read_int_file(log_init), 1);
+
+	// Duplicate load within the SAME registry must still fail.
+	CHECK(hw_app_registry_load_so(sym_reg, dir, "dedup_test", &host, err, sizeof(err)) != 0,
+	      "duplicate within same registry rejected");
+
+	// 2. Reload generation deduplication: on_reload runs ONCE across all 6 vhosts + sym_reg.
+	for (int i = 0; i < nc1->sites->count; i++) {
+		CHECK_EQ(hw_app_registry_reload_all_gen(nc1->sites->sites[i].apps, 42, err, sizeof(err)), 0);
+	}
+	CHECK_EQ(hw_app_registry_reload_all_gen(sym_reg, 42, err, sizeof(err)), 0);
+	CHECK_EQ(read_int_file(log_reload), 1);
+	for (int i = 0; i < nc1->sites->count; i++) {
+		CHECK_EQ(hw_app_registry_reload_all_gen(nc1->sites->sites[i].apps, 43, err, sizeof(err)), 0);
+	}
+	CHECK_EQ(read_int_file(log_reload), 2);
+
+	// 3. Simulated config reload (nc2 built while nc1 is live): STILL only 1 init, 0 destroys when nc1 frees.
+	hw_nginx_config *nc2 = hw_nginx_config_parse_str_ex(nginx_src, "dedup2.conf", NULL, 0, err, sizeof(err));
+	CHECK(nc2 != NULL && nc2->sites != NULL && nc2->sites->count == 6, "nc2 parsed: %s", err);
+	CHECK_EQ(read_int_file(log_init), 1);
+
+	// edge_dispatcher refcounting keeps nc1->sites alive until swapped and freed.
+	hw_edge_dispatcher disp;
+	hw_edge_dispatcher_init(&disp);
+	hw_edge_dispatcher_set_sites(&disp, nc1->sites);
+	hw_nginx_config_free(nc1);
+	CHECK(access(log_destroy, F_OK) != 0, "edge_disp kept nc1->sites alive");
+	hw_edge_dispatcher_set_sites(&disp, nc2->sites);
+	CHECK(access(log_destroy, F_OK) != 0, "nc2 + sym_reg keep shared module alive after nc1 free");
+
+	// 4. Different host.arg isolates cleanly into a second instance.
+	hw_app_registry *iso_reg = hw_app_registry_new();
+	host.arg = "tenant-b";
+	CHECK_EQ(hw_app_registry_load_so(iso_reg, dir, "dedup_test", &host, err, sizeof(err)), 0);
+	CHECK_EQ(read_int_file(log_init), 2);
+
+	hw_app_http_req req;
+	memset(&req, 0, sizeof(req));
+	req.method = "GET";
+	req.path = "/_dedup/stats";
+	hw_app_http_resp resp;
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(iso_reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\"arg\":\"tenant-b\"") != NULL, "isolated arg preserved");
+	hw_app_http_resp_free(&resp);
+
+	// Verify shared instance still serves requests and reports empty arg.
+	hw_app_http_resp_init(&resp);
+	CHECK_EQ(hw_app_registry_dispatch_http(sym_reg, &req, &resp), 1);
+	CHECK(strstr((const char *)resp.body, "\"arg\":\"\"") != NULL, "shared arg preserved");
+	hw_app_http_resp_free(&resp);
+
+	// 5. Release all refs: shared destroys once, isolated destroys once (total 2).
+	hw_edge_dispatcher_destroy(&disp);
+	hw_app_registry_free(sym_reg);
+	CHECK(access(log_destroy, F_OK) != 0, "nc2 still holds shared refs");
+	hw_nginx_config_free(nc2);
+	CHECK_EQ(read_int_file(log_destroy), 1);
+	hw_app_registry_free(iso_reg);
+	CHECK_EQ(read_int_file(log_destroy), 2);
+
+	unsetenv("HOLYWISP_APP_DIR");
+	unsetenv("HW_DEDUP_INIT");
+	unsetenv("HW_DEDUP_DESTROY");
+	unsetenv("HW_DEDUP_RELOAD");
+	(void)unlink(log_init);
+	(void)unlink(log_destroy);
+	(void)unlink(log_reload);
+	(void)unlink(so_path);
+	(void)unlink(src_path);
+	(void)unlink(sym_dir);
+	(void)rmdir(dir);
+}
+#endif
+
 int main(void) {
 	RUN(test_app_register_and_dispatch);
 	RUN(test_powermouse_builtin_module);
@@ -1134,6 +1358,9 @@ int main(void) {
 	RUN(test_stomp_and_holyunblocker_modules);
 	RUN(test_app_redteam_and_abi_hardening);
 	RUN(test_app_ws_pre101_refusal_and_accept);
+#if defined(__linux__) || defined(__APPLE__)
+	RUN(test_so_module_dedup_and_reload);
+#endif
 	printf("all %d checks passed\n", g_checks);
 	return 0;
 }

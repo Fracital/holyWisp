@@ -279,9 +279,26 @@ void hw_sha512_final(hw_sha512_ctx *c, uint8_t out[HW_SHA512_LEN]) {
 }
 
 void hw_sha512(const void *data, size_t len, uint8_t out[HW_SHA512_LEN]) {
+	if (len < 112) {
+		uint64_t h[8] = {
+		    0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+		    0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL,
+		};
+		uint8_t pad[HW_SHA512_BLOCK];
+		if (len > 0) memcpy(pad, data, len);
+		pad[len] = 0x80;
+		memset(pad + len + 1, 0, 111 - len);
+		store_be64(pad + 112, 0);
+		store_be64(pad + 120, (uint64_t)len << 3);
+		sha512_blocks(h, pad, 1);
+		for (size_t i = 0; i < 8; i++) {
+			store_be64(out + i * 8, h[i]);
+		}
+		return;
+	}
 	hw_sha512_ctx c;
 	hw_sha512_init(&c);
-	if (len > 0) hw_sha512_update(&c, data, len);
+	hw_sha512_update(&c, data, len);
 	hw_sha512_final(&c, out);
 }
 

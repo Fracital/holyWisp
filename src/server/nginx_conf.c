@@ -844,7 +844,9 @@ static hw_nginx_server *add_server(nx_parse_ctx *ctx) {
 		if (!ns) return NULL;
 		cfg->servers = ns;
 		nx_server_git_opts *ng = realloc(ctx->server_git_opts, (size_t)ncap * sizeof(*ng));
-		if (!ng) return NULL;
+		if (!ng) {
+			return NULL;
+		}
 		ctx->server_git_opts = ng;
 		cfg->server_cap = ncap;
 	}
@@ -2839,7 +2841,7 @@ static int compile_tables(nx_parse_ctx *ctx) {
 	if (cfg->server_count > 0) {
 		st->sites = calloc((size_t)cfg->server_count, sizeof(*st->sites));
 		if (!st->sites) {
-			free(st);
+			hw_site_table_unref(st);
 			snprintf(ctx->err, ctx->err_cap, "out of memory compiling sites");
 			return -1;
 		}

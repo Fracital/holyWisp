@@ -712,7 +712,9 @@ static void site_table_destroy_now(hw_site_table *t) {
 	if (ac) hw_asset_cache_free(ac);
 	if (t->js_host) hw_js_host_free(t->js_host);
 	if (t->shared_redis) {
-		hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), t->shared_redis);
+		if (hw_app_redis_adapter_is_last(t->shared_redis)) {
+			hw_stomp_edge_clear_redis_if(hw_stomp_edge_global(), t->shared_redis);
+		}
 		hw_app_redis_adapter_free(t->shared_redis);
 	}
 	if (t->shared_pg) hw_app_pg_pool_free(t->shared_pg);

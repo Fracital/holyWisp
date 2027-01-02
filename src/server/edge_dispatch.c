@@ -361,9 +361,33 @@ static int parse_raw_headers(const char *raw_headers, hw_hdr_list *hl) {
 void hw_edge_dispatcher_init(hw_edge_dispatcher *disp) {
 	if (!disp) return;
 	memset(disp, 0, sizeof(*disp));
+	if (pthread_mutex_init(&disp->sites_mu, NULL) == 0) disp->sites_mu_init = 1;
 	disp->default_cache_ttl_ms = HW_EDGE_DEFAULT_CACHE_TTL_MS;
 	(void)hw_edge_dispatcher_add_acme_forward(disp, "divide.eli.gift", "172.16.5.1", 80);
 	(void)hw_edge_dispatcher_add_acme_forward(disp, "91.199.82.174", "172.16.5.48", 80);
+}
+
+void hw_edge_dispatcher_set_sites(hw_edge_dispatcher *disp, hw_site_table *sites) {
+	if (!disp) return;
+	if (sites) atomic_fetch_add(&sites->refs, 1);
+	hw_site_table *old = NULL;
+	int old_owned = 0;
+	if (disp->sites_mu_init) pthread_mutex_lock(&disp->sites_mu);
+	old = disp->sites;
+	old_owned = disp->owns_sites_ref;
+	disp->sites = sites;
+	disp->owns_sites_ref = (sites != NULL);
+	if (disp->sites_mu_init) pthread_mutex_unlock(&disp->sites_mu);
+	if (old && old_owned) hw_site_table_unref(old);
+}
+
+void hw_edge_dispatcher_destroy(hw_edge_dispatcher *disp) {
+	if (!disp) return;
+	hw_edge_dispatcher_set_sites(disp, NULL);
+	if (disp->sites_mu_init) {
+		pthread_mutex_destroy(&disp->sites_mu);
+		disp->sites_mu_init = 0;
+	}
 }
 
 int hw_edge_dispatcher_add_acme_forward(hw_edge_dispatcher *disp, const char *host, const char *upstream_host,

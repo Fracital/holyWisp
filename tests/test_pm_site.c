@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "holywisp/sha512.h"
 #include "test.h"
 
 #include <stdint.h>
@@ -18,6 +19,9 @@ extern const char *hw_pm_site_default_favicon_src(void);
 extern const char *hw_pm_site_resolve_icon_src(const char *pkg_name);
 extern int hw_pm_site_icon_has_white_bg(const char *pkg_name);
 extern const char *hw_pm_site_icon_css_override(void);
+extern int hw_pm_site_resolve_cache_dir(char *out, size_t cap);
+extern int hw_pm_site_cas_extract_hex(const char *tkey, char out_hex[129]);
+extern int hw_pm_site_file_matches_sha512(const char *path, const char expected_hex[129], size_t *out_size);
 
 static char *read_all_file(const char *path, size_t *out_len) {
 	FILE *f = fopen(path, "rb");
@@ -124,7 +128,62 @@ static void test_white_background_and_border_rules(void) {
 	printf("ok white_background_and_border_rules\n");
 }
 
+static void test_cas_helpers(void) {
+	static const uint8_t sample[] = "holywisp-pm-cas-test-payload";
+	uint8_t digest[HW_SHA512_LEN];
+	hw_sha512(sample, sizeof(sample) - 1, digest);
+	static const char HEX[] = "0123456789abcdef";
+	char expected[129];
+	for (size_t i = 0; i < HW_SHA512_LEN; i++) {
+		expected[i * 2] = HEX[(digest[i] >> 4) & 0x0fu];
+		expected[i * 2 + 1] = HEX[digest[i] & 0x0fu];
+	}
+	expected[128] = '\0';
+
+	char tkey[256];
+	snprintf(tkey, sizeof(tkey), "/sha512/%.2s/%.2s/%s.tgz", expected, expected + 2, expected);
+	char got[129];
+	CHECK_EQ(hw_pm_site_cas_extract_hex(tkey, got), 0);
+	CHECK_STR(got, expected);
+
+	CHECK_EQ(hw_pm_site_cas_extract_hex("/sha512/../ab/nothex.tgz", got), -1);
+	CHECK_EQ(hw_pm_site_cas_extract_hex("/other/path.tgz", got), -1);
+
+	char tmpl[128];
+	hw_test_tmp(tmpl, sizeof(tmpl), "pm-cas");
+	int fd = mkstemp(tmpl);
+	CHECK(fd >= 0, "mkstemp must succeed");
+	CHECK_EQ(write(fd, sample, sizeof(sample) - 1), (ssize_t)(sizeof(sample) - 1));
+	close(fd);
+
+	size_t sz = 0;
+	CHECK_EQ(hw_pm_site_file_matches_sha512(tmpl, expected, &sz), 1);
+	CHECK_EQ(sz, sizeof(sample) - 1);
+
+	char wrong[129];
+	memcpy(wrong, expected, sizeof(wrong));
+	wrong[0] = (wrong[0] == '0') ? '1' : '0';
+	CHECK_EQ(hw_pm_site_file_matches_sha512(tmpl, wrong, &sz), 0);
+	unlink(tmpl);
+
+	const char *old_env = getenv("PM_CACHE_DIR");
+	char saved[512] = "";
+	if (old_env) snprintf(saved, sizeof(saved), "%s", old_env);
+	setenv("PM_CACHE_DIR", "/tmp/hw-pm-cache-test", 1);
+	char cdir[256];
+	CHECK_EQ(hw_pm_site_resolve_cache_dir(cdir, sizeof(cdir)), 0);
+	CHECK_STR(cdir, "/tmp/hw-pm-cache-test");
+	setenv("PM_CACHE_DIR", "none", 1);
+	CHECK_EQ(hw_pm_site_resolve_cache_dir(cdir, sizeof(cdir)), -1);
+	if (old_env)
+		setenv("PM_CACHE_DIR", saved, 1);
+	else
+		unsetenv("PM_CACHE_DIR");
+	printf("ok cas_helpers\n");
+}
+
 int main(void) {
+	test_cas_helpers();
 	test_favicon_and_vibeos_asset();
 	test_sysce_scope_and_holywisp_icon();
 	test_white_background_and_border_rules();

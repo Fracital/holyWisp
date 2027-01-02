@@ -230,11 +230,22 @@ int hw_ci_resolve_lto_jobs(void);
 // Resolve stale work-directory TTL in seconds from HW_CI_WORK_TTL_MIN (default 30 minutes).
 unsigned long hw_ci_work_ttl_sec(void);
 
+// Resolve maximum completed work directories retained under work_dir from HW_CI_WORK_MAX_KEEP
+// (default 4; 0 deletes completed work directories immediately after a run finishes).
+size_t hw_ci_work_max_keep(void);
+
 // Prune directories directly under `work_dir` whose mtime is older than `ttl_sec`,
 // skipping entries listed in `live_names` or referenced by any live process.
 // Returns the number of removed directories.
 size_t hw_ci_prune_stale_work_dirs(const char *work_dir, const char *const *live_names, size_t n_live,
                                    unsigned long ttl_sec);
+
+// Prune completed directories directly under `work_dir` that exceed `ttl_sec` OR push the
+// retained completed count above `max_keep` (newest-first LRU). Never removes entries in
+// `live_names`, directories with a live lease, directories referenced by a live process,
+// or git worktrees with uncommitted/unpushed work. Returns the number of removed directories.
+size_t hw_ci_prune_work_dirs(const char *work_dir, const char *const *live_names, size_t n_live, unsigned long ttl_sec,
+                             size_t max_keep);
 
 // Prune stale work directories under `work_dir`, then verify free space >= `min_mb` on
 // `work_dir` and on the disk-backed cache paths (`cache_dir` and distinct-fs `ccache_dir`).

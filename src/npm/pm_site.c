@@ -12,12 +12,15 @@
 #endif
 
 #include "holywisp/sha256.h"
+#include "holywisp/sha512.h"
 
 #include <ctype.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +44,9 @@ int hw_hnpm_pm_publish_static(const char *name, const char *ver, const char *tag
                               size_t tgz_len, const char *sri, const char *sha1_hex, int dry_run);
 int hw_pm_packument_upsert_member(const char *doc, const char *section_key, const char *member_key,
                                   const char *raw_value_json, char **out_json, size_t *out_len);
+int hw_pm_site_resolve_cache_dir(char *out, size_t cap);
+int hw_pm_site_cas_extract_hex(const char *tkey, char out_hex[129]);
+int hw_pm_site_file_matches_sha512(const char *path, const char expected_hex[129], size_t *out_size);
 
 typedef struct {
 	int active;
@@ -3162,6 +3168,761 @@ static void deploy_stamp_from_catalog(const char *cat, char *out, size_t cap) {
 	strftime(out, cap, "%Y-%m-%dT%H:%M:%SZ", &gmt);
 }
 
+int hw_pm_site_resolve_cache_dir(char *out, size_t cap) {
+	if (!out || cap == 0) return -1;
+	out[0] = '\0';
+	const char *env = getenv("PM_CACHE_DIR");
+	if (env) {
+		if (!env[0] || strcmp(env, "0") == 0 || strcasecmp(env, "none") == 0) return -1;
+		int n = snprintf(out, cap, "%s", env);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	const char *xdg = getenv("XDG_CACHE_HOME");
+	if (xdg && xdg[0]) {
+		int n = snprintf(out, cap, "%s/holywisp/pm-cas", xdg);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	const char *home = getenv("HOME");
+	if (home && home[0]) {
+		int n = snprintf(out, cap, "%s/.cache/holywisp/pm-cas", home);
+		return (n > 0 && (size_t)n < cap) ? 0 : -1;
+	}
+	return -1;
+}
+
+int hw_pm_site_cas_extract_hex(const char *tkey, char out_hex[129]) {
+	if (!tkey || !out_hex) return -1;
+	out_hex[0] = '\0';
+	if (strncmp(tkey, "/sha512/", 8) != 0) return -1;
+	if (strstr(tkey, "..") != NULL || strchr(tkey, '\\') != NULL) return -1;
+	const char *slash = strrchr(tkey, '/');
+	if (!slash || !slash[1]) return -1;
+	const char *base = slash + 1;
+	size_t blen = strlen(base);
+	if (blen != 128 + 4 || strcmp(base + 128, ".tgz") != 0) return -1;
+	for (size_t i = 0; i < 128; i++) {
+		unsigned char c = (unsigned char)base[i];
+		if (!isxdigit(c)) return -1;
+		out_hex[i] = (char)tolower(c);
+	}
+	out_hex[128] = '\0';
+	return 0;
+}
+
+static void pm_sha512_to_hex(const uint8_t digest[HW_SHA512_LEN], char out_hex[129]) {
+	static const char HEX[] = "0123456789abcdef";
+	for (size_t i = 0; i < HW_SHA512_LEN; i++) {
+		out_hex[i * 2] = HEX[(digest[i] >> 4) & 0x0fu];
+		out_hex[i * 2 + 1] = HEX[digest[i] & 0x0fu];
+	}
+	out_hex[128] = '\0';
+}
+
+int hw_pm_site_file_matches_sha512(const char *path, const char expected_hex[129], size_t *out_size) {
+	if (out_size) *out_size = 0;
+	if (!path || !path[0] || !expected_hex || strlen(expected_hex) != 128) return 0;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return 0;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+		close(fd);
+		return 0;
+	}
+	hw_sha512_ctx ctx;
+	hw_sha512_init(&ctx);
+	uint8_t buf[65536];
+	size_t total = 0;
+	for (;;) {
+		ssize_t r = read(fd, buf, sizeof(buf));
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			return 0;
+		}
+		if (r == 0) break;
+		hw_sha512_update(&ctx, buf, (size_t)r);
+		total += (size_t)r;
+	}
+	close(fd);
+	uint8_t digest[HW_SHA512_LEN];
+	hw_sha512_final(&ctx, digest);
+	char got_hex[129];
+	pm_sha512_to_hex(digest, got_hex);
+	if (strcmp(got_hex, expected_hex) != 0) return 0;
+	if (out_size) *out_size = total;
+	return 1;
+}
+
+static int pm_bytes_match_sha512(const uint8_t *data, size_t len, const char expected_hex[129]) {
+	if (!data || !expected_hex || strlen(expected_hex) != 128) return 0;
+	uint8_t digest[HW_SHA512_LEN];
+	hw_sha512(data, len, digest);
+	char got_hex[129];
+	pm_sha512_to_hex(digest, got_hex);
+	return strcmp(got_hex, expected_hex) == 0;
+}
+
+static double pm_now_sec(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
+	return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static uint64_t g_pm_tmp_seq = 0;
+
+static int pm_make_parent_dir(const char *path) {
+	char parent[PATH_MAX];
+	int n = snprintf(parent, sizeof(parent), "%s", path);
+	if (n <= 0 || (size_t)n >= sizeof(parent)) return -1;
+	char *slash = strrchr(parent, '/');
+	if (slash && slash != parent) {
+		*slash = '\0';
+		if (mkdir_p(parent) != 0) return -1;
+	}
+	return 0;
+}
+
+static int pm_write_file_atomic(const char *path, const void *data, size_t len) {
+	if (!path || !path[0]) return -1;
+	if (pm_make_parent_dir(path) != 0) return -1;
+	char tmp[PATH_MAX + 64];
+	uint64_t seq = __atomic_fetch_add(&g_pm_tmp_seq, 1, __ATOMIC_RELAXED);
+	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld.%llu", path, (long)getpid(), (unsigned long long)seq);
+	if (tn <= 0 || (size_t)tn >= sizeof(tmp)) return -1;
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	if (fd < 0) return -1;
+	const uint8_t *p = (const uint8_t *)data;
+	size_t left = len;
+	while (left > 0) {
+		ssize_t w = write(fd, p, left);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			close(fd);
+			unlink(tmp);
+			return -1;
+		}
+		p += (size_t)w;
+		left -= (size_t)w;
+	}
+	if (close(fd) != 0 || rename(tmp, path) != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	return 0;
+}
+
+static int pm_link_or_copy_file(const char *src, const char *dst) {
+	if (!src || !dst || !src[0] || !dst[0]) return -1;
+	if (strcmp(src, dst) == 0) return 0;
+	if (pm_make_parent_dir(dst) != 0) return -1;
+	char tmp[PATH_MAX + 64];
+	uint64_t seq = __atomic_fetch_add(&g_pm_tmp_seq, 1, __ATOMIC_RELAXED);
+	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld.%llu", dst, (long)getpid(), (unsigned long long)seq);
+	if (tn <= 0 || (size_t)tn >= sizeof(tmp)) return -1;
+	if (link(src, tmp) == 0) {
+		if (rename(tmp, dst) == 0) return 0;
+		unlink(tmp);
+		return -1;
+	}
+	int in_fd = open(src, O_RDONLY | O_CLOEXEC);
+	if (in_fd < 0) return -1;
+	int out_fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	if (out_fd < 0) {
+		close(in_fd);
+		return -1;
+	}
+	uint8_t buf[65536];
+	int ok = 1;
+	for (;;) {
+		ssize_t r = read(in_fd, buf, sizeof(buf));
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			ok = 0;
+			break;
+		}
+		if (r == 0) break;
+		size_t off = 0;
+		while (off < (size_t)r) {
+			ssize_t w = write(out_fd, buf + off, (size_t)r - off);
+			if (w < 0) {
+				if (errno == EINTR) continue;
+				ok = 0;
+				break;
+			}
+			off += (size_t)w;
+		}
+		if (!ok) break;
+	}
+	close(in_fd);
+	if (close(out_fd) != 0 || !ok || rename(tmp, dst) != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	return 0;
+}
+
+static void pm_rm_tree(const char *path) {
+	struct stat st;
+	if (lstat(path, &st) != 0) return;
+	if (!S_ISDIR(st.st_mode)) {
+		unlink(path);
+		return;
+	}
+	DIR *d = opendir(path);
+	if (!d) return;
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL) {
+		if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+		char child[PATH_MAX];
+		int n = snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
+		if (n > 0 && (size_t)n < sizeof(child)) pm_rm_tree(child);
+	}
+	closedir(d);
+	rmdir(path);
+}
+
+static void pm_clean_out_dir_keep_cas(const char *out_dir) {
+	DIR *d = opendir(out_dir);
+	if (!d) return;
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL) {
+		if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+		if (strcmp(ent->d_name, "sha512") == 0) continue;
+		char child[PATH_MAX];
+		int n = snprintf(child, sizeof(child), "%s/%s", out_dir, ent->d_name);
+		if (n > 0 && (size_t)n < sizeof(child)) pm_rm_tree(child);
+	}
+	closedir(d);
+}
+
+/* Thread-safe libcurl bootstrap: call curl_global_init once on the main thread before spawning workers
+ * and keep the dlopen handle alive for the process lifetime so concurrent worker threads never race. */
+typedef void pm_curl_easy;
+struct curl_slist;
+
+typedef struct {
+	void *dl;
+	int (*global_init)(long);
+	pm_curl_easy *(*easy_init)(void);
+	void (*easy_cleanup)(pm_curl_easy *);
+	int (*easy_setopt)(pm_curl_easy *, int, ...);
+	int (*easy_perform)(pm_curl_easy *);
+	int (*easy_getinfo)(pm_curl_easy *, int, ...);
+	struct curl_slist *(*slist_append)(struct curl_slist *, const char *);
+	void (*slist_free_all)(struct curl_slist *);
+	int ready;
+} pm_curl_api;
+
+#define PM_CURL_GLOBAL_DEFAULT     3L
+#define PM_CURLOPT_WRITEDATA       10001
+#define PM_CURLOPT_URL             10002
+#define PM_CURLOPT_TIMEOUT         13
+#define PM_CURLOPT_LOW_SPEED_LIMIT 19
+#define PM_CURLOPT_LOW_SPEED_TIME  20
+#define PM_CURLOPT_HTTPHEADER      10023
+#define PM_CURLOPT_FOLLOWLOCATION  52
+#define PM_CURLOPT_CONNECTTIMEOUT  78
+#define PM_CURLOPT_HTTP_VERSION    84
+#define PM_CURLOPT_NOSIGNAL        99
+#define PM_CURLOPT_WRITEFUNCTION   20011
+#define PM_CURL_HTTP_VERSION_1_1   2L
+#define PM_CURLINFO_RESPONSE_CODE  0x200002
+
+static pthread_once_t g_pm_curl_once = PTHREAD_ONCE_INIT;
+static pm_curl_api g_pm_curl;
+
+static void pm_curl_init_once(void) {
+	void *dl = dlopen("libcurl.so.4", RTLD_LAZY);
+	if (!dl) dl = dlopen("libcurl.so", RTLD_LAZY);
+	if (!dl) return;
+	g_pm_curl.dl = dl;
+	void *sym = NULL;
+	sym = dlsym(dl, "curl_global_init");
+	memcpy(&g_pm_curl.global_init, &sym, sizeof(sym));
+	sym = dlsym(dl, "curl_easy_init");
+	memcpy(&g_pm_curl.easy_init, &sym, sizeof(sym));
+	sym = dlsym(dl, "curl_easy_cleanup");
+	memcpy(&g_pm_curl.easy_cleanup, &sym, sizeof(sym));
+	sym = dlsym(dl, "curl_easy_setopt");
+	memcpy(&g_pm_curl.easy_setopt, &sym, sizeof(sym));
+	sym = dlsym(dl, "curl_easy_perform");
+	memcpy(&g_pm_curl.easy_perform, &sym, sizeof(sym));
+	sym = dlsym(dl, "curl_easy_getinfo");
+	memcpy(&g_pm_curl.easy_getinfo, &sym, sizeof(sym));
+	sym = dlsym(dl, "curl_slist_append");
+	memcpy(&g_pm_curl.slist_append, &sym, sizeof(sym));
+	sym = dlsym(dl, "curl_slist_free_all");
+	memcpy(&g_pm_curl.slist_free_all, &sym, sizeof(sym));
+	if (!g_pm_curl.global_init || !g_pm_curl.easy_init || !g_pm_curl.easy_cleanup || !g_pm_curl.easy_setopt ||
+	    !g_pm_curl.easy_perform || !g_pm_curl.easy_getinfo || !g_pm_curl.slist_append ||
+	    !g_pm_curl.slist_free_all) {
+		return;
+	}
+	if (g_pm_curl.global_init(PM_CURL_GLOBAL_DEFAULT) == 0) g_pm_curl.ready = 1;
+}
+
+static void pm_curl_ensure_init(void) {
+	pthread_once(&g_pm_curl_once, pm_curl_init_once);
+}
+
+typedef struct {
+	uint8_t *data;
+	size_t len;
+	size_t cap;
+} pm_curl_buf;
+
+static size_t pm_curl_write_cb(const char *ptr, size_t size, size_t nmemb, void *userdata) {
+	pm_curl_buf *b = (pm_curl_buf *)userdata;
+	if (nmemb > 0 && size > SIZE_MAX / nmemb) return 0;
+	size_t add = size * nmemb;
+	if (add > 64u * 1024u * 1024u || b->len > 64u * 1024u * 1024u - add) return 0;
+	if (b->len + add + 1 > b->cap) {
+		size_t ncap = b->cap ? b->cap * 2 : 16384;
+		while (ncap < b->len + add + 1) ncap *= 2;
+		uint8_t *nd = realloc(b->data, ncap);
+		if (!nd) return 0;
+		b->data = nd;
+		b->cap = ncap;
+	}
+	memcpy(b->data + b->len, ptr, add);
+	b->len += add;
+	b->data[b->len] = '\0';
+	return add;
+}
+
+static int pm_http_get_with_handle(pm_curl_easy *eh, const char *url, const char *accept, uint8_t **out_body,
+                                   size_t *out_len, long *out_status) {
+	if (!url || !out_body || !out_len) return -1;
+	*out_body = NULL;
+	*out_len = 0;
+	if (out_status) *out_status = 0;
+	if (!g_pm_curl.ready || !eh) {
+		return hw_hnpm_http_get_accept(url, accept, NULL, out_body, out_len, out_status);
+	}
+	pm_curl_buf buf = {NULL, 0, 0};
+	struct curl_slist *hdrs = NULL;
+	if (accept && accept[0]) {
+		char hline[192];
+		snprintf(hline, sizeof(hline), "Accept: %s", accept);
+		hdrs = g_pm_curl.slist_append(hdrs, hline);
+	}
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_URL, url);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_WRITEFUNCTION, pm_curl_write_cb);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_WRITEDATA, &buf);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_FOLLOWLOCATION, 1L);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_CONNECTTIMEOUT, 20L);
+	/* Tarballs can exceed 12 MB over ~100 KB/s per-stream links; abort only on sustained stalls or 300 s total. */
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_TIMEOUT, 300L);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_LOW_SPEED_LIMIT, 1024L);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_LOW_SPEED_TIME, 30L);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_HTTP_VERSION, PM_CURL_HTTP_VERSION_1_1);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_NOSIGNAL, 1L);
+	g_pm_curl.easy_setopt(eh, PM_CURLOPT_HTTPHEADER, hdrs);
+
+	int rc = g_pm_curl.easy_perform(eh);
+	long status = 0;
+	g_pm_curl.easy_getinfo(eh, PM_CURLINFO_RESPONSE_CODE, &status);
+	if (out_status) *out_status = status;
+	if (hdrs) g_pm_curl.slist_free_all(hdrs);
+	if (rc != 0) {
+		free(buf.data);
+		return -1;
+	}
+	*out_body = buf.data;
+	*out_len = buf.len;
+	return 0;
+}
+
+static size_t pm_json_get_size_t(const char *obj, const char *key) {
+	if (!obj || !key) return 0;
+	char needle[64];
+	int nn = snprintf(needle, sizeof(needle), "\"%s\"", key);
+	if (nn <= 0 || (size_t)nn >= sizeof(needle)) return 0;
+	const char *p = strstr(obj, needle);
+	if (!p) return 0;
+	p += (size_t)nn;
+	while (*p == ' ' || *p == '\t') p++;
+	if (*p != ':') return 0;
+	p++;
+	while (*p == ' ' || *p == '\t') p++;
+	if (!isdigit((unsigned char)*p)) return 0;
+	return (size_t)strtoull(p, NULL, 10);
+}
+
+static size_t pm_build_workers(size_t job_count) {
+	if (job_count == 0) return 0;
+	size_t n = 8;
+	const char *env = getenv("PM_BUILD_JOBS");
+	if (env && env[0]) {
+		long v = strtol(env, NULL, 10);
+		if (v >= 1 && v <= 16) n = (size_t)v;
+	}
+	if (n > job_count) n = job_count;
+	return n;
+}
+
+static void pm_fmt_mb(size_t bytes, char *out, size_t cap) {
+	double mb = (double)bytes / (1024.0 * 1024.0);
+	if (bytes > 0 && bytes < 100u * 1024u) {
+		snprintf(out, cap, "%.2f MB", mb);
+	} else {
+		snprintf(out, cap, "%.1f MB", mb);
+	}
+}
+
+typedef struct {
+	char name[160];
+	char latest[64];
+	char slug[160];
+	char enc[200];
+	size_t size_hint;
+	uint8_t *mraw;
+	size_t mlen;
+	long mst;
+	int fetch_ok;
+	sb rewritten;
+} pm_build_pkg;
+
+typedef struct {
+	char tkey[256];
+	char hex[129];
+	char label[240];
+	char out_path[PATH_MAX];
+	char cache_path[PATH_MAX];
+	size_t size_hint;
+	size_t bytes;
+	int status; /* 0 pending, 1 cached, 2 fetched, -1 failed */
+	long http_status;
+	double secs;
+} pm_tgz_job;
+
+typedef struct {
+	const char *origin;
+	pm_build_pkg *pkgs;
+	size_t pkg_count;
+	pm_tgz_job *tgzs;
+	size_t tgz_count;
+	pthread_mutex_t mu;
+	size_t next_idx;
+	size_t done_count;
+	size_t fetched_count;
+	size_t cached_count;
+	size_t failed_count;
+	size_t fetched_bytes;
+	size_t cached_bytes;
+} pm_pool_ctx;
+
+static void *pm_packument_worker(void *arg) {
+	pm_pool_ctx *pool = (pm_pool_ctx *)arg;
+	pm_curl_easy *eh = g_pm_curl.ready ? g_pm_curl.easy_init() : NULL;
+	for (;;) {
+		pthread_mutex_lock(&pool->mu);
+		size_t idx = pool->next_idx;
+		if (idx >= pool->pkg_count) {
+			pthread_mutex_unlock(&pool->mu);
+			break;
+		}
+		pool->next_idx++;
+		pthread_mutex_unlock(&pool->mu);
+
+		pm_build_pkg *p = &pool->pkgs[idx];
+		char murl[512];
+		snprintf(murl, sizeof(murl), "%s/%s", pool->origin, p->enc);
+		uint8_t *mraw = NULL;
+		size_t mlen = 0;
+		long mst = 0;
+		int rc = pm_http_get_with_handle(eh, murl, "application/json", &mraw, &mlen, &mst);
+		if (rc == 0 && mst == 200 && mraw) {
+			p->mraw = mraw;
+			p->mlen = mlen;
+			p->mst = mst;
+			p->fetch_ok = 1;
+		} else {
+			free(mraw);
+			p->mst = mst;
+			p->fetch_ok = 0;
+		}
+
+		pthread_mutex_lock(&pool->mu);
+		pool->done_count++;
+		if (p->fetch_ok) {
+			pool->fetched_count++;
+		} else {
+			pool->failed_count++;
+			fprintf(stderr, "holywisp pm-build: warning: packument fetch failed %s (HTTP %ld)\n", murl, mst);
+			fflush(stderr);
+		}
+		pthread_mutex_unlock(&pool->mu);
+	}
+	if (eh) g_pm_curl.easy_cleanup(eh);
+	return NULL;
+}
+
+static int pm_tgz_job_cmp_desc(const void *a, const void *b) {
+	const pm_tgz_job *ja = (const pm_tgz_job *)a;
+	const pm_tgz_job *jb = (const pm_tgz_job *)b;
+	if (ja->size_hint != jb->size_hint) return (jb->size_hint > ja->size_hint) ? 1 : -1;
+	return strcmp(ja->label, jb->label);
+}
+
+static void pm_tgz_list_add(pm_tgz_job **list, size_t *count, size_t *cap, const char *out_dir, const char *cache_dir,
+                            const char *tkey, const char *label, size_t size_hint) {
+	if (!tkey || strncmp(tkey, "/sha512/", 8) != 0) return;
+	if (strstr(tkey, "..") != NULL || strchr(tkey, '\\') != NULL) return;
+	for (size_t i = 0; i < *count; i++) {
+		if (strcmp((*list)[i].tkey, tkey) == 0) {
+			if (size_hint > (*list)[i].size_hint) (*list)[i].size_hint = size_hint;
+			return;
+		}
+	}
+	if (*count == *cap) {
+		size_t ncap = *cap ? *cap * 2 : 32;
+		pm_tgz_job *nl = realloc(*list, ncap * sizeof(**list));
+		if (!nl) return;
+		*list = nl;
+		*cap = ncap;
+	}
+	pm_tgz_job *j = &(*list)[*count];
+	memset(j, 0, sizeof(*j));
+	if (snprintf(j->tkey, sizeof(j->tkey), "%s", tkey) >= (int)sizeof(j->tkey)) return;
+	hw_pm_site_cas_extract_hex(tkey, j->hex);
+	snprintf(j->label, sizeof(j->label), "%s", label);
+	if (snprintf(j->out_path, sizeof(j->out_path), "%s%s", out_dir, tkey) >= (int)sizeof(j->out_path)) return;
+	if (cache_dir && cache_dir[0] && j->hex[0]) {
+		if (snprintf(j->cache_path, sizeof(j->cache_path), "%s%s", cache_dir, tkey) >= (int)sizeof(j->cache_path)) {
+			j->cache_path[0] = '\0';
+		}
+	}
+	j->size_hint = size_hint;
+	(*count)++;
+}
+
+static void pm_collect_pkg_tarballs(const pm_build_pkg *p, const char *out_dir, const char *cache_dir,
+                                    pm_tgz_job **list, size_t *count, size_t *cap) {
+	const char *doc = p->rewritten.data;
+	if (!doc) return;
+	const char *vers = strstr(doc, "\"versions\"");
+	if (vers) {
+		const char *vp = strchr(vers + 10, '{');
+		if (vp) {
+			int depth = 1;
+			vp++;
+			char cur_ver[64] = "";
+			while (*vp && depth > 0) {
+				while (*vp && (*vp == ' ' || *vp == '\t' || *vp == '\r' || *vp == '\n' || *vp == ',')) vp++;
+				if (!*vp) break;
+				if (*vp == '{') {
+					depth++;
+					vp++;
+					continue;
+				}
+				if (*vp == '}') {
+					depth--;
+					if (depth == 1) cur_ver[0] = '\0';
+					vp++;
+					continue;
+				}
+				if (*vp == '"') {
+					const char *kstart = vp + 1;
+					vp++;
+					while (*vp && *vp != '"') {
+						if (*vp == '\\' && vp[1]) vp++;
+						vp++;
+					}
+					size_t klen = (size_t)(vp - kstart);
+					if (*vp == '"') vp++;
+					while (*vp == ' ' || *vp == '\t' || *vp == '\r' || *vp == '\n') vp++;
+					if (depth == 1 && *vp == ':') {
+						size_t cp = (klen < sizeof(cur_ver) - 1) ? klen : sizeof(cur_ver) - 1;
+						memcpy(cur_ver, kstart, cp);
+						cur_ver[cp] = '\0';
+						vp++;
+						continue;
+					}
+					if (klen == 7 && memcmp(kstart, "tarball", 7) == 0 && *vp == ':') {
+						vp++;
+						while (*vp == ' ' || *vp == '\t' || *vp == '\r' || *vp == '\n') vp++;
+						if (*vp == '"') {
+							vp++;
+							char turl_i[512];
+							size_t ti = 0;
+							while (*vp && *vp != '"' && ti + 1 < sizeof(turl_i)) {
+								if (*vp == '\\' && vp[1]) vp++;
+								turl_i[ti++] = *vp++;
+							}
+							turl_i[ti] = '\0';
+							if (*vp == '"') vp++;
+							const char *tkey = strstr(turl_i, "/sha512/");
+							if (tkey) {
+								char label[240];
+								if (cur_ver[0])
+									snprintf(label, sizeof(label), "%s@%s", p->name, cur_ver);
+								else
+									snprintf(label, sizeof(label), "%s", p->name);
+								pm_tgz_list_add(list, count, cap, out_dir, cache_dir, tkey, label, p->size_hint);
+							}
+						}
+					}
+					continue;
+				}
+				vp++;
+			}
+		}
+	}
+	/* Fallback scan catches any tarball reference outside a structured "versions" object. */
+	const char *tp = doc;
+	while (tp && (tp = strstr(tp, "\"tarball\"")) != NULL) {
+		tp += 9;
+		while (*tp == ' ' || *tp == '\t' || *tp == '\r' || *tp == '\n') tp++;
+		if (*tp != ':') continue;
+		tp++;
+		while (*tp == ' ' || *tp == '\t' || *tp == '\r' || *tp == '\n') tp++;
+		if (*tp != '"') continue;
+		tp++;
+		char turl_i[512];
+		size_t ti = 0;
+		while (*tp && *tp != '"' && ti + 1 < sizeof(turl_i)) {
+			if (*tp == '\\' && tp[1]) tp++;
+			turl_i[ti++] = *tp++;
+		}
+		turl_i[ti] = '\0';
+		const char *tkey = strstr(turl_i, "/sha512/");
+		if (!tkey) continue;
+		char label[240];
+		if (p->latest[0])
+			snprintf(label, sizeof(label), "%s@%s", p->name, p->latest);
+		else
+			snprintf(label, sizeof(label), "%s", p->name);
+		pm_tgz_list_add(list, count, cap, out_dir, cache_dir, tkey, label, p->size_hint);
+	}
+}
+
+static void *pm_tgz_worker(void *arg) {
+	pm_pool_ctx *pool = (pm_pool_ctx *)arg;
+	pm_curl_easy *eh = g_pm_curl.ready ? g_pm_curl.easy_init() : NULL;
+	for (;;) {
+		pthread_mutex_lock(&pool->mu);
+		size_t idx = pool->next_idx;
+		if (idx >= pool->tgz_count) {
+			pthread_mutex_unlock(&pool->mu);
+			break;
+		}
+		pool->next_idx++;
+		pthread_mutex_unlock(&pool->mu);
+
+		pm_tgz_job *j = &pool->tgzs[idx];
+		double t0 = pm_now_sec();
+		size_t local_sz = 0;
+		struct stat st;
+		int hit = 0;
+
+		/* 1. Reuse matching file already present in out_dir/sha512. */
+		if (stat(j->out_path, &st) == 0 && S_ISREG(st.st_mode)) {
+			if (j->hex[0]) {
+				if (hw_pm_site_file_matches_sha512(j->out_path, j->hex, &local_sz)) {
+					hit = 1;
+				} else {
+					unlink(j->out_path);
+				}
+			} else if (st.st_size > 0) {
+				local_sz = (size_t)st.st_size;
+				hit = 1;
+			}
+		}
+		if (hit && j->cache_path[0] && j->hex[0] && access(j->cache_path, R_OK) != 0) {
+			(void)pm_link_or_copy_file(j->out_path, j->cache_path);
+		}
+
+		/* 2. Reuse matching file from persistent local CAS cache dir. */
+		if (!hit && j->cache_path[0] && j->hex[0] && stat(j->cache_path, &st) == 0 && S_ISREG(st.st_mode)) {
+			if (hw_pm_site_file_matches_sha512(j->cache_path, j->hex, &local_sz)) {
+				if (pm_link_or_copy_file(j->cache_path, j->out_path) == 0) hit = 1;
+			} else {
+				unlink(j->cache_path);
+			}
+		}
+
+		if (hit) {
+			j->status = 1;
+			j->bytes = local_sz;
+			j->secs = pm_now_sec() - t0;
+		} else {
+			/* 3. Fetch from origin, verify SHA-512 when named by CAS digest, write atomically. */
+			char fetch_t[512];
+			snprintf(fetch_t, sizeof(fetch_t), "%s%s", pool->origin, j->tkey);
+			uint8_t *traw = NULL;
+			size_t tlen = 0;
+			long tst = 0;
+			if (pm_http_get_with_handle(eh, fetch_t, "application/gzip", &traw, &tlen, &tst) == 0 && tst == 200 &&
+			    traw && tlen > 0) {
+				if (j->hex[0] && !pm_bytes_match_sha512(traw, tlen, j->hex)) {
+					j->status = -1;
+					j->http_status = 200;
+				} else if (pm_write_file_atomic(j->out_path, traw, tlen) == 0) {
+					if (j->cache_path[0] && j->hex[0]) {
+						if (pm_link_or_copy_file(j->out_path, j->cache_path) != 0) {
+							(void)pm_write_file_atomic(j->cache_path, traw, tlen);
+						}
+					}
+					j->status = 2;
+					j->bytes = tlen;
+				} else {
+					j->status = -1;
+					j->http_status = 200;
+				}
+			} else {
+				j->status = -1;
+				j->http_status = tst;
+			}
+			free(traw);
+			j->secs = pm_now_sec() - t0;
+		}
+
+		pthread_mutex_lock(&pool->mu);
+		pool->done_count++;
+		char mb_buf[32];
+		pm_fmt_mb(j->bytes, mb_buf, sizeof(mb_buf));
+		if (j->status == 1) {
+			pool->cached_count++;
+			pool->cached_bytes += j->bytes;
+			fprintf(stderr, "[%zu/%zu] %s (cached %s)\n", pool->done_count, pool->tgz_count, j->label, mb_buf);
+		} else if (j->status == 2) {
+			pool->fetched_count++;
+			pool->fetched_bytes += j->bytes;
+			fprintf(stderr, "[%zu/%zu] %s (fetched %s, %.1fs)\n", pool->done_count, pool->tgz_count, j->label, mb_buf,
+			        j->secs);
+		} else {
+			pool->failed_count++;
+			fprintf(stderr, "[%zu/%zu] %s (FAILED HTTP %ld, %.1fs)\n", pool->done_count, pool->tgz_count, j->label,
+			        j->http_status, j->secs);
+		}
+		fflush(stderr);
+		pthread_mutex_unlock(&pool->mu);
+	}
+	if (eh) g_pm_curl.easy_cleanup(eh);
+	return NULL;
+}
+
+static void pm_run_pool(pm_pool_ctx *pool, size_t workers, void *(*fn)(void *)) {
+	if (workers == 0) return;
+	if (workers == 1) {
+		fn(pool);
+		return;
+	}
+	pthread_t th[16];
+	if (workers > 16) workers = 16;
+	size_t started = 0;
+	for (size_t i = 0; i < workers; i++) {
+		if (pthread_create(&th[i], NULL, fn, pool) == 0) {
+			started++;
+		} else {
+			break;
+		}
+	}
+	if (started == 0) fn(pool);
+	for (size_t i = 0; i < started; i++) pthread_join(th[i], NULL);
+}
+
 int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	const char *out_dir = (argc >= 2 && argv[1][0] != '-') ? argv[1] : PM_DEFAULT_OUT;
 	const char *origin = getenv("PM_ORIGIN_URL");
@@ -3171,12 +3932,13 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 	const char *rev_env = getenv("PM_REVIQ_ENABLED");
 	int reviq_on = (rev_env && strcmp(rev_env, "1") == 0);
 
+	char cache_dir[PATH_MAX];
+	if (hw_pm_site_resolve_cache_dir(cache_dir, sizeof(cache_dir)) != 0) cache_dir[0] = '\0';
+
 	char deployed_iso[64];
 
-	char cmd_rm[PATH_MAX + 32];
-	snprintf(cmd_rm, sizeof(cmd_rm), "rm -rf '%s'", out_dir);
-	int rm_rc = system(cmd_rm);
-	(void)rm_rc;
+	/* Clean stale generated files while keeping out_dir/sha512 so matching CAS tarballs can be reused. */
+	pm_clean_out_dir_keep_cas(out_dir);
 
 	char pbuf[PATH_MAX];
 	snprintf(pbuf, sizeof(pbuf), "%s/-/v1", out_dir);
@@ -3447,14 +4209,15 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		}
 	}
 
-	/* Walk public packages from catalog JSON. */
-	size_t built_count = 0;
+	/* Walk public packages from catalog JSON, then fetch packuments and unique tarballs in parallel. */
+	pm_build_pkg *pkgs = NULL;
+	size_t pkg_count = 0, pkg_cap = 0;
 	const char *cur = (const char *)cat_raw;
 	while ((cur = strstr(cur, "\"name\":\"")) != NULL) {
 		char name[160] = "", latest[64] = "", vis[32] = "";
 		const char *obj_end = strchr(cur, '}');
 		if (!obj_end) break;
-		char slice[512];
+		char slice[1024];
 		size_t sl = (size_t)(obj_end - cur + 1);
 		if (sl >= sizeof(slice)) sl = sizeof(slice) - 1;
 		memcpy(slice, cur - 1, sl);
@@ -3466,46 +4229,72 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		if (strcmp(vis, "public") != 0) continue;
 		if (strcmp(name, "@sysce/ultraviolet") == 0) continue;
 
-		const pm_pkg_meta *meta = find_meta(name);
-		char repo_dir_buf[PATH_MAX];
-		const char *repo_dir = NULL;
-		if (meta && meta->repo_dir) {
-			const char *resolved_repo = pm_resolve_src_path(meta->repo_dir, repo_dir_buf, sizeof(repo_dir_buf));
-			if (resolved_repo && access(resolved_repo, R_OK) == 0) repo_dir = resolved_repo;
+		if (pkg_count == pkg_cap) {
+			size_t ncap = pkg_cap ? pkg_cap * 2 : 32;
+			pm_build_pkg *np = realloc(pkgs, ncap * sizeof(*pkgs));
+			if (!np) break;
+			pkgs = np;
+			pkg_cap = ncap;
 		}
-		const char *desc = meta ? meta->desc : "";
-		char slug[160], enc[200];
-		make_slug(name, slug, sizeof(slug));
-		url_encode_pkg(name, enc, sizeof(enc));
+		pm_build_pkg *pk = &pkgs[pkg_count++];
+		memset(pk, 0, sizeof(*pk));
+		snprintf(pk->name, sizeof(pk->name), "%s", name);
+		snprintf(pk->latest, sizeof(pk->latest), "%s", latest);
+		pk->size_hint = pm_json_get_size_t(slice, "size");
+		make_slug(pk->name, pk->slug, sizeof(pk->slug));
+		url_encode_pkg(pk->name, pk->enc, sizeof(pk->enc));
+		sb_init(&pk->rewritten);
+	}
 
-		/* Fetch & rewrite packument. */
-		char murl[512];
-		snprintf(murl, sizeof(murl), "%s/%s", origin, enc);
-		uint8_t *mraw = NULL;
-		size_t mlen = 0;
-		long mst = 0;
-		if (hw_hnpm_http_get_accept(murl, "application/json", NULL, &mraw, &mlen, &mst) != 0 || mst != 200) {
-			free(mraw);
-			if (g_overlay.active && g_overlay.is_public && strcmp(name, g_overlay.name) == 0) {
+	/* Phase 1: Parallel packument fetch with thread-safe one-time libcurl initialization. */
+	pm_curl_ensure_init();
+	double t_build_start = pm_now_sec();
+	if (pkg_count > 0) {
+		size_t pworkers = pm_build_workers(pkg_count);
+		fprintf(stderr, "[pm-build] fetching %zu packuments (%zu workers)...\n", pkg_count, pworkers);
+		fflush(stderr);
+		double t_pack = pm_now_sec();
+		pm_pool_ctx pool;
+		memset(&pool, 0, sizeof(pool));
+		pool.origin = origin;
+		pool.pkgs = pkgs;
+		pool.pkg_count = pkg_count;
+		pthread_mutex_init(&pool.mu, NULL);
+		pm_run_pool(&pool, pworkers, pm_packument_worker);
+		pthread_mutex_destroy(&pool.mu);
+		fprintf(stderr, "[pm-build] packuments: %zu/%zu fetched (%zu failed) in %.1fs\n", pool.fetched_count, pkg_count,
+		        pool.failed_count, pm_now_sec() - t_pack);
+		fflush(stderr);
+	}
+
+	/* Rewrite packuments, apply overlay merge, emit packument files, and collect deduplicated tarball jobs. */
+	pm_tgz_job *tgz_jobs = NULL;
+	size_t tgz_count = 0, tgz_cap = 0;
+	for (size_t pi = 0; pi < pkg_count; pi++) {
+		pm_build_pkg *pk = &pkgs[pi];
+		if (!pk->fetch_ok) {
+			free(pk->mraw);
+			pk->mraw = NULL;
+			if (g_overlay.active && g_overlay.is_public && strcmp(pk->name, g_overlay.name) == 0) {
 				sb seed;
 				sb_init(&seed);
 				sb_puts(&seed, "{\"name\":\"");
-				sb_json_esc(&seed, name);
+				sb_json_esc(&seed, pk->name);
 				sb_puts(&seed, "\",\"dist-tags\":{},\"time\":{},\"versions\":{}}");
-				mraw = (uint8_t *)seed.data;
-				mlen = seed.len;
+				pk->mraw = (uint8_t *)seed.data;
+				pk->mlen = seed.len;
+				pk->fetch_ok = 1;
 			} else {
 				continue;
 			}
 		}
-		sb rewritten;
-		sb_init(&rewritten);
 		char find_p[256], rep_p[256];
 		snprintf(find_p, sizeof(find_p), "%s/sha512/", origin);
 		snprintf(rep_p, sizeof(rep_p), "%s/sha512/", pub);
-		str_replace_all(&rewritten, (const char *)mraw, find_p, rep_p);
-		free(mraw);
-		if (g_overlay.active && g_overlay.is_public && strcmp(name, g_overlay.name) == 0 && g_overlay.sha512_hex[0]) {
+		str_replace_all(&pk->rewritten, (const char *)pk->mraw, find_p, rep_p);
+		free(pk->mraw);
+		pk->mraw = NULL;
+		if (g_overlay.active && g_overlay.is_public && strcmp(pk->name, g_overlay.name) == 0 && g_overlay.sha512_hex[0]) {
 			/* Merge the published version into dist-tags, time, and versions inside the packument JSON. */
 			long long now_sec = (long long)time(NULL);
 			char turl_new[512];
@@ -3514,7 +4303,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			sb vobj;
 			sb_init(&vobj);
 			sb_puts(&vobj, "{\"name\":\"");
-			sb_esc(&vobj, name);
+			sb_esc(&vobj, pk->name);
 			sb_puts(&vobj, "\",\"version\":\"");
 			sb_esc(&vobj, g_overlay.ver);
 			sb_puts(&vobj, "\",\"dist\":{\"shasum\":\"");
@@ -3534,12 +4323,12 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			char *up_json = NULL;
 			size_t up_len = 0;
 			if (tag_val.data &&
-			    hw_pm_packument_upsert_member(rewritten.data, "dist-tags", tag_name, tag_val.data, &up_json, &up_len) ==
-			        0) {
-				sb_free(&rewritten);
-				rewritten.data = up_json;
-				rewritten.len = up_len;
-				rewritten.cap = up_len + 1;
+			    hw_pm_packument_upsert_member(pk->rewritten.data, "dist-tags", tag_name, tag_val.data, &up_json,
+			                                  &up_len) == 0) {
+				sb_free(&pk->rewritten);
+				pk->rewritten.data = up_json;
+				pk->rewritten.len = up_len;
+				pk->rewritten.cap = up_len + 1;
 			}
 			sb_free(&tag_val);
 
@@ -3547,43 +4336,95 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			snprintf(tbuf, sizeof(tbuf), "%lld", now_sec);
 			up_json = NULL;
 			up_len = 0;
-			if (hw_pm_packument_upsert_member(rewritten.data, "time", g_overlay.ver, tbuf, &up_json, &up_len) == 0) {
-				sb_free(&rewritten);
-				rewritten.data = up_json;
-				rewritten.len = up_len;
-				rewritten.cap = up_len + 1;
+			if (hw_pm_packument_upsert_member(pk->rewritten.data, "time", g_overlay.ver, tbuf, &up_json, &up_len) ==
+			    0) {
+				sb_free(&pk->rewritten);
+				pk->rewritten.data = up_json;
+				pk->rewritten.len = up_len;
+				pk->rewritten.cap = up_len + 1;
 			}
 
 			up_json = NULL;
 			up_len = 0;
 			if (vobj.data &&
-			    hw_pm_packument_upsert_member(rewritten.data, "versions", g_overlay.ver, vobj.data, &up_json, &up_len) ==
-			        0) {
-				sb_free(&rewritten);
-				rewritten.data = up_json;
-				rewritten.len = up_len;
-				rewritten.cap = up_len + 1;
+			    hw_pm_packument_upsert_member(pk->rewritten.data, "versions", g_overlay.ver, vobj.data, &up_json,
+			                                  &up_len) == 0) {
+				sb_free(&pk->rewritten);
+				pk->rewritten.data = up_json;
+				pk->rewritten.len = up_len;
+				pk->rewritten.cap = up_len + 1;
 			}
 			sb_free(&vobj);
 			if (strcmp(tag_name, "latest") == 0) {
-				snprintf(latest, sizeof(latest), "%s", g_overlay.ver);
+				snprintf(pk->latest, sizeof(pk->latest), "%s", g_overlay.ver);
 			}
 		}
-		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, name);
-		write_file_bytes(pbuf, rewritten.data, rewritten.len);
+		snprintf(pbuf, sizeof(pbuf), "%s/%s", out_dir, pk->name);
+		write_file_bytes(pbuf, pk->rewritten.data, pk->rewritten.len);
 
 		sb_puts(&headers_txt, "/");
-		sb_puts(&headers_txt, name);
+		sb_puts(&headers_txt, pk->name);
 		sb_puts(
 		    &headers_txt,
 		    "\n  Content-Type: application/json; charset=utf-8\n  Cache-Control: public, max-age=30, stale-while-revalidate=300\n\n");
+
+		pm_collect_pkg_tarballs(pk, out_dir, cache_dir, &tgz_jobs, &tgz_count, &tgz_cap);
+	}
+
+	/* Phase 2: Parallel tarball sync with local SHA-512 CAS reuse and LPT (largest-first) scheduling. */
+	if (tgz_count > 0) {
+		qsort(tgz_jobs, tgz_count, sizeof(*tgz_jobs), pm_tgz_job_cmp_desc);
+		size_t tworkers = pm_build_workers(tgz_count);
+		fprintf(stderr, "[pm-build] syncing %zu tarballs (%zu workers, cache: %s)...\n", tgz_count, tworkers,
+		        cache_dir[0] ? cache_dir : "off");
+		fflush(stderr);
+		double t_tgz = pm_now_sec();
+		pm_pool_ctx pool;
+		memset(&pool, 0, sizeof(pool));
+		pool.origin = origin;
+		pool.tgzs = tgz_jobs;
+		pool.tgz_count = tgz_count;
+		pthread_mutex_init(&pool.mu, NULL);
+		pm_run_pool(&pool, tworkers, pm_tgz_worker);
+		pthread_mutex_destroy(&pool.mu);
+		char fetched_mb[32], cached_mb[32];
+		pm_fmt_mb(pool.fetched_bytes, fetched_mb, sizeof(fetched_mb));
+		pm_fmt_mb(pool.cached_bytes, cached_mb, sizeof(cached_mb));
+		fprintf(stderr, "[pm-build] tarballs: %zu fetched (%s), %zu cached (%s), %zu failed in %.1fs\n",
+		        pool.fetched_count, fetched_mb, pool.cached_count, cached_mb, pool.failed_count,
+		        pm_now_sec() - t_tgz);
+		fflush(stderr);
+	}
+	free(tgz_jobs);
+
+	/* Phase 3: Build HTML pages, assets, catalog, and indexes from synced local tarballs. */
+	size_t built_count = 0;
+	for (size_t pi = 0; pi < pkg_count; pi++) {
+		pm_build_pkg *pk = &pkgs[pi];
+		if (!pk->fetch_ok) continue;
+		const char *name = pk->name;
+		const char *latest = pk->latest;
+		const char *slug = pk->slug;
+		sb rewritten = pk->rewritten;
+		pk->rewritten.data = NULL;
+		pk->rewritten.len = 0;
+		pk->rewritten.cap = 0;
+
+		const pm_pkg_meta *meta = find_meta(name);
+		char repo_dir_buf[PATH_MAX];
+		const char *repo_dir = NULL;
+		if (meta && meta->repo_dir) {
+			const char *resolved_repo = pm_resolve_src_path(meta->repo_dir, repo_dir_buf, sizeof(repo_dir_buf));
+			if (resolved_repo && access(resolved_repo, R_OK) == 0) repo_dir = resolved_repo;
+		}
+		const char *desc = meta ? meta->desc : "";
 
 		char pkg_iso[64] = "";
 		char nightly[64] = "";
 		extract_pkg_time_iso(rewritten.data, latest, deployed_iso, pkg_iso, sizeof(pkg_iso));
 		extract_dist_tag(rewritten.data, "nightly", nightly, sizeof(nightly));
 
-		/* Fetch ALL tarballs referenced in the packument (multi-version packages). */
+		/* Measure largest synced tarball referenced in the packument. */
 		size_t tsize = 0;
 		const char *tp = rewritten.data;
 		while (tp && (tp = strstr(tp, "\"tarball\"")) != NULL) {
@@ -3607,21 +4448,7 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 			struct stat tst_local;
 			if (stat(pbuf, &tst_local) == 0 && S_ISREG(tst_local.st_mode)) {
 				if ((size_t)tst_local.st_size > tsize) tsize = (size_t)tst_local.st_size;
-				continue;
 			}
-			char fetch_t[512];
-			snprintf(fetch_t, sizeof(fetch_t), "%s%s", origin, tkey);
-			uint8_t *traw = NULL;
-			size_t tlen = 0;
-			long tst = 0;
-			if (hw_hnpm_http_get_accept(fetch_t, "application/gzip", NULL, &traw, &tlen, &tst) == 0 && tst == 200) {
-				snprintf(pbuf, sizeof(pbuf), "%s%s", out_dir, tkey);
-				write_file_bytes(pbuf, traw, tlen);
-				if (tlen > tsize) tsize = tlen;
-			} else {
-				fprintf(stderr, "holywisp pm-build: warning: tarball fetch failed %s (HTTP %ld)\n", fetch_t, tst);
-			}
-			free(traw);
 		}
 		/* Extract latest version dist metadata + compute SHA-256 + extract tarball for rich metadata. */
 		pkg_rich_meta rm;
@@ -4390,7 +5217,10 @@ int hw_hnpm_pm_build_cli(int argc, char **argv) {
 		sb_puts(&ld_items, "\"}");
 		built_count++;
 	}
+	free(pkgs);
 	free(cat_raw);
+	fprintf(stderr, "[pm-build] built %zu package pages in %.1fs\n", built_count, pm_now_sec() - t_build_start);
+	fflush(stderr);
 	sb_puts(&cat_out, "]}\n");
 	snprintf(pbuf, sizeof(pbuf), "%s/-/v1/catalog", out_dir);
 	write_file_bytes(pbuf, cat_out.data, cat_out.len);
