@@ -791,6 +791,7 @@ static void tp_apply(hw_quic_conn *q) {
 	if (q->pmtu_max < q->mds) {
 		q->mds = q->pmtu_max;
 		q->cc.mds = q->mds;
+		q->cc.pacer_fast = 0;
 	}
 	q->tx_max_data = tp.initial_max_data;
 	q->peer_max_streams[0] = tp.initial_max_streams_bidi;
@@ -809,12 +810,17 @@ static int peer_validated(const hw_quic_conn *q) {
 	return q->is_server || q->peer_validated_addr || q->handshake_confirmed;
 }
 
-static void frame_acked(hw_quic_conn *q, hw_qc_space *sp, const hw_qc_frec *r) {
+static void frame_acked_cached(hw_quic_conn *q, hw_qc_space *sp, const hw_qc_frec *r, hw_qc_stream **last_s) {
 	hw_qc_stream *s;
 	switch (r->type) {
 	case HW_QC_R_STREAM:
-		s = hw_qc_smap_get(&q->streams, r->id);
-		if (!s || s->tx_reset) break;
+		if (last_s && *last_s && (*last_s)->id == r->id) {
+			s = *last_s;
+		} else {
+			s = hw_qc_smap_get(&q->streams, r->id);
+			if (last_s && s) *last_s = s;
+		}
+		if (!s || s->tx_reset || s->freed) break;
 		size_t freed = hw_qc_sendbuf_ack(&s->sb, r->off, r->len, r->fin);
 		if (freed) {
 			q->tx_buffered -= freed;
@@ -838,6 +844,10 @@ static void frame_acked(hw_quic_conn *q, hw_qc_space *sp, const hw_qc_frec *r) {
 	default:
 		break;
 	}
+}
+
+static void frame_acked(hw_quic_conn *q, hw_qc_space *sp, const hw_qc_frec *r) {
+	frame_acked_cached(q, sp, r, NULL);
 }
 
 static void frame_lost(hw_quic_conn *q, hw_qc_space *sp, const hw_qc_frec *r) {
@@ -908,14 +918,14 @@ static void cc_init(hw_quic_conn *q) {
 
 static void pmtu_result(hw_quic_conn *q, int passed);
 
-static void packet_resolve(hw_quic_conn *q, hw_qc_space *sp, hw_qc_sent *s, int acked) {
+static void packet_resolve(hw_quic_conn *q, hw_qc_space *sp, hw_qc_sent *s, int acked, hw_qc_stream **last_s) {
 	if ((s->flags & HW_QC_SENT_PMTU) && q->pmtu_probe && hw_qc_ring_get(&sp->ring, q->pmtu_pn) == s) {
 		pmtu_result(q, acked);
 	}
 	for (uint16_t i = 0; i < s->nframes; i++) {
 		const hw_qc_frec *r = hw_qc_ring_frame(&sp->ring, s->frame0 + i);
 		if (acked) {
-			frame_acked(q, sp, r);
+			frame_acked_cached(q, sp, r, last_s);
 		} else {
 			frame_lost(q, sp, r);
 		}
@@ -980,6 +990,7 @@ static void pmtu_bh_acked(hw_quic_conn *q, uint64_t largest_size, uint64_t top_p
 	q->pmtu_bad = q->bh_min;
 	q->mds = HW_QUIC_MIN_DGRAM;
 	q->cc.mds = HW_QUIC_MIN_DGRAM;
+	q->cc.pacer_fast = 0;
 	q->pmtu_probe = 0;
 	q->pmtu_deadline = 0;
 	q->pmtu_tries = 0;
@@ -1036,7 +1047,7 @@ static void detect_lost(hw_quic_conn *q, int spi) {
 					persistent = 1;
 				}
 			}
-			packet_resolve(q, sp, s, 0);
+			packet_resolve(q, sp, s, 0, NULL);
 		} else {
 			uint64_t t = s->time + delay;
 			if (!sp->loss_time || t < sp->loss_time) sp->loss_time = t;
@@ -1134,6 +1145,7 @@ static void on_ack(hw_quic_conn *q, int spi, const hw_qc_frame *f) {
 	uint64_t largest_time = 0;
 	int largest_newly = 0;
 	uint64_t acked_size = 0, top_pn = 0, top_size = 0; // 1-RTT: for black hole detection
+	hw_qc_stream *last_s = NULL;
 	do {
 		uint64_t lo = HW_MAX(it.lo, sp->ring.base);
 		if (it.hi < lo) continue;
@@ -1159,7 +1171,7 @@ static void on_ack(hw_quic_conn *q, int spi, const hw_qc_frame *f) {
 					q->tx_phase_acked = 1;
 				}
 				newly = 1;
-				packet_resolve(q, sp, s, 1);
+				packet_resolve(q, sp, s, 1, &last_s);
 			}
 			if (pn == lo) break;
 		}
@@ -2350,7 +2362,13 @@ static void put_streams(hw_quic_conn *q, pkt_build *b) {
 		uint64_t off;
 		size_t len;
 		int fin;
-		hw_qc_sendbuf_next(&s->sb, SIZE_MAX, &off, &len, &fin);
+		if (HW_LIKELY(!s->sb.lost.n && s->sb.sent < s->sb.end)) {
+			off = s->sb.sent;
+			len = (size_t)(s->sb.end - s->sb.sent);
+			fin = s->sb.fin && !s->sb.fin_acked;
+		} else {
+			hw_qc_sendbuf_next(&s->sb, SIZE_MAX, &off, &len, &fin);
+		}
 		size_t over = 1 + hw_qc_vlen(s->id) + (off ? hw_qc_vlen(off) : 0) + 2;
 		if (b->room < over + (len ? 1 : 0)) return;
 		size_t max = b->room - over;
@@ -2394,7 +2412,16 @@ static int build_space(hw_quic_conn *q, int spi, uint8_t *p, size_t room, int al
 	hw_qc_space *sp = &q->sp[spi];
 	int closing = q->state == HW_QC_ST_CLOSING;
 	int want_ack = ack_wanted(sp, q->now);
-	int ae = !closing && allow_ae && space_ae_pending(q, spi);
+	int ctl_pending = 0;
+	int ae = 0;
+	if (!closing && allow_ae) {
+		if (spi == HW_QC_SP_APP) {
+			ctl_pending = app_ctl_pending(q);
+			ae = sp->probes || hw_qc_sendbuf_pending(&sp->crypto_tx) || ctl_pending || q->send_cur || q->dq_n;
+		} else {
+			ae = space_ae_pending(q, spi);
+		}
+	}
 	if (closing) {
 		if (!q->close_pending) return 0;
 	} else if (!want_ack && !ae) {
@@ -2419,11 +2446,13 @@ static int build_space(hw_quic_conn *q, int spi, uint8_t *p, size_t room, int al
 		}
 	}
 	if (ae) {
-		put_crypto(q, b);
-		if (spi != HW_QC_SP_APP) put_inject(q, b);
+		if (HW_UNLIKELY(hw_qc_sendbuf_pending(&sp->crypto_tx))) put_crypto(q, b);
+		if (HW_UNLIKELY(spi != HW_QC_SP_APP)) put_inject(q, b);
 		if (spi == HW_QC_SP_APP) {
-			put_app_ctl(q, b);
-			if (q->dgram_first) {
+			if (HW_UNLIKELY(ctl_pending)) put_app_ctl(q, b);
+			if (HW_LIKELY(!q->dq_n)) {
+				put_streams(q, b);
+			} else if (q->dgram_first) {
 				put_datagrams(q, b);
 				put_streams(q, b);
 			} else {
@@ -2468,16 +2497,29 @@ static size_t pkt_finish(hw_quic_conn *q, pkt_build *b, size_t pad_to_total) {
 	size_t n = hw_qw_protect_pieces(&sp->tx, b->start, b->hdr_len - b->pn_len, b->pn_len, b->pn, b->payload_len,
 	                                b->pieces, b->npieces);
 	if (!n) return 0;
-	hw_qc_sent s = {.time = q->now, .frame0 = b->frame0, .size = (uint16_t)n, .nframes = b->nframes};
-	if (b->ae) s.flags |= HW_QC_SENT_ACK_ELICITING;
-	if (b->ae || b->padded) s.flags |= HW_QC_SENT_IN_FLIGHT;
-	if (b->spi == HW_QC_SP_APP && q->tx_phase) s.flags |= HW_QC_SENT_PHASE;
-	hw_qc_ring_add_packet(&sp->ring, &s);
-	if (s.flags & HW_QC_SENT_IN_FLIGHT) {
-		hw_qc_sent *rec = hw_qc_ring_get(&sp->ring, b->pn);
+	hw_qc_sent *rec = &sp->ring.pk[sp->ring.next & (sp->ring.pcap - 1)];
+	uint8_t flags = 0;
+	if (b->ae) flags |= HW_QC_SENT_ACK_ELICITING;
+	if (b->ae || b->padded) flags |= HW_QC_SENT_IN_FLIGHT;
+	if (b->spi == HW_QC_SP_APP && q->tx_phase) flags |= HW_QC_SENT_PHASE;
+	rec->time = q->now;
+	rec->frame0 = b->frame0;
+	rec->size = (uint16_t)n;
+	rec->nframes = b->nframes;
+	rec->flags = flags;
+	rec->loss_epoch = 0;
+	rec->below = sp->ring.next;
+	sp->ring.next++;
+	if (flags & HW_QC_SENT_IN_FLIGHT) {
 		hw_qc_rs_on_sent(&q->cc, rec, q->now);
 		hw_qc_cc_on_sent(&q->cc, n);
 		if (q->cc.in_flight * 2 < q->cc.cwnd) rec->flags |= HW_QC_SENT_LIMITED;
+	} else {
+		rec->rs_app_limited = 0;
+		rec->delivered = 0;
+		rec->delivered_time = 0;
+		rec->first_sent_time = 0;
+		rec->tx_in_flight = 0;
 	}
 	if (b->ae) {
 		sp->last_ae_time = q->now;
@@ -2542,6 +2584,7 @@ static void pmtu_result(hw_quic_conn *q, int passed) {
 		if (size > q->mds) {
 			q->mds = size;
 			q->cc.mds = size;
+			q->cc.pacer_fast = 0;
 		}
 		q->pmtu_tries = 0;
 		q->pmtu_next = q->now;

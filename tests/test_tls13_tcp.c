@@ -14,6 +14,9 @@
 #include "test.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -252,6 +255,8 @@ static void run_loopback_echo(int enable_ktls) {
 
 	int cfd = hw_connect_tcp("127.0.0.1", port, 3000);
 	CHECK(cfd >= 0, "connect tcp");
+	int one = 1;
+	(void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 
 	static const char *const alpn[] = {"wisp-v2"};
 	hw_tls13_tcp_config ccfg;
@@ -364,6 +369,8 @@ static void test_bad_pin_rejected(void) {
 
 	int cfd = hw_connect_tcp("127.0.0.1", port, 3000);
 	CHECK(cfd >= 0, "connect tcp");
+	int one = 1;
+	(void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 	uint8_t bad_pin[32];
 	memset(bad_pin, 0xff, sizeof bad_pin);
 	hw_tls13_tcp_config cfg;
@@ -686,11 +693,211 @@ static void test_inspect_ch(void) {
 	CHECK_EQ(info.chosen_group, 0x11ec);
 }
 
+typedef struct {
+	int listen_fd;
+	int failed;
+	size_t first_len;
+	size_t second_len;
+	uint8_t first_buf[16384];
+	uint8_t second_buf[128];
+	hw_tls13_tcp_ktls_info ktls_after_hs;
+	hw_tls13_tcp_ktls_info ktls_after_read1;
+	int pending_after_hs;
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	int srv_sent_flight;
+	int cli_sent_fin_and_app;
+} pipe_ctx;
+
+static int set_nb_fd(int fd) {
+	int fl = fcntl(fd, F_GETFL, 0);
+	if (fl < 0) return -1;
+	return fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static void *pipe_server_thread(void *arg) {
+	pipe_ctx *ctx = arg;
+	int fd = accept_wait(ctx->listen_fd, 5000);
+	if (fd < 0 || set_nb_fd(fd) != 0) {
+		ctx->failed = 1;
+		return NULL;
+	}
+	static const char *const alpn[] = {"wisp-v2"};
+	hw_tls13_tcp_config cfg;
+	memset(&cfg, 0, sizeof cfg);
+	cfg.is_server = 1;
+	cfg.enable_ktls = 1;
+	cfg.chain = &g_cert;
+	cfg.chain_len = 1;
+	cfg.key = g_priv;
+	cfg.alpn = alpn;
+	cfg.alpn_count = 1;
+
+	hw_tls13_tcp *s = hw_tls13_tcp_new(fd, &cfg);
+	if (!s) {
+		close(fd);
+		ctx->failed = 2;
+		return NULL;
+	}
+
+	// Drive until ClientHello is consumed and ServerHello..Finished is flushed.
+	for (int iter = 0; iter < 500; iter++) {
+		int rc = hw_tls13_tcp_handshake(s);
+		if (rc == 0) break;
+		if (rc != HW_TLS13_TCP_AGAIN) {
+			ctx->failed = 3;
+			hw_tls13_tcp_free(s);
+			close(fd);
+			return NULL;
+		}
+		if (hw_tls13_tcp_cipher(s) != 0 && !hw_tls13_tcp_want_write(s)) break;
+		usleep(1000);
+	}
+
+	pthread_mutex_lock(&ctx->mu);
+	ctx->srv_sent_flight = 1;
+	pthread_cond_signal(&ctx->cv);
+	while (!ctx->cli_sent_fin_and_app) pthread_cond_wait(&ctx->cv, &ctx->mu);
+	pthread_mutex_unlock(&ctx->mu);
+
+	// Now Finished + first app record are already queued together in the kernel recv buffer.
+	int hr = HW_TLS13_TCP_AGAIN;
+	for (int iter = 0; iter < 500 && hr == HW_TLS13_TCP_AGAIN; iter++) {
+		hr = hw_tls13_tcp_handshake(s);
+		if (hr == HW_TLS13_TCP_AGAIN) usleep(1000);
+	}
+	if (hr != 0) {
+		ctx->failed = 4;
+		hw_tls13_tcp_free(s);
+		close(fd);
+		return NULL;
+	}
+	(void)hw_tls13_tcp_get_ktls_info(s, &ctx->ktls_after_hs);
+	ctx->pending_after_hs = hw_tls13_tcp_has_pending_rx(s);
+
+	size_t got = 0;
+	for (int iter = 0; iter < 2000 && got < ctx->first_len; iter++) {
+		ssize_t n = hw_tls13_tcp_read(s, ctx->first_buf + got, ctx->first_len - got);
+		if (n > 0) got += (size_t)n;
+		else if (n == HW_TLS13_TCP_AGAIN) usleep(1000);
+		else {
+			ctx->failed = 5;
+			break;
+		}
+	}
+	(void)hw_tls13_tcp_get_ktls_info(s, &ctx->ktls_after_read1);
+	if (got != ctx->first_len) ctx->failed = 6;
+
+	size_t got2 = 0;
+	for (int iter = 0; iter < 2000 && got2 < ctx->second_len; iter++) {
+		ssize_t n = hw_tls13_tcp_read(s, ctx->second_buf + got2, ctx->second_len - got2);
+		if (n > 0) got2 += (size_t)n;
+		else if (n == HW_TLS13_TCP_AGAIN) usleep(1000);
+		else {
+			ctx->failed = 7;
+			break;
+		}
+	}
+	if (got2 != ctx->second_len) ctx->failed = 8;
+
+	(void)hw_tls13_tcp_shutdown(s);
+	hw_tls13_tcp_free(s);
+	close(fd);
+	return NULL;
+}
+
+static void run_pipelined_case(size_t first_len) {
+	init_fixture_cert();
+	int ktls_avail = hw_tls13_tcp_probe_ktls(NULL, NULL);
+	uint16_t port = 0;
+	int lfd = hw_listen_tcp("127.0.0.1", 0, 0, 4, &port);
+	CHECK(lfd >= 0 && port > 0, "listen tcp");
+
+	pipe_ctx ctx;
+	memset(&ctx, 0, sizeof ctx);
+	ctx.listen_fd = lfd;
+	ctx.first_len = first_len;
+	static const char msg2[] = "after-ktls-rx-handoff";
+	ctx.second_len = sizeof msg2 - 1;
+	pthread_mutex_init(&ctx.mu, NULL);
+	pthread_cond_init(&ctx.cv, NULL);
+
+	pthread_t th;
+	CHECK(pthread_create(&th, NULL, pipe_server_thread, &ctx) == 0, "pthread_create");
+
+	int cfd = hw_connect_tcp("127.0.0.1", port, 3000);
+	CHECK(cfd >= 0, "connect tcp");
+	int one = 1;
+	(void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+	static const char *const alpn[] = {"wisp-v2"};
+	hw_tls13_tcp_config ccfg;
+	memset(&ccfg, 0, sizeof ccfg);
+	ccfg.is_server = 0;
+	ccfg.enable_ktls = 0;
+	ccfg.alpn = alpn;
+	ccfg.alpn_count = 1;
+	ccfg.server_name = "localhost";
+	ccfg.pin_sha256 = g_pin;
+
+	hw_tls13_tcp *c = hw_tls13_tcp_new(cfd, &ccfg);
+	CHECK(c != NULL, "client new");
+	CHECK(hw_tls13_tcp_handshake(c) == 0, "client handshake");
+
+	uint8_t *tx1 = malloc(first_len);
+	CHECK(tx1 != NULL, "malloc tx1");
+	for (size_t i = 0; i < first_len; i++) tx1[i] = (uint8_t)((i * 53u + 11u) & 0xffu);
+	CHECK(write_all(c, tx1, first_len) == 0, "client write first_len=%zu", first_len);
+
+	pthread_mutex_lock(&ctx.mu);
+	ctx.cli_sent_fin_and_app = 1;
+	pthread_cond_signal(&ctx.cv);
+	pthread_mutex_unlock(&ctx.mu);
+
+	// Small pause so second record arrives separately after server finishes reading first_len.
+	usleep(10000);
+	CHECK(write_all(c, (const uint8_t *)msg2, sizeof msg2 - 1) == 0, "client write msg2");
+	(void)hw_tls13_tcp_shutdown(c);
+	hw_tls13_tcp_free(c);
+	close(cfd);
+
+	pthread_join(th, NULL);
+	close(lfd);
+	pthread_mutex_destroy(&ctx.mu);
+	pthread_cond_destroy(&ctx.cv);
+
+	CHECK_EQ(ctx.failed, 0);
+	CHECK(memcmp(ctx.first_buf, tx1, first_len) == 0, "first_len=%zu payload mismatch", first_len);
+	CHECK(memcmp(ctx.second_buf, msg2, sizeof msg2 - 1) == 0, "second payload mismatch");
+	if (ktls_avail) {
+		CHECK_EQ(ctx.ktls_after_hs.tx_enabled, 1);
+		if (first_len < 3000) {
+			CHECK_EQ(ctx.ktls_after_hs.rx_enabled, 1);
+			CHECK_EQ(ctx.ktls_after_hs.rx_errno, 0);
+			CHECK_EQ(ctx.pending_after_hs, 1);
+		} else {
+			CHECK_EQ(ctx.ktls_after_hs.rx_enabled, 0);
+			CHECK_EQ(ctx.ktls_after_hs.rx_errno, EAGAIN);
+		}
+		CHECK_EQ(ctx.ktls_after_read1.rx_enabled, 1);
+		CHECK_EQ(ctx.ktls_after_read1.rx_errno, 0);
+	}
+	free(tx1);
+}
+
+static void test_loopback_pipelined_finished_app(void) {
+	// Small complete record coalesced with Finished (drains into rx_plain before TLS_RX).
+	run_pipelined_case(128);
+	// Large 16 KiB record coalesced with Finished (truncated at 4 KiB handshake rx_wire cap,
+	// defers TLS_RX until hw_tls13_tcp_read drains rx_wire to zero).
+	run_pipelined_case(HW_TLS13_TCP_MAX_PLAINTEXT);
+}
+
 int main(void) {
 	RUN(test_record_layer_both_ciphers);
 	RUN(test_ktls_probe);
 	RUN(test_loopback_userspace_echo);
 	RUN(test_loopback_ktls_fallback_echo);
+	RUN(test_loopback_pipelined_finished_app);
 	RUN(test_bad_pin_rejected);
 	RUN(test_inspect_ch);
 	printf("all %d checks passed\n", g_checks);

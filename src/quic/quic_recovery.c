@@ -87,6 +87,7 @@ void hw_qc_cc_on_acked(hw_qc_cc *c, uint64_t bytes, uint64_t time_sent, int limi
 	if (c->cwnd >= CC_CWND_MAX) return;
 	if (c->cwnd < c->ssthresh) {
 		c->cwnd += bytes;
+		c->pacer_fast = 0;
 		return;
 	}
 	// Congestion avoidance: one datagram per window acknowledged.
@@ -94,6 +95,7 @@ void hw_qc_cc_on_acked(hw_qc_cc *c, uint64_t bytes, uint64_t time_sent, int limi
 	if (c->ca_acked >= c->cwnd) {
 		c->ca_acked -= c->cwnd;
 		c->cwnd += c->mds;
+		c->pacer_fast = 0;
 	}
 }
 
@@ -125,12 +127,14 @@ void hw_qc_cc_congestion_event(hw_qc_cc *c, uint64_t time_sent, uint64_t nlost, 
 	c->ssthresh = HW_MAX(c->cwnd / 2, cc_min_window(c));
 	c->cwnd = c->ssthresh;
 	c->ca_acked = 0;
+	c->pacer_fast = 0;
 }
 
 void hw_qc_cc_persistent(hw_qc_cc *c) {
 	c->cwnd = c->bbr ? 4 * c->mds : cc_min_window(c);
 	c->ca_acked = 0;
 	c->undo_ok = 0;
+	c->pacer_fast = 0;
 }
 
 // Only the current period is undone, and only when every packet it declared lost came back:
@@ -144,6 +148,7 @@ int hw_qc_cc_spurious(hw_qc_cc *c, uint16_t epoch) {
 	c->ssthresh = c->undo_ssthresh;
 	c->in_recovery_valid = 0;
 	c->ca_acked = 0;
+	c->pacer_fast = 0;
 	if (c->b.v2) {
 		// Reordering, not loss: the bounds it set go.
 		c->b.inflight_hi = HW_MAX(c->b.inflight_hi, c->b.undo_inflight_hi);
@@ -942,6 +947,7 @@ void hw_qc_cc_on_ack_done(hw_qc_cc *c, uint64_t rtt_us, uint64_t now) {
 	} else if (c->b.mode == HW_QC_BBR_PROBE_RTT && c->cwnd > bbr_min_cwnd(c)) {
 		c->cwnd = bbr_min_cwnd(c);
 	}
+	c->pacer_fast = 0;
 	c->rs.has = 0;
 	c->rs.is_app_limited = 0;
 	c->rs.acked = 0;
@@ -967,8 +973,13 @@ void hw_qc_cc_on_ack_done(hw_qc_cc *c, uint64_t rtt_us, uint64_t now) {
 // wakeup, about 0.4 GB/s when wakeups are 100 us apart. Before the first RTT sample there is no
 // rate to pace at, and the initial window goes as one burst (RFC 9002 7.7).
 
+static int pacer_fine(const hw_qc_cc *c) {
+	return c->tick_us < HW_QC_GRANULARITY_US;
+}
+
 static uint64_t pacer_rate(const hw_qc_cc *c, const hw_qc_rtt *r) {
-	uint64_t srtt = HW_MAX(r->smoothed, (uint64_t)HW_QC_GRANULARITY_US);
+	uint64_t floor = pacer_fine(c) ? (c->tick_us ? c->tick_us : 1u) : (uint64_t)HW_QC_GRANULARITY_US;
+	uint64_t srtt = HW_MAX(r->smoothed, floor);
 	if (c->bbr) {
 		if (c->b.pacing_rate) return c->b.pacing_rate;
 		// No bandwidth sample yet: the startup gain over the window and the RTT there is.
@@ -976,10 +987,6 @@ static uint64_t pacer_rate(const hw_qc_cc *c, const hw_qc_rtt *r) {
 	}
 	// bytes per second
 	return (c->cwnd * 5 / 4) * 1000000 / srtt;
-}
-
-static int pacer_fine(const hw_qc_cc *c) {
-	return c->tick_us < HW_QC_GRANULARITY_US;
 }
 
 // How late a wakeup is to be expected: the tick the caller promised, or on a fine tick what it has
@@ -1007,6 +1014,7 @@ static uint64_t pacer_burst(const hw_qc_cc *c, const hw_qc_rtt *r, uint64_t rate
 
 void hw_qc_pacer_set_tick(hw_qc_cc *c, uint64_t tick_us) {
 	c->tick_us = tick_us ? tick_us : 1;
+	c->pacer_fast = 0;
 }
 
 #define PACER_LATE_MAX_US (100ull * 1000) // a sample past this (a stopped process) counts as this
@@ -1016,9 +1024,13 @@ void hw_qc_pacer_on_late(hw_qc_cc *c, uint64_t late_us) {
 	uint64_t diff = late_us > c->late_avg ? late_us - c->late_avg : c->late_avg - late_us;
 	c->late_var = (3 * c->late_var + diff) / 4;
 	c->late_avg = (7 * c->late_avg + late_us) / 8;
+	c->pacer_fast = 0;
 }
 
 uint64_t hw_qc_pacer_next(hw_qc_cc *c, const hw_qc_rtt *r, uint64_t now) {
+	// Within the same timestamp burst with unchanged pacing parameters, tokens only decrease and
+	// were already clamped to burst when now was first seen.
+	if (HW_LIKELY(c->pacer_fast && now == c->last_refill && c->tokens >= c->mds)) return now;
 	uint64_t rate = pacer_rate(c, r);
 	uint64_t tick = pacer_tick(c);
 	uint64_t burst = pacer_burst(c, r, rate, tick);
@@ -1032,7 +1044,11 @@ uint64_t hw_qc_pacer_next(hw_qc_cc *c, const hw_qc_rtt *r, uint64_t now) {
 		c->last_refill = now;
 	}
 	if (c->tokens > burst) c->tokens = burst;
-	if (c->tokens >= c->mds) return now;
+	if (c->tokens >= c->mds) {
+		c->pacer_fast = 1;
+		return now;
+	}
+	c->pacer_fast = 0;
 	uint64_t want = c->mds;
 	if (pacer_fine(c) && r->has_sample) {
 		// A tick short of full: a wakeup that is a tick late finds the bucket full, never past it.
@@ -1061,7 +1077,7 @@ void hw_qc_ring_clear(hw_qc_ring *r) {
 	r->base = r->next = next;
 }
 
-int hw_qc_ring_reserve(hw_qc_ring *r, size_t nframes) {
+int hw_qc_ring_grow(hw_qc_ring *r, size_t nframes) {
 	if (r->next - r->base + 1 > r->pcap) {
 		size_t cap = r->pcap ? r->pcap * 2 : 64;
 		hw_qc_sent *pk = malloc(cap * sizeof(*pk));
@@ -1112,18 +1128,6 @@ int hw_qc_ring_reserve(hw_qc_ring *r, size_t nframes) {
 		r->fcap = cap;
 	}
 	return 0;
-}
-
-void hw_qc_ring_add_frame(hw_qc_ring *r, const hw_qc_frec *f) {
-	r->fr[r->fhead & (r->fcap - 1)] = *f;
-	r->fhead++;
-}
-
-void hw_qc_ring_add_packet(hw_qc_ring *r, const hw_qc_sent *s) {
-	hw_qc_sent *rec = &r->pk[r->next & (r->pcap - 1)];
-	*rec = *s;
-	rec->below = r->next;
-	r->next++;
 }
 
 void hw_qc_ring_trim(hw_qc_ring *r, uint64_t keep_since) {

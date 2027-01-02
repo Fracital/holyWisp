@@ -112,6 +112,7 @@ static _Atomic uint64_t g_native_handshakes = 0;
 static _Atomic uint64_t g_openssl_fallbacks = 0;
 static _Atomic int g_ktls_logged_state = 0;   // 0 = unlogged, 1 = unavailable, 2 = active
 static _Atomic int g_native_logged_state = 0; // 0 = unlogged, 1 = logged
+static _Atomic int g_ktls_rx_err_logged = 0;  // 0 = unlogged, 1 = logged real TLS_RX error
 static _Atomic int g_ktls_available = -1;     // -1 = unprobed, 0 = unavailable, 1 = available
 
 int hw_tls_tcp_ktls_available(void) {
@@ -1218,11 +1219,29 @@ static int drive_native_handshake(hw_tls_tcp_conn *c) {
 		if (peer_sni && *peer_sni) snprintf(c->sni, sizeof(c->sni), "%s", peer_sni);
 		atomic_fetch_add_explicit(&g_native_handshakes, 1, memory_order_relaxed);
 		int ktx = hw_tls13_tcp_ktls_tx_enabled(c->native);
+		int krx = hw_tls13_tcp_ktls_rx_enabled(c->native);
+		hw_tls13_tcp_ktls_info ki;
+		memset(&ki, 0, sizeof ki);
+		(void)hw_tls13_tcp_get_ktls_info(c->native, &ki);
+		uint16_t cipher = hw_tls13_tcp_cipher(c->native);
 		int expected = 0;
 		if (atomic_compare_exchange_strong_explicit(&g_native_logged_state, &expected, 1, memory_order_relaxed,
 		                                            memory_order_relaxed)) {
-			HW_INFO(TLS_TCP_TAG, "native pure-ASM TLS 1.3 active (cipher=%#x, ktls_tx=%d, ktls_rx=%d)",
-			        hw_tls13_tcp_cipher(c->native), ktx, hw_tls13_tcp_ktls_rx_enabled(c->native));
+			if (ktx && krx) {
+				HW_INFO(TLS_TCP_TAG, "native pure-ASM TLS 1.3 active (cipher=%#x, ktls_tx=1, ktls_rx=1)", cipher);
+			} else {
+				HW_INFO(TLS_TCP_TAG,
+				        "native pure-ASM TLS 1.3 active (cipher=%#x, ktls_tx=%d [%d: %s], ktls_rx=%d [%d: %s])", cipher,
+				        ktx, ki.tx_errno, strerror(ki.tx_errno), krx, ki.rx_errno, strerror(ki.rx_errno));
+			}
+		}
+		if (ktx && !krx && ki.rx_errno != 0 && ki.rx_errno != EAGAIN) {
+			int rx_expected = 0;
+			if (atomic_compare_exchange_strong_explicit(&g_ktls_rx_err_logged, &rx_expected, 1, memory_order_relaxed,
+			                                            memory_order_relaxed)) {
+				HW_WARN(TLS_TCP_TAG, "kTLS RX unavailable on native TLS 1.3 (cipher=%#x, rx_errno=%d: %s)", cipher,
+				        ki.rx_errno, strerror(ki.rx_errno));
+			}
 		}
 		if (ktx) {
 			c->ktls_tx_counted = 1;

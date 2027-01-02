@@ -25,7 +25,7 @@
 // ---- Constants ------------------------------------------------------------------------------
 #define HW_QC_GRANULARITY_US    1000u   // RFC 9002 kGranularity
 #define HW_QC_INITIAL_RTT_US    333000u // RFC 9002 kInitialRtt
-#define HW_QC_PACER_BURST_MAX   32u     // datagrams: the most a pacer on a fine tick lets go at once
+#define HW_QC_PACER_BURST_MAX   44u     // datagrams: matches one 65 KB UDP GSO superpacket at 1452 B
 #define HW_QC_PACKET_THRESHOLD  3u      // RFC 9002 kPacketThreshold: the start of the adaptive one
 #define HW_QC_PACKET_THRESH_MAX 256u    // the adaptive packet threshold goes no higher
 #define HW_QC_TIME_SHIFT        3u      // time threshold 1 + 2^-3 = RFC 9002 kTimeThreshold, at first
@@ -329,6 +329,7 @@ typedef struct {
 	uint64_t tokens, last_refill;
 	uint64_t tick_us;
 	uint64_t late_avg, late_var;
+	uint8_t pacer_fast; // tokens already clamped to burst for current rate/cwnd/mds/tick/late
 	// Delivery rate estimation (draft-cheng-iccrg-delivery-rate-estimation), kept by both
 	// algorithms and used by BBR: bytes acknowledged so far and when the latest was, the send
 	// time of the packet that started the current interval, and the app-limited mark (the
@@ -549,12 +550,26 @@ typedef struct {
 
 void hw_qc_ring_init(hw_qc_ring *r);
 void hw_qc_ring_clear(hw_qc_ring *r);
+// Slow path when the ring or frame buffer needs to grow.
+int hw_qc_ring_grow(hw_qc_ring *r, size_t nframes);
 // Room for one more packet with up to nframes frame records. Returns 0, or -1.
-int hw_qc_ring_reserve(hw_qc_ring *r, size_t nframes);
+static inline int hw_qc_ring_reserve(hw_qc_ring *r, size_t nframes) {
+	if (HW_LIKELY(r->next - r->base + 1 <= r->pcap && r->fhead - r->ftail + nframes <= r->fcap)) return 0;
+	return hw_qc_ring_grow(r, nframes);
+}
 // Appends a frame record (room reserved).
-void hw_qc_ring_add_frame(hw_qc_ring *r, const hw_qc_frec *f);
+static inline void hw_qc_ring_add_frame(hw_qc_ring *r, const hw_qc_frec *f) {
+	r->fr[r->fhead & (r->fcap - 1)] = *f;
+	r->fhead++;
+}
 // Appends packet number r->next (room reserved); its frames are [frame0, fhead).
-void hw_qc_ring_add_packet(hw_qc_ring *r, const hw_qc_sent *s);
+static inline hw_qc_sent *hw_qc_ring_add_packet(hw_qc_ring *r, const hw_qc_sent *s) {
+	hw_qc_sent *rec = &r->pk[r->next & (r->pcap - 1)];
+	*rec = *s;
+	rec->below = r->next;
+	r->next++;
+	return rec;
+}
 // The packet pn when it is tracked, NULL otherwise.
 static inline hw_qc_sent *hw_qc_ring_get(const hw_qc_ring *r, uint64_t pn) {
 	if (pn < r->base || pn >= r->next) return NULL;

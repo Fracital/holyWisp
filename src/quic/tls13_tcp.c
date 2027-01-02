@@ -102,6 +102,8 @@ struct hw_tls13_tcp {
 
 	hw_tls13_tcp_ktls_info ktls;
 	int ktls_attempted;
+	int ktls_ulp_attached;
+	int ktls_rx_deferred;
 
 	hw_buf rx_wire;  // raw TLS records read from fd
 	hw_buf rx_plain; // decrypted application plaintext ready for hw_tls13_tcp_read
@@ -1732,6 +1734,67 @@ static int fill_ktls_crypto_info(const hw_tls13_keys *k, struct tls12_crypto_inf
 	return -1;
 }
 
+static int process_one_record_to(hw_tls13_tcp *s, uint8_t *direct_buf, size_t direct_cap, size_t *direct_got);
+
+static int rx_wire_all_complete_app(const hw_buf *b) {
+	const uint8_t *p = hw_buf_head(b);
+	size_t rem = hw_buf_avail(b);
+	while (rem > 0) {
+		if (rem < HW_TLS13_TCP_HEADER_LEN) return 0;
+		if (p[0] != HW_TLS13_CT_APP) return 0;
+		size_t body = ((size_t)p[3] << 8) | (size_t)p[4];
+		if (body < 1 + HW_AEAD_TAG || body > HW_TLS13_TCP_MAX_CIPHERTEXT) return 0;
+		size_t total = HW_TLS13_TCP_HEADER_LEN + body;
+		if (rem < total) return 0;
+		p += total;
+		rem -= total;
+	}
+	return 1;
+}
+
+static void try_enable_ktls_rx(hw_tls13_tcp *s) {
+	if (!s->enable_ktls || !s->ktls_ulp_attached || s->ktls.rx_enabled) return;
+	if (!s->done || s->fatal) {
+		s->ktls_rx_deferred = 0;
+		return;
+	}
+	if (s->peer_eof) {
+		s->ktls_rx_deferred = 0;
+		s->ktls.rx_errno = EPIPE;
+		return;
+	}
+	if (hw_buf_avail(&s->rx_wire) > 0) {
+		s->ktls_rx_deferred = 1;
+		s->ktls.rx_errno = EAGAIN;
+		return;
+	}
+
+	struct tls12_crypto_info_aes_gcm_128 gcm;
+	struct tls12_crypto_info_aes_gcm_256 gcm256;
+	struct tls12_crypto_info_chacha20_poly1305 chacha;
+	const void *ci = NULL;
+	socklen_t ci_len = 0;
+
+	s->ktls_rx_deferred = 0;
+	if (fill_ktls_crypto_info(&s->app_rx, &gcm, &gcm256, &chacha, &ci, &ci_len) == 0) {
+		if (setsockopt(s->fd, SOL_TLS, TLS_RX, ci, ci_len) == 0) {
+			s->ktls.rx_enabled = 1;
+			s->ktls.rx_errno = 0;
+			s->ktls.mode |= HW_TLS13_MODE_KTLS_RX;
+			hw_tls13_keys_wipe(&s->app_rx);
+			hw_buf_free(&s->rx_wire);
+		} else {
+			s->ktls.rx_errno = errno;
+		}
+	} else {
+		s->ktls.rx_errno = EPROTONOSUPPORT;
+	}
+
+	wipe_bytes(&gcm, sizeof gcm);
+	wipe_bytes(&gcm256, sizeof gcm256);
+	wipe_bytes(&chacha, sizeof chacha);
+}
+
 static void try_enable_ktls(hw_tls13_tcp *s) {
 	if (!s->enable_ktls || s->ktls_attempted) return;
 	if (hw_buf_avail(&s->tx_wire) > 0) return; // must flush all userspace handshake records first
@@ -1751,6 +1814,7 @@ static void try_enable_ktls(hw_tls13_tcp *s) {
 		s->ktls.rx_errno = err;
 		return;
 	}
+	s->ktls_ulp_attached = 1;
 
 	struct tls12_crypto_info_aes_gcm_128 gcm;
 	struct tls12_crypto_info_aes_gcm_256 gcm256;
@@ -1772,26 +1836,21 @@ static void try_enable_ktls(hw_tls13_tcp *s) {
 		s->ktls.tx_errno = EPROTONOSUPPORT;
 	}
 
-	// Only hand off RX when there are no unread ciphertext records left in rx_wire.
-	if (hw_buf_avail(&s->rx_wire) == 0 && fill_ktls_crypto_info(&s->app_rx, &gcm, &gcm256, &chacha, &ci, &ci_len) == 0) {
-		if (setsockopt(s->fd, SOL_TLS, TLS_RX, ci, ci_len) == 0) {
-			s->ktls.rx_enabled = 1;
-			s->ktls.rx_errno = 0;
-			s->ktls.mode |= HW_TLS13_MODE_KTLS_RX;
-			hw_tls13_keys_wipe(&s->app_rx);
-			hw_buf_free(&s->rx_wire);
-		} else {
-			s->ktls.rx_errno = errno;
-		}
-	} else if (hw_buf_avail(&s->rx_wire) > 0) {
-		s->ktls.rx_errno = EAGAIN;
-	} else {
-		s->ktls.rx_errno = EPROTONOSUPPORT;
-	}
-
 	wipe_bytes(&gcm, sizeof gcm);
 	wipe_bytes(&gcm256, sizeof gcm256);
 	wipe_bytes(&chacha, sizeof chacha);
+
+	// Clients often pipeline Finished + their first HTTP/H2 record in one TCP flight. Drain any
+	// complete buffered app records into rx_plain (advancing app_rx.seq) before handing RX to
+	// the kernel; if a record is still partial, defer TLS_RX until hw_tls13_tcp_read() empties
+	// rx_wire.
+	if (hw_buf_avail(&s->rx_wire) > 0 && !s->peer_eof && !s->fatal && rx_wire_all_complete_app(&s->rx_wire)) {
+		while (s->done && !s->fatal && !s->peer_eof && hw_buf_avail(&s->rx_wire) > 0) {
+			if (process_one_record_to(s, NULL, 0, NULL) <= 0) break;
+		}
+	}
+
+	try_enable_ktls_rx(s);
 }
 #else
 static void try_enable_ktls(hw_tls13_tcp *s) {
@@ -2223,7 +2282,7 @@ int hw_tls13_tcp_handshake(hw_tls13_tcp *s) {
 		int frc = hw_tls13_tcp_flush(s);
 		if (frc != 0) return frc;
 		try_enable_ktls(s);
-		return 0;
+		return s->fatal ? -1 : 0;
 	}
 
 	if (!s->started) {
@@ -2256,7 +2315,7 @@ int hw_tls13_tcp_handshake(hw_tls13_tcp *s) {
 			frc = hw_tls13_tcp_flush(s);
 			if (frc != 0) return frc;
 			try_enable_ktls(s);
-			return 0;
+			return s->fatal ? -1 : 0;
 		}
 
 		if (s->peer_eof) {
@@ -2359,6 +2418,9 @@ ssize_t hw_tls13_tcp_read(hw_tls13_tcp *s, void *buf, size_t len) {
 		size_t take = HW_MIN(len, hw_buf_avail(&s->rx_plain));
 		memcpy(out, hw_buf_head(&s->rx_plain), take);
 		hw_buf_consume(&s->rx_plain, take);
+		if (hw_buf_avail(&s->rx_plain) == 0 && s->ktls.rx_enabled && s->rx_plain.cap > 0) {
+			hw_buf_shrink(&s->rx_plain, 0);
+		}
 		total_got += take;
 		if (total_got == len || hw_buf_avail(&s->rx_plain) > 0) return (ssize_t)total_got;
 	}
@@ -2392,6 +2454,11 @@ ssize_t hw_tls13_tcp_read(hw_tls13_tcp *s, void *buf, size_t len) {
 		size_t direct_got = 0;
 		int r = process_one_record_to(s, out + total_got, len - total_got, &direct_got);
 		if (r < 0) return (total_got > 0) ? (ssize_t)total_got : -1;
+#if defined(__linux__)
+		if (s->ktls_rx_deferred && hw_buf_avail(&s->rx_wire) == 0) {
+			try_enable_ktls_rx(s);
+		}
+#endif
 		if (direct_got > 0) {
 			total_got += direct_got;
 			if (total_got < len && hw_buf_avail(&s->rx_wire) >= HW_TLS13_TCP_HEADER_LEN) continue;
@@ -2401,10 +2468,19 @@ ssize_t hw_tls13_tcp_read(hw_tls13_tcp *s, void *buf, size_t len) {
 			size_t take = HW_MIN(len - total_got, hw_buf_avail(&s->rx_plain));
 			memcpy(out + total_got, hw_buf_head(&s->rx_plain), take);
 			hw_buf_consume(&s->rx_plain, take);
+			if (hw_buf_avail(&s->rx_plain) == 0 && s->ktls.rx_enabled && s->rx_plain.cap > 0) {
+				hw_buf_shrink(&s->rx_plain, 0);
+			}
 			total_got += take;
 			return (ssize_t)total_got;
 		}
 		if (s->peer_eof) return (ssize_t)total_got;
+#if defined(__linux__)
+		if (s->ktls.rx_enabled) {
+			if (total_got > 0) return (ssize_t)total_got;
+			return ktls_recv_app(s, out, len);
+		}
+#endif
 		if (r > 0) continue;
 
 		if (total_got > 0) return (ssize_t)total_got;

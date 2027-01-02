@@ -573,7 +573,7 @@ static void session_timer_cb(hw_loop *loop, void *ud) {
 // finds nothing due and is armed again, which is cheaper than moving it on every packet. It is a
 // microsecond timer: QUIC's deadline is often the pacer's next release, a few hundred
 // microseconds away (the session's own deadlines are milliseconds, made microseconds here).
-static void session_arm(wt_session *s) {
+static void session_arm(wt_session *s, uint64_t now_us) {
 	uint64_t at = hw_quic_timeout_us(s->q);
 	if (at != UINT64_MAX) at = (at + WT_TIMER_GRID_US - 1) / WT_TIMER_GRID_US * WT_TIMER_GRID_US;
 	uint64_t hs_end = (s->created_ms + WT_HS_EXPIRY_MS) * 1000;
@@ -585,8 +585,7 @@ static void session_arm(wt_session *s) {
 	if (s->timer && s->timer_at <= at) return;
 	hw_loop *loop = s->ww->w->loop;
 	if (s->timer) hw_loop_cancel_timer(loop, s->timer);
-	uint64_t now = hw_now_us();
-	s->timer = hw_loop_add_timer_us(loop, at > now ? at - now : 0, 0, session_timer_cb, s);
+	s->timer = hw_loop_add_timer_us(loop, at > now_us ? at - now_us : 0, 0, session_timer_cb, s);
 	s->timer_at = at;
 }
 
@@ -660,7 +659,7 @@ static void session_settle(wt_session *s, uint64_t now_us) {
 		session_free(s);
 		return;
 	}
-	session_arm(s);
+	session_arm(s, now_us);
 }
 
 // ---- QUIC callbacks (inside hw_quic_input / hw_quic_on_timeout: record, do not free)
@@ -1579,8 +1578,9 @@ void wt_conn_flush(wt_session *s) {
 		session_touch(s); // the callback that is running settles it, output included
 		return;
 	}
-	session_output(s, hw_now_us());
-	session_arm(s);
+	uint64_t now_us = hw_now_us();
+	session_output(s, now_us);
+	session_arm(s, now_us);
 	tx_flush(s->ww);
 }
 

@@ -1241,7 +1241,7 @@ static void test_udp_batch_frame_walk(void) {
 		HEAD = 16
 	};
 	static uint8_t store[COUNT][HEAD + DLEN];
-	static uint8_t out[1 << 20];
+	static uint8_t out[COUNT * (4 + HW_WISP_HEADER_LEN + DLEN) + 256];
 	uint8_t *bufs[COUNT];
 	size_t lens[COUNT];
 	size_t starts[256];

@@ -75,6 +75,7 @@ static int use_sha1_ni(void) {
 
 #if defined(__ELF__) && !defined(HW_NO_ASM)
 extern void hw_sha1_blocks_shani_asm(uint32_t h[5], const uint8_t *p, size_t blocks);
+extern void hw_sha1_shani_asm(const uint8_t *data, size_t len, uint8_t out[HW_SHA1_LEN]);
 
 static void sha1_blocks_shani(uint32_t h[5], const uint8_t *p, size_t blocks) {
 	hw_sha1_blocks_shani_asm(h, p, blocks);
@@ -358,6 +359,12 @@ static void sha1_blocks(uint32_t h[5], const uint8_t *p, size_t blocks) {
 #endif
 
 void hw_sha1(const void *data, size_t len, uint8_t out[HW_SHA1_LEN]) {
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+	if (use_sha1_ni()) {
+		hw_sha1_shani_asm(data, len, out);
+		return;
+	}
+#endif
 	uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
 	const uint8_t *p = data;
 	size_t blocks = len / 64;

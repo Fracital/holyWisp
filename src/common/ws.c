@@ -433,6 +433,9 @@ extern size_t hw_http_head_end_avx2_asm(const uint8_t *data, size_t len, size_t 
 #endif
 #if defined(__aarch64__) && !defined(HW_NO_ASM)
 extern size_t hw_http_head_end_neon_asm(const uint8_t *data, size_t len, size_t start);
+extern size_t hw_http_find_crlf_clean_neon_asm(const uint8_t *p, size_t n);
+extern int hw_http_check_rline_neon_asm(const uint8_t *p, size_t n);
+extern int hw_http_check_token_neon_asm(const uint8_t *p, size_t n);
 #endif
 
 size_t hw_http_head_end(const uint8_t *data, size_t len, size_t from) {
@@ -577,12 +580,23 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 	const char *end = p + head;
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 	int use_avx512bw = mask_level() >= 3;
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+	int use_neon_scan = use_arm_asimd();
 #endif
 	// Request line: METHOD SP PATH SP HTTP/1.1 CRLF
 	const char *eol;
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 	if (use_avx512bw) {
 		size_t rel = hw_http_find_crlf_clean_avx512bw_asm((const uint8_t *)p, (size_t)(end - p));
+		if (rel == 0) return HW_ERR_PROTOCOL;
+		eol = p + rel;
+	} else {
+		eol = memchr(p, '\n', (size_t)(end - p));
+		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
+	}
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+	if (use_neon_scan) {
+		size_t rel = hw_http_find_crlf_clean_neon_asm((const uint8_t *)p, (size_t)(end - p));
 		if (rel == 0) return HW_ERR_PROTOCOL;
 		eol = p + rel;
 	} else {
@@ -597,6 +611,15 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 	if (use_avx512bw && rline_len >= 32) {
 		if (!hw_http_check_rline_avx512bw_asm((const uint8_t *)p, rline_len)) return HW_ERR_PROTOCOL;
+	} else {
+		for (size_t i = 0; i < rline_len; i++) {
+			unsigned char c = (unsigned char)p[i];
+			if (c < 0x20 || c == 0x7f) return HW_ERR_PROTOCOL;
+		}
+	}
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+	if (use_neon_scan && rline_len >= 16) {
+		if (!hw_http_check_rline_neon_asm((const uint8_t *)p, rline_len)) return HW_ERR_PROTOCOL;
 	} else {
 		for (size_t i = 0; i < rline_len; i++) {
 			unsigned char c = (unsigned char)p[i];
@@ -649,6 +672,16 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 			eol = memchr(p, '\n', (size_t)(end - p));
 			if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
 		}
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+		if (use_neon_scan) {
+			size_t rel = hw_http_find_crlf_clean_neon_asm((const uint8_t *)p, (size_t)(end - p));
+			if (rel == 0) return HW_ERR_PROTOCOL;
+			eol = p + rel;
+			line_clean = 1;
+		} else {
+			eol = memchr(p, '\n', (size_t)(end - p));
+			if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
+		}
 #else
 		eol = memchr(p, '\n', (size_t)(end - p));
 		if (!eol || eol == p || eol[-1] != '\r') return HW_ERR_PROTOCOL;
@@ -668,6 +701,14 @@ int hw_http_parse_request_head(const uint8_t *data, size_t head, hw_http_request
 #if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
 		if (use_avx512bw && name_len >= 16) {
 			if (!hw_http_check_token_avx512bw_asm((const uint8_t *)p, name_len)) return HW_ERR_PROTOCOL;
+		} else {
+			for (size_t i = 0; i < name_len; i++) {
+				if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;
+			}
+		}
+#elif defined(__aarch64__) && !defined(HW_NO_ASM)
+		if (use_neon_scan && name_len >= 16) {
+			if (!hw_http_check_token_neon_asm((const uint8_t *)p, name_len)) return HW_ERR_PROTOCOL;
 		} else {
 			for (size_t i = 0; i < name_len; i++) {
 				if (!is_token_char((unsigned char)p[i])) return HW_ERR_PROTOCOL;

@@ -1138,6 +1138,103 @@ static void test_tls_tcp_native_and_fallbacks(void) {
 	hw_tls_tcp_ctx_free(ctx);
 }
 
+// Reproduces the pipelined TLS 1.3 flight (client Finished + first HTTP request queued before
+// server completes handshake) across all 3 TLS 1.3 suites (0x1301, 0x1302, 0x1303).
+static void test_tls_tcp_pipelined_finished_all_suites(void) {
+	static const char *const suites[3] = {
+	    "TLS_AES_128_GCM_SHA256",
+	    "TLS_AES_256_GCM_SHA384",
+	    "TLS_CHACHA20_POLY1305_SHA256",
+	};
+	hw_tls_tcp_config cfg;
+	hw_tls_tcp_config_defaults(&cfg);
+	cfg.alpn_protos = "h2,http/1.1";
+	cfg.client_verify = 0;
+	hw_tls_tcp_ctx *ctx = hw_tls_tcp_ctx_new(&cfg);
+	CHECK(ctx != NULL, "ctx_new");
+
+	for (size_t si = 0; si < 3; si++) {
+		int fds[2];
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair");
+		set_nonblock_fd(fds[0]);
+		set_nonblock_fd(fds[1]);
+
+		hw_tls_tcp_conn *srv = hw_tls_tcp_conn_new(ctx, fds[0]);
+		SSL_CTX *cctx = SSL_CTX_new(TLS_client_method());
+		CHECK(cctx != NULL, "SSL_CTX_new");
+		SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+		CHECK(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION) == 1, "min_ver");
+		CHECK(SSL_CTX_set_max_proto_version(cctx, TLS1_3_VERSION) == 1, "max_ver");
+		CHECK(SSL_CTX_set_ciphersuites(cctx, suites[si]) == 1, "ciphersuites %s", suites[si]);
+		SSL *cli = SSL_new(cctx);
+		CHECK(cli != NULL, "SSL_new");
+		CHECK(SSL_set_fd(cli, fds[1]) == 1, "SSL_set_fd");
+		CHECK(SSL_set_tlsext_host_name(cli, "example.test") == 1, "set SNI");
+		SSL_set_connect_state(cli);
+
+		// Drive until client writes Finished (returns 1) and immediately pipeline app record 0
+		// before server reads Finished.
+		static const char req[] = "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n";
+		size_t rlen = sizeof req - 1;
+		int c_done = 0, s_done = 0, c_wrote = 0;
+		for (int iter = 0; iter < 500 && (!c_done || !c_wrote); iter++) {
+			if (!c_done) {
+				int rc = SSL_do_handshake(cli);
+				if (rc == 1) {
+					c_done = 1;
+					int wn = SSL_write(cli, req, (int)rlen);
+					CHECK_EQ((size_t)wn, rlen);
+					c_wrote = 1;
+				}
+			}
+			// Let server advance only through sending ServerHello..Finished (do not read client
+			// Finished until after client has queued app data behind it).
+			if (!s_done && !c_done) {
+				int rc = hw_tls_tcp_handshake(srv);
+				if (rc == 1) s_done = 1;
+				else CHECK(rc >= 0, "srv hs err %s", suites[si]);
+			}
+			if (!c_done) usleep(1000);
+		}
+		CHECK_EQ(c_done, 1);
+		CHECK_EQ(c_wrote, 1);
+		for (int iter = 0; iter < 500 && !s_done; iter++) {
+			int rc = hw_tls_tcp_handshake(srv);
+			CHECK(rc >= 0, "srv hs finish err %s", suites[si]);
+			if (rc == 1) s_done = 1;
+			else usleep(1000);
+		}
+		CHECK_EQ(s_done, 1);
+		CHECK_EQ(hw_tls_tcp_is_native(srv), 1);
+
+		char got[128];
+		memset(got, 0, sizeof got);
+		ssize_t rn = hw_tls_tcp_read(srv, got, sizeof got - 1);
+		CHECK_EQ((size_t)rn, rlen);
+		got[rn] = '\0';
+		CHECK_STR(got, req);
+
+		static const char msg2[] = "second-record-ok";
+		CHECK_EQ((size_t)SSL_write(cli, msg2, (int)(sizeof msg2 - 1)), sizeof msg2 - 1);
+		memset(got, 0, sizeof got);
+		for (int iter = 0; iter < 200; iter++) {
+			rn = hw_tls_tcp_read(srv, got, sizeof got - 1);
+			if (rn > 0) break;
+			usleep(1000);
+		}
+		CHECK_EQ((size_t)rn, sizeof msg2 - 1);
+		got[rn] = '\0';
+		CHECK_STR(got, msg2);
+
+		SSL_free(cli);
+		SSL_CTX_free(cctx);
+		hw_tls_tcp_free(srv);
+		close(fds[0]);
+		close(fds[1]);
+	}
+	hw_tls_tcp_ctx_free(ctx);
+}
+
 int main(void) {
 	RUN(test_sni_parser_valid);
 	RUN(test_sni_parser_missing_and_malformed);
@@ -1145,6 +1242,7 @@ int main(void) {
 	RUN(test_tls_tcp_dynamic_sni_switch);
 	RUN(test_tls_tcp_add_sni_cert_file);
 	RUN(test_tls_tcp_native_and_fallbacks);
+	RUN(test_tls_tcp_pipelined_finished_all_suites);
 #ifdef __linux__
 	RUN(test_stream_sni_passthrough_routing);
 	RUN(test_tls_large_https_put);

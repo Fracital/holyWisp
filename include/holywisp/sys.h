@@ -164,7 +164,7 @@ typedef struct hw_sys_dgram {
 	int run_start;
 } hw_sys_dgram;
 
-#define HW_SYS_BATCH_MAX 32    // the most datagrams (or coalesced reads) one batch call moves
+#define HW_SYS_BATCH_MAX 64    // the most datagrams (or coalesced reads) one batch call moves
 #define HW_SYS_GRO_SLOT  65536 // the receive room a slot needs on a socket with hw_sys_udp_gro on
 
 // Receive up to n datagrams from a non-blocking UDP socket, never waiting (one recvmmsg on Linux,

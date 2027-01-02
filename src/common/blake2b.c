@@ -113,6 +113,8 @@ static int b2b_simd_level(void) {
 #if defined(__ELF__) && !defined(HW_NO_ASM)
 extern void hw_blake2b_blocks_avx512_asm(uint64_t h[8], uint64_t t[2], const uint8_t *data, size_t blocks, int last);
 extern void hw_blake2b_blocks_avx2_asm(uint64_t h[8], uint64_t t[2], const uint8_t *data, size_t blocks, int last);
+extern void hw_blake2b_avx512_asm(const uint8_t *data, size_t len, uint8_t *out, size_t outlen);
+extern void hw_blake2b_avx2_asm(const uint8_t *data, size_t len, uint8_t *out, size_t outlen);
 
 static void blake2b_blocks(blake2b_ctx *ctx, const uint8_t *data, size_t blocks, int last) {
 	int lvl = b2b_simd_level();
@@ -315,6 +317,17 @@ static void blake2b_blocks(blake2b_ctx *ctx, const uint8_t *data, size_t blocks,
 void hw_blake2b(const void *data, size_t len, uint8_t *out, size_t outlen) {
 	if (outlen < 1) return;
 	if (outlen > HW_BLAKE2B_MAX) outlen = HW_BLAKE2B_MAX;
+#if defined(__x86_64__) && defined(__ELF__) && !defined(HW_NO_ASM)
+	int lvl = b2b_simd_level();
+	if (lvl == 2) {
+		hw_blake2b_avx512_asm(data, len, out, outlen);
+		return;
+	}
+	if (lvl == 1) {
+		hw_blake2b_avx2_asm(data, len, out, outlen);
+		return;
+	}
+#endif
 	blake2b_ctx ctx;
 	for (int i = 0; i < 8; i++) ctx.h[i] = BLAKE2B_IV[i];
 	ctx.h[0] ^= 0x01010000ULL ^ (uint64_t)outlen; // parameter block: no key, fanout 1, depth 1
