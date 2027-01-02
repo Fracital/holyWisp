@@ -2832,15 +2832,21 @@ static void js_stream_apply_local(hw_js_stream_state *js, uint8_t kind, uint8_t 
 		conn_flush(c);
 	} else if (kind == 1) {
 		if (!js->is_head && len > 0) {
-			char chdr[32];
-			int hn = snprintf(chdr, sizeof(chdr), "%zx\r\n", len);
-			if (hn > 0) {
-				(void)hw_buf_append(&c->wbuf, chdr, (size_t)hn);
-				(void)hw_buf_append(&c->wbuf, data, len);
-				(void)hw_buf_append(&c->wbuf, "\r\n", 2);
-				c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
-				conn_flush(c);
-			}
+			static const char HEX[] = "0123456789abcdef";
+			char chdr[20];
+			char *hp = chdr + sizeof(chdr);
+			*--hp = '\n';
+			*--hp = '\r';
+			size_t v = len;
+			do {
+				*--hp = HEX[v & 0x0fu];
+				v >>= 4;
+			} while (v != 0);
+			(void)hw_buf_append(&c->wbuf, hp, (size_t)(chdr + sizeof(chdr) - hp));
+			(void)hw_buf_append(&c->wbuf, data, len);
+			(void)hw_buf_append(&c->wbuf, "\r\n", 2);
+			c->fr_end = c->wsent + hw_buf_avail(&c->wbuf);
+			conn_flush(c);
 		}
 	} else {
 		(void)ok;
@@ -2899,17 +2905,20 @@ static int conn_js_stream_head(void *ud, int status, const char *content_type, c
 	const char *ct = (content_type && content_type[0] && !strchr(content_type, '\r') && !strchr(content_type, '\n'))
 	                     ? content_type
 	                     : "text/plain; charset=utf-8";
+	int st_code = status > 0 ? status : 200;
 	char head[8192];
-	int n = snprintf(head, sizeof(head),
-	                 "HTTP/1.1 %d %s\r\n"
-	                 "Content-Type: %s\r\n"
-	                 "Transfer-Encoding: chunked\r\n"
-	                 "Connection: close\r\n"
-	                 "%s",
-	                 status > 0 ? status : 200, http_status_reason(status > 0 ? status : 200), ct, js->sec_hdrs);
-	if (n < 0 || (size_t)n >= sizeof(head)) return -1;
-	size_t pos = (size_t)n;
-	for (size_t i = 0; i < header_count && pos + 8 < sizeof(head); i++) {
+	hdr_writer hw;
+	hw_w_init(&hw, head, sizeof(head));
+	HW_W_LIT(&hw, "HTTP/1.1 ");
+	hw_w_u64(&hw, (uint64_t)st_code);
+	HW_W_LIT(&hw, " ");
+	hw_w_str(&hw, http_status_reason(st_code));
+	HW_W_LIT(&hw, "\r\nContent-Type: ");
+	hw_w_str(&hw, ct);
+	HW_W_LIT(&hw, "\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n");
+	hw_w_str(&hw, js->sec_hdrs);
+	if (hw.err) return -1;
+	for (size_t i = 0; i < header_count && hw.len + 8 < hw.cap; i++) {
 		const char *hn_s = headers[i].name;
 		const char *hv_s = headers[i].value;
 		if (!hn_s[0] || strchr(hn_s, '\r') || strchr(hn_s, '\n') || strchr(hn_s, ':') || strchr(hv_s, '\r') ||
@@ -2920,13 +2929,20 @@ static int conn_js_stream_head(void *ud, int status, const char *content_type, c
 		    strcasecmp(hn_s, "Connection") == 0) {
 			continue;
 		}
-		int hn = snprintf(head + pos, sizeof(head) - pos, "%s: %s\r\n", hn_s, hv_s);
-		if (hn > 0 && pos + (size_t)hn < sizeof(head)) pos += (size_t)hn;
+		size_t saved = hw.len;
+		hw_w_str(&hw, hn_s);
+		HW_W_LIT(&hw, ": ");
+		hw_w_str(&hw, hv_s);
+		HW_W_LIT(&hw, "\r\n");
+		if (hw.err || hw.len >= hw.cap) {
+			hw.len = saved;
+			hw.err = 0;
+			break;
+		}
 	}
-	if (pos + 2 >= sizeof(head)) return -1;
-	head[pos++] = '\r';
-	head[pos++] = '\n';
-	return js_stream_dispatch(js, 0, 1, (const uint8_t *)head, pos);
+	HW_W_LIT(&hw, "\r\n");
+	if (hw.err) return -1;
+	return js_stream_dispatch(js, 0, 1, (const uint8_t *)head, hw.len);
 }
 
 static int conn_js_stream_write(void *ud, const uint8_t *chunk, size_t len) {
@@ -3567,8 +3583,12 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		const char *scheme = "https";
 		if (trusted_peer) {
 			const char *proto = hw_http_header_get(req, "X-Forwarded-Proto");
-			if (proto && (strcasecmp(proto, "http") == 0 || strcasecmp(proto, "https") == 0)) {
-				scheme = strcasecmp(proto, "http") == 0 ? "http" : "https";
+			if (proto) {
+				if (strcasecmp(proto, "http") == 0) {
+					scheme = "http";
+				} else if (strcasecmp(proto, "https") == 0) {
+					scheme = "https";
+				}
 			}
 		}
 		if (hw_site_expand_redirect(route->target, req->host, req->path, scheme, loc_buf, sizeof(loc_buf)) != 0) {
@@ -3576,11 +3596,17 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 			return;
 		}
 		char extra[2560];
-		int n = snprintf(extra, sizeof(extra), "Location: %s\r\n%s", loc_buf, sec_hdrs);
-		if (n < 0 || (size_t)n >= sizeof(extra)) {
+		hdr_writer rw;
+		hw_w_init(&rw, extra, sizeof(extra) - 1);
+		HW_W_LIT(&rw, "Location: ");
+		hw_w_str(&rw, loc_buf);
+		HW_W_LIT(&rw, "\r\n");
+		hw_w_bytes(&rw, sec_hdrs, sec_hdrs_len);
+		if (rw.err) {
 			conn_close(c);
 			return;
 		}
+		extra[rw.len] = '\0';
 		http_reply_x(c, route->status_code, http_status_reason(route->status_code), "text/plain; charset=utf-8", extra,
 		             "", 0);
 		return;
@@ -3990,26 +4016,42 @@ static void http_serve_site(hw_conn *c, const hw_http_request *req, const hw_sit
 		}
 		if (nj_rc == HW_NEXTJS_DYNAMIC) {
 			char extra[4096];
-			size_t pos = 0;
-			if (sec_hdrs[0]) {
-				int sn = snprintf(extra, sizeof(extra), "%s", sec_hdrs);
-				if (sn > 0 && (size_t)sn < sizeof(extra)) pos = (size_t)sn;
+			hdr_writer ew;
+			hw_w_init(&ew, extra, sizeof(extra) - 1);
+			hw_w_bytes(&ew, sec_hdrs, sec_hdrs_len);
+			if (ew.err) {
+				ew.len = 0;
+				ew.err = 0;
 			}
-			if (jresp.cache_control[0] && !strchr(jresp.cache_control, '\r') && !strchr(jresp.cache_control, '\n') &&
-			    pos + 32 < sizeof(extra)) {
-				int cn = snprintf(extra + pos, sizeof(extra) - pos, "Cache-Control: %s\r\n", jresp.cache_control);
-				if (cn > 0 && pos + (size_t)cn < sizeof(extra)) pos += (size_t)cn;
+			if (jresp.cache_control[0] && !strchr(jresp.cache_control, '\r') && !strchr(jresp.cache_control, '\n')) {
+				size_t saved = ew.len;
+				HW_W_LIT(&ew, "Cache-Control: ");
+				hw_w_str(&ew, jresp.cache_control);
+				HW_W_LIT(&ew, "\r\n");
+				if (ew.err) {
+					ew.len = saved;
+					ew.err = 0;
+				}
 			}
-			for (size_t i = 0; i < jresp.extra_header_count && pos + 8 < sizeof(extra); i++) {
+			for (size_t i = 0; i < jresp.extra_header_count && ew.len + 8 < ew.cap; i++) {
 				const char *hn_s = jresp.extra_headers[i].name;
 				const char *hv_s = jresp.extra_headers[i].value;
 				if (!hn_s[0] || strchr(hn_s, '\r') || strchr(hn_s, '\n') || strchr(hn_s, ':') || strchr(hv_s, '\r') ||
 				    strchr(hv_s, '\n')) {
 					continue;
 				}
-				int hn = snprintf(extra + pos, sizeof(extra) - pos, "%s: %s\r\n", hn_s, hv_s);
-				if (hn > 0 && pos + (size_t)hn < sizeof(extra)) pos += (size_t)hn;
+				size_t saved = ew.len;
+				hw_w_str(&ew, hn_s);
+				HW_W_LIT(&ew, ": ");
+				hw_w_str(&ew, hv_s);
+				HW_W_LIT(&ew, "\r\n");
+				if (ew.err) {
+					ew.len = saved;
+					ew.err = 0;
+					break;
+				}
 			}
+			extra[ew.len] = '\0';
 			const char *ct = jresp.content_type[0] ? jresp.content_type : "text/html; charset=utf-8";
 			if (strchr(ct, '\r') || strchr(ct, '\n')) ct = "text/html; charset=utf-8";
 			http_reply_x(c, jresp.status, http_status_reason(jresp.status), ct, extra,

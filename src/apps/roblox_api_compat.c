@@ -418,39 +418,47 @@ static int buf_printf(hw_buf *b, const char *fmt, ...) {
 }
 
 static int buf_json_str(hw_buf *b, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
 	if (!s) return buf_puts(b, "null");
 	if (hw_buf_append_u8(b, '"') != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-		unsigned char c = *p;
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p) {
+		const unsigned char *run = p;
+		while (*p) {
+			unsigned char c = *p;
+			if (c < 0x20u || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run && hw_buf_append(b, run, (size_t)(p - run)) != 0) return -1;
+		if (!*p) break;
+		unsigned char c = *p++;
 		switch (c) {
 		case '"':
-			if (buf_puts(b, "\\\"") != 0) return -1;
+			if (hw_buf_append(b, "\\\"", 2) != 0) return -1;
 			break;
 		case '\\':
-			if (buf_puts(b, "\\\\") != 0) return -1;
+			if (hw_buf_append(b, "\\\\", 2) != 0) return -1;
 			break;
 		case '\b':
-			if (buf_puts(b, "\\b") != 0) return -1;
+			if (hw_buf_append(b, "\\b", 2) != 0) return -1;
 			break;
 		case '\f':
-			if (buf_puts(b, "\\f") != 0) return -1;
+			if (hw_buf_append(b, "\\f", 2) != 0) return -1;
 			break;
 		case '\n':
-			if (buf_puts(b, "\\n") != 0) return -1;
+			if (hw_buf_append(b, "\\n", 2) != 0) return -1;
 			break;
 		case '\r':
-			if (buf_puts(b, "\\r") != 0) return -1;
+			if (hw_buf_append(b, "\\r", 2) != 0) return -1;
 			break;
 		case '\t':
-			if (buf_puts(b, "\\t") != 0) return -1;
+			if (hw_buf_append(b, "\\t", 2) != 0) return -1;
 			break;
-		default:
-			if (c < 0x20u) {
-				if (buf_printf(b, "\\u%04x", (unsigned)c) != 0) return -1;
-			} else {
-				if (hw_buf_append_u8(b, c) != 0) return -1;
-			}
+		default: {
+			char uesc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0fu], HEX[c & 0x0fu]};
+			if (hw_buf_append(b, uesc, 6) != 0) return -1;
 			break;
+		}
 		}
 	}
 	return hw_buf_append_u8(b, '"');
@@ -462,8 +470,11 @@ static int buf_json_str_empty(hw_buf *b, const char *s) {
 
 static void add_extra_header(hw_app_http_resp *resp, const char *line) {
 	if (!resp || !line || resp->extra_header_count >= HW_APP_MAX_HEADERS) return;
-	snprintf(resp->extra_headers[resp->extra_header_count], HW_APP_MAX_HDR_LINE, "%s", line);
-	resp->extra_header_count++;
+	size_t len = strlen(line);
+	if (len >= HW_APP_MAX_HDR_LINE) len = HW_APP_MAX_HDR_LINE - 1;
+	char *dst = resp->extra_headers[resp->extra_header_count++];
+	memcpy(dst, line, len);
+	dst[len] = '\0';
 }
 
 static void add_compat_headers(hw_app_http_resp *resp) {
