@@ -1030,7 +1030,7 @@ static void snapshot_unref(hw_nextjs_snapshot *snap) {
 static hw_nextjs_snapshot *snapshot_acquire(hw_nextjs_app *app) {
 	pthread_mutex_lock(&app->snap_mu);
 	hw_nextjs_snapshot *s = app->current;
-	if (s) atomic_fetch_add(&s->refs, 1);
+	if (s) atomic_fetch_add_explicit(&s->refs, 1, memory_order_relaxed);
 	pthread_mutex_unlock(&app->snap_mu);
 	return s;
 }
@@ -2137,7 +2137,7 @@ int hw_nextjs_reload(hw_nextjs_app *app, char *err, size_t err_cap) {
 		return -1;
 	}
 	pthread_mutex_lock(&app->reload_mu);
-	uint64_t next_gen = atomic_load(&app->generation) + 1;
+	uint64_t next_gen = atomic_load_explicit(&app->generation, memory_order_relaxed) + 1;
 	hw_nextjs_snapshot *fresh = load_snapshot(app->site_root, next_gen, err, err_cap);
 	if (!fresh) {
 		pthread_mutex_unlock(&app->reload_mu);
@@ -2151,7 +2151,7 @@ int hw_nextjs_reload(hw_nextjs_app *app, char *err, size_t err_cap) {
 	pthread_mutex_lock(&app->snap_mu);
 	hw_nextjs_snapshot *old = app->current;
 	app->current = fresh;
-	atomic_store(&app->generation, next_gen);
+	atomic_store_explicit(&app->generation, next_gen, memory_order_release);
 	pthread_mutex_unlock(&app->snap_mu);
 
 	snapshot_unref(old);
@@ -2173,7 +2173,7 @@ int hw_nextjs_reload(hw_nextjs_app *app, char *err, size_t err_cap) {
 
 int hw_nextjs_invalidate_module(hw_nextjs_app *app, const char *module_path) {
 	if (!app) return -1;
-	uint64_t gen = atomic_load(&app->generation);
+	uint64_t gen = atomic_load_explicit(&app->generation, memory_order_relaxed);
 	int rc = 0;
 	if (app->rt && app->rt->invalidate_module && app->rt_ctx) {
 		rc = app->rt->invalidate_module(app->rt_ctx, module_path, gen);
@@ -2191,7 +2191,7 @@ int hw_nextjs_invalidate_module(hw_nextjs_app *app, const char *module_path) {
 
 int hw_nextjs_reload_bundles(hw_nextjs_app *app) {
 	if (!app) return -1;
-	uint64_t next_gen = atomic_fetch_add(&app->generation, 1) + 1;
+	uint64_t next_gen = atomic_fetch_add_explicit(&app->generation, 1, memory_order_relaxed) + 1;
 	int rc = 0;
 	if (app->rt && app->rt->invalidate_module && app->rt_ctx) {
 		rc = app->rt->invalidate_module(app->rt_ctx, NULL, next_gen);
@@ -2209,7 +2209,7 @@ int hw_nextjs_reload_bundles(hw_nextjs_app *app) {
 
 uint64_t hw_nextjs_generation(const hw_nextjs_app *app) {
 	if (!app) return 0;
-	return atomic_load(&app->generation);
+	return atomic_load_explicit(&app->generation, memory_order_relaxed);
 }
 
 int hw_nextjs_build_id(const hw_nextjs_app *app, char *out, size_t cap) {

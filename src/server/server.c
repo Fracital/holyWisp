@@ -1064,7 +1064,7 @@ static void *worker_main(void *arg) {
 	HW_DEBUG("worker", "worker %d running", w->index);
 	w->busy_cpu_us = hw_sys_thread_cpu_us();
 	w->busy_wall_us = hw_now_us();
-	atomic_store(&w->beat_ms, hw_now_ms());
+	atomic_store_explicit(&w->beat_ms, hw_now_ms(), memory_order_relaxed);
 	atomic_store(&w->state, HW_WORKER_RUNNING);
 	// A loop that gives up takes its connections with it; never silently, and never alone: its
 	// listener would stay in the group, and every connection the kernel dealt it would wait for
@@ -1403,7 +1403,7 @@ static int policy_publish(hw_server *s, int running) {
 	for (int i = 0; i < s->nworkers; i++) {
 		hw_worker *w = &s->workers[i];
 		hw_policy *p = s->policy_cur;
-		atomic_fetch_add(&p->refs, 1);
+		atomic_fetch_add_explicit(&p->refs, 1, memory_order_relaxed);
 		if (!running) {
 			policy_unref(w->policy);
 			w->policy = p;
@@ -1632,10 +1632,10 @@ void server_warp_refresh(hw_server *s, int running) {
 			want = s->warp_read;
 		}
 	}
-	atomic_store(&s->warp_stat_status, status);
-	atomic_store(&s->warp_stat_mtime, mtime);
-	atomic_store(&s->warp_stat_n4, want ? want->n4 : 0);
-	atomic_store(&s->warp_stat_n6, want ? want->n6 : 0);
+	atomic_store_explicit(&s->warp_stat_status, status, memory_order_relaxed);
+	atomic_store_explicit(&s->warp_stat_mtime, mtime, memory_order_relaxed);
+	atomic_store_explicit(&s->warp_stat_n4, want ? want->n4 : 0, memory_order_relaxed);
+	atomic_store_explicit(&s->warp_stat_n6, want ? want->n6 : 0, memory_order_relaxed);
 	int same = want ? s->warp_given && memcmp(want, s->warp_given, sizeof(*want)) == 0 : !s->warp_given;
 	if (same && s->warp_published) return;
 	if (!same) {
@@ -1660,7 +1660,7 @@ void server_warp_refresh(hw_server *s, int running) {
 // UDP's exit address. The log says so once, loudly.
 static void warp_init(hw_server *s) {
 	if (s->cfg.udp_warp_mark_count == 0) return;
-	atomic_store(&s->warp_stat_status, HW_WARP_STATUS_NO_MARK); // until the capability is shown
+	atomic_store_explicit(&s->warp_stat_status, HW_WARP_STATUS_NO_MARK, memory_order_relaxed); // until the capability is shown
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 	int ok = fd >= 0 && hw_sys_set_mark(fd, s->cfg.udp_warp_marks[0]) == 0;
 	int e = errno;
@@ -1710,7 +1710,7 @@ static void server_watchdog(hw_server *s, uint64_t now) {
 	if (s->cfg.worker_watchdog_s > 0) {
 		int i = server_watchdog_stale(s, now, (uint64_t)s->cfg.worker_watchdog_s * 1000);
 		if (i >= 0) {
-			uint64_t beat = atomic_load(&s->workers[i].beat_ms);
+			uint64_t beat = atomic_load_explicit(&s->workers[i].beat_ms, memory_order_relaxed);
 			HW_ERROR("watchdog",
 			         "worker %d: its loop has not come round for %llu ms (worker-watchdog-s %d); ending the process "
 			         "with that thread's crash report",
@@ -2043,7 +2043,7 @@ static void *maint_main(void *arg) {
 	void *stack = hw_sys_thread_begin("hw-maint");
 	if (s->cfg.log_dir[0]) hw_log_set_event_dir(s->cfg.log_dir);
 	for (;;) {
-		atomic_store(&s->maint_beat_ms, hw_now_ms());
+		atomic_store_explicit(&s->maint_beat_ms, hw_now_ms(), memory_order_relaxed);
 		pthread_mutex_lock(&s->maint_lock);
 		if (!s->maint_stop && !atomic_load(&s->reload_req)) {
 			struct timespec ts;
@@ -2106,8 +2106,8 @@ static void *maint_main(void *arg) {
 		if (!stop) {
 			uint64_t cur = 0, max = 0;
 			if (hw_sys_memory(&cur, &max) == 0) {
-				atomic_store(&s->memory_current, cur);
-				atomic_store(&s->memory_max, max);
+				atomic_store_explicit(&s->memory_current, cur, memory_order_relaxed);
+				atomic_store_explicit(&s->memory_max, max, memory_order_relaxed);
 			}
 			server_watchdog(s, now);
 			if (atomic_load(&s->draining) && now >= atomic_load(&s->drain_deadline_ms) + DRAIN_GRACE_MS) {
@@ -2116,7 +2116,7 @@ static void *maint_main(void *arg) {
 			}
 		}
 		if (stop) {
-			atomic_store(&s->maint_beat_ms, 0);
+			atomic_store_explicit(&s->maint_beat_ms, 0, memory_order_relaxed);
 			hw_sys_thread_end(stack);
 			return NULL;
 		}
@@ -2133,8 +2133,8 @@ static void *maint_main(void *arg) {
 static void server_memory_fit(hw_server *s) {
 	uint64_t cur = 0, max = 0;
 	if (hw_sys_memory(&cur, &max) != 0) return;
-	atomic_store(&s->memory_current, cur);
-	atomic_store(&s->memory_max, max);
+	atomic_store_explicit(&s->memory_current, cur, memory_order_relaxed);
+	atomic_store_explicit(&s->memory_max, max, memory_order_relaxed);
 	if (max == 0) return;
 	hw_server_config *cfg = &s->cfg;
 	uint64_t half = max / 2;
