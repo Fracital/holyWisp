@@ -2938,8 +2938,9 @@ static int conn_js_stream_head(void *ud, int status, const char *content_type, c
 		if (!hn_s[0] || str_has_crlf_colon(hn_s) || str_has_crlf(hv_s)) {
 			continue;
 		}
-		if (strcasecmp(hn_s, "Content-Length") == 0 || strcasecmp(hn_s, "Transfer-Encoding") == 0 ||
-		    strcasecmp(hn_s, "Connection") == 0) {
+		unsigned char hc0 = (unsigned char)hn_s[0] | 0x20u;
+		if ((hc0 == 'c' && (strcasecmp(hn_s, "Content-Length") == 0 || strcasecmp(hn_s, "Connection") == 0)) ||
+		    (hc0 == 't' && strcasecmp(hn_s, "Transfer-Encoding") == 0)) {
 			continue;
 		}
 		size_t saved = hw.len;
@@ -3305,11 +3306,15 @@ static inline int site_has_static_sec_headers(const hw_site *site, const hw_site
 static inline int site_has_alt_svc_header(const hw_site *site, const hw_site_route *route) {
 	if (!site) return 0;
 	for (int i = 0; i < site->header_count; i++) {
-		if (strcasecmp(site->headers[i].name, "Alt-Svc") == 0) return 1;
+		if (((unsigned char)site->headers[i].name[0] | 0x20u) == 'a' &&
+		    strcasecmp(site->headers[i].name, "Alt-Svc") == 0)
+			return 1;
 	}
 	if (route && route->headers) {
 		for (int i = 0; i < route->header_count; i++) {
-			if (strcasecmp(route->headers[i].name, "Alt-Svc") == 0) return 1;
+			if (((unsigned char)route->headers[i].name[0] | 0x20u) == 'a' &&
+			    strcasecmp(route->headers[i].name, "Alt-Svc") == 0)
+				return 1;
 		}
 	}
 	return 0;
@@ -5100,7 +5105,7 @@ static int http_process(hw_conn *c) {
 				if (aws->open_close_reason[0]) {
 					snprintf(body, sizeof(body), "%s\n", aws->open_close_reason);
 				} else {
-					snprintf(body, sizeof(body), "forbidden\n");
+					memcpy(body, "forbidden\n", 11u);
 				}
 				app_ws_unref(aws);
 				int http_status = 403;

@@ -1674,18 +1674,28 @@ void stream_open(hw_conn *c, uint32_t id, uint8_t type, const char *host, size_t
 		if (host_len > 33 && host[32] == '.') {
 			const char *k = tail + 1;
 			size_t klen = host_len - 33 - handoff_base_len;
-			if (klen == 2 && strncasecmp(k, "ws", 2) == 0) {
-				hkind = HW_STOMP_HANDOFF_WS;
-			} else if (klen == 5 && strncasecmp(k, "media", 5) == 0) {
-				hkind = HW_STOMP_HANDOFF_MEDIA;
-			} else if (klen == 3 && strncasecmp(k, "rtc", 3) == 0) {
-				hkind = HW_STOMP_HANDOFF_WEBRTC;
-			} else if (klen == 4 && strncasecmp(k, "wasm", 4) == 0) {
-				hkind = HW_STOMP_HANDOFF_WASM;
-			} else if (klen == 4 && strncasecmp(k, "snap", 4) == 0) {
-				hkind = HW_STOMP_HANDOFF_SNAPSHOT;
-			} else if (klen == 6 && strncasecmp(k, "worker", 6) == 0) {
-				hkind = HW_STOMP_HANDOFF_WORKER;
+			switch (klen) {
+			case 2:
+				if (strncasecmp(k, "ws", 2) == 0) hkind = HW_STOMP_HANDOFF_WS;
+				break;
+			case 3:
+				if (strncasecmp(k, "rtc", 3) == 0) hkind = HW_STOMP_HANDOFF_WEBRTC;
+				break;
+			case 4:
+				if (((unsigned char)k[0] | 0x20u) == 'w' && strncasecmp(k, "wasm", 4) == 0) {
+					hkind = HW_STOMP_HANDOFF_WASM;
+				} else if (((unsigned char)k[0] | 0x20u) == 's' && strncasecmp(k, "snap", 4) == 0) {
+					hkind = HW_STOMP_HANDOFF_SNAPSHOT;
+				}
+				break;
+			case 5:
+				if (strncasecmp(k, "media", 5) == 0) hkind = HW_STOMP_HANDOFF_MEDIA;
+				break;
+			case 6:
+				if (strncasecmp(k, "worker", 6) == 0) hkind = HW_STOMP_HANDOFF_WORKER;
+				break;
+			default:
+				break;
 			}
 			kind_len = klen;
 		}
