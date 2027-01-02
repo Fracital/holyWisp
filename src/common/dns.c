@@ -271,7 +271,7 @@ static uint16_t next_id(void) {
 	// No random source. Better a guessable id than no lookups at all; the question match and the
 	// connected socket still stand.
 	static _Atomic uint32_t counter;
-	uint32_t c = atomic_fetch_add(&counter, 0x9E37u);
+	uint32_t c = atomic_fetch_add_explicit(&counter, 0x9E37u, memory_order_relaxed);
 	return (uint16_t)(c ^ (uint32_t)getpid() ^ (uint32_t)hw_now_ms());
 }
 

@@ -1938,7 +1938,7 @@ static void server_reload_tick(hw_server *s) {
 			return;
 		}
 		if (nc->sites) {
-			atomic_fetch_add(&nc->sites->refs, 1);
+			atomic_fetch_add_explicit(&nc->sites->refs, 1, memory_order_relaxed);
 			next_sites = nc->sites;
 		}
 		if (nc->upstreams) {
@@ -1988,7 +1988,7 @@ static void server_reload_tick(hw_server *s) {
 		m->swap_sites = (next_sites != NULL);
 		m->swap_upstreams = (next_ups != NULL);
 		if (next_sites) {
-			atomic_fetch_add(&next_sites->refs, 1);
+			atomic_fetch_add_explicit(&next_sites->refs, 1, memory_order_relaxed);
 			m->sites = next_sites;
 		}
 		if (next_ups) {
@@ -2305,7 +2305,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 		startup_nc = nc;
 		server_config_watch_update(s, nc);
 		if (nc->sites && nc->sites->count > 0) {
-			atomic_fetch_add(&nc->sites->refs, 1);
+			atomic_fetch_add_explicit(&nc->sites->refs, 1, memory_order_relaxed);
 			hw_site_table_unref(s->sites_cur);
 			s->sites_cur = nc->sites;
 			HW_INFO("site", "loaded %d server block%s from %s", nc->sites->count, nc->sites->count == 1 ? "" : "s",
@@ -2484,7 +2484,7 @@ hw_server *hw_server_new(const hw_server_config *cfg) {
 	policy_publish(s, 0); // in place: it cannot fail
 	if (s->sites_cur) {
 		for (int i = 0; i < s->nworkers; i++) {
-			atomic_fetch_add(&s->sites_cur->refs, 1);
+			atomic_fetch_add_explicit(&s->sites_cur->refs, 1, memory_order_relaxed);
 			s->workers[i].sites = s->sites_cur;
 		}
 	}

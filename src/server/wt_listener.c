@@ -1680,8 +1680,8 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	const hw_server_config *cfg = &srv->cfg;
 	const struct sockaddr *from = (const struct sockaddr *)&d->addr;
 	if (!ww->cert || ww->cert->chain_len == 0) return;
-	if (atomic_load(&srv->draining)) { // a drain takes no new session; the client's own timeout ends it
-		atomic_fetch_add(&srv->wt_refused_handshakes, 1);
+	if (atomic_load_explicit(&srv->draining, memory_order_relaxed)) { // a drain takes no new session; the client's own timeout ends it
+		atomic_fetch_add_explicit(&srv->wt_refused_handshakes, 1, memory_order_relaxed);
 		return;
 	}
 	uint8_t odcid[20];
@@ -1689,14 +1689,14 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 	int validated = h->token_len > 0 && hw_quic_token_valid(h->token, h->token_len, from, srv->wt_token_key, now,
 	                                                        WT_TOKEN_AGE_MS, odcid, &odcid_len);
 	if (ww->handshakes >= cfg->webtransport_max_handshakes) {
-		atomic_fetch_add(&srv->wt_refused_handshakes, 1);
+		atomic_fetch_add_explicit(&srv->wt_refused_handshakes, 1, memory_order_relaxed);
 		return;
 	}
 	char ip[HW_IP_STR_LEN];
 	hw_addr_ip_str(from, ip, sizeof(ip));
 	if (srv->edge_dos && hw_addr_classify(from) != HW_ADDR_LOOPBACK &&
 	    !hw_dos_allow_quic_initial(srv->edge_dos, ip, now)) {
-		atomic_fetch_add(&srv->wt_refused_handshakes, 1);
+		atomic_fetch_add_explicit(&srv->wt_refused_handshakes, 1, memory_order_relaxed);
 		return;
 	}
 	uintptr_t counts = (uintptr_t)hw_smap_get(&ww->hs_addr, ip);
@@ -1711,11 +1711,11 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 		size_t n = hw_quic_retry(h, from, srv->wt_token_key, now, scid, t->buf, HW_QUIC_MAX_DGRAM);
 		if (n == 0) return;
 		tx_commit(ww, n, from, d->addr_len);
-		atomic_fetch_add(&srv->wt_retries, 1);
+		atomic_fetch_add_explicit(&srv->wt_retries, 1, memory_order_relaxed);
 		return;
 	}
 	if (mine >= WT_HS_PER_ADDR) {
-		atomic_fetch_add(&srv->wt_refused_handshakes, 1);
+		atomic_fetch_add_explicit(&srv->wt_refused_handshakes, 1, memory_order_relaxed);
 		return;
 	}
 
@@ -2573,7 +2573,7 @@ static int wt_hosts_publish(hw_server *s, int running) {
 	for (int i = 0; i < s->nworkers; i++) {
 		wt_worker *ww = s->workers[i].wt;
 		wt_hosts *t = s->wt_hosts_cur;
-		atomic_fetch_add(&t->refs, 1);
+		atomic_fetch_add_explicit(&t->refs, 1, memory_order_relaxed);
 		if (!running) {
 			wt_hosts_unref(ww->hosts);
 			ww->hosts = t;
@@ -2622,7 +2622,7 @@ static int wt_hosts_scan(hw_server *s, int running, int *recent) {
 			h = prev; // the old one until this one has settled, or nothing yet
 		}
 		if (h) {
-			atomic_fetch_add(&h->refs, 1);
+			atomic_fetch_add_explicit(&h->refs, 1, memory_order_relaxed);
 		} else {
 			if (t->n >= WT_HOSTS_MAX) {
 				full = 1;

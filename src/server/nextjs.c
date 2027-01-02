@@ -441,9 +441,19 @@ static void format_params_json(const hw_js_request *req, char *buf, size_t cap) 
 		char ek[128], ev[512];
 		json_esc_str(req->params[i].key, ek, sizeof(ek));
 		json_esc_str(req->params[i].value, ev, sizeof(ev));
-		int n = snprintf(buf + off, cap - off, "%s\"%s\":\"%s\"", i > 0 ? "," : "", ek, ev);
-		if (n <= 0 || (size_t)n >= cap - off) break;
-		off += (size_t)n;
+		size_t klen = strlen(ek);
+		size_t vlen = strlen(ev);
+		size_t need = (i > 0 ? 1u : 0u) + 1u + klen + 3u + vlen + 1u;
+		if (need >= cap - off) break;
+		if (i > 0) buf[off++] = ',';
+		buf[off++] = '"';
+		memcpy(buf + off, ek, klen);
+		off += klen;
+		memcpy(buf + off, "\":\"", 3);
+		off += 3;
+		memcpy(buf + off, ev, vlen);
+		off += vlen;
+		buf[off++] = '"';
 	}
 	if (off + 2 <= cap) {
 		buf[off++] = '}';
