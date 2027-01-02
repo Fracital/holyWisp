@@ -16,16 +16,6 @@ enum {
 	HW_ROOT_KEY_ED25519 = 5,
 };
 
-typedef struct hw_wasm_root {
-	uint8_t subject_sha256[32];
-	uint8_t key_type;
-	uint8_t exp_flag;
-	uint16_t key_len;
-	uint16_t exp_len;
-	uint16_t data_off;
-} hw_wasm_root;
-
-extern const hw_wasm_root hw_wasm_roots[];
 extern const size_t hw_wasm_roots_count;
 extern const uint8_t hw_wasm_roots_blob[];
 extern const size_t hw_wasm_roots_blob_size;

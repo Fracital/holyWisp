@@ -9,39 +9,120 @@
 
 #include "internal.h"
 
-#include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+static const char DIGITS2[201] =
+    "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
+    "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+
+static inline char *put_u64(char *p, uint64_t v) {
+	if (v < 10) {
+		*p++ = (char)('0' + v);
+		return p;
+	}
+	if (v < 100) {
+		memcpy(p, DIGITS2 + v * 2, 2);
+		return p + 2;
+	}
+	char tmp[20];
+	char *t = tmp + sizeof(tmp);
+	while (v >= 100) {
+		uint64_t q = v / 100;
+		uint64_t r = v - q * 100;
+		t -= 2;
+		memcpy(t, DIGITS2 + r * 2, 2);
+		v = q;
+	}
+	if (v >= 10) {
+		t -= 2;
+		memcpy(t, DIGITS2 + v * 2, 2);
+	} else {
+		*--t = (char)('0' + v);
+	}
+	size_t n = (size_t)((tmp + sizeof(tmp)) - t);
+	memcpy(p, t, n);
+	return p + n;
+}
+
+static inline char *put_i64(char *p, int64_t v) {
+	if (v < 0) {
+		*p++ = '-';
+		return put_u64(p, (uint64_t)(-(v + 1)) + 1u);
+	}
+	return put_u64(p, (uint64_t)v);
+}
+
+static inline char *put_raw(char *p, const char *s, size_t n) {
+	memcpy(p, s, n);
+	return p + n;
+}
 
 typedef struct {
 	hw_buf *b;
+	char *base;
+	char *p;
+	char *end;
 	int failed;
 } json_out;
 
-static void jprintf(json_out *j, const char *fmt, ...) HW_PRINTF(2, 3);
-
-// printf onto the end of the body, growing it; a failure is remembered and ends the writing.
-static void jprintf(json_out *j, const char *fmt, ...) {
-	while (!j->failed) {
-		va_list ap;
-		va_start(ap, fmt);
-		size_t room = hw_buf_room(j->b);
-		int n = vsnprintf((char *)hw_buf_tail(j->b), room, fmt, ap);
-		va_end(ap);
-		if (n >= 0 && (size_t)n < room) {
-			hw_buf_commit(j->b, (size_t)n);
-			return;
-		}
-		if (n < 0 || hw_buf_reserve(j->b, (size_t)n + 1) != 0) j->failed = 1;
+static int jensure(json_out *j, size_t need) {
+	if (j->failed) return 0;
+	if (j->p && (size_t)(j->end - j->p) >= need) return 1;
+	if (j->p) {
+		hw_buf_commit(j->b, (size_t)(j->p - j->base));
+		j->base = j->p = j->end = NULL;
 	}
+	if (hw_buf_reserve(j->b, need) != 0) {
+		j->failed = 1;
+		return 0;
+	}
+	j->base = (char *)hw_buf_tail(j->b);
+	j->p = j->base;
+	j->end = j->base + hw_buf_room(j->b);
+	return 1;
+}
+
+static inline void jcommit(json_out *j) {
+	if (!j->failed && j->p) {
+		hw_buf_commit(j->b, (size_t)(j->p - j->base));
+		j->base = j->p = j->end = NULL;
+	}
+}
+
+#define JPUT_LIT(p, s) put_raw((p), (s), sizeof(s) - 1)
+
+static inline char *put_str(char *p, const char *s) {
+	size_t n = strlen(s);
+	memcpy(p, s, n);
+	return p + n;
+}
+
+static inline char *put_int_or_null(char *p, int64_t ms) {
+	if (ms >= 0) return put_i64(p, ms);
+	return JPUT_LIT(p, "null");
 }
 
 const uint32_t HW_STATS_HIST_BOUNDS_MS[HW_STATS_HIST_BUCKETS - 1] = {1,   2,   5,    10,   20,   50,   100,
                                                                      200, 500, 1000, 2000, 5000, 10000};
 
+static inline int hist_bucket(uint64_t us) {
+	if (us <= 1000ULL) return 0;
+	if (us <= 50000ULL) {
+		if (us <= 5000ULL) return (us <= 2000ULL) ? 1 : 2;
+		if (us <= 20000ULL) return (us <= 10000ULL) ? 3 : 4;
+		return 5;
+	}
+	if (us <= 1000000ULL) {
+		if (us <= 200000ULL) return (us <= 100000ULL) ? 6 : 7;
+		return (us <= 500000ULL) ? 8 : 9;
+	}
+	if (us <= 5000000ULL) return (us <= 2000000ULL) ? 10 : 11;
+	return (us <= 10000000ULL) ? 12 : 13;
+}
+
 void stats_hist_add(hw_whist *h, uint64_t us) {
-	int i = 0;
-	while (i < HW_STATS_HIST_BUCKETS - 1 && us > (uint64_t)HW_STATS_HIST_BOUNDS_MS[i] * 1000) i++;
+	int i = hist_bucket(us);
 	HW_WSTAT_ADD(h->n[i], 1);
 	HW_WSTAT_ADD(h->sum_us, us);
 }
@@ -69,42 +150,93 @@ int stats_reason(uint8_t reason) {
 	}
 }
 
-static unsigned long long ull(uint64_t v) {
-	return (unsigned long long)v;
-}
+typedef struct {
+	const char *s;
+	size_t n;
+} lit_str;
 
-static const char *warp_status_str(int status) {
+#define LIT(x) {x, sizeof(x) - 1}
+
+static lit_str warp_status_lit(int status) {
 	switch (status) {
 	case HW_WARP_STATUS_NO_MARK:
-		return "noCapability";
+		return (lit_str)LIT("noCapability");
 	case HW_WARP_STATUS_OK:
-		return "ok";
+		return (lit_str)LIT("ok");
 	case HW_WARP_STATUS_MISSING:
-		return "missing";
+		return (lit_str)LIT("missing");
 	case HW_WARP_STATUS_UNREADABLE:
-		return "unreadable";
+		return (lit_str)LIT("unreadable");
 	case HW_WARP_STATUS_MALFORMED:
-		return "malformed";
+		return (lit_str)LIT("malformed");
 	case HW_WARP_STATUS_STALE:
-		return "stale";
+		return (lit_str)LIT("stale");
 	default:
-		return "off";
+		return (lit_str)LIT("off");
 	}
 }
 
-static const char *const REASON_KEYS[HW_STATS_REASONS] = {
-    "voluntary", "networkError", "invalid", "unreachable", "noResponse", "refused", "blocked", "throttled", "other"};
-
-static void json_reasons(json_out *j, const char *key, const uint64_t *n) {
-	jprintf(j, "\"%s\":{", key);
-	for (int i = 0; i < HW_STATS_REASONS; i++) jprintf(j, "%s\"%s\":%llu", i ? "," : "", REASON_KEYS[i], ull(n[i]));
-	jprintf(j, "}");
+static lit_str worker_state_lit(int state) {
+	switch (state) {
+	case HW_WORKER_RUNNING:
+		return (lit_str)LIT("running");
+	case HW_WORKER_DRAINING:
+		return (lit_str)LIT("draining");
+	case HW_WORKER_DRAINED:
+		return (lit_str)LIT("drained");
+	case HW_WORKER_STOPPED:
+		return (lit_str)LIT("stopped");
+	default:
+		return (lit_str)LIT("starting");
+	}
 }
 
-static void json_hist(json_out *j, const char *key, const hw_stats_hist *h) {
-	jprintf(j, "\"%s\":{\"count\":%llu,\"sumUs\":%llu,\"buckets\":[", key, ull(h->count), ull(h->sum_us));
-	for (int i = 0; i < HW_STATS_HIST_BUCKETS; i++) jprintf(j, "%s%llu", i ? "," : "", ull(h->buckets[i]));
-	jprintf(j, "]}");
+static void json_reasons(json_out *j, const char *key, size_t key_len, const uint64_t *n) {
+	// Worst case: key + 9 uint64s (20 digits each) + fixed labels (~128B) < 400B.
+	if (!jensure(j, key_len + 400)) return;
+	char *p = j->p;
+	*p++ = '"';
+	p = put_raw(p, key, key_len);
+	p = JPUT_LIT(p, "\":{\"voluntary\":");
+	p = put_u64(p, n[0]);
+	p = JPUT_LIT(p, ",\"networkError\":");
+	p = put_u64(p, n[1]);
+	p = JPUT_LIT(p, ",\"invalid\":");
+	p = put_u64(p, n[2]);
+	p = JPUT_LIT(p, ",\"unreachable\":");
+	p = put_u64(p, n[3]);
+	p = JPUT_LIT(p, ",\"noResponse\":");
+	p = put_u64(p, n[4]);
+	p = JPUT_LIT(p, ",\"refused\":");
+	p = put_u64(p, n[5]);
+	p = JPUT_LIT(p, ",\"blocked\":");
+	p = put_u64(p, n[6]);
+	p = JPUT_LIT(p, ",\"throttled\":");
+	p = put_u64(p, n[7]);
+	p = JPUT_LIT(p, ",\"other\":");
+	p = put_u64(p, n[8]);
+	*p++ = '}';
+	j->p = p;
+}
+
+static void json_hist(json_out *j, const char *key, size_t key_len, const hw_stats_hist *h) {
+	// Worst case: key + 16 uint64s (21 chars each) + fixed labels (~40B) < 440B.
+	if (!jensure(j, key_len + 440)) return;
+	char *p = j->p;
+	*p++ = '"';
+	p = put_raw(p, key, key_len);
+	p = JPUT_LIT(p, "\":{\"count\":");
+	p = put_u64(p, h->count);
+	p = JPUT_LIT(p, ",\"sumUs\":");
+	p = put_u64(p, h->sum_us);
+	p = JPUT_LIT(p, ",\"buckets\":[");
+	p = put_u64(p, h->buckets[0]);
+	for (int i = 1; i < HW_STATS_HIST_BUCKETS; i++) {
+		*p++ = ',';
+		p = put_u64(p, h->buckets[i]);
+	}
+	p = JPUT_LIT(p, "]}");
+	j->p = p;
 }
 
 // The tunnel's name in the worker's own copy of the state (the stats are answered on its loop),
@@ -121,181 +253,331 @@ static const char *tunnel_name(const hw_worker *w, uint32_t mark) {
 	return NULL;
 }
 
-static const char *worker_state_str(int state) {
-	switch (state) {
-	case HW_WORKER_RUNNING:
-		return "running";
-	case HW_WORKER_DRAINING:
-		return "draining";
-	case HW_WORKER_DRAINED:
-		return "drained";
-	case HW_WORKER_STOPPED:
-		return "stopped";
-	default:
-		return "starting";
-	}
-}
-
-static void json_int_or_null(json_out *j, const char *key, int64_t ms) {
-	if (ms >= 0) {
-		jprintf(j, "\"%s\":%lld", key, (long long)ms);
-	} else {
-		jprintf(j, "\"%s\":null", key);
-	}
-}
+#define JREASONS(j, k, arr) json_reasons((j), (k), sizeof(k) - 1, (arr))
+#define JHIST(j, k, h)      json_hist((j), (k), sizeof(k) - 1, (h))
 
 // Every worker by index, and what says whether the process is well: whichever worker answers,
 // it reads all of them, so one probe tells a stuck worker (its loopAgeMs growing) from a busy one.
 static void json_liveness(json_out *j, const hw_server *srv, const hw_server_stats *st) {
 	int n = st->worker_count;
-	hw_stats_worker *ws = n > 0 ? calloc((size_t)n, sizeof(*ws)) : NULL;
-	if (n > 0 && !ws) {
-		j->failed = 1;
-		return;
+	hw_stats_worker ws_stack[64];
+	hw_stats_worker *ws = NULL;
+	if (n > 0) {
+		if (n <= (int)HW_ARRAY_LEN(ws_stack)) {
+			memset(ws_stack, 0, (size_t)n * sizeof(*ws_stack));
+			ws = ws_stack;
+		} else {
+			ws = calloc((size_t)n, sizeof(*ws));
+			if (!ws) {
+				j->failed = 1;
+				return;
+			}
+		}
 	}
-	jprintf(j, ",\"workers\":[");
+	if (jensure(j, 16)) {
+		j->p = JPUT_LIT(j->p, ",\"workers\":[");
+	}
 	if (n > 0) {
 		n = HW_MIN(hw_server_stats_workers(srv, ws, n), n);
 		for (int i = 0; i < n; i++) {
 			const hw_stats_worker *o = &ws[i];
-			jprintf(j,
-			        "%s{\"index\":%d,\"state\":\"%s\",\"connections\":%llu,\"streams\":%llu,\"bytesIn\":%llu,"
-			        "\"bytesOut\":%llu,\"queuedBytes\":%llu,",
-			        i ? "," : "", o->index, worker_state_str(o->state), ull(o->connections), ull(o->streams),
-			        ull(o->bytes_in), ull(o->bytes_out), ull(o->queued_bytes));
-			json_int_or_null(j, "loopAgeMs", o->loop_age_ms);
-			jprintf(j, ",");
-			json_hist(j, "loopLag", &o->loop_lag);
-			jprintf(j, "}");
+			if (!jensure(j, 768)) break;
+			char *p = j->p;
+			if (i) *p++ = ',';
+			p = JPUT_LIT(p, "{\"index\":");
+			p = put_i64(p, o->index);
+			p = JPUT_LIT(p, ",\"state\":\"");
+			lit_str sl = worker_state_lit(o->state);
+			p = put_raw(p, sl.s, sl.n);
+			p = JPUT_LIT(p, "\",\"connections\":");
+			p = put_u64(p, o->connections);
+			p = JPUT_LIT(p, ",\"streams\":");
+			p = put_u64(p, o->streams);
+			p = JPUT_LIT(p, ",\"bytesIn\":");
+			p = put_u64(p, o->bytes_in);
+			p = JPUT_LIT(p, ",\"bytesOut\":");
+			p = put_u64(p, o->bytes_out);
+			p = JPUT_LIT(p, ",\"queuedBytes\":");
+			p = put_u64(p, o->queued_bytes);
+			p = JPUT_LIT(p, ",\"loopAgeMs\":");
+			p = put_int_or_null(p, o->loop_age_ms);
+			*p++ = ',';
+			j->p = p;
+			JHIST(j, "loopLag", &o->loop_lag);
+			if (!jensure(j, 1)) break;
+			*j->p++ = '}';
 		}
 	}
-	free(ws);
-	jprintf(j, "],\"liveness\":{");
-	json_int_or_null(j, "workerLoopAgeMaxMs", st->worker_loop_age_max_ms);
-	jprintf(j, ",");
-	json_int_or_null(j, "maintenanceAgeMs", st->maintenance_age_ms);
-	jprintf(j, ",\"watchdogSeconds\":%d},\"drain\":{\"draining\":%s,", srv->cfg.worker_watchdog_s,
-	        st->draining ? "true" : "false");
-	json_int_or_null(j, "leftMs", st->drain_left_ms);
-	jprintf(j, ",\"timeoutSeconds\":%d},\"memory\":{", srv->cfg.drain_timeout_s);
-	json_int_or_null(j, "cgroupBytes", st->memory_current ? (int64_t)st->memory_current : -1);
-	jprintf(j, ",");
-	json_int_or_null(j, "cgroupMaxBytes", st->memory_max ? (int64_t)st->memory_max : -1);
-	jprintf(j, ",\"serverQueueMax\":%llu}", ull(srv->cfg.server_queue_max));
+	if (ws != ws_stack) free(ws);
+	if (!jensure(j, 448)) return;
+	char *p = j->p;
+	p = JPUT_LIT(p, "],\"liveness\":{\"workerLoopAgeMaxMs\":");
+	p = put_int_or_null(p, st->worker_loop_age_max_ms);
+	p = JPUT_LIT(p, ",\"maintenanceAgeMs\":");
+	p = put_int_or_null(p, st->maintenance_age_ms);
+	p = JPUT_LIT(p, ",\"watchdogSeconds\":");
+	p = put_i64(p, srv->cfg.worker_watchdog_s);
+	p = JPUT_LIT(p, "},\"drain\":{\"draining\":");
+	p = st->draining ? JPUT_LIT(p, "true") : JPUT_LIT(p, "false");
+	p = JPUT_LIT(p, ",\"leftMs\":");
+	p = put_int_or_null(p, st->drain_left_ms);
+	p = JPUT_LIT(p, ",\"timeoutSeconds\":");
+	p = put_i64(p, srv->cfg.drain_timeout_s);
+	p = JPUT_LIT(p, "},\"memory\":{\"cgroupBytes\":");
+	p = put_int_or_null(p, st->memory_current ? (int64_t)st->memory_current : -1);
+	p = JPUT_LIT(p, ",\"cgroupMaxBytes\":");
+	p = put_int_or_null(p, st->memory_max ? (int64_t)st->memory_max : -1);
+	p = JPUT_LIT(p, ",\"serverQueueMax\":");
+	p = put_u64(p, srv->cfg.server_queue_max);
+	*p++ = '}';
+	j->p = p;
 }
 
 int stats_json(const hw_worker *w, hw_buf *out) {
 	hw_server_stats st; // some 8 KiB, with every tunnel's histograms
 	hw_server_stats_get(w->server, &st);
-	json_out j = {out, 0};
-	jprintf(&j, "{\"uptimeSeconds\":%llu,", ull(st.uptime_s));
-	jprintf(&j, "\"connections\":{\"total\":%llu,\"active\":%llu,\"perWorkerMin\":%llu,\"perWorkerMax\":%llu",
-	        ull(st.connections_total), ull(st.connections_active), ull(st.worker_connections_min),
-	        ull(st.worker_connections_max));
+	json_out j = {out, NULL, NULL, NULL, 0};
+	// Single upfront reservation aligned to hw_buf's per-thread TLS slab cache (4 KiB for typical
+	// 4-worker deployments, growing seamlessly for large fleets or many tunnels).
+	size_t est = 2048 + (size_t)(st.warp_tunnel_count > 0 ? st.warp_tunnel_count : 0) * 384 +
+	             (size_t)(st.worker_count > 0 ? st.worker_count : 0) * 256;
+	if (!jensure(&j, est)) return -1;
+
+	size_t ver_len = strlen(HW_VERSION) + strlen(HW_VERSION_SUFFIX);
+	if (!jensure(&j, 2048 + ver_len)) return -1;
+	char *p = j.p;
+	p = JPUT_LIT(p, "{\"uptimeSeconds\":");
+	p = put_u64(p, st.uptime_s);
+	p = JPUT_LIT(p, ",\"connections\":{\"total\":");
+	p = put_u64(p, st.connections_total);
+	p = JPUT_LIT(p, ",\"active\":");
+	p = put_u64(p, st.connections_active);
+	p = JPUT_LIT(p, ",\"perWorkerMin\":");
+	p = put_u64(p, st.worker_connections_min);
+	p = JPUT_LIT(p, ",\"perWorkerMax\":");
+	p = put_u64(p, st.worker_connections_max);
 	// total and active count every socket, the /health and /stats polls with the rest: these say
 	// how many were Wisp clients, and over which transport.
-	jprintf(&j, ",\"webSocket\":{\"total\":%llu,\"active\":%llu},\"webTransport\":{\"total\":%llu,\"active\":%llu}",
-	        ull(st.ws_connections_total), ull(st.ws_connections_active), ull(st.wt_sessions_total),
-	        ull(st.wt_sessions_active));
-	jprintf(&j, ",\"httpReplies\":%llu},", ull(st.http_replies));
-	jprintf(&j, "\"streams\":{\"total\":%llu,\"active\":%llu},", ull(st.streams_total), ull(st.streams_active));
-	jprintf(&j, "\"bytes\":{\"in\":%llu,\"out\":%llu},", ull(st.bytes_in), ull(st.bytes_out));
-	jprintf(&j, "\"refused\":{\"connectionRate\":%llu,\"connectionLimit\":%llu,\"reputation\":%llu},",
-	        ull(st.refused_connection_rate), ull(st.refused_connection_limit), ull(st.refused_reputation));
-	jprintf(&j, "\"blocked\":{\"filter\":%llu,\"egress\":%llu},", ull(st.blocked_filter), ull(st.blocked_egress));
-	jprintf(&j, "\"throttled\":{\"source\":%llu,\"dest\":%llu,\"syns\":%llu,\"lookups\":%llu},",
-	        ull(st.throttled_source), ull(st.throttled_dest), ull(st.throttled_syns), ull(st.throttled_lookups));
-	jprintf(&j, "\"queueBudget\":{\"held\":%llu,\"pauses\":%llu},", ull(st.queue_budget_held),
-	        ull(st.queue_budget_pauses));
-	jprintf(&j, "\"udpWarp\":{\"marked\":%llu,\"direct\":%llu,\"refused\":%llu,\"bypassed\":%llu},",
-	        ull(st.udp_warp_marked), ull(st.udp_warp_direct), ull(st.udp_warp_refused), ull(st.udp_warp_bypassed));
-	jprintf(&j, "\"tcpWarp\":{\"marked\":%llu,\"direct\":%llu,\"refused\":%llu,\"bypassed\":%llu},",
-	        ull(st.tcp_warp_marked), ull(st.tcp_warp_direct), ull(st.tcp_warp_refused), ull(st.tcp_warp_bypassed));
-	jprintf(&j, "\"tcpRoute\":{\"proxied\":%llu,\"direct\":%llu},", ull(st.tcp_proxied), ull(st.tcp_direct));
-	jprintf(&j, "\"synSignatures\":%llu,\"wsClosedViolations\":%llu,\"authFailures\":%llu,", ull(st.syn_signatures),
-	        ull(st.ws_closed_violations), ull(st.auth_failures));
-	jprintf(&j, "\"dnsCacheEntries\":%llu,\"reputation\":{\"sources\":%llu,\"destinations\":%llu},",
-	        ull(st.dns_cache_entries), ull(st.reputation_sources), ull(st.reputation_dests));
-	jprintf(&j,
-	        "\"webTransport\":{\"sessions\":{\"total\":%llu,\"active\":%llu},\"handshakes\":%llu,"
-	        "\"retries\":%llu,\"refusedHandshakes\":%llu,\"dropped\":%llu",
-	        ull(st.wt_sessions_total), ull(st.wt_sessions_active), ull(st.wt_handshakes), ull(st.wt_retries),
-	        ull(st.wt_refused_handshakes), ull(st.wt_dropped));
-	jprintf(&j,
-	        ",\"quic\":{\"sessionsEnded\":%llu,\"packetsSent\":%llu,\"packetsReceived\":%llu,\"packetsLost\":%llu,"
-	        "\"spuriousLost\":%llu,\"bytesSent\":%llu,\"bytesReceived\":%llu,\"congestionEvents\":%llu,"
-	        "\"ptos\":%llu,\"srttUsSum\":%llu}}",
-	        ull(st.wt_quic_sessions), ull(st.wt_quic_packets_sent), ull(st.wt_quic_packets_received),
-	        ull(st.wt_quic_packets_lost), ull(st.wt_quic_spurious_lost), ull(st.wt_quic_bytes_sent),
-	        ull(st.wt_quic_bytes_received), ull(st.wt_quic_congestion_events), ull(st.wt_quic_ptos),
-	        ull(st.wt_quic_srtt_us));
+	p = JPUT_LIT(p, ",\"webSocket\":{\"total\":");
+	p = put_u64(p, st.ws_connections_total);
+	p = JPUT_LIT(p, ",\"active\":");
+	p = put_u64(p, st.ws_connections_active);
+	p = JPUT_LIT(p, "},\"webTransport\":{\"total\":");
+	p = put_u64(p, st.wt_sessions_total);
+	p = JPUT_LIT(p, ",\"active\":");
+	p = put_u64(p, st.wt_sessions_active);
+	p = JPUT_LIT(p, "},\"httpReplies\":");
+	p = put_u64(p, st.http_replies);
+	p = JPUT_LIT(p, "},\"streams\":{\"total\":");
+	p = put_u64(p, st.streams_total);
+	p = JPUT_LIT(p, ",\"active\":");
+	p = put_u64(p, st.streams_active);
+	p = JPUT_LIT(p, "},\"bytes\":{\"in\":");
+	p = put_u64(p, st.bytes_in);
+	p = JPUT_LIT(p, ",\"out\":");
+	p = put_u64(p, st.bytes_out);
+	p = JPUT_LIT(p, "},\"refused\":{\"connectionRate\":");
+	p = put_u64(p, st.refused_connection_rate);
+	p = JPUT_LIT(p, ",\"connectionLimit\":");
+	p = put_u64(p, st.refused_connection_limit);
+	p = JPUT_LIT(p, ",\"reputation\":");
+	p = put_u64(p, st.refused_reputation);
+	p = JPUT_LIT(p, "},\"blocked\":{\"filter\":");
+	p = put_u64(p, st.blocked_filter);
+	p = JPUT_LIT(p, ",\"egress\":");
+	p = put_u64(p, st.blocked_egress);
+	p = JPUT_LIT(p, "},\"throttled\":{\"source\":");
+	p = put_u64(p, st.throttled_source);
+	p = JPUT_LIT(p, ",\"dest\":");
+	p = put_u64(p, st.throttled_dest);
+	p = JPUT_LIT(p, ",\"syns\":");
+	p = put_u64(p, st.throttled_syns);
+	p = JPUT_LIT(p, ",\"lookups\":");
+	p = put_u64(p, st.throttled_lookups);
+	p = JPUT_LIT(p, "},\"queueBudget\":{\"held\":");
+	p = put_u64(p, st.queue_budget_held);
+	p = JPUT_LIT(p, ",\"pauses\":");
+	p = put_u64(p, st.queue_budget_pauses);
+	p = JPUT_LIT(p, "},\"udpWarp\":{\"marked\":");
+	p = put_u64(p, st.udp_warp_marked);
+	p = JPUT_LIT(p, ",\"direct\":");
+	p = put_u64(p, st.udp_warp_direct);
+	p = JPUT_LIT(p, ",\"refused\":");
+	p = put_u64(p, st.udp_warp_refused);
+	p = JPUT_LIT(p, ",\"bypassed\":");
+	p = put_u64(p, st.udp_warp_bypassed);
+	p = JPUT_LIT(p, "},\"tcpWarp\":{\"marked\":");
+	p = put_u64(p, st.tcp_warp_marked);
+	p = JPUT_LIT(p, ",\"direct\":");
+	p = put_u64(p, st.tcp_warp_direct);
+	p = JPUT_LIT(p, ",\"refused\":");
+	p = put_u64(p, st.tcp_warp_refused);
+	p = JPUT_LIT(p, ",\"bypassed\":");
+	p = put_u64(p, st.tcp_warp_bypassed);
+	p = JPUT_LIT(p, "},\"tcpRoute\":{\"proxied\":");
+	p = put_u64(p, st.tcp_proxied);
+	p = JPUT_LIT(p, ",\"direct\":");
+	p = put_u64(p, st.tcp_direct);
+	p = JPUT_LIT(p, "},\"synSignatures\":");
+	p = put_u64(p, st.syn_signatures);
+	p = JPUT_LIT(p, ",\"wsClosedViolations\":");
+	p = put_u64(p, st.ws_closed_violations);
+	p = JPUT_LIT(p, ",\"authFailures\":");
+	p = put_u64(p, st.auth_failures);
+	p = JPUT_LIT(p, ",\"dnsCacheEntries\":");
+	p = put_u64(p, st.dns_cache_entries);
+	p = JPUT_LIT(p, ",\"reputation\":{\"sources\":");
+	p = put_u64(p, st.reputation_sources);
+	p = JPUT_LIT(p, ",\"destinations\":");
+	p = put_u64(p, st.reputation_dests);
+	p = JPUT_LIT(p, "},\"webTransport\":{\"sessions\":{\"total\":");
+	p = put_u64(p, st.wt_sessions_total);
+	p = JPUT_LIT(p, ",\"active\":");
+	p = put_u64(p, st.wt_sessions_active);
+	p = JPUT_LIT(p, "},\"handshakes\":");
+	p = put_u64(p, st.wt_handshakes);
+	p = JPUT_LIT(p, ",\"retries\":");
+	p = put_u64(p, st.wt_retries);
+	p = JPUT_LIT(p, ",\"refusedHandshakes\":");
+	p = put_u64(p, st.wt_refused_handshakes);
+	p = JPUT_LIT(p, ",\"dropped\":");
+	p = put_u64(p, st.wt_dropped);
+	p = JPUT_LIT(p, ",\"quic\":{\"sessionsEnded\":");
+	p = put_u64(p, st.wt_quic_sessions);
+	p = JPUT_LIT(p, ",\"packetsSent\":");
+	p = put_u64(p, st.wt_quic_packets_sent);
+	p = JPUT_LIT(p, ",\"packetsReceived\":");
+	p = put_u64(p, st.wt_quic_packets_received);
+	p = JPUT_LIT(p, ",\"packetsLost\":");
+	p = put_u64(p, st.wt_quic_packets_lost);
+	p = JPUT_LIT(p, ",\"spuriousLost\":");
+	p = put_u64(p, st.wt_quic_spurious_lost);
+	p = JPUT_LIT(p, ",\"bytesSent\":");
+	p = put_u64(p, st.wt_quic_bytes_sent);
+	p = JPUT_LIT(p, ",\"bytesReceived\":");
+	p = put_u64(p, st.wt_quic_bytes_received);
+	p = JPUT_LIT(p, ",\"congestionEvents\":");
+	p = put_u64(p, st.wt_quic_congestion_events);
+	p = JPUT_LIT(p, ",\"ptos\":");
+	p = put_u64(p, st.wt_quic_ptos);
+	p = JPUT_LIT(p, ",\"srttUsSum\":");
+	p = put_u64(p, st.wt_quic_srtt_us);
 	// Which build answers, and whether UDP and TCP go through WARP right now: the state the
 	// workers were given at the last look (once a second), not the file's path or its marks.
-	jprintf(&j, ",\"version\":\"%s%s\"", HW_VERSION, HW_VERSION_SUFFIX);
-	jprintf(&j, ",\"relayPipes\":%llu", ull(st.relay_pipes));
-	jprintf(&j, ",\"ktls\":{\"available\":%s,\"txActive\":%llu}", st.ktls_available ? "true" : "false",
-	        ull(st.ktls_tx_active));
-	jprintf(&j, ",\"vlan\":{\"rooms\":%llu,\"members\":%llu,\"streams\":%llu,\"dropped\":%llu}", ull(st.vlan_rooms),
-	        ull(st.vlan_members), ull(st.vlan_streams), ull(st.vlan_dropped));
+	p = JPUT_LIT(p, "}},\"version\":\"");
+	p = put_str(p, HW_VERSION);
+	p = put_str(p, HW_VERSION_SUFFIX);
+	p = JPUT_LIT(p, "\",\"relayPipes\":");
+	p = put_u64(p, st.relay_pipes);
+	p = JPUT_LIT(p, ",\"ktls\":{\"available\":");
+	p = st.ktls_available ? JPUT_LIT(p, "true") : JPUT_LIT(p, "false");
+	p = JPUT_LIT(p, ",\"txActive\":");
+	p = put_u64(p, st.ktls_tx_active);
+	p = JPUT_LIT(p, "},\"vlan\":{\"rooms\":");
+	p = put_u64(p, st.vlan_rooms);
+	p = JPUT_LIT(p, ",\"members\":");
+	p = put_u64(p, st.vlan_members);
+	p = JPUT_LIT(p, ",\"streams\":");
+	p = put_u64(p, st.vlan_streams);
+	p = JPUT_LIT(p, ",\"dropped\":");
+	p = put_u64(p, st.vlan_dropped);
 	int on = st.warp_state != HW_WARP_STATUS_OFF;
-	jprintf(&j, ",\"warpState\":{\"configured\":%s,\"canMark\":%s,\"usable\":%s,\"state\":\"%s\",\"ageSeconds\":",
-	        on ? "true" : "false", on && st.warp_state != HW_WARP_STATUS_NO_MARK ? "true" : "false",
-	        st.warp_state == HW_WARP_STATUS_OK ? "true" : "false", warp_status_str(st.warp_state));
-	if (st.warp_state_age_s >= 0) {
-		jprintf(&j, "%lld", (long long)st.warp_state_age_s);
-	} else {
-		jprintf(&j, "null");
-	}
-	jprintf(&j, ",\"tunnels\":{\"v4\":%llu,\"v6\":%llu}}", ull(st.warp_tunnels_v4), ull(st.warp_tunnels_v6));
+	p = JPUT_LIT(p, "},\"warpState\":{\"configured\":");
+	p = on ? JPUT_LIT(p, "true") : JPUT_LIT(p, "false");
+	p = JPUT_LIT(p, ",\"canMark\":");
+	p = (on && st.warp_state != HW_WARP_STATUS_NO_MARK) ? JPUT_LIT(p, "true") : JPUT_LIT(p, "false");
+	p = JPUT_LIT(p, ",\"usable\":");
+	p = (st.warp_state == HW_WARP_STATUS_OK) ? JPUT_LIT(p, "true") : JPUT_LIT(p, "false");
+	p = JPUT_LIT(p, ",\"state\":\"");
+	lit_str ws_lit = warp_status_lit(st.warp_state);
+	p = put_raw(p, ws_lit.s, ws_lit.n);
+	p = JPUT_LIT(p, "\",\"ageSeconds\":");
+	p = put_int_or_null(p, st.warp_state_age_s);
+	p = JPUT_LIT(p, ",\"tunnels\":{\"v4\":");
+	p = put_u64(p, st.warp_tunnels_v4);
+	p = JPUT_LIT(p, ",\"v6\":");
+	p = put_u64(p, st.warp_tunnels_v6);
+	p = JPUT_LIT(p, "}},\"streamEnds\":{");
+	j.p = p;
+
 	// Why streams ended, and how long their steps took: overall and per WARP tunnel.
-	jprintf(&j, ",\"streamEnds\":{");
-	json_reasons(&j, "ended", st.streams_ended);
-	jprintf(&j, ",");
-	json_reasons(&j, "failed", st.streams_failed);
-	jprintf(&j, ",");
-	json_reasons(&j, "refused", st.streams_refused);
-	jprintf(&j,
-	        ",\"clientClose\":{\"beforeOpen\":%llu,\"afterOpen\":%llu},"
-	        "\"connectionEnd\":{\"beforeOpen\":%llu,\"afterOpen\":%llu}}",
-	        ull(st.streams_client_closed[0]), ull(st.streams_client_closed[1]), ull(st.streams_conn_closed[0]),
-	        ull(st.streams_conn_closed[1]));
-	jprintf(&j, ",\"timing\":{\"boundsMs\":[");
-	for (int i = 0; i < HW_STATS_HIST_BUCKETS - 1; i++) jprintf(&j, "%s%u", i ? "," : "", HW_STATS_HIST_BOUNDS_MS[i]);
-	jprintf(&j, "],");
-	json_hist(&j, "resolve", &st.resolve);
-	jprintf(&j, ",");
-	json_hist(&j, "tcpConnect", &st.tcp_connect);
-	jprintf(&j, ",");
-	json_hist(&j, "tcpFirstByte", &st.tcp_first_byte);
-	jprintf(&j, ",");
-	json_hist(&j, "proxiedConnect", &st.proxied_connect);
-	jprintf(&j, ",");
-	json_hist(&j, "proxiedFirstByte", &st.proxied_first_byte);
-	jprintf(&j, ",");
-	json_hist(&j, "udpFirstByte", &st.udp_first_byte);
-	jprintf(&j, "},\"warpTunnels\":[");
+	JREASONS(&j, "ended", st.streams_ended);
+	if (jensure(&j, 1)) *j.p++ = ',';
+	JREASONS(&j, "failed", st.streams_failed);
+	if (jensure(&j, 1)) *j.p++ = ',';
+	JREASONS(&j, "refused", st.streams_refused);
+	if (jensure(&j, 384)) {
+		p = j.p;
+		p = JPUT_LIT(p, ",\"clientClose\":{\"beforeOpen\":");
+		p = put_u64(p, st.streams_client_closed[0]);
+		p = JPUT_LIT(p, ",\"afterOpen\":");
+		p = put_u64(p, st.streams_client_closed[1]);
+		p = JPUT_LIT(p, "},\"connectionEnd\":{\"beforeOpen\":");
+		p = put_u64(p, st.streams_conn_closed[0]);
+		p = JPUT_LIT(p, ",\"afterOpen\":");
+		p = put_u64(p, st.streams_conn_closed[1]);
+		p = JPUT_LIT(p, "}},\"timing\":{\"boundsMs\":[");
+		p = put_u64(p, HW_STATS_HIST_BOUNDS_MS[0]);
+		for (int i = 1; i < HW_STATS_HIST_BUCKETS - 1; i++) {
+			*p++ = ',';
+			p = put_u64(p, HW_STATS_HIST_BOUNDS_MS[i]);
+		}
+		p = JPUT_LIT(p, "],");
+		j.p = p;
+	}
+	JHIST(&j, "resolve", &st.resolve);
+	if (jensure(&j, 1)) *j.p++ = ',';
+	JHIST(&j, "tcpConnect", &st.tcp_connect);
+	if (jensure(&j, 1)) *j.p++ = ',';
+	JHIST(&j, "tcpFirstByte", &st.tcp_first_byte);
+	if (jensure(&j, 1)) *j.p++ = ',';
+	JHIST(&j, "proxiedConnect", &st.proxied_connect);
+	if (jensure(&j, 1)) *j.p++ = ',';
+	JHIST(&j, "proxiedFirstByte", &st.proxied_first_byte);
+	if (jensure(&j, 1)) *j.p++ = ',';
+	JHIST(&j, "udpFirstByte", &st.udp_first_byte);
+	if (jensure(&j, 18)) j.p = JPUT_LIT(j.p, "},\"warpTunnels\":[");
 	for (int i = 0; i < st.warp_tunnel_count; i++) {
 		const hw_stats_tunnel *t = &st.warp_tunnels[i];
 		// By position in udp-warp-marks, and the router's name for it when the state lists it now:
 		// never the mark. Names are interface names, nothing that needs escaping.
 		const char *name = tunnel_name(w, w->server->cfg.udp_warp_marks[i]);
-		jprintf(&j, "%s{\"index\":%d,\"name\":", i ? "," : "", i);
+		size_t nlen = name ? strlen(name) : 0;
+		if (!jensure(&j, nlen + 160)) break;
+		p = j.p;
+		if (i) *p++ = ',';
+		p = JPUT_LIT(p, "{\"index\":");
+		p = put_i64(p, i);
+		p = JPUT_LIT(p, ",\"name\":");
 		if (name) {
-			jprintf(&j, "\"%s\"", name);
+			*p++ = '"';
+			p = put_raw(p, name, nlen);
+			*p++ = '"';
 		} else {
-			jprintf(&j, "null");
+			p = JPUT_LIT(p, "null");
 		}
-		jprintf(&j, ",\"tcp\":{\"streams\":%llu,\"connectFailed\":%llu,", ull(t->tcp_streams),
-		        ull(t->tcp_connect_failed));
-		json_hist(&j, "connect", &t->tcp_connect);
-		jprintf(&j, ",");
-		json_hist(&j, "firstByte", &t->tcp_first_byte);
-		jprintf(&j, "},\"udp\":{\"streams\":%llu,", ull(t->udp_streams));
-		json_hist(&j, "firstByte", &t->udp_first_byte);
-		jprintf(&j, "}}");
+		p = JPUT_LIT(p, ",\"tcp\":{\"streams\":");
+		p = put_u64(p, t->tcp_streams);
+		p = JPUT_LIT(p, ",\"connectFailed\":");
+		p = put_u64(p, t->tcp_connect_failed);
+		*p++ = ',';
+		j.p = p;
+		JHIST(&j, "connect", &t->tcp_connect);
+		if (jensure(&j, 1)) *j.p++ = ',';
+		JHIST(&j, "firstByte", &t->tcp_first_byte);
+		if (jensure(&j, 64)) {
+			p = j.p;
+			p = JPUT_LIT(p, "},\"udp\":{\"streams\":");
+			p = put_u64(p, t->udp_streams);
+			*p++ = ',';
+			j.p = p;
+		}
+		JHIST(&j, "firstByte", &t->udp_first_byte);
+		if (jensure(&j, 2)) j.p = JPUT_LIT(j.p, "}}");
 	}
-	jprintf(&j, "]");
+	if (jensure(&j, 1)) *j.p++ = ']';
 	json_liveness(&j, w->server, &st);
-	jprintf(&j, "}\n");
+	if (jensure(&j, 2)) j.p = JPUT_LIT(j.p, "}\n");
+	jcommit(&j);
 	return j.failed ? -1 : 0;
 }

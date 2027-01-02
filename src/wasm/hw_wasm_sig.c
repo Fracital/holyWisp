@@ -722,7 +722,7 @@ static void ec_p256_mul(uint32_t r[8], const uint32_t a[8], const uint32_t b[8])
 
 		uint64_t m = t[0];
 		uint64_t mp = (m << 32) - m;
-		c = (m + mp) >> 32;
+		c = m;
 		u = (uint64_t)t[1] + mp + c; t[0] = (uint32_t)u; c = u >> 32;
 		u = (uint64_t)t[2] + mp + c; t[1] = (uint32_t)u; c = u >> 32;
 		u = (uint64_t)t[3] + c;      t[2] = (uint32_t)u; c = u >> 32;
@@ -787,7 +787,7 @@ static void ec_p384_mul(uint32_t r[12], const uint32_t a[12], const uint32_t b[1
 		uint64_t m = t[0];
 		uint64_t mp = (m << 32) - m;
 		uint64_t mp2 = mp - m;
-		c = (m + mp) >> 32;
+		c = m;
 		u = (uint64_t)t[1] + c;       t[0] = (uint32_t)u;  c = u >> 32;
 		u = (uint64_t)t[2] + c;       t[1] = (uint32_t)u;  c = u >> 32;
 		u = (uint64_t)t[3] + mp + c;  t[2] = (uint32_t)u;  c = u >> 32;
@@ -1166,22 +1166,40 @@ static void ec_coz_rescale(const ec_curve *c, ec_aff *tbl, uint32_t h_list[8][EC
 	}
 }
 
-// Precompute odd multiples [1G, 3G, ..., (2*cnt-1)G] and [1Q, 3Q, ..., (2*cnt-1)Q]
-// in affine coordinates using a SINGLE field inversion total (Co-Z + Montgomery batch trick).
-static int ec_build_odd_tables(const ec_curve *c, const ec_aff *g, ec_aff *g_tbl, const ec_aff *q, ec_aff *q_tbl,
-                               size_t cnt) {
-	uint32_t hg[8][EC_MAX_LIMBS], hq[8][EC_MAX_LIMBS];
-	uint32_t zg[EC_MAX_LIMBS], zq[EC_MAX_LIMBS], prod[EC_MAX_LIMBS], inv_prod[EC_MAX_LIMBS];
-	uint32_t zginv[EC_MAX_LIMBS], zqinv[EC_MAX_LIMBS];
-	if (ec_coz_odd_build(c, g, g_tbl, hg, zg, cnt) != 0) return -1;
-	if (ec_coz_odd_build(c, q, q_tbl, hq, zq, cnt) != 0) return -1;
-	ec_fp_mul(c, prod, zg, zq);
-	if (ec_fp_inv_p(c, inv_prod, prod) != 0) return -1;
-	ec_fp_mul(c, zginv, inv_prod, zq);
-	ec_fp_mul(c, zqinv, inv_prod, zg);
-	ec_coz_rescale(c, g_tbl, hg, zginv, cnt);
-	ec_coz_rescale(c, q_tbl, hq, zqinv, cnt);
+// Precompute odd multiples [1P, 3P, ..., (2*cnt-1)P] in affine coordinates (single inversion).
+static int ec_build_odd_table_one(const ec_curve *c, const ec_aff *p, ec_aff *tbl, size_t cnt) {
+	uint32_t hp[8][EC_MAX_LIMBS];
+	uint32_t zp[EC_MAX_LIMBS], zinv[EC_MAX_LIMBS];
+	if (ec_coz_odd_build(c, p, tbl, hp, zp, cnt) != 0) return -1;
+	if (ec_fp_inv_p(c, zinv, zp) != 0) return -1;
+	ec_coz_rescale(c, tbl, hp, zinv, cnt);
 	return 0;
+}
+
+static ec_aff g_p256_odd_tbl[8];
+static ec_aff g_p384_odd_tbl[8];
+static uint8_t g_p256_tbl_ready = 0;
+static uint8_t g_p384_tbl_ready = 0;
+
+static const ec_aff *ec_get_gen_odd_table(const ec_curve *c) {
+	if (c->nl == 8u) {
+		if (!g_p256_tbl_ready) {
+			ec_aff g_aff;
+			ec_fp_mul(c, g_aff.x, c->gx, c->r2_p);
+			ec_fp_mul(c, g_aff.y, c->gy, c->r2_p);
+			if (ec_build_odd_table_one(c, &g_aff, g_p256_odd_tbl, 8) != 0) return NULL;
+			g_p256_tbl_ready = 1;
+		}
+		return g_p256_odd_tbl;
+	}
+	if (!g_p384_tbl_ready) {
+		ec_aff g_aff;
+		ec_fp_mul(c, g_aff.x, c->gx, c->r2_p);
+		ec_fp_mul(c, g_aff.y, c->gy, c->r2_p);
+		if (ec_build_odd_table_one(c, &g_aff, g_p384_odd_tbl, 8) != 0) return NULL;
+		g_p384_tbl_ready = 1;
+	}
+	return g_p384_odd_tbl;
 }
 
 // Strict ASN.1 DER decoder for Ecdsa-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }.
@@ -1291,12 +1309,13 @@ int hw_sig_verify_ecdsa_digest(uint8_t key_type, const hw_sig_pubkey *pk, const 
 	ec_mont_mul_generic(u2, r, w_m, c->n, c->n0inv_n, nl);
 
 	// Compute acc = u1*G + u2*Q using signed w=5 wNAF + mixed Jacobian-affine additions.
-	ec_aff g_aff, q_aff, g_tbl[8], q_tbl[8];
-	ec_fp_mul(c, g_aff.x, c->gx, c->r2_p);
-	ec_fp_mul(c, g_aff.y, c->gy, c->r2_p);
+	// Generator odd-multiple table is computed once per curve and cached in .bss.
+	const ec_aff *g_tbl = ec_get_gen_odd_table(c);
+	if (!g_tbl) return HW_SIG_ERR_BAD_SIG;
+	ec_aff q_aff, q_tbl[8];
 	bn_copy(q_aff.x, qx_m, nl);
 	bn_copy(q_aff.y, qy_m, nl);
-	if (ec_build_odd_tables(c, &g_aff, g_tbl, &q_aff, q_tbl, 8) != 0) {
+	if (ec_build_odd_table_one(c, &q_aff, q_tbl, 8) != 0) {
 		return HW_SIG_ERR_BAD_SIG;
 	}
 

@@ -14,8 +14,7 @@
 // ===========================================================================
 
 static void x509_zero(void *p, size_t n) {
-	uint8_t *d = (uint8_t *)p;
-	for (size_t i = 0; i < n; i++) d[i] = 0;
+	if (n) __builtin_memset(p, 0, n);
 }
 
 static int x509_eq(const uint8_t *a, const uint8_t *b, size_t n) {

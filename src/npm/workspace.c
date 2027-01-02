@@ -18,7 +18,9 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,30 +43,34 @@ static char *ws_strdup(const char *s) {
 
 static char *ws_read_file(const char *path, size_t *out_len) {
 	if (out_len) *out_len = 0;
-	FILE *f = fopen(path, "rb");
-	if (!f) return NULL;
-	if (fseek(f, 0, SEEK_END) != 0) {
-		fclose(f);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return NULL;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 16 * 1024 * 1024) {
+		close(fd);
 		return NULL;
 	}
-	long sz = ftell(f);
-	if (sz < 0 || sz > 16 * 1024 * 1024) {
-		fclose(f);
-		return NULL;
-	}
-	if (fseek(f, 0, SEEK_SET) != 0) {
-		fclose(f);
-		return NULL;
-	}
-	char *buf = malloc((size_t)sz + 1);
+	size_t sz = (size_t)st.st_size;
+	char *buf = malloc(sz + 1);
 	if (!buf) {
-		fclose(f);
+		close(fd);
 		return NULL;
 	}
-	size_t n = fread(buf, 1, (size_t)sz, f);
-	fclose(f);
-	buf[n] = '\0';
-	if (out_len) *out_len = n;
+	size_t off = 0;
+	while (off < sz) {
+		ssize_t r = read(fd, buf + off, sz - off);
+		if (r < 0) {
+			if (errno == EINTR) continue;
+			free(buf);
+			close(fd);
+			return NULL;
+		}
+		if (r == 0) break;
+		off += (size_t)r;
+	}
+	close(fd);
+	buf[off] = '\0';
+	if (out_len) *out_len = off;
 	return buf;
 }
 
@@ -73,13 +79,9 @@ static int ws_is_dir(const char *path) {
 	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static int ws_is_file(const char *path) {
-	struct stat st;
-	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
-}
-
 static int ws_mkdir_p(const char *path) {
 	if (!path || !path[0]) return -1;
+	if (mkdir(path, 0755) == 0 || errno == EEXIST) return 0;
 	char tmp[PATH_MAX];
 	size_t n = strlen(path);
 	if (n >= sizeof(tmp)) return -1;
@@ -96,6 +98,86 @@ static int ws_mkdir_p(const char *path) {
 	return 0;
 }
 
+static inline uint64_t ws_hash_str(const char *s, size_t len) {
+	uint64_t h = 14695981039346656037ULL;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint64_t)(unsigned char)s[i];
+		h *= 1099511628211ULL;
+	}
+	return h ? h : 1ULL;
+}
+
+typedef struct {
+	uint64_t hash;
+	const char *key;
+	const void *val;
+	size_t key_len;
+} ws_hslot;
+
+typedef struct {
+	ws_hslot *slots;
+	size_t cap;
+	size_t count;
+} ws_hmap;
+
+static void ws_hmap_free(ws_hmap *m) {
+	free(m->slots);
+	memset(m, 0, sizeof(*m));
+}
+
+static int ws_hmap_grow(ws_hmap *m, size_t ncap) {
+	ws_hslot *ns = calloc(ncap, sizeof(*ns));
+	if (!ns) return -1;
+	size_t mask = ncap - 1;
+	for (size_t i = 0; i < m->cap; i++) {
+		if (!m->slots[i].key) continue;
+		size_t idx = (size_t)m->slots[i].hash & mask;
+		while (ns[idx].key) idx = (idx + 1) & mask;
+		ns[idx] = m->slots[i];
+	}
+	free(m->slots);
+	m->slots = ns;
+	m->cap = ncap;
+	return 0;
+}
+
+static const void *ws_hmap_get(const ws_hmap *m, const char *key, size_t klen) {
+	if (m->cap == 0) return NULL;
+	uint64_t h = ws_hash_str(key, klen);
+	size_t mask = m->cap - 1;
+	size_t idx = (size_t)h & mask;
+	while (m->slots[idx].key) {
+		if (m->slots[idx].hash == h && m->slots[idx].key_len == klen && memcmp(m->slots[idx].key, key, klen) == 0) {
+			return m->slots[idx].val;
+		}
+		idx = (idx + 1) & mask;
+	}
+	return NULL;
+}
+
+static int ws_hmap_put(ws_hmap *m, const char *key, size_t klen, const void *val) {
+	if ((m->count + 1) * 10 >= m->cap * 7) {
+		size_t ncap = m->cap ? m->cap * 2 : 64;
+		if (ws_hmap_grow(m, ncap) != 0) return -1;
+	}
+	uint64_t h = ws_hash_str(key, klen);
+	size_t mask = m->cap - 1;
+	size_t idx = (size_t)h & mask;
+	while (m->slots[idx].key) {
+		if (m->slots[idx].hash == h && m->slots[idx].key_len == klen && memcmp(m->slots[idx].key, key, klen) == 0) {
+			m->slots[idx].val = val;
+			return 0;
+		}
+		idx = (idx + 1) & mask;
+	}
+	m->slots[idx].hash = h;
+	m->slots[idx].key = key;
+	m->slots[idx].key_len = klen;
+	m->slots[idx].val = val;
+	m->count++;
+	return 0;
+}
+
 static void ws_trim_trailing_slashes(char *p) {
 	size_t n = strlen(p);
 	while (n > 1 && p[n - 1] == '/') p[--n] = '\0';
@@ -103,20 +185,13 @@ static void ws_trim_trailing_slashes(char *p) {
 
 static int ws_push_pattern(hw_ws_graph *g, const char *pat) {
 	if (!pat || !pat[0]) return 0;
-	char buf[512];
-	snprintf(buf, sizeof(buf), "%s", pat);
-	/* Strip leading ./ and trailing / */
-	const char *s = buf;
+	const char *s = pat;
 	while (s[0] == '.' && s[1] == '/') s += 2;
 	size_t len = strlen(s);
 	while (len > 0 && s[len - 1] == '/') len--;
-	if (len == 0) return 0;
-	char clean[512];
-	if (len >= sizeof(clean)) return 0;
-	memcpy(clean, s, len);
-	clean[len] = '\0';
+	if (len == 0 || len >= 512) return 0;
 	for (size_t i = 0; i < g->pattern_count; i++) {
-		if (strcmp(g->patterns[i], clean) == 0) return 0;
+		if (strlen(g->patterns[i]) == len && memcmp(g->patterns[i], s, len) == 0) return 0;
 	}
 	if (g->pattern_count == g->pattern_cap) {
 		size_t ncap = g->pattern_cap ? g->pattern_cap * 2 : 8;
@@ -125,14 +200,16 @@ static int ws_push_pattern(hw_ws_graph *g, const char *pat) {
 		g->patterns = np;
 		g->pattern_cap = ncap;
 	}
-	g->patterns[g->pattern_count] = ws_strdup(clean);
-	if (!g->patterns[g->pattern_count]) return -1;
-	g->pattern_count++;
+	char *dup = malloc(len + 1);
+	if (!dup) return -1;
+	memcpy(dup, s, len);
+	dup[len] = '\0';
+	g->patterns[g->pattern_count++] = dup;
 	return 0;
 }
 
-static const char *ws_skip_ws(const char *p) {
-	while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+static inline const char *ws_skip_ws(const char *p) {
+	while ((unsigned char)*p <= ' ' && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
 	return p;
 }
 
@@ -337,23 +414,26 @@ static void ws_parse_pnpm_workspace_yaml(const char *yaml, hw_ws_graph *g) {
 	}
 }
 
+/* Iterative O(N*M) wildcard glob matcher (no exponential backtracking). */
 static int ws_glob_match(const char *pat, const char *str) {
-	while (*pat && *str) {
+	const char *star_pat = NULL;
+	const char *star_str = NULL;
+	while (*str) {
 		if (*pat == '*') {
+			star_pat = ++pat;
+			star_str = str;
+		} else if (*pat == *str) {
 			pat++;
-			if (*pat == '\0') return 1;
-			while (*str) {
-				if (ws_glob_match(pat, str)) return 1;
-				str++;
-			}
+			str++;
+		} else if (star_pat) {
+			pat = star_pat;
+			str = ++star_str;
+		} else {
 			return 0;
 		}
-		if (*pat != *str) return 0;
-		pat++;
-		str++;
 	}
 	while (*pat == '*') pat++;
-	return *pat == '\0' && *str == '\0';
+	return *pat == '\0';
 }
 
 static int ws_push_dep(hw_ws_pkg *pkg, const char *name, const char *spec) {
@@ -374,66 +454,63 @@ static int ws_push_dep(hw_ws_pkg *pkg, const char *name, const char *spec) {
 	return 0;
 }
 
-static void ws_collect_deps_from_section(const char *json, const char *section, hw_ws_pkg *pkg) {
-	const char *obj = ws_json_find_key(json, section);
-	if (!obj || *obj != '{') return;
+static const char *ws_collect_deps_obj(const char *obj, hw_ws_pkg *pkg) {
+	if (*obj != '{') return ws_skip_json_val(obj);
 	const char *p = obj + 1;
 	while (*p) {
 		p = ws_skip_ws(p);
-		if (*p == '}') break;
+		if (*p == '}') return p + 1;
 		if (*p == ',') {
 			p++;
 			continue;
 		}
 		char dname[256];
 		const char *after = ws_parse_json_str(p, dname, sizeof(dname));
-		if (!after) break;
+		if (!after) return NULL;
 		p = ws_skip_ws(after);
-		if (*p != ':') break;
+		if (*p != ':') return NULL;
 		p = ws_skip_ws(p + 1);
 		if (*p == '"') {
 			char spec[256];
 			const char *vend = ws_parse_json_str(p, spec, sizeof(spec));
-			if (!vend) break;
+			if (!vend) return NULL;
 			if (strncmp(spec, "workspace:", 10) == 0) {
 				(void)ws_push_dep(pkg, dname, spec);
 			}
 			p = vend;
 		} else {
 			p = ws_skip_json_val(p);
-			if (!p) break;
+			if (!p) return NULL;
 		}
 	}
+	return NULL;
 }
 
-static int ws_add_pkg_dir(hw_ws_graph *g, const char *abs_dir, const char *rel_dir) {
-	/* Reject if excluded by any '!pattern' */
-	for (size_t i = 0; i < g->pattern_count; i++) {
-		if (g->patterns[i][0] == '!' && ws_glob_match(g->patterns[i] + 1, rel_dir)) return 0;
-	}
-	/* Deduplicate by rel_dir */
-	for (size_t i = 0; i < g->pkg_count; i++) {
-		if (strcmp(g->pkgs[i].rel_dir, rel_dir) == 0) return 0;
-	}
-	char pkg_json[PATH_MAX];
-	snprintf(pkg_json, sizeof(pkg_json), "%s/package.json", abs_dir);
-	if (!ws_is_file(pkg_json)) return 0;
+typedef struct {
+	ws_hmap seen_rel;
+	int has_negation;
+} ws_disc_ctx;
 
+static int ws_add_pkg_dir(hw_ws_graph *g, ws_disc_ctx *ctx, const char *abs_dir, const char *rel_dir) {
+	/* Reject if excluded by any '!pattern' */
+	if (ctx->has_negation) {
+		for (size_t i = 0; i < g->pattern_count; i++) {
+			if (g->patterns[i][0] == '!' && ws_glob_match(g->patterns[i] + 1, rel_dir)) return 0;
+		}
+	}
+	size_t rlen = strlen(rel_dir);
+	if (ws_hmap_get(&ctx->seen_rel, rel_dir, rlen) != NULL) return 0;
+
+	char pkg_json[PATH_MAX];
+	int pn = snprintf(pkg_json, sizeof(pkg_json), "%s/package.json", abs_dir);
+	if (pn < 0 || (size_t)pn >= sizeof(pkg_json)) return 0;
+
+	/* Open + fstat + read directly (no redundant stat() before open()). */
 	char *json = ws_read_file(pkg_json, NULL);
 	if (!json) return 0;
 
 	char name[256] = "";
 	char ver[64] = "";
-	const char *nv = ws_json_find_key(json, "name");
-	if (nv && *nv == '"') (void)ws_parse_json_str(nv, name, sizeof(name));
-	const char *vv = ws_json_find_key(json, "version");
-	if (vv && *vv == '"') (void)ws_parse_json_str(vv, ver, sizeof(ver));
-
-	if (!name[0]) {
-		/* Use directory basename if unnamed */
-		const char *sl = strrchr(rel_dir, '/');
-		snprintf(name, sizeof(name), "%s", sl ? sl + 1 : rel_dir);
-	}
 
 	if (g->pkg_count == g->pkg_cap) {
 		size_t ncap = g->pkg_cap ? g->pkg_cap * 2 : 16;
@@ -447,29 +524,67 @@ static int ws_add_pkg_dir(hw_ws_graph *g, const char *abs_dir, const char *rel_d
 	}
 	hw_ws_pkg *pkg = &g->pkgs[g->pkg_count];
 	memset(pkg, 0, sizeof(*pkg));
+
+	/* Single-pass top-level JSON parse for name, version, and all 4 dep sections. */
+	const char *p = ws_skip_ws(json);
+	if (*p == '{') {
+		p++;
+		while (*p) {
+			p = ws_skip_ws(p);
+			if (*p == '}') break;
+			if (*p == ',') {
+				p++;
+				continue;
+			}
+			char kbuf[64];
+			const char *after = ws_parse_json_str(p, kbuf, sizeof(kbuf));
+			if (!after) break;
+			p = ws_skip_ws(after);
+			if (*p != ':') break;
+			p = ws_skip_ws(p + 1);
+
+			size_t klen = strlen(kbuf);
+			if (klen == 4 && memcmp(kbuf, "name", 4) == 0 && *p == '"') {
+				p = ws_parse_json_str(p, name, sizeof(name));
+			} else if (klen == 7 && memcmp(kbuf, "version", 7) == 0 && *p == '"') {
+				p = ws_parse_json_str(p, ver, sizeof(ver));
+			} else if ((klen == 12 && memcmp(kbuf, "dependencies", 12) == 0) ||
+			           (klen == 15 && memcmp(kbuf, "devDependencies", 15) == 0) ||
+			           (klen == 16 && memcmp(kbuf, "peerDependencies", 16) == 0) ||
+			           (klen == 20 && memcmp(kbuf, "optionalDependencies", 20) == 0)) {
+				p = ws_collect_deps_obj(p, pkg);
+			} else {
+				p = ws_skip_json_val(p);
+			}
+			if (!p) break;
+		}
+	}
+
+	if (!name[0]) {
+		const char *sl = strrchr(rel_dir, '/');
+		snprintf(name, sizeof(name), "%s", sl ? sl + 1 : rel_dir);
+	}
+
 	pkg->name = ws_strdup(name);
 	pkg->version = ws_strdup(ver[0] ? ver : "0.0.0");
 	pkg->dir = ws_strdup(abs_dir);
 	pkg->rel_dir = ws_strdup(rel_dir);
-
-	ws_collect_deps_from_section(json, "dependencies", pkg);
-	ws_collect_deps_from_section(json, "devDependencies", pkg);
-	ws_collect_deps_from_section(json, "peerDependencies", pkg);
-	ws_collect_deps_from_section(json, "optionalDependencies", pkg);
+	if (pkg->rel_dir) (void)ws_hmap_put(&ctx->seen_rel, pkg->rel_dir, rlen, (const void *)1);
 
 	g->pkg_count++;
 	free(json);
 	return 0;
 }
 
-static void ws_expand_segments(hw_ws_graph *g, const char *base_abs, const char *base_rel, const char *rest) {
+static void ws_expand_segments(hw_ws_graph *g, ws_disc_ctx *ctx, const char *base_abs, const char *base_rel,
+                               const char *rest) {
 	if (!rest || !rest[0]) {
-		if (base_rel[0]) (void)ws_add_pkg_dir(g, base_abs, base_rel);
+		if (base_rel[0]) (void)ws_add_pkg_dir(g, ctx, base_abs, base_rel);
 		return;
 	}
 	while (*rest == '/') rest++;
 	if (!*rest) {
-		if (base_rel[0]) (void)ws_add_pkg_dir(g, base_abs, base_rel);
+		if (base_rel[0]) (void)ws_add_pkg_dir(g, ctx, base_abs, base_rel);
 		return;
 	}
 	const char *slash = strchr(rest, '/');
@@ -480,32 +595,35 @@ static void ws_expand_segments(hw_ws_graph *g, const char *base_abs, const char 
 	seg[slen] = '\0';
 	const char *next_rest = slash ? slash + 1 : "";
 
-	if (strchr(seg, '*') == NULL) {
+	if (memchr(seg, '*', slen) == NULL) {
 		char child_abs[PATH_MAX], child_rel[PATH_MAX];
 		snprintf(child_abs, sizeof(child_abs), "%s/%s", base_abs, seg);
 		if (base_rel[0])
 			snprintf(child_rel, sizeof(child_rel), "%s/%s", base_rel, seg);
 		else
 			snprintf(child_rel, sizeof(child_rel), "%s", seg);
-		if (ws_is_dir(child_abs)) ws_expand_segments(g, child_abs, child_rel, next_rest);
+		if (ws_is_dir(child_abs)) ws_expand_segments(g, ctx, child_abs, child_rel, next_rest);
 		return;
 	}
 
+	int match_all = (slen == 1 && seg[0] == '*');
 	DIR *d = opendir(base_abs);
 	if (!d) return;
 	struct dirent *ent;
 	while ((ent = readdir(d)) != NULL) {
 		const char *n = ent->d_name;
 		if (n[0] == '.' || strcmp(n, "node_modules") == 0) continue;
-		if (!ws_glob_match(seg, n)) continue;
+		/* Skip non-directories via d_type without invoking stat(). */
+		if (ent->d_type != DT_UNKNOWN && ent->d_type != DT_LNK && ent->d_type != DT_DIR) continue;
+		if (!match_all && !ws_glob_match(seg, n)) continue;
 		char child_abs[PATH_MAX], child_rel[PATH_MAX];
 		snprintf(child_abs, sizeof(child_abs), "%s/%s", base_abs, n);
-		if (!ws_is_dir(child_abs)) continue;
+		if (ent->d_type != DT_DIR && !ws_is_dir(child_abs)) continue;
 		if (base_rel[0])
 			snprintf(child_rel, sizeof(child_rel), "%s/%s", base_rel, n);
 		else
 			snprintf(child_rel, sizeof(child_rel), "%s", n);
-		ws_expand_segments(g, child_abs, child_rel, next_rest);
+		ws_expand_segments(g, ctx, child_abs, child_rel, next_rest);
 	}
 	closedir(d);
 }
@@ -544,10 +662,20 @@ int hw_ws_discover(const char *root_dir, hw_ws_graph *out) {
 		free(yaml);
 	}
 
+	ws_disc_ctx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	for (size_t i = 0; i < out->pattern_count; i++) {
+		if (out->patterns[i][0] == '!') {
+			ctx.has_negation = 1;
+			break;
+		}
+	}
+
 	for (size_t i = 0; i < out->pattern_count; i++) {
 		if (out->patterns[i][0] == '!') continue;
-		ws_expand_segments(out, out->root_dir, "", out->patterns[i]);
+		ws_expand_segments(out, &ctx, out->root_dir, "", out->patterns[i]);
 	}
+	ws_hmap_free(&ctx.seen_rel);
 
 	if (out->pkg_count > 1) {
 		qsort(out->pkgs, out->pkg_count, sizeof(*out->pkgs), ws_pkg_cmp);
@@ -639,14 +767,20 @@ static int ws_compute_relpath(const char *from_dir, const char *to_dir, char *ou
 	return 0;
 }
 
-static int ws_ensure_symlink(const char *link_path, const char *target_dir) {
+static int ws_ensure_symlink(const char *link_path, const char *target_dir, char *last_parent, size_t last_cap) {
 	/* Ensure parent directory (including @scope dir) exists */
 	char parent[PATH_MAX];
 	snprintf(parent, sizeof(parent), "%s", link_path);
 	char *sl = strrchr(parent, '/');
 	if (!sl) return -1;
 	*sl = '\0';
-	if (ws_mkdir_p(parent) != 0) return -1;
+	size_t plen = (size_t)(sl - parent);
+	if (!(last_parent && last_parent[0] && strcmp(parent, last_parent) == 0)) {
+		if (ws_mkdir_p(parent) != 0) return -1;
+		if (last_parent && plen < last_cap) {
+			memcpy(last_parent, parent, plen + 1);
+		}
+	}
 
 	char rel[PATH_MAX];
 	if (ws_compute_relpath(parent, target_dir, rel, sizeof(rel)) != 0) return -1;
@@ -669,17 +803,24 @@ static int ws_ensure_symlink(const char *link_path, const char *target_dir) {
 	return symlink(rel, link_path) == 0 ? 1 : -1;
 }
 
-static const hw_ws_pkg *ws_find_by_name(const hw_ws_graph *g, const char *name) {
-	for (size_t i = 0; i < g->pkg_count; i++) {
-		if (g->pkgs[i].name && strcmp(g->pkgs[i].name, name) == 0) return &g->pkgs[i];
-	}
-	return NULL;
-}
-
 int hw_ws_link(const hw_ws_graph *g, int *out_linked) {
 	if (out_linked) *out_linked = 0;
 	if (!g || !g->root_dir) return -1;
 	int linked = 0;
+
+	/* Build O(1) name -> hw_ws_pkg* map (first occurrence wins to match linear scan). */
+	ws_hmap by_name;
+	memset(&by_name, 0, sizeof(by_name));
+	for (size_t i = 0; i < g->pkg_count; i++) {
+		const hw_ws_pkg *pkg = &g->pkgs[i];
+		if (!pkg->name || !pkg->name[0]) continue;
+		size_t nlen = strlen(pkg->name);
+		if (ws_hmap_get(&by_name, pkg->name, nlen) == NULL) {
+			(void)ws_hmap_put(&by_name, pkg->name, nlen, pkg);
+		}
+	}
+
+	char last_parent[PATH_MAX] = "";
 
 	/* 1. Link every workspace package under <root>/node_modules/<pkg.name> */
 	for (size_t i = 0; i < g->pkg_count; i++) {
@@ -692,7 +833,7 @@ int hw_ws_link(const hw_ws_graph *g, int *out_linked) {
 		char lp[PATH_MAX];
 		int n = snprintf(lp, sizeof(lp), "%s/node_modules/%s", g->root_dir, pkg->name);
 		if (n < 0 || (size_t)n >= sizeof(lp)) continue;
-		int r = ws_ensure_symlink(lp, pkg->dir);
+		int r = ws_ensure_symlink(lp, pkg->dir, last_parent, sizeof(last_parent));
 		if (r > 0) linked += r;
 	}
 
@@ -700,17 +841,19 @@ int hw_ws_link(const hw_ws_graph *g, int *out_linked) {
 	for (size_t i = 0; i < g->pkg_count; i++) {
 		const hw_ws_pkg *pkg = &g->pkgs[i];
 		for (size_t j = 0; j < pkg->ws_dep_count; j++) {
-			const hw_ws_pkg *dep = ws_find_by_name(g, pkg->ws_deps[j].name);
+			const char *dname = pkg->ws_deps[j].name;
+			const hw_ws_pkg *dep = dname ? (const hw_ws_pkg *)ws_hmap_get(&by_name, dname, strlen(dname)) : NULL;
 			if (!dep) continue;
 			if (!ws_valid_pkg_name(dep->name)) continue;
 			char lp[PATH_MAX];
 			int n = snprintf(lp, sizeof(lp), "%s/node_modules/%s", pkg->dir, dep->name);
 			if (n < 0 || (size_t)n >= sizeof(lp)) continue;
-			int r = ws_ensure_symlink(lp, dep->dir);
+			int r = ws_ensure_symlink(lp, dep->dir, last_parent, sizeof(last_parent));
 			if (r > 0) linked += r;
 		}
 	}
 
+	ws_hmap_free(&by_name);
 	if (out_linked) *out_linked = linked;
 	return 0;
 }
@@ -739,8 +882,13 @@ void hw_ws_print_table(const hw_ws_graph *g, FILE *out) {
 static void ws_fprint_json_str(FILE *out, const char *s) {
 	fputc('"', out);
 	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			unsigned char c = *p;
+		const unsigned char *p = (const unsigned char *)s;
+		while (*p) {
+			const unsigned char *start = p;
+			while (*p && *p != '"' && *p != '\\' && *p >= 0x20) p++;
+			if (p > start) (void)fwrite(start, 1, (size_t)(p - start), out);
+			if (!*p) break;
+			unsigned char c = *p++;
 			if (c == '"')
 				fputs("\\\"", out);
 			else if (c == '\\')
@@ -755,10 +903,8 @@ static void ws_fprint_json_str(FILE *out, const char *s) {
 				fputs("\\r", out);
 			else if (c == '\t')
 				fputs("\\t", out);
-			else if (c < 0x20)
-				fprintf(out, "\\u%04x", (unsigned)c);
 			else
-				fputc((int)c, out);
+				fprintf(out, "\\u%04x", (unsigned)c);
 		}
 	}
 	fputc('"', out);

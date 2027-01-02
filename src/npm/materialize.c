@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +82,7 @@ int hw_hnpm_cas_root(char *out, size_t out_cap) {
 }
 
 static int mkdir_p_at(int root_fd, const char *rel) {
+	if (mkdirat(root_fd, rel, 0755) == 0 || errno == EEXIST) return 0;
 	char tmp[1024];
 	size_t len = strlen(rel);
 	if (len == 0 || len >= sizeof(tmp)) return -1;
@@ -98,6 +100,7 @@ static int mkdir_p_at(int root_fd, const char *rel) {
 }
 
 static int mkdir_p_abs(const char *path) {
+	if (mkdir(path, 0755) == 0 || errno == EEXIST) return 0;
 	char tmp[1024];
 	size_t len = strlen(path);
 	if (len == 0 || len >= sizeof(tmp)) return -1;
@@ -111,6 +114,16 @@ static int mkdir_p_abs(const char *path) {
 		}
 	}
 	return 0;
+}
+
+static inline int is_all_zero_block(const uint8_t *hdr) {
+	uint64_t acc = 0;
+	for (size_t i = 0; i < HNPM_TAR_BLOCK; i += 8) {
+		uint64_t w;
+		memcpy(&w, hdr + i, 8);
+		acc |= w;
+	}
+	return acc == 0;
 }
 
 int hw_hnpm_mat_probe_fs(const char *cas_dir, const char *target_dir, hw_hnpm_mat_probe *out) {
@@ -259,7 +272,8 @@ static const char *normalize_tar_path(const char *raw, const char *strip_prefix,
 	}
 	if (out_len == 0) return NULL;
 	out[out_len] = '\0';
-	if (!is_safe_rel_path(out)) return NULL;
+	/* All bytes (< 0x20, '\\'), empty segments ('//'), and '..' segments were
+	 * already rejected above while building out. */
 	return out;
 }
 
@@ -305,35 +319,159 @@ static int parse_pax_kv(const char *data, size_t len, char **out_path, char **ou
 	return 0;
 }
 
-typedef struct {
-	char **items;
-	size_t count;
+/* Open-addressing hash set backed by chunked arena storage (O(1) lookup, minimal mallocs). */
+#define SEEN_ARENA_BLOCK 16384u
+
+typedef struct seen_arena {
+	struct seen_arena *next;
+	size_t used;
 	size_t cap;
+	char data[];
+} seen_arena;
+
+typedef struct {
+	uint64_t hash;
+	const char *str;
+	uint32_t len;
+} seen_slot;
+
+typedef struct {
+	seen_slot *slots;
+	size_t cap;
+	size_t count;
+	seen_arena *head;
 } seen_set;
 
+static inline uint64_t fnv1a_hash(const char *s, size_t len) {
+	uint64_t h = 14695981039346656037ULL;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (uint64_t)(unsigned char)s[i];
+		h *= 1099511628211ULL;
+	}
+	return h ? h : 1ULL;
+}
+
+static char *seen_arena_dup(seen_set *s, const char *str, size_t len) {
+	size_t need = len + 1;
+	seen_arena *a = s->head;
+	if (!a || a->cap - a->used < need) {
+		size_t bcap = need > SEEN_ARENA_BLOCK ? need : SEEN_ARENA_BLOCK;
+		seen_arena *na = malloc(sizeof(*na) + bcap);
+		if (!na) return NULL;
+		na->next = a;
+		na->used = 0;
+		na->cap = bcap;
+		s->head = na;
+		a = na;
+	}
+	char *dst = a->data + a->used;
+	memcpy(dst, str, len);
+	dst[len] = '\0';
+	a->used += need;
+	return dst;
+}
+
 static void seen_free(seen_set *s) {
-	for (size_t i = 0; i < s->count; i++) free(s->items[i]);
-	free(s->items);
+	free(s->slots);
+	seen_arena *a = s->head;
+	while (a) {
+		seen_arena *next = a->next;
+		free(a);
+		a = next;
+	}
 	memset(s, 0, sizeof(*s));
 }
 
-static int seen_add_unique(seen_set *s, const char *path) {
-	for (size_t i = 0; i < s->count; i++) {
-		if (strcmp(s->items[i], path) == 0) return 1; /* duplicate member */
+static int seen_grow(seen_set *s, size_t ncap) {
+	seen_slot *ns = calloc(ncap, sizeof(*ns));
+	if (!ns) return -1;
+	size_t mask = ncap - 1;
+	for (size_t i = 0; i < s->cap; i++) {
+		if (!s->slots[i].str) continue;
+		size_t idx = (size_t)s->slots[i].hash & mask;
+		while (ns[idx].str) idx = (idx + 1) & mask;
+		ns[idx] = s->slots[i];
 	}
-	if (s->count == s->cap) {
-		size_t ncap = s->cap ? s->cap * 2 : 64;
-		char **ni = realloc(s->items, ncap * sizeof(*s->items));
-		if (!ni) return -1;
-		s->items = ni;
-		s->cap = ncap;
-	}
-	size_t n = strlen(path);
-	char *dup = malloc(n + 1);
-	if (!dup) return -1;
-	memcpy(dup, path, n + 1);
-	s->items[s->count++] = dup;
+	free(s->slots);
+	s->slots = ns;
+	s->cap = ncap;
 	return 0;
+}
+
+static int seen_contains_n(const seen_set *s, const char *path, size_t len) {
+	if (s->cap == 0) return 0;
+	uint64_t h = fnv1a_hash(path, len);
+	size_t mask = s->cap - 1;
+	size_t idx = (size_t)h & mask;
+	while (s->slots[idx].str) {
+		if (s->slots[idx].hash == h && s->slots[idx].len == (uint32_t)len &&
+		    memcmp(s->slots[idx].str, path, len) == 0) {
+			return 1;
+		}
+		idx = (idx + 1) & mask;
+	}
+	return 0;
+}
+
+static int seen_add_unique_n(seen_set *s, const char *path, size_t len) {
+	if ((s->count + 1) * 10 >= s->cap * 7) {
+		size_t ncap = s->cap ? s->cap * 2 : 128;
+		if (seen_grow(s, ncap) != 0) return -1;
+	}
+	uint64_t h = fnv1a_hash(path, len);
+	size_t mask = s->cap - 1;
+	size_t idx = (size_t)h & mask;
+	while (s->slots[idx].str) {
+		if (s->slots[idx].hash == h && s->slots[idx].len == (uint32_t)len &&
+		    memcmp(s->slots[idx].str, path, len) == 0) {
+			return 1; /* duplicate member */
+		}
+		idx = (idx + 1) & mask;
+	}
+	char *dup = seen_arena_dup(s, path, len);
+	if (!dup) return -1;
+	s->slots[idx].hash = h;
+	s->slots[idx].str = dup;
+	s->slots[idx].len = (uint32_t)len;
+	s->count++;
+	return 0;
+}
+
+static int ensure_dir_cached(int root_fd, seen_set *created_dirs, const char *dir, size_t dir_len) {
+	if (dir_len == 0) return 0;
+	if (seen_contains_n(created_dirs, dir, dir_len)) return 0;
+	if (mkdir_p_at(root_fd, dir) != 0) return -1;
+	/* Record dir and every ancestor prefix so subsequent siblings skip mkdirat(). */
+	for (size_t i = 0; i < dir_len; i++) {
+		if (dir[i] == '/') {
+			(void)seen_add_unique_n(created_dirs, dir, i);
+		}
+	}
+	(void)seen_add_unique_n(created_dirs, dir, dir_len);
+	return 0;
+}
+
+static size_t read_tar_raw_name(const uint8_t *hdr, const char *pax_path, char *raw_name, size_t cap) {
+	if (pax_path) {
+		size_t pl = strlen(pax_path);
+		if (pl >= cap) return 0;
+		memcpy(raw_name, pax_path, pl + 1);
+		return pl;
+	}
+	size_t nlen = strnlen((const char *)hdr, 100);
+	size_t plen = strnlen((const char *)(hdr + 345), 155);
+	if (plen == 0) {
+		if (nlen >= cap) return 0;
+		memcpy(raw_name, hdr, nlen);
+		raw_name[nlen] = '\0';
+		return nlen;
+	}
+	if (plen + 1 + nlen >= cap) return 0;
+	memcpy(raw_name, hdr + 345, plen);
+	raw_name[plen] = '/';
+	memcpy(raw_name + plen + 1, hdr, nlen);
+	raw_name[plen + 1 + nlen] = '\0';
+	return plen + 1 + nlen;
 }
 
 static int is_attest_file(const char *norm_path) {
@@ -375,14 +513,7 @@ static void detect_pkg_root_prefix(const uint8_t *tar, size_t tar_len, char *out
 	char *pax_link = NULL;
 	while (off + HNPM_TAR_BLOCK <= tar_len) {
 		const uint8_t *hdr = tar + off;
-		int all_zero = 1;
-		for (size_t i = 0; i < HNPM_TAR_BLOCK; i++) {
-			if (hdr[i] != 0) {
-				all_zero = 0;
-				break;
-			}
-		}
-		if (all_zero) break;
+		if (is_all_zero_block(hdr)) break;
 
 		uint64_t size = 0;
 		if (parse_octal((const char *)(hdr + 124), 12, &size) != 0) {
@@ -408,20 +539,9 @@ static void detect_pkg_root_prefix(const uint8_t *tar, size_t tar_len, char *out
 		}
 
 		char raw_name[512];
-		if (pax_path) {
-			snprintf(raw_name, sizeof(raw_name), "%s", pax_path);
-		} else {
-			char name_buf[101];
-			char prefix_buf[156];
-			memcpy(name_buf, hdr, 100);
-			name_buf[100] = '\0';
-			memcpy(prefix_buf, hdr + 345, 155);
-			prefix_buf[155] = '\0';
-			if (prefix_buf[0] != '\0') {
-				snprintf(raw_name, sizeof(raw_name), "%s/%s", prefix_buf, name_buf);
-			} else {
-				snprintf(raw_name, sizeof(raw_name), "%s", name_buf);
-			}
+		if (read_tar_raw_name(hdr, pax_path, raw_name, sizeof(raw_name)) == 0 && (pax_path || hdr[0] != '\0')) {
+			all_match = 0;
+			break;
 		}
 		free(pax_path);
 		pax_path = NULL;
@@ -490,18 +610,15 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 	size_t members = 0;
 	char *pax_path = NULL;
 	char *pax_link = NULL;
-	seen_set seen = {NULL, 0, 0};
+	seen_set seen = {0};
+	seen_set created_dirs = {0};
+	int last_dir_fd = -1;
+	char last_dir[512] = "";
+	size_t last_dir_len = 0;
 
 	while (off + HNPM_TAR_BLOCK <= tar_len) {
 		const uint8_t *hdr = tar + off;
-		int all_zero = 1;
-		for (size_t i = 0; i < HNPM_TAR_BLOCK; i++) {
-			if (hdr[i] != 0) {
-				all_zero = 0;
-				break;
-			}
-		}
-		if (all_zero) {
+		if (is_all_zero_block(hdr)) {
 			rc = 0;
 			break;
 		}
@@ -528,29 +645,19 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 		if (++members > HNPM_MAX_MEMBERS) goto done;
 
 		char raw_name[512];
-		if (pax_path) {
-			if (snprintf(raw_name, sizeof(raw_name), "%s", pax_path) >= (int)sizeof(raw_name)) goto done;
-		} else {
-			char name_buf[101];
-			char prefix_buf[156];
-			memcpy(name_buf, hdr, 100);
-			name_buf[100] = '\0';
-			memcpy(prefix_buf, hdr + 345, 155);
-			prefix_buf[155] = '\0';
-			if (prefix_buf[0] != '\0') {
-				if (snprintf(raw_name, sizeof(raw_name), "%s/%s", prefix_buf, name_buf) >= (int)sizeof(raw_name))
-					goto done;
-			} else {
-				snprintf(raw_name, sizeof(raw_name), "%s", name_buf);
-			}
+		if (read_tar_raw_name(hdr, pax_path, raw_name, sizeof(raw_name)) == 0 && (pax_path || hdr[0] != '\0')) {
+			goto done;
 		}
 
 		char raw_link[512];
 		if (pax_link) {
-			if (snprintf(raw_link, sizeof(raw_link), "%s", pax_link) >= (int)sizeof(raw_link)) goto done;
+			size_t ll = strlen(pax_link);
+			if (ll >= sizeof(raw_link)) goto done;
+			memcpy(raw_link, pax_link, ll + 1);
 		} else {
-			memcpy(raw_link, hdr + 157, 100);
-			raw_link[100] = '\0';
+			size_t ll = strnlen((const char *)(hdr + 157), 100);
+			memcpy(raw_link, hdr + 157, ll);
+			raw_link[ll] = '\0';
 		}
 
 		free(pax_path);
@@ -573,7 +680,8 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 			goto done;
 		}
 
-		int seen_rc = seen_add_unique(&seen, norm);
+		size_t norm_len = strlen(norm);
+		int seen_rc = seen_add_unique_n(&seen, norm, norm_len);
 		if (seen_rc < 0) goto done;
 		if (seen_rc > 0) {
 			/* Reject conflicting duplicates; allow byte-identical regular files
@@ -610,15 +718,32 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 			goto done;
 		}
 
-		char *slash = strrchr(norm, '/');
+		int parent_fd = root_fd;
+		const char *leaf = norm;
+		char *slash = memrchr(norm, '/', norm_len);
 		if (slash) {
+			size_t dir_len = (size_t)(slash - norm);
 			*slash = '\0';
-			if (mkdir_p_at(root_fd, norm) != 0) goto done;
+			if (ensure_dir_cached(root_fd, &created_dirs, norm, dir_len) != 0) goto done;
+			if (dir_len == last_dir_len && last_dir_fd >= 0 && memcmp(last_dir, norm, dir_len) == 0) {
+				parent_fd = last_dir_fd;
+				leaf = slash + 1;
+			} else {
+				int dfd = openat(root_fd, norm, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+				if (dfd >= 0) {
+					if (last_dir_fd >= 0) close(last_dir_fd);
+					last_dir_fd = dfd;
+					memcpy(last_dir, norm, dir_len + 1);
+					last_dir_len = dir_len;
+					parent_fd = dfd;
+					leaf = slash + 1;
+				}
+			}
 			*slash = '/';
 		}
 
 		if (type == '5') {
-			if (mkdirat(root_fd, norm, 0755) != 0 && errno != EEXIST) goto done;
+			if (ensure_dir_cached(root_fd, &created_dirs, norm, norm_len) != 0) goto done;
 		} else if (type == '\0' || type == '0') {
 			mode_t fmode;
 			if (readonly_mode) {
@@ -626,7 +751,7 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 			} else {
 				fmode = (mode_t)((mode & 0111u) ? 0755u : 0644u);
 			}
-			int fd = openat(root_fd, norm, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, fmode);
+			int fd = openat(parent_fd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, fmode);
 			if (fd < 0) goto done;
 			if (size > 0 && write_all_fd(fd, payload, (size_t)size) != 0) {
 				close(fd);
@@ -638,11 +763,11 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 			char norm_link[512];
 			if (!normalize_tar_path(raw_link, strip_prefix, norm_link, sizeof(norm_link))) goto done;
 			if (!is_safe_link_target(norm, norm_link, 0)) goto done;
-			if (linkat(root_fd, norm_link, root_fd, norm, 0) != 0) goto done;
+			if (linkat(root_fd, norm_link, parent_fd, leaf, 0) != 0) goto done;
 		} else if (type == '2') {
 			if (is_attest_file(norm)) goto done;
 			if (!is_safe_link_target(norm, raw_link, 1)) goto done;
-			if (symlinkat(raw_link, root_fd, norm) != 0) goto done;
+			if (symlinkat(raw_link, parent_fd, leaf) != 0) goto done;
 		} else {
 			/* Reject device nodes ('3','4'), FIFOs ('6'), sockets, and unknown typeflags. */
 			goto done;
@@ -650,8 +775,10 @@ int hw_hnpm_extract_tar_gz(const uint8_t *gz, size_t gz_len, const char *dest_di
 	}
 
 done:
+	if (last_dir_fd >= 0) close(last_dir_fd);
 	free(pax_path);
 	free(pax_link);
+	seen_free(&created_dirs);
 	seen_free(&seen);
 	close(root_fd);
 	free(tar);
@@ -726,21 +853,15 @@ static int read_file_bytes(const char *path, uint8_t **out, size_t *out_len) {
 typedef struct {
 	hw_hnpm_mat_job *jobs;
 	size_t count;
-	size_t next_idx;
-	pthread_mutex_t mu;
+	_Atomic size_t next_idx;
 	const hw_hnpm_mat_probe *probe;
 } mat_pool;
 
 static void *mat_worker(void *arg) {
 	mat_pool *p = (mat_pool *)arg;
 	for (;;) {
-		pthread_mutex_lock(&p->mu);
-		if (p->next_idx >= p->count) {
-			pthread_mutex_unlock(&p->mu);
-			break;
-		}
-		size_t idx = p->next_idx++;
-		pthread_mutex_unlock(&p->mu);
+		size_t idx = atomic_fetch_add_explicit(&p->next_idx, 1, memory_order_relaxed);
+		if (idx >= p->count) break;
 
 		hw_hnpm_mat_job *j = &p->jobs[idx];
 		uint8_t *gz = NULL;
@@ -767,9 +888,8 @@ int hw_hnpm_materialize_batch(hw_hnpm_mat_job *jobs, size_t count, const hw_hnpm
 	mat_pool pool;
 	pool.jobs = jobs;
 	pool.count = count;
-	pool.next_idx = 0;
+	atomic_init(&pool.next_idx, 0);
 	pool.probe = probe;
-	pthread_mutex_init(&pool.mu, NULL);
 
 	if (nworkers == 1) {
 		mat_worker(&pool);
@@ -784,7 +904,6 @@ int hw_hnpm_materialize_batch(hw_hnpm_mat_job *jobs, size_t count, const hw_hnpm
 		for (size_t i = 0; i < spawned; i++) pthread_join(th[i], NULL);
 		if (spawned == 0) mat_worker(&pool);
 	}
-	pthread_mutex_destroy(&pool.mu);
 
 	for (size_t i = 0; i < count; i++) {
 		if (jobs[i].status != 0) return -1;

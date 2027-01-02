@@ -54,6 +54,7 @@ extern void hw_p256_mul_g_pub_avx512ifma(uint64_t x[4], uint64_t y[4], uint64_t 
 extern void hw_p256_mul_shamir_bmi2_adx(void *r, const int8_t w1[257], const int8_t w2[257], int top,
                                         const uint64_t g_table[][8], const uint64_t q_aff[8]);
 extern void hw_p256_mul_var_bmi2_adx(void *r, const int8_t w2[257], int top, const uint64_t q_aff[8]);
+extern void hw_p256_mul_var_ifma2(void *r, const int8_t w2[257], int top, const uint64_t q_aff[8]);
 
 /* 0 = C11 fallback, 1 = BMI2+ADX, 2 = BMI2+ADX+AVX-512F+VL, 3 = +AVX-512IFMA */
 static _Atomic int g_p256_impl = -1;
@@ -3059,7 +3060,7 @@ static void point_mul_shamir_pub(point_jac *r, const u256 u1, const u256 u2, con
 		}
 		point_jac r1, r2;
 		if (u1_zero) {
-			hw_p256_mul_var_bmi2_adx(r, w2, top2, q_aff);
+			hw_p256_mul_var_ifma2(r, w2, top2, q_aff);
 			return;
 		}
 		hw_p256_mul_g_pub_avx512ifma(r1.x, r1.y, r1.z, u1, P256_G_TABLE_IFMA8_W4);
@@ -3067,7 +3068,7 @@ static void point_mul_shamir_pub(point_jac *r, const u256 u1, const u256 u2, con
 			*r = r1;
 			return;
 		}
-		hw_p256_mul_var_bmi2_adx(&r2, w2, top2, q_aff);
+		hw_p256_mul_var_ifma2(&r2, w2, top2, q_aff);
 		point_add_jac_pub(r, &r1, &r2);
 		return;
 	}

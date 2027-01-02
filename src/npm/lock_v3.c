@@ -79,10 +79,6 @@ static char *xstrdup_n(const char *s, size_t n) {
 	return p;
 }
 
-static char *xstrdup(const char *s) {
-	return xstrdup_n(s ? s : "", s ? strlen(s) : 0);
-}
-
 static uint8_t *read_entire_file(const char *path, size_t *out_len) {
 	*out_len = 0;
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -165,15 +161,59 @@ static int lock_push_entry(hw_hnpm_lock *lk, hw_hnpm_lock_entry *e) {
 	return 0;
 }
 
-static const char *infer_name_from_path(const char *path) {
-	const char *marker = "node_modules/";
+static inline int swar_has_json_special(uint64_t w) {
+	/* True if any byte in w is '"', '\\', or < 0x20. */
+	uint64_t q = w ^ 0x2222222222222222ULL;
+	uint64_t b = w ^ 0x5c5c5c5c5c5c5c5cULL;
+	uint64_t has_q = (q - 0x0101010101010101ULL) & ~q & 0x8080808080808080ULL;
+	uint64_t has_b = (b - 0x0101010101010101ULL) & ~b & 0x8080808080808080ULL;
+	uint64_t hi = w & 0x8080808080808080ULL;
+	uint64_t lo = w & 0x7f7f7f7f7f7f7f7fULL;
+	uint64_t has_ctrl = (((lo | 0x8080808080808080ULL) - 0x2020202020202020ULL) ^ 0x8080808080808080ULL) & ~hi &
+	                    0x8080808080808080ULL;
+	return (has_q | has_b | has_ctrl) != 0;
+}
+
+static size_t json_scan_plain_str(const char *s, size_t len, size_t pos) {
+	while (pos + 8 <= len) {
+		uint64_t w;
+		memcpy(&w, s + pos, 8);
+		if (swar_has_json_special(w)) break;
+		pos += 8;
+	}
+	while (pos < len) {
+		unsigned char c = (unsigned char)s[pos];
+		if (c == '"' || c == '\\' || c < 0x20) break;
+		pos++;
+	}
+	return pos;
+}
+
+static const char *infer_name_from_path_n(const char *path, size_t len, size_t *out_len) {
+	static const char marker[] = "node_modules/";
+	const size_t mlen = sizeof(marker) - 1;
 	const char *last = NULL;
 	const char *p = path;
-	while ((p = strstr(p, marker)) != NULL) {
-		last = p + strlen(marker);
-		p = last;
+	size_t rem = len;
+	while (rem >= mlen) {
+		const char *hit = memchr(p, 'n', rem - mlen + 1);
+		if (!hit) break;
+		size_t left = (size_t)(p + rem - hit);
+		if (left >= mlen && memcmp(hit, marker, mlen) == 0) {
+			last = hit + mlen;
+			p = last;
+			rem = left - mlen;
+		} else {
+			p = hit + 1;
+			rem = left - 1;
+		}
 	}
-	return last ? last : path;
+	if (last) {
+		*out_len = (size_t)((path + len) - last);
+		return last;
+	}
+	*out_len = len;
+	return path;
 }
 
 /* ---- Zero-DOM streaming JSON scanner ---- */
@@ -184,100 +224,191 @@ typedef struct {
 	size_t pos;
 } jscan;
 
-static void jskip_ws(jscan *js) {
-	while (js->pos < js->len) {
-		char c = js->s[js->pos];
+static inline void jskip_ws(jscan *js) {
+	const char *s = js->s;
+	size_t pos = js->pos;
+	size_t len = js->len;
+	while (pos < len) {
+		unsigned char c = (unsigned char)s[pos];
+		if (c > ' ') break;
 		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-			js->pos++;
+			pos++;
 		} else {
 			break;
 		}
 	}
+	js->pos = pos;
 }
 
-static int jread_string(jscan *js, char **out, size_t *out_len) {
+/* Skip a JSON string (validating escapes and control chars) with SWAR plain-run scanning. */
+static int jskip_string(jscan *js) {
 	jskip_ws(js);
 	if (js->pos >= js->len || js->s[js->pos] != '"') return -1;
-	js->pos++;
-	size_t cap = 64;
-	size_t n = 0;
-	char *buf = out ? malloc(cap) : NULL;
-	if (out && !buf) return -1;
-
-	while (js->pos < js->len) {
-		unsigned char c = (unsigned char)js->s[js->pos++];
+	size_t pos = js->pos + 1;
+	const char *s = js->s;
+	size_t len = js->len;
+	while (pos < len) {
+		pos = json_scan_plain_str(s, len, pos);
+		if (pos >= len) return -1;
+		unsigned char c = (unsigned char)s[pos++];
 		if (c == '"') {
-			if (out) {
-				buf[n] = '\0';
-				*out = buf;
-			}
-			if (out_len) *out_len = n;
+			js->pos = pos;
 			return 0;
 		}
 		if (c == '\\') {
-			if (js->pos >= js->len) {
+			if (pos >= len) return -1;
+			char esc = s[pos++];
+			switch (esc) {
+			case '"':
+			case '\\':
+			case '/':
+			case 'b':
+			case 'f':
+			case 'n':
+			case 'r':
+			case 't':
+				break;
+			case 'u':
+				if (pos + 4 > len) return -1;
+				pos += 4;
+				break;
+			default:
+				return -1;
+			}
+		} else {
+			return -1;
+		}
+	}
+	return -1;
+}
+
+static int jread_string_unesc(jscan *js, size_t start, size_t plain_end, char **out, size_t *out_len) {
+	size_t n = plain_end - start;
+	size_t cap = n + 64;
+	char *buf = malloc(cap);
+	if (!buf) return -1;
+	if (n > 0) memcpy(buf, js->s + start, n);
+
+	size_t pos = plain_end;
+	const char *s = js->s;
+	size_t len = js->len;
+	while (pos < len) {
+		unsigned char c = (unsigned char)s[pos++];
+		if (c == '"') {
+			buf[n] = '\0';
+			*out = buf;
+			if (out_len) *out_len = n;
+			js->pos = pos;
+			return 0;
+		}
+		if (c == '\\') {
+			if (pos >= len) {
 				free(buf);
 				return -1;
 			}
-			char esc = js->s[js->pos++];
-			unsigned char ch = (unsigned char)esc;
+			char esc = s[pos++];
 			switch (esc) {
 			case '"':
-				ch = '"';
+				c = '"';
 				break;
 			case '\\':
-				ch = '\\';
+				c = '\\';
 				break;
 			case '/':
-				ch = '/';
+				c = '/';
 				break;
 			case 'b':
-				ch = '\b';
+				c = '\b';
 				break;
 			case 'f':
-				ch = '\f';
+				c = '\f';
 				break;
 			case 'n':
-				ch = '\n';
+				c = '\n';
 				break;
 			case 'r':
-				ch = '\r';
+				c = '\r';
 				break;
 			case 't':
-				ch = '\t';
+				c = '\t';
 				break;
 			case 'u':
-				if (js->pos + 4 > js->len) {
+				if (pos + 4 > len) {
 					free(buf);
 					return -1;
 				}
-				js->pos += 4;
-				ch = '?';
+				pos += 4;
+				c = '?';
 				break;
 			default:
 				free(buf);
 				return -1;
 			}
-			c = ch;
 		} else if (c < 0x20) {
 			free(buf);
 			return -1;
 		}
-		if (buf) {
-			if (n + 2 > cap) {
-				size_t ncap = cap * 2;
-				char *nb = realloc(buf, ncap);
-				if (!nb) {
-					free(buf);
-					return -1;
-				}
-				buf = nb;
-				cap = ncap;
+		if (n + 2 > cap) {
+			size_t ncap = cap * 2;
+			char *nb = realloc(buf, ncap);
+			if (!nb) {
+				free(buf);
+				return -1;
 			}
-			buf[n++] = (char)c;
+			buf = nb;
+			cap = ncap;
 		}
+		buf[n++] = (char)c;
 	}
 	free(buf);
+	return -1;
+}
+
+static int jread_string(jscan *js, char **out, size_t *out_len) {
+	if (!out) return jskip_string(js);
+	jskip_ws(js);
+	if (js->pos >= js->len || js->s[js->pos] != '"') return -1;
+	size_t start = js->pos + 1;
+	size_t end = json_scan_plain_str(js->s, js->len, start);
+	if (end >= js->len) return -1;
+	if (js->s[end] == '"') {
+		size_t n = end - start;
+		char *buf = xstrdup_n(js->s + start, n);
+		if (!buf) return -1;
+		*out = buf;
+		if (out_len) *out_len = n;
+		js->pos = end + 1;
+		return 0;
+	}
+	if (js->s[end] == '\\') {
+		return jread_string_unesc(js, start, end, out, out_len);
+	}
+	return -1;
+}
+
+/* Zero-copy slice read: *out_heap is NULL in the unescaped fast path. */
+static int jread_str_slice(jscan *js, const char **out_ptr, size_t *out_len, char **out_heap) {
+	*out_heap = NULL;
+	jskip_ws(js);
+	if (js->pos >= js->len || js->s[js->pos] != '"') return -1;
+	size_t start = js->pos + 1;
+	size_t end = json_scan_plain_str(js->s, js->len, start);
+	if (end >= js->len) return -1;
+	if (js->s[end] == '"') {
+		*out_ptr = js->s + start;
+		*out_len = end - start;
+		js->pos = end + 1;
+		return 0;
+	}
+	if (js->s[end] == '\\') {
+		char *h = NULL;
+		size_t hlen = 0;
+		if (jread_string_unesc(js, start, end, &h, &hlen) != 0) return -1;
+		*out_heap = h;
+		*out_ptr = h;
+		*out_len = hlen;
+		return 0;
+	}
 	return -1;
 }
 
@@ -310,62 +441,100 @@ static int jread_u32(jscan *js, uint32_t *out) {
 
 static int jskip_value(jscan *js, int depth) {
 	if (depth > 64) return -1;
-	jskip_ws(js);
-	if (js->pos >= js->len) return -1;
-	char c = js->s[js->pos];
-	if (c == '"') return jread_string(js, NULL, NULL);
+	const char *s = js->s;
+	size_t len = js->len;
+	size_t pos = js->pos;
+	while (pos < len && (unsigned char)s[pos] <= ' ' &&
+	       (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) {
+		pos++;
+	}
+	if (pos >= len) return -1;
+	char c = s[pos];
+	if (c == '"') {
+		js->pos = pos;
+		return jskip_string(js);
+	}
 	if (c == '{' || c == '[') {
-		char close = (c == '{') ? '}' : ']';
-		js->pos++;
-		jskip_ws(js);
-		if (js->pos < js->len && js->s[js->pos] == close) {
-			js->pos++;
-			return 0;
+		/* Iterative container skip: avoids recursion and struct reloads on big dependency trees. */
+		char stack[64];
+		int sp = 0;
+		stack[sp++] = (c == '{') ? '}' : ']';
+		pos++;
+		while (sp > 0) {
+			while (pos < len) {
+				unsigned char ch = (unsigned char)s[pos];
+				if (ch == '"') {
+					pos++;
+					while (pos < len) {
+						pos = json_scan_plain_str(s, len, pos);
+						if (pos >= len) return -1;
+						unsigned char sc = (unsigned char)s[pos++];
+						if (sc == '"') break;
+						if (sc == '\\') {
+							if (pos >= len) return -1;
+							char esc = s[pos++];
+							if (esc == 'u') {
+								if (pos + 4 > len) return -1;
+								pos += 4;
+							} else if (esc != '"' && esc != '\\' && esc != '/' && esc != 'b' && esc != 'f' &&
+							           esc != 'n' && esc != 'r' && esc != 't') {
+								return -1;
+							}
+						} else {
+							return -1;
+						}
+					}
+					continue;
+				}
+				if (ch == '{') {
+					if (depth + sp >= 64) return -1;
+					stack[sp++] = '}';
+					pos++;
+					continue;
+				}
+				if (ch == '[') {
+					if (depth + sp >= 64) return -1;
+					stack[sp++] = ']';
+					pos++;
+					continue;
+				}
+				if (ch == '}' || ch == ']') {
+					if (stack[--sp] != (char)ch) return -1;
+					pos++;
+					if (sp == 0) break;
+					continue;
+				}
+				pos++;
+			}
+			if (sp > 0) return -1;
 		}
-		for (;;) {
-			if (c == '{') {
-				if (jread_string(js, NULL, NULL) != 0) return -1;
-				jskip_ws(js);
-				if (js->pos >= js->len || js->s[js->pos] != ':') return -1;
-				js->pos++;
-			}
-			if (jskip_value(js, depth + 1) != 0) return -1;
-			jskip_ws(js);
-			if (js->pos >= js->len) return -1;
-			if (js->s[js->pos] == ',') {
-				js->pos++;
-				continue;
-			}
-			if (js->s[js->pos] == close) {
-				js->pos++;
-				return 0;
-			}
-			return -1;
-		}
-	}
-	if (js->pos + 4 <= js->len && memcmp(js->s + js->pos, "true", 4) == 0) {
-		js->pos += 4;
+		js->pos = pos;
 		return 0;
 	}
-	if (js->pos + 5 <= js->len && memcmp(js->s + js->pos, "false", 5) == 0) {
-		js->pos += 5;
+	if (pos + 4 <= len && memcmp(s + pos, "true", 4) == 0) {
+		js->pos = pos + 4;
 		return 0;
 	}
-	if (js->pos + 4 <= js->len && memcmp(js->s + js->pos, "null", 4) == 0) {
-		js->pos += 4;
+	if (pos + 5 <= len && memcmp(s + pos, "false", 5) == 0) {
+		js->pos = pos + 5;
+		return 0;
+	}
+	if (pos + 4 <= len && memcmp(s + pos, "null", 4) == 0) {
+		js->pos = pos + 4;
 		return 0;
 	}
 	if (c == '-' || (c >= '0' && c <= '9')) {
-		if (c == '-') js->pos++;
-		if (js->pos >= js->len || js->s[js->pos] < '0' || js->s[js->pos] > '9') return -1;
-		while (js->pos < js->len) {
-			char d = js->s[js->pos];
+		if (c == '-') pos++;
+		if (pos >= len || s[pos] < '0' || s[pos] > '9') return -1;
+		while (pos < len) {
+			char d = s[pos];
 			if ((d >= '0' && d <= '9') || d == '.' || d == 'e' || d == 'E' || d == '+' || d == '-') {
-				js->pos++;
+				pos++;
 			} else {
 				break;
 			}
 		}
+		js->pos = pos;
 		return 0;
 	}
 	return -1;
@@ -391,7 +560,7 @@ static const char *hnlk_host_cpu(void) {
 #endif
 }
 
-static int jscan_platform_array(jscan *js, const char *host_val, int *matched_out) {
+static int jscan_platform_array(jscan *js, const char *host_val, size_t host_len, int *matched_out) {
 	*matched_out = 1;
 	jskip_ws(js);
 	if (js->pos >= js->len || js->s[js->pos] != '[') {
@@ -409,15 +578,17 @@ static int jscan_platform_array(jscan *js, const char *host_val, int *matched_ou
 	for (;;) {
 		jskip_ws(js);
 		if (js->pos < js->len && js->s[js->pos] == '"') {
-			char *val = NULL;
-			if (jread_string(js, &val, NULL) != 0) return -1;
-			if (val && val[0] == '!') {
-				if (strcmp(val + 1, host_val) == 0) neg_hit = 1;
-			} else if (val && val[0]) {
+			const char *val = NULL;
+			size_t vlen = 0;
+			char *vheap = NULL;
+			if (jread_str_slice(js, &val, &vlen, &vheap) != 0) return -1;
+			if (vlen > 0 && val[0] == '!') {
+				if (vlen - 1 == host_len && memcmp(val + 1, host_val, host_len) == 0) neg_hit = 1;
+			} else if (vlen > 0) {
 				has_pos = 1;
-				if (strcmp(val, host_val) == 0) pos_hit = 1;
+				if (vlen == host_len && memcmp(val, host_val, host_len) == 0) pos_hit = 1;
 			}
-			free(val);
+			free(vheap);
 		} else {
 			if (jskip_value(js, 2) != 0) return -1;
 		}
@@ -448,99 +619,108 @@ static int jscan_package_obj(jscan *js, hw_hnpm_lock_entry *e) {
 		js->pos++;
 		return 0;
 	}
+	const char *host_os = hnlk_host_os();
+	const size_t host_os_len = strlen(host_os);
+	const char *host_cpu = hnlk_host_cpu();
+	const size_t host_cpu_len = strlen(host_cpu);
 	for (;;) {
-		char *k = NULL;
-		if (jread_string(js, &k, NULL) != 0) return -1;
+		const char *k = NULL;
+		size_t klen = 0;
+		char *kheap = NULL;
+		if (jread_str_slice(js, &k, &klen, &kheap) != 0) return -1;
 		jskip_ws(js);
 		if (js->pos >= js->len || js->s[js->pos] != ':') {
-			free(k);
+			free(kheap);
 			return -1;
 		}
 		js->pos++;
-		if (strcmp(k, "version") == 0) {
-			free(e->version);
-			e->version = NULL;
-			if (jread_string(js, &e->version, NULL) != 0) {
-				free(k);
-				return -1;
+		int rc = 0;
+		switch (klen) {
+		case 2:
+			if (memcmp(k, "os", 2) == 0) {
+				int matched = 1;
+				rc = jscan_platform_array(js, host_os, host_os_len, &matched);
+				if (rc == 0 && !matched) e->flags |= HNLK_FLAG_PLATFORM_SKIP;
+			} else {
+				rc = jskip_value(js, 1);
 			}
-		} else if (strcmp(k, "name") == 0) {
-			free(e->name);
-			e->name = NULL;
-			if (jread_string(js, &e->name, NULL) != 0) {
-				free(k);
-				return -1;
+			break;
+		case 3:
+			if (memcmp(k, "dev", 3) == 0) {
+				int b = 0;
+				rc = jread_bool(js, &b);
+				if (rc == 0 && b) e->flags |= HNLK_FLAG_DEV;
+			} else if (memcmp(k, "cpu", 3) == 0) {
+				int matched = 1;
+				rc = jscan_platform_array(js, host_cpu, host_cpu_len, &matched);
+				if (rc == 0 && !matched) e->flags |= HNLK_FLAG_PLATFORM_SKIP;
+			} else {
+				rc = jskip_value(js, 1);
 			}
-		} else if (strcmp(k, "resolved") == 0) {
-			free(e->resolved);
-			e->resolved = NULL;
-			if (jread_string(js, &e->resolved, NULL) != 0) {
-				free(k);
-				return -1;
+			break;
+		case 4:
+			if (memcmp(k, "name", 4) == 0) {
+				free(e->name);
+				e->name = NULL;
+				rc = jread_string(js, &e->name, NULL);
+			} else if (memcmp(k, "peer", 4) == 0) {
+				int b = 0;
+				rc = jread_bool(js, &b);
+				if (rc == 0 && b) e->flags |= HNLK_FLAG_PEER;
+			} else if (memcmp(k, "link", 4) == 0) {
+				int b = 0;
+				rc = jread_bool(js, &b);
+				if (rc == 0 && b) e->flags |= HNLK_FLAG_LINK;
+			} else {
+				rc = jskip_value(js, 1);
 			}
-		} else if (strcmp(k, "integrity") == 0) {
-			free(e->integrity);
-			e->integrity = NULL;
-			if (jread_string(js, &e->integrity, NULL) != 0) {
-				free(k);
-				return -1;
+			break;
+		case 7:
+			if (memcmp(k, "version", 7) == 0) {
+				free(e->version);
+				e->version = NULL;
+				rc = jread_string(js, &e->version, NULL);
+			} else {
+				rc = jskip_value(js, 1);
 			}
-		} else if (strcmp(k, "dev") == 0) {
-			int b = 0;
-			if (jread_bool(js, &b) != 0) {
-				free(k);
-				return -1;
+			break;
+		case 8:
+			if (memcmp(k, "resolved", 8) == 0) {
+				free(e->resolved);
+				e->resolved = NULL;
+				rc = jread_string(js, &e->resolved, NULL);
+			} else if (memcmp(k, "optional", 8) == 0) {
+				int b = 0;
+				rc = jread_bool(js, &b);
+				if (rc == 0 && b) e->flags |= HNLK_FLAG_OPTIONAL;
+			} else {
+				rc = jskip_value(js, 1);
 			}
-			if (b) e->flags |= HNLK_FLAG_DEV;
-		} else if (strcmp(k, "optional") == 0) {
-			int b = 0;
-			if (jread_bool(js, &b) != 0) {
-				free(k);
-				return -1;
+			break;
+		case 9:
+			if (memcmp(k, "integrity", 9) == 0) {
+				free(e->integrity);
+				e->integrity = NULL;
+				rc = jread_string(js, &e->integrity, NULL);
+			} else {
+				rc = jskip_value(js, 1);
 			}
-			if (b) e->flags |= HNLK_FLAG_OPTIONAL;
-		} else if (strcmp(k, "peer") == 0) {
-			int b = 0;
-			if (jread_bool(js, &b) != 0) {
-				free(k);
-				return -1;
+			break;
+		case 16:
+			if (memcmp(k, "hasInstallScript", 16) == 0) {
+				int b = 0;
+				rc = jread_bool(js, &b);
+				if (rc == 0 && b) e->flags |= HNLK_FLAG_HAS_SCRIPT;
+			} else {
+				rc = jskip_value(js, 1);
 			}
-			if (b) e->flags |= HNLK_FLAG_PEER;
-		} else if (strcmp(k, "hasInstallScript") == 0) {
-			int b = 0;
-			if (jread_bool(js, &b) != 0) {
-				free(k);
-				return -1;
-			}
-			if (b) e->flags |= HNLK_FLAG_HAS_SCRIPT;
-		} else if (strcmp(k, "link") == 0) {
-			int b = 0;
-			if (jread_bool(js, &b) != 0) {
-				free(k);
-				return -1;
-			}
-			if (b) e->flags |= HNLK_FLAG_LINK;
-		} else if (strcmp(k, "os") == 0) {
-			int matched = 1;
-			if (jscan_platform_array(js, hnlk_host_os(), &matched) != 0) {
-				free(k);
-				return -1;
-			}
-			if (!matched) e->flags |= HNLK_FLAG_PLATFORM_SKIP;
-		} else if (strcmp(k, "cpu") == 0) {
-			int matched = 1;
-			if (jscan_platform_array(js, hnlk_host_cpu(), &matched) != 0) {
-				free(k);
-				return -1;
-			}
-			if (!matched) e->flags |= HNLK_FLAG_PLATFORM_SKIP;
-		} else {
-			if (jskip_value(js, 1) != 0) {
-				free(k);
-				return -1;
-			}
+			break;
+		default:
+			rc = jskip_value(js, 1);
+			break;
 		}
-		free(k);
+		free(kheap);
+		if (rc != 0) return -1;
 		jskip_ws(js);
 		if (js->pos >= js->len) return -1;
 		if (js->s[js->pos] == ',') {
@@ -555,10 +735,14 @@ static int jscan_package_obj(jscan *js, hw_hnpm_lock_entry *e) {
 	}
 }
 
-int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out) {
+static int lock_scan_buf_impl(const char *json, size_t len, const uint8_t *precomputed_sha, hw_hnpm_lock *out) {
 	if (!json || !out) return -1;
 	memset(out, 0, sizeof(*out));
-	hw_sha256(json, len, out->lock_sha256);
+	if (precomputed_sha) {
+		memcpy(out->lock_sha256, precomputed_sha, HW_SHA256_LEN);
+	} else {
+		hw_sha256(json, len, out->lock_sha256);
+	}
 
 	jscan js = {json, len, 0};
 	jskip_ws(&js);
@@ -568,38 +752,40 @@ int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out) {
 	if (js.pos < js.len && js.s[js.pos] == '}') return 0;
 
 	for (;;) {
-		char *k = NULL;
-		if (jread_string(&js, &k, NULL) != 0) goto fail;
+		const char *k = NULL;
+		size_t klen = 0;
+		char *kheap = NULL;
+		if (jread_str_slice(&js, &k, &klen, &kheap) != 0) goto fail;
 		jskip_ws(&js);
 		if (js.pos >= js.len || js.s[js.pos] != ':') {
-			free(k);
+			free(kheap);
 			goto fail;
 		}
 		js.pos++;
 
-		if (strcmp(k, "name") == 0) {
+		if (klen == 4 && memcmp(k, "name", 4) == 0) {
 			free(out->root_name);
 			out->root_name = NULL;
 			if (jread_string(&js, &out->root_name, NULL) != 0) {
-				free(k);
+				free(kheap);
 				goto fail;
 			}
-		} else if (strcmp(k, "version") == 0) {
+		} else if (klen == 7 && memcmp(k, "version", 7) == 0) {
 			free(out->root_version);
 			out->root_version = NULL;
 			if (jread_string(&js, &out->root_version, NULL) != 0) {
-				free(k);
+				free(kheap);
 				goto fail;
 			}
-		} else if (strcmp(k, "lockfileVersion") == 0) {
+		} else if (klen == 15 && memcmp(k, "lockfileVersion", 15) == 0) {
 			if (jread_u32(&js, &out->lockfile_version) != 0) {
-				free(k);
+				free(kheap);
 				goto fail;
 			}
-		} else if (strcmp(k, "packages") == 0) {
+		} else if (klen == 8 && memcmp(k, "packages", 8) == 0) {
 			jskip_ws(&js);
 			if (js.pos >= js.len || js.s[js.pos] != '{') {
-				free(k);
+				free(kheap);
 				goto fail;
 			}
 			js.pos++;
@@ -609,14 +795,15 @@ int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out) {
 			} else {
 				for (;;) {
 					char *pkg_path = NULL;
-					if (jread_string(&js, &pkg_path, NULL) != 0) {
-						free(k);
+					size_t pkg_path_len = 0;
+					if (jread_string(&js, &pkg_path, &pkg_path_len) != 0) {
+						free(kheap);
 						goto fail;
 					}
 					jskip_ws(&js);
 					if (js.pos >= js.len || js.s[js.pos] != ':') {
 						free(pkg_path);
-						free(k);
+						free(kheap);
 						goto fail;
 					}
 					js.pos++;
@@ -630,24 +817,26 @@ int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out) {
 						free(e.version);
 						free(e.resolved);
 						free(e.integrity);
-						free(k);
+						free(kheap);
 						goto fail;
 					}
-					if (!e.name && e.path[0] != '\0') {
-						e.name = xstrdup(infer_name_from_path(e.path));
-					}
-					if (e.path[0] != '\0') {
-						if (!e.name) e.name = xstrdup("");
-						if (!e.version) e.version = xstrdup("");
-						if (!e.resolved) e.resolved = xstrdup("");
-						if (!e.integrity) e.integrity = xstrdup("");
+					if (pkg_path_len > 0) {
+						if (!e.name) {
+							size_t nlen = 0;
+							const char *inferred = infer_name_from_path_n(e.path, pkg_path_len, &nlen);
+							e.name = xstrdup_n(inferred, nlen);
+						}
+						if (!e.name) e.name = xstrdup_n("", 0);
+						if (!e.version) e.version = xstrdup_n("", 0);
+						if (!e.resolved) e.resolved = xstrdup_n("", 0);
+						if (!e.integrity) e.integrity = xstrdup_n("", 0);
 						if (lock_push_entry(out, &e) != 0) {
 							free(e.path);
 							free(e.name);
 							free(e.version);
 							free(e.resolved);
 							free(e.integrity);
-							free(k);
+							free(kheap);
 							goto fail;
 						}
 					} else {
@@ -659,7 +848,7 @@ int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out) {
 					}
 					jskip_ws(&js);
 					if (js.pos >= js.len) {
-						free(k);
+						free(kheap);
 						goto fail;
 					}
 					if (js.s[js.pos] == ',') {
@@ -670,17 +859,17 @@ int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out) {
 						js.pos++;
 						break;
 					}
-					free(k);
+					free(kheap);
 					goto fail;
 				}
 			}
 		} else {
 			if (jskip_value(&js, 1) != 0) {
-				free(k);
+				free(kheap);
 				goto fail;
 			}
 		}
-		free(k);
+		free(kheap);
 		jskip_ws(&js);
 		if (js.pos >= js.len) goto fail;
 		if (js.s[js.pos] == ',') {
@@ -699,12 +888,16 @@ fail:
 	return -1;
 }
 
+int hw_hnpm_lock_scan_buf(const char *json, size_t len, hw_hnpm_lock *out) {
+	return lock_scan_buf_impl(json, len, NULL, out);
+}
+
 int hw_hnpm_lock_scan_file(const char *lock_path, const char *pkg_path, hw_hnpm_lock *out) {
 	if (!lock_path || !out) return -1;
 	size_t len = 0;
 	uint8_t *buf = read_entire_file(lock_path, &len);
 	if (!buf) return -1;
-	int rc = hw_hnpm_lock_scan_buf((const char *)buf, len, out);
+	int rc = lock_scan_buf_impl((const char *)buf, len, NULL, out);
 	free(buf);
 	if (rc != 0) return -1;
 	(void)sha256_file_or_empty(pkg_path, out->pkg_sha256);
@@ -727,54 +920,107 @@ static int write_all(int fd, const void *buf, size_t len) {
 	return 0;
 }
 
-static int write_str_field(int fd, const char *s) {
-	size_t n = s ? strlen(s) : 0;
-	if (n > 0xffffffffu) return -1;
-	uint8_t lenbuf[4];
-	wr_le32(lenbuf, (uint32_t)n);
-	if (write_all(fd, lenbuf, 4) != 0) return -1;
-	if (n > 0 && write_all(fd, s, n) != 0) return -1;
-	return 0;
+static uint8_t *pack_str_field(uint8_t *dst, const char *s, size_t n) {
+	wr_le32(dst, (uint32_t)n);
+	dst += 4;
+	if (n > 0) {
+		memcpy(dst, s, n);
+		dst += n;
+	}
+	return dst;
 }
 
 int hw_hnpm_lock_write_bin(const char *bin_path, const hw_hnpm_lock *lk) {
 	if (!bin_path || !lk) return -1;
-	char tmp[1024];
-	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", bin_path, (long)getpid());
-	if (tn < 0 || (size_t)tn >= sizeof(tmp)) return -1;
+	if (lk->count > 0xffffffffu) return -1;
 
-	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-	if (fd < 0) return -1;
+	/* Compute exact serialized size so we allocate once and issue a single write(). */
+	size_t rn_len = lk->root_name ? strlen(lk->root_name) : 0;
+	size_t rv_len = lk->root_version ? strlen(lk->root_version) : 0;
+	if (rn_len > 0xffffffffu || rv_len > 0xffffffffu) return -1;
 
-	/* 64-byte header: hw_sha256(package-lock.json) || hw_sha256(package.json) */
-	uint8_t hdr[HNLK_HDR_LEN];
-	memcpy(hdr, lk->lock_sha256, HW_SHA256_LEN);
-	memcpy(hdr + HW_SHA256_LEN, lk->pkg_sha256, HW_SHA256_LEN);
-	if (write_all(fd, hdr, sizeof(hdr)) != 0) goto fail;
+	size_t total = HNLK_HDR_LEN + 16 + 4 + rn_len + 4 + rv_len;
+	size_t *lens = NULL;
+	if (lk->count > 0) {
+		if (lk->count > SIZE_MAX / (5 * sizeof(size_t))) return -1;
+		lens = malloc(lk->count * 5 * sizeof(size_t));
+		if (!lens) return -1;
+		for (size_t i = 0; i < lk->count; i++) {
+			const hw_hnpm_lock_entry *e = &lk->entries[i];
+			size_t l0 = e->path ? strlen(e->path) : 0;
+			size_t l1 = e->name ? strlen(e->name) : 0;
+			size_t l2 = e->version ? strlen(e->version) : 0;
+			size_t l3 = e->resolved ? strlen(e->resolved) : 0;
+			size_t l4 = e->integrity ? strlen(e->integrity) : 0;
+			if ((l0 | l1 | l2 | l3 | l4) > 0xffffffffu) {
+				free(lens);
+				return -1;
+			}
+			lens[i * 5 + 0] = l0;
+			lens[i * 5 + 1] = l1;
+			lens[i * 5 + 2] = l2;
+			lens[i * 5 + 3] = l3;
+			lens[i * 5 + 4] = l4;
+			size_t add = 24 + l0 + l1 + l2 + l3 + l4;
+			if (total > SIZE_MAX - add) {
+				free(lens);
+				return -1;
+			}
+			total += add;
+		}
+	}
 
-	uint8_t meta[16];
-	memcpy(meta, HNLK_MAGIC, 4);
-	wr_le32(meta + 4, HNLK_VERSION);
-	wr_le32(meta + 8, (uint32_t)lk->count);
-	wr_le32(meta + 12, lk->lockfile_version);
-	if (write_all(fd, meta, sizeof(meta)) != 0) goto fail;
+	uint8_t *buf = malloc(total);
+	if (!buf) {
+		free(lens);
+		return -1;
+	}
+	uint8_t *p = buf;
+	memcpy(p, lk->lock_sha256, HW_SHA256_LEN);
+	p += HW_SHA256_LEN;
+	memcpy(p, lk->pkg_sha256, HW_SHA256_LEN);
+	p += HW_SHA256_LEN;
 
-	if (write_str_field(fd, lk->root_name) != 0) goto fail;
-	if (write_str_field(fd, lk->root_version) != 0) goto fail;
+	memcpy(p, HNLK_MAGIC, 4);
+	wr_le32(p + 4, HNLK_VERSION);
+	wr_le32(p + 8, (uint32_t)lk->count);
+	wr_le32(p + 12, lk->lockfile_version);
+	p += 16;
+
+	p = pack_str_field(p, lk->root_name, rn_len);
+	p = pack_str_field(p, lk->root_version, rv_len);
 
 	for (size_t i = 0; i < lk->count; i++) {
 		const hw_hnpm_lock_entry *e = &lk->entries[i];
-		uint8_t fbuf[4];
-		wr_le32(fbuf, e->flags);
-		if (write_all(fd, fbuf, 4) != 0) goto fail;
-		if (write_str_field(fd, e->path) != 0) goto fail;
-		if (write_str_field(fd, e->name) != 0) goto fail;
-		if (write_str_field(fd, e->version) != 0) goto fail;
-		if (write_str_field(fd, e->resolved) != 0) goto fail;
-		if (write_str_field(fd, e->integrity) != 0) goto fail;
+		wr_le32(p, e->flags);
+		p += 4;
+		p = pack_str_field(p, e->path, lens[i * 5 + 0]);
+		p = pack_str_field(p, e->name, lens[i * 5 + 1]);
+		p = pack_str_field(p, e->version, lens[i * 5 + 2]);
+		p = pack_str_field(p, e->resolved, lens[i * 5 + 3]);
+		p = pack_str_field(p, e->integrity, lens[i * 5 + 4]);
+	}
+	free(lens);
+
+	char tmp[1024];
+	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", bin_path, (long)getpid());
+	if (tn < 0 || (size_t)tn >= sizeof(tmp)) {
+		free(buf);
+		return -1;
 	}
 
-	if (fsync(fd) != 0) goto fail;
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		free(buf);
+		return -1;
+	}
+	int rc = write_all(fd, buf, total);
+	free(buf);
+	if (rc != 0 || fsync(fd) != 0) {
+		close(fd);
+		unlink(tmp);
+		return -1;
+	}
 	if (close(fd) != 0) {
 		unlink(tmp);
 		return -1;
@@ -784,11 +1030,6 @@ int hw_hnpm_lock_write_bin(const char *bin_path, const hw_hnpm_lock *lk) {
 		return -1;
 	}
 	return 0;
-
-fail:
-	close(fd);
-	unlink(tmp);
-	return -1;
 }
 
 static int read_str_field(const uint8_t *buf, size_t len, size_t *off, char **out) {
@@ -813,10 +1054,14 @@ int hw_hnpm_lock_read_bin(const char *bin_path, const uint8_t lock_sha[HW_SHA256
 	if (len < HNLK_HDR_LEN + 16) goto fail;
 
 	/* Verify 64-byte header hashes (auto-invalidate on any byte drift). */
-	uint8_t diff = 0;
-	for (size_t i = 0; i < HW_SHA256_LEN; i++) {
-		diff |= (uint8_t)(buf[i] ^ lock_sha[i]);
-		diff |= (uint8_t)(buf[HW_SHA256_LEN + i] ^ pkg_sha[i]);
+	uint64_t diff = 0;
+	for (size_t i = 0; i < HW_SHA256_LEN; i += 8) {
+		uint64_t a, b, c, d;
+		memcpy(&a, buf + i, 8);
+		memcpy(&b, lock_sha + i, 8);
+		memcpy(&c, buf + HW_SHA256_LEN + i, 8);
+		memcpy(&d, pkg_sha + i, 8);
+		diff |= (a ^ b) | (c ^ d);
 	}
 	if (diff != 0) goto fail;
 
@@ -833,30 +1078,25 @@ int hw_hnpm_lock_read_bin(const char *bin_path, const uint8_t lock_sha[HW_SHA256
 	if (read_str_field(buf, len, &off, &out->root_name) != 0) goto fail;
 	if (read_str_field(buf, len, &off, &out->root_version) != 0) goto fail;
 
+	if (count > 0) {
+		if ((size_t)count > (len - off) / 24) goto fail;
+		out->entries = calloc(count, sizeof(*out->entries));
+		if (!out->entries) goto fail;
+		out->cap = count;
+	}
+
 	for (uint32_t i = 0; i < count; i++) {
 		if (off > len || len - off < 4) goto fail;
-		hw_hnpm_lock_entry e;
-		memset(&e, 0, sizeof(e));
-		e.flags = rd_le32(buf + off);
+		hw_hnpm_lock_entry *e = &out->entries[i];
+		e->flags = rd_le32(buf + off);
 		off += 4;
-		if (read_str_field(buf, len, &off, &e.path) != 0 || read_str_field(buf, len, &off, &e.name) != 0 ||
-		    read_str_field(buf, len, &off, &e.version) != 0 || read_str_field(buf, len, &off, &e.resolved) != 0 ||
-		    read_str_field(buf, len, &off, &e.integrity) != 0) {
-			free(e.path);
-			free(e.name);
-			free(e.version);
-			free(e.resolved);
-			free(e.integrity);
+		if (read_str_field(buf, len, &off, &e->path) != 0 || read_str_field(buf, len, &off, &e->name) != 0 ||
+		    read_str_field(buf, len, &off, &e->version) != 0 || read_str_field(buf, len, &off, &e->resolved) != 0 ||
+		    read_str_field(buf, len, &off, &e->integrity) != 0) {
+			out->count = i + 1;
 			goto fail;
 		}
-		if (lock_push_entry(out, &e) != 0) {
-			free(e.path);
-			free(e.name);
-			free(e.version);
-			free(e.resolved);
-			free(e.integrity);
-			goto fail;
-		}
+		out->count = i + 1;
 	}
 
 	free(buf);
@@ -873,129 +1113,210 @@ int hw_hnpm_lock_load_cached(const char *lock_path, const char *pkg_path, const 
 	if (out_cache_hit) *out_cache_hit = 0;
 	if (!lock_path || !out) return -1;
 
+	/* Read and hash package-lock.json once; reuse buffer + SHA on cache miss. */
+	size_t lock_len = 0;
+	uint8_t *lock_buf = read_entire_file(lock_path, &lock_len);
+	if (!lock_buf) return -1;
+
 	uint8_t lock_sha[HW_SHA256_LEN];
 	uint8_t pkg_sha[HW_SHA256_LEN];
-	if (sha256_file_or_empty(lock_path, lock_sha) != 0) return -1;
+	hw_sha256(lock_buf, lock_len, lock_sha);
 	(void)sha256_file_or_empty(pkg_path, pkg_sha);
 
 	if (bin_path && hw_hnpm_lock_read_bin(bin_path, lock_sha, pkg_sha, out) == 0) {
+		free(lock_buf);
 		if (out_cache_hit) *out_cache_hit = 1;
 		return 0;
 	}
-	if (hw_hnpm_lock_scan_file(lock_path, pkg_path, out) != 0) return -1;
+	int rc = lock_scan_buf_impl((const char *)lock_buf, lock_len, lock_sha, out);
+	free(lock_buf);
+	if (rc != 0) return -1;
+	memcpy(out->pkg_sha256, pkg_sha, HW_SHA256_LEN);
 	if (bin_path) (void)hw_hnpm_lock_write_bin(bin_path, out);
 	return 0;
 }
 
 /* ---- Canonical package-lock.json v3 writer ---- */
 
-static void fput_json_escaped(FILE *f, const char *s) {
-	fputc('"', f);
-	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			switch (*p) {
-			case '"':
-				fputs("\\\"", f);
-				break;
-			case '\\':
-				fputs("\\\\", f);
-				break;
-			case '\b':
-				fputs("\\b", f);
-				break;
-			case '\f':
-				fputs("\\f", f);
-				break;
-			case '\n':
-				fputs("\\n", f);
-				break;
-			case '\r':
-				fputs("\\r", f);
-				break;
-			case '\t':
-				fputs("\\t", f);
-				break;
-			default:
-				if (*p < 0x20) {
-					fprintf(f, "\\u%04x", (unsigned)*p);
-				} else {
-					fputc((int)*p, f);
-				}
-				break;
-			}
-		}
+typedef struct {
+	char *data;
+	size_t len;
+	size_t cap;
+	int err;
+} v3_buf;
+
+static int v3_reserve(v3_buf *b, size_t add) {
+	if (b->err) return -1;
+	if (add > SIZE_MAX - b->len - 1) {
+		b->err = 1;
+		return -1;
 	}
-	fputc('"', f);
+	size_t need = b->len + add + 1;
+	if (need <= b->cap) return 0;
+	size_t ncap = b->cap ? b->cap * 2 : 4096;
+	while (ncap < need) {
+		if (ncap > SIZE_MAX / 2) {
+			ncap = need;
+			break;
+		}
+		ncap *= 2;
+	}
+	char *p = realloc(b->data, ncap);
+	if (!p) {
+		b->err = 1;
+		return -1;
+	}
+	b->data = p;
+	b->cap = ncap;
+	return 0;
 }
 
-static int cmp_entry_path(const void *a, const void *b) {
-	const hw_hnpm_lock_entry *ea = (const hw_hnpm_lock_entry *)a;
-	const hw_hnpm_lock_entry *eb = (const hw_hnpm_lock_entry *)b;
+static inline void v3_append(v3_buf *b, const char *s, size_t n) {
+	if (v3_reserve(b, n) != 0) return;
+	memcpy(b->data + b->len, s, n);
+	b->len += n;
+}
+
+static void v3_json_escaped(v3_buf *b, const char *s) {
+	if (!s || !s[0]) {
+		v3_append(b, "\"\"", 2);
+		return;
+	}
+	size_t slen = strlen(s);
+	/* Fast path: reserve assuming no escapes + quotes, scan plain runs with SWAR. */
+	if (v3_reserve(b, slen + 2) != 0) return;
+	b->data[b->len++] = '"';
+	size_t i = 0;
+	while (i < slen) {
+		size_t start = i;
+		i = json_scan_plain_str(s, slen, i);
+		if (i > start) {
+			size_t run = i - start;
+			if (v3_reserve(b, run + 1) != 0) return;
+			memcpy(b->data + b->len, s + start, run);
+			b->len += run;
+		}
+		if (i >= slen) break;
+		unsigned char c = (unsigned char)s[i++];
+		switch (c) {
+		case '"':
+			v3_append(b, "\\\"", 2);
+			break;
+		case '\\':
+			v3_append(b, "\\\\", 2);
+			break;
+		case '\b':
+			v3_append(b, "\\b", 2);
+			break;
+		case '\f':
+			v3_append(b, "\\f", 2);
+			break;
+		case '\n':
+			v3_append(b, "\\n", 2);
+			break;
+		case '\r':
+			v3_append(b, "\\r", 2);
+			break;
+		case '\t':
+			v3_append(b, "\\t", 2);
+			break;
+		default: {
+			static const char hex[] = "0123456789abcdef";
+			char esc[6] = {'\\', 'u', '0', '0', hex[(c >> 4) & 0xfu], hex[c & 0xfu]};
+			v3_append(b, esc, 6);
+			break;
+		}
+		}
+	}
+	v3_append(b, "\"", 1);
+}
+
+static int cmp_entry_ptr_path(const void *a, const void *b) {
+	const hw_hnpm_lock_entry *ea = *(const hw_hnpm_lock_entry *const *)a;
+	const hw_hnpm_lock_entry *eb = *(const hw_hnpm_lock_entry *const *)b;
 	return strcmp(ea->path ? ea->path : "", eb->path ? eb->path : "");
 }
 
 int hw_hnpm_lock_write_v3(const char *lock_path, const hw_hnpm_lock *lk) {
 	if (!lock_path || !lk) return -1;
 	const hw_hnpm_lock_entry **sorted = NULL;
-	hw_hnpm_lock_entry *copy = NULL;
 	if (lk->count > 0) {
-		copy = malloc(lk->count * sizeof(*copy));
-		if (!copy) return -1;
-		memcpy(copy, lk->entries, lk->count * sizeof(*copy));
-		qsort(copy, lk->count, sizeof(*copy), cmp_entry_path);
+		sorted = malloc(lk->count * sizeof(*sorted));
+		if (!sorted) return -1;
+		for (size_t i = 0; i < lk->count; i++) sorted[i] = &lk->entries[i];
+		qsort(sorted, lk->count, sizeof(*sorted), cmp_entry_ptr_path);
 	}
-	(void)sorted;
+
+	v3_buf b = {0};
+	size_t est = 256 + lk->count * 256;
+	(void)v3_reserve(&b, est);
+
+	const char *rname = lk->root_name ? lk->root_name : "";
+	const char *rver = lk->root_version ? lk->root_version : "0.0.0";
+
+	v3_append(&b, "{\n  \"name\": ", 12);
+	v3_json_escaped(&b, rname);
+	v3_append(&b, ",\n  \"version\": ", 15);
+	v3_json_escaped(&b, rver);
+	v3_append(&b, ",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": ",
+	          85);
+	v3_json_escaped(&b, rname);
+	v3_append(&b, ",\n      \"version\": ", 19);
+	v3_json_escaped(&b, rver);
+	if (lk->count > 0) {
+		v3_append(&b, "\n    },\n", 8);
+	} else {
+		v3_append(&b, "\n    }\n", 7);
+	}
+
+	for (size_t i = 0; i < lk->count; i++) {
+		const hw_hnpm_lock_entry *e = sorted[i];
+		v3_append(&b, "    ", 4);
+		v3_json_escaped(&b, e->path);
+		v3_append(&b, ": {\n      \"version\": ", 21);
+		v3_json_escaped(&b, e->version ? e->version : "");
+		if (e->resolved && e->resolved[0]) {
+			v3_append(&b, ",\n      \"resolved\": ", 20);
+			v3_json_escaped(&b, e->resolved);
+		}
+		if (e->integrity && e->integrity[0]) {
+			v3_append(&b, ",\n      \"integrity\": ", 21);
+			v3_json_escaped(&b, e->integrity);
+		}
+		if (e->flags & HNLK_FLAG_DEV) v3_append(&b, ",\n      \"dev\": true", 19);
+		if (e->flags & HNLK_FLAG_OPTIONAL) v3_append(&b, ",\n      \"optional\": true", 24);
+		if (e->flags & HNLK_FLAG_PEER) v3_append(&b, ",\n      \"peer\": true", 20);
+		if (e->flags & HNLK_FLAG_HAS_SCRIPT) v3_append(&b, ",\n      \"hasInstallScript\": true", 32);
+		if (i + 1 < lk->count) {
+			v3_append(&b, "\n    },\n", 8);
+		} else {
+			v3_append(&b, "\n    }\n", 7);
+		}
+	}
+
+	v3_append(&b, "  }\n}\n", 6);
+	free(sorted);
+
+	if (b.err) {
+		free(b.data);
+		return -1;
+	}
 
 	char tmp[1024];
 	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", lock_path, (long)getpid());
 	if (tn < 0 || (size_t)tn >= sizeof(tmp)) {
-		free(copy);
+		free(b.data);
 		return -1;
 	}
-	FILE *f = fopen(tmp, "w");
-	if (!f) {
-		free(copy);
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		free(b.data);
 		return -1;
 	}
-
-	fputs("{\n", f);
-	fputs("  \"name\": ", f);
-	fput_json_escaped(f, lk->root_name ? lk->root_name : "");
-	fputs(",\n  \"version\": ", f);
-	fput_json_escaped(f, lk->root_version ? lk->root_version : "0.0.0");
-	fputs(",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n", f);
-
-	fputs("    \"\": {\n      \"name\": ", f);
-	fput_json_escaped(f, lk->root_name ? lk->root_name : "");
-	fputs(",\n      \"version\": ", f);
-	fput_json_escaped(f, lk->root_version ? lk->root_version : "0.0.0");
-	fprintf(f, "\n    }%s\n", lk->count > 0 ? "," : "");
-
-	for (size_t i = 0; i < lk->count; i++) {
-		const hw_hnpm_lock_entry *e = &copy[i];
-		fputs("    ", f);
-		fput_json_escaped(f, e->path);
-		fputs(": {\n", f);
-		fputs("      \"version\": ", f);
-		fput_json_escaped(f, e->version ? e->version : "");
-		if (e->resolved && e->resolved[0]) {
-			fputs(",\n      \"resolved\": ", f);
-			fput_json_escaped(f, e->resolved);
-		}
-		if (e->integrity && e->integrity[0]) {
-			fputs(",\n      \"integrity\": ", f);
-			fput_json_escaped(f, e->integrity);
-		}
-		if (e->flags & HNLK_FLAG_DEV) fputs(",\n      \"dev\": true", f);
-		if (e->flags & HNLK_FLAG_OPTIONAL) fputs(",\n      \"optional\": true", f);
-		if (e->flags & HNLK_FLAG_PEER) fputs(",\n      \"peer\": true", f);
-		if (e->flags & HNLK_FLAG_HAS_SCRIPT) fputs(",\n      \"hasInstallScript\": true", f);
-		fprintf(f, "\n    }%s\n", (i + 1 < lk->count) ? "," : "");
-	}
-
-	fputs("  }\n}\n", f);
-	free(copy);
-	if (fclose(f) != 0) {
+	int rc = write_all(fd, b.data, b.len);
+	free(b.data);
+	if (rc != 0 || close(fd) != 0) {
+		if (rc != 0) close(fd);
 		unlink(tmp);
 		return -1;
 	}

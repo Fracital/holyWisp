@@ -25,13 +25,16 @@
 #define BYOD_BUCKETS 1024
 
 typedef struct byod_entry {
-	char host[HW_BYOD_HOST_MAX];
-	char site[HW_BYOD_SITE_MAX];
+	uint32_t hash;
+	uint16_t host_len;
+	uint16_t site_len;
 	uint64_t fresh_until_ms;
 	uint64_t stale_until_ms;
 	struct byod_entry *hash_next;
 	struct byod_entry *lru_prev;
 	struct byod_entry *lru_next;
+	char host[HW_BYOD_HOST_MAX];
+	char site[HW_BYOD_SITE_MAX];
 } byod_entry;
 
 struct hw_byod_router {
@@ -45,16 +48,52 @@ struct hw_byod_router {
 	size_t count;
 };
 
-static uint32_t byod_hash(const char *s) {
-	return (uint32_t)hw_hash_bytes(s, strlen(s));
+static inline uint32_t byod_hash_len(const char *s, size_t len) {
+	return (uint32_t)hw_hash_bytes(s, len);
 }
+
+static inline void set_lit(char *dst, size_t cap, const char *lit, size_t len) {
+	if (len + 1 <= cap) memcpy(dst, lit, len + 1);
+}
+
+#define SET_LIT(dst, lit) set_lit((dst), sizeof(dst), (lit), sizeof(lit) - 1)
+
+// Host character LUT: 0 = invalid, low 7 bits = lowercased char, bit 7 = letter or '-'.
+static const uint8_t HOST_CHAR_LUT[256] = {
+    ['-'] = '-' | 0x80, ['.'] = '.',
+    ['0'] = '0',        ['1'] = '1', ['2'] = '2', ['3'] = '3', ['4'] = '4',
+    ['5'] = '5',        ['6'] = '6', ['7'] = '7', ['8'] = '8', ['9'] = '9',
+    ['A'] = 'a' | 0x80, ['B'] = 'b' | 0x80, ['C'] = 'c' | 0x80, ['D'] = 'd' | 0x80, ['E'] = 'e' | 0x80,
+    ['F'] = 'f' | 0x80, ['G'] = 'g' | 0x80, ['H'] = 'h' | 0x80, ['I'] = 'i' | 0x80, ['J'] = 'j' | 0x80,
+    ['K'] = 'k' | 0x80, ['L'] = 'l' | 0x80, ['M'] = 'm' | 0x80, ['N'] = 'n' | 0x80, ['O'] = 'o' | 0x80,
+    ['P'] = 'p' | 0x80, ['Q'] = 'q' | 0x80, ['R'] = 'r' | 0x80, ['S'] = 's' | 0x80, ['T'] = 't' | 0x80,
+    ['U'] = 'u' | 0x80, ['V'] = 'v' | 0x80, ['W'] = 'w' | 0x80, ['X'] = 'x' | 0x80, ['Y'] = 'y' | 0x80,
+    ['Z'] = 'z' | 0x80,
+    ['a'] = 'a' | 0x80, ['b'] = 'b' | 0x80, ['c'] = 'c' | 0x80, ['d'] = 'd' | 0x80, ['e'] = 'e' | 0x80,
+    ['f'] = 'f' | 0x80, ['g'] = 'g' | 0x80, ['h'] = 'h' | 0x80, ['i'] = 'i' | 0x80, ['j'] = 'j' | 0x80,
+    ['k'] = 'k' | 0x80, ['l'] = 'l' | 0x80, ['m'] = 'm' | 0x80, ['n'] = 'n' | 0x80, ['o'] = 'o' | 0x80,
+    ['p'] = 'p' | 0x80, ['q'] = 'q' | 0x80, ['r'] = 'r' | 0x80, ['s'] = 's' | 0x80, ['t'] = 't' | 0x80,
+    ['u'] = 'u' | 0x80, ['v'] = 'v' | 0x80, ['w'] = 'w' | 0x80, ['x'] = 'x' | 0x80, ['y'] = 'y' | 0x80,
+    ['z'] = 'z' | 0x80,
+};
+
+static const uint8_t SITE_CHAR_LUT[256] = {
+    ['-'] = 1, ['.'] = 1, ['_'] = 1,
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+    ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+    ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+    ['U'] = 1, ['V'] = 1, ['W'] = 1, ['X'] = 1, ['Y'] = 1, ['Z'] = 1,
+    ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1, ['g'] = 1, ['h'] = 1, ['i'] = 1, ['j'] = 1,
+    ['k'] = 1, ['l'] = 1, ['m'] = 1, ['n'] = 1, ['o'] = 1, ['p'] = 1, ['q'] = 1, ['r'] = 1, ['s'] = 1, ['t'] = 1,
+    ['u'] = 1, ['v'] = 1, ['w'] = 1, ['x'] = 1, ['y'] = 1, ['z'] = 1,
+};
 
 void hw_byod_config_defaults(hw_byod_config *cfg) {
 	if (!cfg) return;
 	memset(cfg, 0, sizeof(*cfg));
-	snprintf(cfg->hash_key, sizeof(cfg->hash_key), "%s", "linkroute:v1");
-	snprintf(cfg->default_site, sizeof(cfg->default_site), "%s", "fracital");
-	snprintf(cfg->unavailable_site, sizeof(cfg->unavailable_site), "%s", "abstract");
+	SET_LIT(cfg->hash_key, "linkroute:v1");
+	SET_LIT(cfg->default_site, "fracital");
+	SET_LIT(cfg->unavailable_site, "abstract");
 	cfg->fresh_ttl_ms = HW_BYOD_FRESH_TTL_MS;
 	cfg->stale_ttl_ms = HW_BYOD_STALE_TTL_MS;
 	cfg->outage_backoff_ms = HW_BYOD_OUTAGE_MS;
@@ -71,11 +110,9 @@ hw_byod_router *hw_byod_router_new(hw_redis *redis, const hw_byod_config *cfg) {
 	} else {
 		hw_byod_config_defaults(&r->cfg);
 	}
-	if (r->cfg.hash_key[0] == '\0') snprintf(r->cfg.hash_key, sizeof(r->cfg.hash_key), "%s", "linkroute:v1");
-	if (r->cfg.default_site[0] == '\0') snprintf(r->cfg.default_site, sizeof(r->cfg.default_site), "%s", "fracital");
-	if (r->cfg.unavailable_site[0] == '\0') {
-		snprintf(r->cfg.unavailable_site, sizeof(r->cfg.unavailable_site), "%s", "abstract");
-	}
+	if (r->cfg.hash_key[0] == '\0') SET_LIT(r->cfg.hash_key, "linkroute:v1");
+	if (r->cfg.default_site[0] == '\0') SET_LIT(r->cfg.default_site, "fracital");
+	if (r->cfg.unavailable_site[0] == '\0') SET_LIT(r->cfg.unavailable_site, "abstract");
 	if (r->cfg.fresh_ttl_ms == 0) r->cfg.fresh_ttl_ms = HW_BYOD_FRESH_TTL_MS;
 	if (r->cfg.stale_ttl_ms == 0) r->cfg.stale_ttl_ms = HW_BYOD_STALE_TTL_MS;
 	if (r->cfg.outage_backoff_ms == 0) r->cfg.outage_backoff_ms = HW_BYOD_OUTAGE_MS;
@@ -84,7 +121,7 @@ hw_byod_router *hw_byod_router_new(hw_redis *redis, const hw_byod_config *cfg) {
 	return r;
 }
 
-static void lru_detach(hw_byod_router *r, byod_entry *e) {
+static inline void lru_detach(hw_byod_router *r, byod_entry *e) {
 	if (e->lru_prev) {
 		e->lru_prev->lru_next = e->lru_next;
 	} else {
@@ -101,7 +138,7 @@ static void lru_detach(hw_byod_router *r, byod_entry *e) {
 	e->lru_next = NULL;
 }
 
-static void lru_push_front(hw_byod_router *r, byod_entry *e) {
+static inline void lru_push_front(hw_byod_router *r, byod_entry *e) {
 	e->lru_prev = NULL;
 	e->lru_next = r->lru_head;
 	if (r->lru_head) {
@@ -113,7 +150,7 @@ static void lru_push_front(hw_byod_router *r, byod_entry *e) {
 }
 
 static void hash_remove(hw_byod_router *r, byod_entry *e) {
-	uint32_t b = byod_hash(e->host) & (BYOD_BUCKETS - 1);
+	uint32_t b = e->hash & (BYOD_BUCKETS - 1);
 	byod_entry **pp = &r->buckets[b];
 	while (*pp) {
 		if (*pp == e) {
@@ -125,41 +162,57 @@ static void hash_remove(hw_byod_router *r, byod_entry *e) {
 	}
 }
 
-static byod_entry *cache_find(hw_byod_router *r, const char *host) {
-	uint32_t b = byod_hash(host) & (BYOD_BUCKETS - 1);
+static inline byod_entry *cache_find_h(hw_byod_router *r, const char *host, size_t host_len, uint32_t hash) {
+	uint32_t b = hash & (BYOD_BUCKETS - 1);
 	for (byod_entry *e = r->buckets[b]; e; e = e->hash_next) {
-		if (strcmp(e->host, host) == 0) return e;
+		if (e->hash == hash && e->host_len == host_len && memcmp(e->host, host, host_len) == 0) return e;
 	}
 	return NULL;
 }
 
-static void cache_put(hw_byod_router *r, const char *host, const char *site, uint64_t now_ms) {
-	byod_entry *e = cache_find(r, host);
+static void cache_put(hw_byod_router *r, const char *host, size_t host_len, uint32_t hash, const char *site,
+                      size_t site_len, uint64_t now_ms) {
+	if (host_len >= HW_BYOD_HOST_MAX) host_len = HW_BYOD_HOST_MAX - 1;
+	if (site_len >= HW_BYOD_SITE_MAX) site_len = HW_BYOD_SITE_MAX - 1;
+
+	byod_entry *e = cache_find_h(r, host, host_len, hash);
 	if (e) {
-		snprintf(e->site, sizeof(e->site), "%s", site);
+		memcpy(e->site, site, site_len);
+		e->site[site_len] = '\0';
+		e->site_len = (uint16_t)site_len;
 		e->fresh_until_ms = now_ms + r->cfg.fresh_ttl_ms;
 		e->stale_until_ms = now_ms + r->cfg.stale_ttl_ms;
-		lru_detach(r, e);
-		lru_push_front(r, e);
+		if (r->lru_head != e) {
+			lru_detach(r, e);
+			lru_push_front(r, e);
+		}
 		return;
 	}
 
 	if (r->count >= r->cfg.max_entries && r->lru_tail) {
-		byod_entry *victim = r->lru_tail;
-		lru_detach(r, victim);
-		hash_remove(r, victim);
-		free(victim);
+		// Reuse evicted LRU node instead of free()+calloc().
+		e = r->lru_tail;
+		lru_detach(r, e);
+		hash_remove(r, e);
 		r->count--;
+	} else {
+		e = malloc(sizeof(*e));
+		if (!e) return;
+		e->lru_prev = NULL;
+		e->lru_next = NULL;
 	}
 
-	e = calloc(1, sizeof(*e));
-	if (!e) return;
-	snprintf(e->host, sizeof(e->host), "%s", host);
-	snprintf(e->site, sizeof(e->site), "%s", site);
+	e->hash = hash;
+	e->host_len = (uint16_t)host_len;
+	e->site_len = (uint16_t)site_len;
+	memcpy(e->host, host, host_len);
+	e->host[host_len] = '\0';
+	memcpy(e->site, site, site_len);
+	e->site[site_len] = '\0';
 	e->fresh_until_ms = now_ms + r->cfg.fresh_ttl_ms;
 	e->stale_until_ms = now_ms + r->cfg.stale_ttl_ms;
 
-	uint32_t b = byod_hash(e->host) & (BYOD_BUCKETS - 1);
+	uint32_t b = hash & (BYOD_BUCKETS - 1);
 	e->hash_next = r->buckets[b];
 	r->buckets[b] = e;
 	lru_push_front(r, e);
@@ -188,9 +241,9 @@ void hw_byod_router_free(hw_byod_router *r) {
 	free(r);
 }
 
-// Normalize a Host header into a lowercase domain name with :port, trailing '.', and leading "www."
-// stripped. Returns 1 if a valid multi-label DNS domain was produced, 0 otherwise.
-static int normalize_host(const char *host_hdr, char out[HW_BYOD_HOST_MAX]) {
+// Single-pass Host header normalization into a lowercase domain name with :port, trailing '.',
+// and leading "www." stripped. Returns 1 if a valid multi-label DNS domain was produced.
+static int normalize_host(const char *host_hdr, char out[HW_BYOD_HOST_MAX], size_t *out_len) {
 	if (!host_hdr) return 0;
 	while (*host_hdr == ' ' || *host_hdr == '\t') host_hdr++;
 	if (*host_hdr == '\0' || *host_hdr == '[') return 0; // empty or bracketed IPv6 literal
@@ -207,82 +260,95 @@ static int normalize_host(const char *host_hdr, char out[HW_BYOD_HOST_MAX]) {
 		if (plen == 0 || plen > 5) return 0;
 		unsigned pval = 0;
 		for (size_t i = 0; i < plen; i++) {
-			if (port[i] < '0' || port[i] > '9') return 0;
-			pval = pval * 10u + (unsigned)(port[i] - '0');
+			unsigned d = (unsigned)(unsigned char)port[i] - '0';
+			if (d > 9u) return 0;
+			pval = pval * 10u + d;
 		}
 		if (pval == 0 || pval > 65535u) return 0;
 		len = (size_t)(colon - host_hdr);
+		while (len > 0 && host_hdr[len - 1] == '.') len--;
 	}
-
-	// Strip trailing dots.
-	while (len > 0 && host_hdr[len - 1] == '.') len--;
 
 	if (len == 0 || len >= HW_BYOD_HOST_MAX) return 0;
 
-	char buf[HW_BYOD_HOST_MAX];
-	for (size_t i = 0; i < len; i++) buf[i] = (char)tolower((unsigned char)host_hdr[i]);
-	buf[len] = '\0';
-
-	// Strip leading "www." if present.
-	const char *p = buf;
-	if (len > 4 && memcmp(p, "www.", 4) == 0) {
-		p += 4;
+	// Strip leading "www." (case-insensitive) directly before single-pass copy+validate.
+	if (len > 4 && (host_hdr[0] | 0x20) == 'w' && (host_hdr[1] | 0x20) == 'w' && (host_hdr[2] | 0x20) == 'w' &&
+	    host_hdr[3] == '.') {
+		host_hdr += 4;
 		len -= 4;
 	}
 
-	if (len == 0 || p[0] == '.' || p[0] == '-' || p[len - 1] == '.' || p[len - 1] == '-') return 0;
-
-	int has_dot = 0;
-	int all_digits_and_dots = 1;
-	for (size_t i = 0; i < len; i++) {
-		char c = p[i];
-		if (c == '.') {
-			has_dot = 1;
-			if (i + 1 < len && p[i + 1] == '.') return 0;
-		} else if ((c >= 'a' && c <= 'z') || c == '-') {
-			all_digits_and_dots = 0;
-		} else if (c >= '0' && c <= '9') {
-			// valid DNS label char
-		} else {
-			return 0;
-		}
+	if (len == 0 || host_hdr[0] == '.' || host_hdr[0] == '-' || host_hdr[len - 1] == '.' || host_hdr[len - 1] == '-') {
+		return 0;
 	}
 
-	if (!has_dot || all_digits_and_dots) return 0;
-	memcpy(out, p, len + 1);
+	int has_dot = 0;
+	int seen_alpha = 0;
+	char prev = 0;
+	for (size_t i = 0; i < len; i++) {
+		uint8_t v = HOST_CHAR_LUT[(unsigned char)host_hdr[i]];
+		if (!v) return 0;
+		char c = (char)(v & 0x7fu);
+		if (c == '.') {
+			if (prev == '.') return 0;
+			has_dot = 1;
+		} else {
+			seen_alpha |= (v >> 7);
+		}
+		prev = c;
+		out[i] = c;
+	}
+
+	if (!has_dot || !seen_alpha) return 0;
+	out[len] = '\0';
+	*out_len = len;
 	return 1;
 }
 
 static int is_valid_site(const char *s, size_t len) {
 	if (!s || len == 0 || len >= HW_BYOD_SITE_MAX) return 0;
 	if (s[0] == '.' || s[0] == '-') return 0;
+	unsigned char prev = 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-		      c == '.')) {
-			return 0;
-		}
-		if (c == '.' && i + 1 < len && s[i + 1] == '.') return 0;
+		if (!SITE_CHAR_LUT[c]) return 0;
+		if (c == '.' && prev == '.') return 0;
+		prev = c;
 	}
 	return 1;
 }
 
-static int copy_site(const char *site, char *out, size_t cap) {
+static inline int copy_site(const char *site, char *out, size_t cap) {
 	size_t n = strlen(site);
 	if (n + 1 > cap) return -1;
 	memcpy(out, site, n + 1);
 	return 0;
 }
 
+static inline int copy_site_len(const char *site, size_t n, char *out, size_t cap) {
+	if (n + 1 > cap) return -1;
+	memcpy(out, site, n);
+	out[n] = '\0';
+	return 0;
+}
+
 void hw_byod_router_invalidate(hw_byod_router *r, const char *host) {
 	if (!r) return;
 	pthread_mutex_lock(&r->mu);
-	if (!host || strcmp(host, "*") == 0) {
+	if (!host || (host[0] == '*' && host[1] == '\0')) {
 		cache_clear_all(r);
 	} else {
 		char norm[HW_BYOD_HOST_MAX];
-		const char *key = normalize_host(host, norm) ? norm : host;
-		byod_entry *e = cache_find(r, key);
+		size_t klen = 0;
+		const char *key;
+		if (normalize_host(host, norm, &klen)) {
+			key = norm;
+		} else {
+			key = host;
+			klen = strlen(host);
+		}
+		uint32_t h = byod_hash_len(key, klen);
+		byod_entry *e = cache_find_h(r, key, klen, h);
 		if (e) {
 			lru_detach(r, e);
 			hash_remove(r, e);
@@ -297,67 +363,64 @@ int hw_byod_resolve(hw_byod_router *r, const char *host_hdr, char *site_out, siz
 	if (!r || !site_out || cap == 0) return -1;
 
 	char norm[HW_BYOD_HOST_MAX];
-	if (!normalize_host(host_hdr, norm)) return copy_site(r->cfg.default_site, site_out, cap);
+	size_t norm_len = 0;
+	if (!normalize_host(host_hdr, norm, &norm_len)) return copy_site(r->cfg.default_site, site_out, cap);
 
-	// Generate up to HW_BYOD_MAX_CANDS rightmost suffix candidates, never including a bare TLD.
-	int total_cands = 0;
-	for (const char *p = norm; p && *p;) {
-		const char *dot = strchr(p, '.');
-		if (!dot) break;
-		total_cands++;
-		p = dot + 1;
-	}
-	const char *cands[HW_BYOD_MAX_CANDS];
-	int ncands = 0;
-	const char *cur = norm;
-	int skip = total_cands > HW_BYOD_MAX_CANDS ? (total_cands - HW_BYOD_MAX_CANDS) : 0;
-	while (skip > 0 && cur) {
-		const char *dot = strchr(cur, '.');
-		if (!dot) break;
-		cur = dot + 1;
-		skip--;
-	}
-	while (cur && *cur && ncands < HW_BYOD_MAX_CANDS) {
-		const char *dot = strchr(cur, '.');
-		if (!dot) break; // stop before bare TLD
-		cands[ncands++] = cur;
-		cur = dot + 1;
-	}
-	if (ncands == 0) return copy_site(r->cfg.default_site, site_out, cap);
-
+	uint32_t hash = byod_hash_len(norm, norm_len);
 	uint64_t now = hw_now_ms();
 	int has_stale = 0;
+	size_t stale_len = 0;
 	char stale_site[HW_BYOD_SITE_MAX];
 
 	pthread_mutex_lock(&r->mu);
-	byod_entry *e = cache_find(r, norm);
+	byod_entry *e = cache_find_h(r, norm, norm_len, hash);
 	if (e) {
 		if (now < e->fresh_until_ms) {
-			char hit[HW_BYOD_SITE_MAX];
-			snprintf(hit, sizeof(hit), "%s", e->site);
-			lru_detach(r, e);
-			lru_push_front(r, e);
+			size_t slen = e->site_len;
+			int rc = copy_site_len(e->site, slen, site_out, cap);
+			if (r->lru_head != e) {
+				lru_detach(r, e);
+				lru_push_front(r, e);
+			}
 			pthread_mutex_unlock(&r->mu);
-			return copy_site(hit, site_out, cap);
+			return rc;
 		}
 		if (now < e->stale_until_ms) {
 			has_stale = 1;
-			snprintf(stale_site, sizeof(stale_site), "%s", e->site);
+			stale_len = e->site_len;
+			memcpy(stale_site, e->site, stale_len + 1);
 		}
 	}
 
 	if (!r->redis || now < r->outage_until_ms) {
 		pthread_mutex_unlock(&r->mu);
-		return copy_site(has_stale ? stale_site : r->cfg.unavailable_site, site_out, cap);
+		return has_stale ? copy_site_len(stale_site, stale_len, site_out, cap)
+		                 : copy_site(r->cfg.unavailable_site, site_out, cap);
 	}
 	pthread_mutex_unlock(&r->mu);
+
+	// Single-pass extraction of up to HW_BYOD_MAX_CANDS rightmost suffix candidates (no bare TLD).
+	const char *ring[HW_BYOD_MAX_CANDS];
+	int total = 0;
+	const char *cur = norm;
+	for (;;) {
+		const char *dot = memchr(cur, '.', norm_len - (size_t)(cur - norm));
+		if (!dot) break;
+		ring[total % HW_BYOD_MAX_CANDS] = cur;
+		total++;
+		cur = dot + 1;
+	}
+	if (total == 0) return copy_site(r->cfg.default_site, site_out, cap);
+
+	int ncands = total < HW_BYOD_MAX_CANDS ? total : HW_BYOD_MAX_CANDS;
+	int start = total > HW_BYOD_MAX_CANDS ? (total % HW_BYOD_MAX_CANDS) : 0;
 
 	// HMGET <hash_key> __ready <cand_0> ... <cand_{n-1}>
 	const char *argv[3 + HW_BYOD_MAX_CANDS];
 	argv[0] = "HMGET";
 	argv[1] = r->cfg.hash_key;
 	argv[2] = "__ready";
-	for (int i = 0; i < ncands; i++) argv[3 + i] = cands[i];
+	for (int i = 0; i < ncands; i++) argv[3 + i] = ring[(start + i) % HW_BYOD_MAX_CANDS];
 
 	hw_resp_value resp;
 	memset(&resp, 0, sizeof(resp));
@@ -367,23 +430,27 @@ int hw_byod_resolve(hw_byod_router *r, const char *host_hdr, char *site_out, siz
 		pthread_mutex_lock(&r->mu);
 		r->outage_until_ms = hw_now_ms() + r->cfg.outage_backoff_ms;
 		pthread_mutex_unlock(&r->mu);
-		return copy_site(has_stale ? stale_site : r->cfg.unavailable_site, site_out, cap);
+		return has_stale ? copy_site_len(stale_site, stale_len, site_out, cap)
+		                 : copy_site(r->cfg.unavailable_site, site_out, cap);
 	}
 
 	// Check __ready sentinel.
 	const hw_resp_value *ready = &resp.elems[0];
 	if (ready->type != HW_RESP_BULK_STRING || !ready->str || ready->len == 0) {
 		hw_resp_value_free(&resp);
-		return copy_site(has_stale ? stale_site : r->cfg.unavailable_site, site_out, cap);
+		return has_stale ? copy_site_len(stale_site, stale_len, site_out, cap)
+		                 : copy_site(r->cfg.unavailable_site, site_out, cap);
 	}
 
 	char resolved[HW_BYOD_SITE_MAX];
+	size_t resolved_len = 0;
 	int found = 0;
 	for (int i = 0; i < ncands; i++) {
 		const hw_resp_value *v = &resp.elems[1 + i];
 		if (v->type == HW_RESP_BULK_STRING && v->str && is_valid_site(v->str, v->len)) {
 			memcpy(resolved, v->str, v->len);
 			resolved[v->len] = '\0';
+			resolved_len = v->len;
 			found = 1;
 			break;
 		}
@@ -391,39 +458,87 @@ int hw_byod_resolve(hw_byod_router *r, const char *host_hdr, char *site_out, siz
 	hw_resp_value_free(&resp);
 
 	if (!found && r->cfg.cname_auto_resolve) {
-		if (hw_byod_resolve_cname(norm, resolved, sizeof(resolved)) == 1) found = 1;
+		if (hw_byod_resolve_cname(norm, resolved, sizeof(resolved)) == 1) {
+			resolved_len = strlen(resolved);
+			found = 1;
+		}
 	}
-	if (!found) snprintf(resolved, sizeof(resolved), "%s", r->cfg.default_site);
+	if (!found) {
+		resolved_len = strlen(r->cfg.default_site);
+		if (resolved_len >= sizeof(resolved)) resolved_len = sizeof(resolved) - 1;
+		memcpy(resolved, r->cfg.default_site, resolved_len);
+		resolved[resolved_len] = '\0';
+	}
 
 	pthread_mutex_lock(&r->mu);
-	cache_put(r, norm, resolved, hw_now_ms());
+	cache_put(r, norm, norm_len, hash, resolved, resolved_len, hw_now_ms());
 	pthread_mutex_unlock(&r->mu);
 
-	return copy_site(resolved, site_out, cap);
+	return copy_site_len(resolved, resolved_len, site_out, cap);
 }
 
 int hw_byod_match_cname_target(const char *cname, char *site_out, size_t cap) {
 	if (!cname || !cname[0] || !site_out || cap == 0) return 0;
 	char norm[HW_BYOD_HOST_MAX];
-	if (!normalize_host(cname, norm)) return 0;
+	size_t len = 0;
+	if (!normalize_host(cname, norm, &len)) return 0;
+
+	const char *p = norm;
+	if (len > 5 && memcmp(p, "byod.", 5) == 0) {
+		p += 5;
+		len -= 5;
+	}
 
 	const char *site = NULL;
-	if (strcmp(norm, "byod.fracit.al") == 0 || strcmp(norm, "fracit.al") == 0) {
-		site = "fracital";
-	} else if (strcmp(norm, "byod.abstracteducation.loan") == 0 || strcmp(norm, "abstracteducation.loan") == 0) {
-		site = "abstract";
-	} else if (strcmp(norm, "byod.splash.best") == 0 || strcmp(norm, "splash.best") == 0) {
-		site = "splash";
-	} else if (strcmp(norm, "byod.achromaon.top") == 0 || strcmp(norm, "achromaon.top") == 0) {
-		site = "achroma";
-	} else if (strcmp(norm, "byod.holyunb.locker") == 0 || strcmp(norm, "holyunb.locker") == 0) {
-		site = "holy";
-	} else if (strcmp(norm, "byod.stomp.fracit.al") == 0 || strcmp(norm, "stomp.fracit.al") == 0 ||
-	           strcmp(norm, "byod.powermouse.fracit.al") == 0 || strcmp(norm, "powermouse.fracit.al") == 0) {
-		site = "stomp";
+	size_t slen = 0;
+	switch (len) {
+	case 9:
+		if (memcmp(p, "fracit.al", 9) == 0) {
+			site = "fracital";
+			slen = 8;
+		}
+		break;
+	case 11:
+		if (memcmp(p, "splash.best", 11) == 0) {
+			site = "splash";
+			slen = 6;
+		}
+		break;
+	case 13:
+		if (memcmp(p, "achromaon.top", 13) == 0) {
+			site = "achroma";
+			slen = 7;
+		}
+		break;
+	case 14:
+		if (memcmp(p, "holyunb.locker", 14) == 0) {
+			site = "holy";
+			slen = 4;
+		}
+		break;
+	case 15:
+		if (memcmp(p, "stomp.fracit.al", 15) == 0) {
+			site = "stomp";
+			slen = 5;
+		}
+		break;
+	case 20:
+		if (memcmp(p, "powermouse.fracit.al", 20) == 0) {
+			site = "stomp";
+			slen = 5;
+		}
+		break;
+	case 22:
+		if (memcmp(p, "abstracteducation.loan", 22) == 0) {
+			site = "abstract";
+			slen = 8;
+		}
+		break;
+	default:
+		break;
 	}
 	if (!site) return 0;
-	return copy_site(site, site_out, cap) == 0 ? 1 : 0;
+	return copy_site_len(site, slen, site_out, cap) == 0 ? 1 : 0;
 }
 
 #ifndef _WIN32
@@ -568,8 +683,9 @@ static int dns_query_cname_once(const char *resolver_ip, const char *qname, char
 int hw_byod_resolve_cname(const char *host, char *site_out, size_t cap) {
 	if (!host || !host[0] || !site_out || cap == 0) return 0;
 	char cur[HW_BYOD_HOST_MAX];
-	if (!normalize_host(host, cur)) return 0;
-	if (!strchr(cur, '.')) return 0;
+	size_t cur_len = 0;
+	if (!normalize_host(host, cur, &cur_len)) return 0;
+	if (!memchr(cur, '.', cur_len)) return 0;
 
 	// Fast path: host itself is already one of our BYOD targets.
 	if (hw_byod_match_cname_target(cur, site_out, cap)) return 1;
@@ -587,8 +703,10 @@ int hw_byod_resolve_cname(const char *host, char *site_out, size_t cap) {
 		}
 		if (!got) break;
 		if (hw_byod_match_cname_target(next_cname, site_out, cap)) return 1;
-		if (strcmp(cur, next_cname) == 0) break;
-		snprintf(cur, sizeof(cur), "%s", next_cname);
+		size_t nlen = strlen(next_cname);
+		if (nlen == cur_len && memcmp(cur, next_cname, cur_len) == 0) break;
+		memcpy(cur, next_cname, nlen + 1);
+		cur_len = nlen;
 	}
 #endif
 	return 0;
@@ -596,69 +714,64 @@ int hw_byod_resolve_cname(const char *host, char *site_out, size_t cap) {
 
 // ---- Workbox-inspired Service Worker Toolkit -------------------------------------------------
 
-static int append_str(hw_buf *out, const char *s) {
-	return hw_buf_append(out, s, strlen(s));
+static inline int append_lit(hw_buf *out, const char *s, size_t n) {
+	return hw_buf_append(out, s, n);
 }
 
-static int append_js_string(hw_buf *out, const char *s) {
-	if (hw_buf_append_u8(out, '"') != 0) return -1;
-	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+#define APPEND_LIT(out, s) append_lit((out), (s), sizeof(s) - 1)
+
+static const uint8_t JS_ESC_LUT[256] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x00..0x0f
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x10..0x1f
+    ['"'] = 1, ['<'] = 1, ['\\'] = 1,
+    [0x7f] = 1,
+    [0x80] = 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+};
+
+static int append_js_string_body(hw_buf *out, const char *s) {
+	static const char HEX[] = "0123456789abcdef";
+	const unsigned char *p = (const unsigned char *)s;
+	const unsigned char *run = p;
+	while (*p) {
 		unsigned char c = *p;
-		if (c == '\\') {
-			if (hw_buf_append(out, "\\\\", 2) != 0) return -1;
-		} else if (c == '"') {
-			if (hw_buf_append(out, "\\\"", 2) != 0) return -1;
-		} else if (c == '\n') {
-			if (hw_buf_append(out, "\\n", 2) != 0) return -1;
-		} else if (c == '\r') {
-			if (hw_buf_append(out, "\\r", 2) != 0) return -1;
-		} else if (c == '<') {
-			if (hw_buf_append(out, "\\u003c", 6) != 0) return -1;
-		} else if (c < 0x20 || c >= 0x7f) {
-			char esc[8];
-			int n = snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
-			if (n <= 0 || hw_buf_append(out, esc, (size_t)n) != 0) return -1;
-		} else {
-			if (hw_buf_append_u8(out, c) != 0) return -1;
+		if (!JS_ESC_LUT[c]) {
+			p++;
+			continue;
 		}
+		if (p > run && hw_buf_append(out, run, (size_t)(p - run)) != 0) return -1;
+		if (c == '\\') {
+			if (APPEND_LIT(out, "\\\\") != 0) return -1;
+		} else if (c == '"') {
+			if (APPEND_LIT(out, "\\\"") != 0) return -1;
+		} else if (c == '\n') {
+			if (APPEND_LIT(out, "\\n") != 0) return -1;
+		} else if (c == '\r') {
+			if (APPEND_LIT(out, "\\r") != 0) return -1;
+		} else if (c == '<') {
+			if (APPEND_LIT(out, "\\u003c") != 0) return -1;
+		} else {
+			char esc[6] = {'\\', 'u', '0', '0', HEX[c >> 4], HEX[c & 0x0fu]};
+			if (hw_buf_append(out, esc, sizeof(esc)) != 0) return -1;
+		}
+		p++;
+		run = p;
 	}
+	if (p > run && hw_buf_append(out, run, (size_t)(p - run)) != 0) return -1;
+	return 0;
+}
+
+static inline int append_js_string(hw_buf *out, const char *s) {
+	if (hw_buf_append_u8(out, '"') != 0) return -1;
+	if (append_js_string_body(out, s) != 0) return -1;
 	return hw_buf_append_u8(out, '"');
 }
 
 int hw_sw_generate(const hw_sw_config *cfg, hw_buf *out) {
 	if (!cfg || !out || !cfg->build_id || !cfg->build_id[0]) return -1;
 	if (cfg->precache_count > 0 && !cfg->precache) return -1;
-
-	const char *prefix = (cfg->cache_prefix && cfg->cache_prefix[0]) ? cfg->cache_prefix : "app-precache-";
-
-	if (append_str(out, "const CACHE_PREFIX=") != 0) return -1;
-	if (append_js_string(out, prefix) != 0) return -1;
-	if (append_str(out, ";\nconst CACHE_NAME=") != 0) return -1;
-	// Emit prefix + build_id as one literal string so the full versioned name appears verbatim.
-	hw_buf tmp_name;
-	hw_buf_init(&tmp_name);
-	if (append_str(&tmp_name, prefix) != 0 || append_str(&tmp_name, cfg->build_id) != 0 ||
-	    hw_buf_append_u8(&tmp_name, '\0') != 0) {
-		hw_buf_free(&tmp_name);
-		return -1;
-	}
-	int name_rc = append_js_string(out, (const char *)tmp_name.data);
-	hw_buf_free(&tmp_name);
-	if (name_rc != 0) return -1;
-	if (append_str(out, ";\nconst PRECACHE_URLS=[") != 0) return -1;
-
-	for (size_t i = 0; i < cfg->precache_count; i++) {
-		if (!cfg->precache[i]) return -1;
-		if (i > 0 && hw_buf_append_u8(out, ',') != 0) return -1;
-		if (append_js_string(out, cfg->precache[i]) != 0) return -1;
-	}
-
-	if (append_str(out, "];\nconst OFFLINE_FALLBACK=") != 0) return -1;
-	if (cfg->offline_fallback && cfg->offline_fallback[0]) {
-		if (append_js_string(out, cfg->offline_fallback) != 0) return -1;
-	} else {
-		if (append_str(out, "null") != 0) return -1;
-	}
 
 	static const char sw_body[] =
 	    ";\n"
@@ -708,5 +821,31 @@ int hw_sw_generate(const hw_sw_config *cfg, hw_buf *out) {
 	    "  }\n"
 	    "});\n";
 
-	return append_str(out, sw_body);
+	const char *prefix = (cfg->cache_prefix && cfg->cache_prefix[0]) ? cfg->cache_prefix : "app-precache-";
+	if (hw_buf_reserve(out, sizeof(sw_body) + 256 + cfg->precache_count * 48) != 0) return -1;
+
+	if (APPEND_LIT(out, "const CACHE_PREFIX=") != 0) return -1;
+	if (append_js_string(out, prefix) != 0) return -1;
+	if (APPEND_LIT(out, ";\nconst CACHE_NAME=\"") != 0) return -1;
+	// Stream prefix + build_id directly into out with zero heap temp buffer.
+	if (append_js_string_body(out, prefix) != 0 || append_js_string_body(out, cfg->build_id) != 0 ||
+	    hw_buf_append_u8(out, '"') != 0) {
+		return -1;
+	}
+	if (APPEND_LIT(out, ";\nconst PRECACHE_URLS=[") != 0) return -1;
+
+	for (size_t i = 0; i < cfg->precache_count; i++) {
+		if (!cfg->precache[i]) return -1;
+		if (i > 0 && hw_buf_append_u8(out, ',') != 0) return -1;
+		if (append_js_string(out, cfg->precache[i]) != 0) return -1;
+	}
+
+	if (APPEND_LIT(out, "];\nconst OFFLINE_FALLBACK=") != 0) return -1;
+	if (cfg->offline_fallback && cfg->offline_fallback[0]) {
+		if (append_js_string(out, cfg->offline_fallback) != 0) return -1;
+	} else {
+		if (APPEND_LIT(out, "null") != 0) return -1;
+	}
+
+	return APPEND_LIT(out, sw_body);
 }

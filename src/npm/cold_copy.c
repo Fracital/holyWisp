@@ -32,7 +32,7 @@
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 
-#define COLD_IO_BUF_SIZE  65536
+#define COLD_IO_BUF_SIZE  262144
 #define COLD_MAX_JSON_LEN (16 * 1024 * 1024)
 
 /* ---------- Self-contained ANSI color & formatting helpers ---------- */
@@ -397,7 +397,7 @@ static int sb_reserve(str_buf *sb, size_t add) {
 }
 
 static void sb_append(str_buf *sb, const char *s, size_t n) {
-	if (sb_reserve(sb, n) != 0) return;
+	if (n == 0 || sb_reserve(sb, n) != 0) return;
 	memcpy(sb->data + sb->len, s, n);
 	sb->len += n;
 	sb->data[sb->len] = '\0';
@@ -408,46 +408,85 @@ static void sb_puts(str_buf *sb, const char *s) {
 }
 
 static void sb_putc(str_buf *sb, char c) {
-	sb_append(sb, &c, 1);
+	if (sb_reserve(sb, 1) != 0) return;
+	sb->data[sb->len++] = c;
+	sb->data[sb->len] = '\0';
+}
+
+static void sb_append_u64(str_buf *sb, uint64_t v) {
+	char tmp[24];
+	char *p = tmp + sizeof(tmp);
+	do {
+		*--p = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v != 0);
+	sb_append(sb, p, (size_t)((tmp + sizeof(tmp)) - p));
+}
+
+static void sb_append_i64(str_buf *sb, int64_t v) {
+	if (v < 0) {
+		sb_putc(sb, '-');
+		sb_append_u64(sb, (uint64_t)(-(v + 1)) + 1u);
+	} else {
+		sb_append_u64(sb, (uint64_t)v);
+	}
 }
 
 static void sb_json_str(str_buf *sb, const char *s) {
-	sb_putc(sb, '"');
-	if (s) {
-		for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-			switch (*p) {
-			case '"':
-				sb_puts(sb, "\\\"");
-				break;
-			case '\\':
-				sb_puts(sb, "\\\\");
-				break;
-			case '\n':
-				sb_puts(sb, "\\n");
-				break;
-			case '\r':
-				sb_puts(sb, "\\r");
-				break;
-			case '\t':
-				sb_puts(sb, "\\t");
-				break;
-			default:
-				if (*p < 0x20) {
-					char esc[8];
-					snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)*p);
-					sb_puts(sb, esc);
-				} else {
-					sb_putc(sb, (char)*p);
-				}
-				break;
-			}
+	if (!s || !s[0]) {
+		sb_append(sb, "\"\"", 2);
+		return;
+	}
+	size_t slen = strlen(s);
+	if (sb_reserve(sb, slen + 2) != 0) return;
+	sb->data[sb->len++] = '"';
+	size_t i = 0;
+	while (i < slen) {
+		size_t start = i;
+		while (i < slen) {
+			unsigned char c = (unsigned char)s[i];
+			if (c == '"' || c == '\\' || c < 0x20) break;
+			i++;
+		}
+		if (i > start) {
+			size_t run = i - start;
+			if (sb_reserve(sb, run + 1) != 0) return;
+			memcpy(sb->data + sb->len, s + start, run);
+			sb->len += run;
+		}
+		if (i >= slen) break;
+		unsigned char c = (unsigned char)s[i++];
+		switch (c) {
+		case '"':
+			sb_append(sb, "\\\"", 2);
+			break;
+		case '\\':
+			sb_append(sb, "\\\\", 2);
+			break;
+		case '\n':
+			sb_append(sb, "\\n", 2);
+			break;
+		case '\r':
+			sb_append(sb, "\\r", 2);
+			break;
+		case '\t':
+			sb_append(sb, "\\t", 2);
+			break;
+		default: {
+			static const char hex[] = "0123456789abcdef";
+			char esc[6] = {'\\', 'u', '0', '0', hex[(c >> 4) & 0xfu], hex[c & 0xfu]};
+			sb_append(sb, esc, 6);
+			break;
+		}
 		}
 	}
-	sb_putc(sb, '"');
+	if (sb_reserve(sb, 1) != 0) return;
+	sb->data[sb->len++] = '"';
+	sb->data[sb->len] = '\0';
 }
 
-static const char *json_skip_ws(const char *p) {
-	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+static inline const char *json_skip_ws(const char *p) {
+	while ((unsigned char)*p <= ' ' && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	return p;
 }
 
@@ -455,7 +494,25 @@ static const char *json_parse_str(const char *p, char *out, size_t cap) {
 	p = json_skip_ws(p);
 	if (*p != '"') return NULL;
 	p++;
+	/* Fast path: unescaped run copied with one memcpy. */
+	const char *start = p;
+	while (*p && *p != '"' && *p != '\\') p++;
+	if (*p == '"') {
+		if (out && cap > 0) {
+			size_t n = (size_t)(p - start);
+			if (n >= cap) n = cap - 1;
+			if (n > 0) memcpy(out, start, n);
+			out[n] = '\0';
+		}
+		return p + 1;
+	}
 	size_t pos = 0;
+	if (out && cap > 0) {
+		size_t n = (size_t)(p - start);
+		if (n >= cap) n = cap - 1;
+		if (n > 0) memcpy(out, start, n);
+		pos = n;
+	}
 	while (*p && *p != '"') {
 		char ch = *p++;
 		if (ch == '\\') {
@@ -494,22 +551,30 @@ static const char *json_parse_str(const char *p, char *out, size_t cap) {
 
 static const char *json_parse_i64(const char *p, int64_t *out) {
 	p = json_skip_ws(p);
-	if (!p || (*p != '-' && (*p < '0' || *p > '9'))) return NULL;
-	char *end = NULL;
-	long long v = strtoll(p, &end, 10);
-	if (end == p) return NULL;
-	if (out) *out = (int64_t)v;
-	return end;
+	if (!p) return NULL;
+	int neg = 0;
+	if (*p == '-') {
+		neg = 1;
+		p++;
+	}
+	if (*p < '0' || *p > '9') return NULL;
+	uint64_t v = 0;
+	while (*p >= '0' && *p <= '9') {
+		v = v * 10u + (uint64_t)(*p++ - '0');
+	}
+	if (out) *out = neg ? -(int64_t)v : (int64_t)v;
+	return p;
 }
 
 static const char *json_parse_u64(const char *p, uint64_t *out) {
 	p = json_skip_ws(p);
 	if (!p || *p < '0' || *p > '9') return NULL;
-	char *end = NULL;
-	unsigned long long v = strtoull(p, &end, 10);
-	if (end == p) return NULL;
-	if (out) *out = (uint64_t)v;
-	return end;
+	uint64_t v = 0;
+	while (*p >= '0' && *p <= '9') {
+		v = v * 10u + (uint64_t)(*p++ - '0');
+	}
+	if (out) *out = v;
+	return p;
 }
 
 static const char *json_skip_value(const char *p) {
@@ -634,26 +699,19 @@ int hw_cold_config_load(const char *path, hw_cold_config *cfg) {
 	return 0;
 }
 
-int hw_cold_sha256_file(const char *path, char out_hex[65], uint64_t *out_size) {
+static int sha256_file_buf(const char *path, uint8_t *io, size_t io_cap, char out_hex[65], uint64_t *out_size) {
 	if (!path || !out_hex) return -1;
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) return -1;
-
-	uint8_t *io = malloc(COLD_IO_BUF_SIZE);
-	if (!io) {
-		close(fd);
-		return -1;
-	}
 
 	hw_sha256_ctx ctx;
 	hw_sha256_init(&ctx);
 	uint64_t total = 0;
 	for (;;) {
-		ssize_t r = read(fd, io, COLD_IO_BUF_SIZE);
+		ssize_t r = read(fd, io, io_cap);
 		if (r < 0) {
 			if (errno == EINTR) continue;
 			int saved = errno;
-			free(io);
 			close(fd);
 			errno = saved;
 			return -1;
@@ -662,7 +720,6 @@ int hw_cold_sha256_file(const char *path, char out_hex[65], uint64_t *out_size) 
 		hw_sha256_update(&ctx, io, (size_t)r);
 		total += (uint64_t)r;
 	}
-	free(io);
 	close(fd);
 
 	uint8_t digest[HW_SHA256_LEN];
@@ -675,6 +732,16 @@ int hw_cold_sha256_file(const char *path, char out_hex[65], uint64_t *out_size) 
 	out_hex[64] = '\0';
 	if (out_size) *out_size = total;
 	return 0;
+}
+
+int hw_cold_sha256_file(const char *path, char out_hex[65], uint64_t *out_size) {
+	uint8_t *io = malloc(COLD_IO_BUF_SIZE);
+	if (!io) return -1;
+	int rc = sha256_file_buf(path, io, COLD_IO_BUF_SIZE, out_hex, out_size);
+	int saved = errno;
+	free(io);
+	errno = saved;
+	return rc;
 }
 
 /* ---------- Volume detection (/dev/disk/by-uuid, /sys/block, /proc/mounts, lsblk) ---------- */
@@ -1186,6 +1253,120 @@ void hw_cold_ledger_free(hw_cold_ledger *lg) {
 	lg->cap = 0;
 }
 
+/* Dual-key open-addressing hash index (id -> idx, rel_path -> idx) for O(1) ledger ops. */
+typedef struct {
+	uint64_t hash;
+	size_t idx_plus_1;
+} cold_idx_slot;
+
+typedef struct {
+	cold_idx_slot *by_id;
+	cold_idx_slot *by_path;
+	size_t cap;
+} cold_ledger_index;
+
+static inline uint64_t cold_fnv1a(const char *s) {
+	uint64_t h = 14695981039346656037ULL;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		h ^= (uint64_t)*p;
+		h *= 1099511628211ULL;
+	}
+	return h ? h : 1ULL;
+}
+
+static void cold_index_free(cold_ledger_index *ix) {
+	free(ix->by_id);
+	free(ix->by_path);
+	memset(ix, 0, sizeof(*ix));
+}
+
+static int cold_index_insert_raw(cold_idx_slot *table, size_t cap, uint64_t h, size_t entry_idx) {
+	size_t mask = cap - 1;
+	size_t pos = (size_t)h & mask;
+	while (table[pos].idx_plus_1) {
+		if (table[pos].idx_plus_1 == entry_idx + 1) return 0;
+		pos = (pos + 1) & mask;
+	}
+	table[pos].hash = h;
+	table[pos].idx_plus_1 = entry_idx + 1;
+	return 0;
+}
+
+static int cold_index_rebuild(cold_ledger_index *ix, const hw_cold_ledger *lg, size_t min_cap) {
+	size_t ncap = ix->cap ? ix->cap : 64;
+	while (ncap < min_cap || ncap * 7 < (lg->count + 1) * 10) ncap *= 2;
+	cold_idx_slot *ni = calloc(ncap, sizeof(*ni));
+	cold_idx_slot *np = calloc(ncap, sizeof(*np));
+	if (!ni || !np) {
+		free(ni);
+		free(np);
+		return -1;
+	}
+	for (size_t i = 0; i < lg->count; i++) {
+		if (lg->entries[i].id[0]) cold_index_insert_raw(ni, ncap, cold_fnv1a(lg->entries[i].id), i);
+		if (lg->entries[i].rel_path[0]) cold_index_insert_raw(np, ncap, cold_fnv1a(lg->entries[i].rel_path), i);
+	}
+	free(ix->by_id);
+	free(ix->by_path);
+	ix->by_id = ni;
+	ix->by_path = np;
+	ix->cap = ncap;
+	return 0;
+}
+
+static size_t cold_index_find(const cold_ledger_index *ix, const hw_cold_ledger *lg, const hw_cold_entry *entry) {
+	if (ix->cap == 0) return SIZE_MAX;
+	size_t mask = ix->cap - 1;
+	if (entry->id[0]) {
+		uint64_t h = cold_fnv1a(entry->id);
+		size_t pos = (size_t)h & mask;
+		while (ix->by_id[pos].idx_plus_1) {
+			size_t ei = ix->by_id[pos].idx_plus_1 - 1;
+			if (ix->by_id[pos].hash == h && strcmp(lg->entries[ei].id, entry->id) == 0) return ei;
+			pos = (pos + 1) & mask;
+		}
+	}
+	if (entry->rel_path[0]) {
+		uint64_t h = cold_fnv1a(entry->rel_path);
+		size_t pos = (size_t)h & mask;
+		while (ix->by_path[pos].idx_plus_1) {
+			size_t ei = ix->by_path[pos].idx_plus_1 - 1;
+			if (ix->by_path[pos].hash == h && strcmp(lg->entries[ei].rel_path, entry->rel_path) == 0) return ei;
+			pos = (pos + 1) & mask;
+		}
+	}
+	return SIZE_MAX;
+}
+
+static int ledger_upsert_indexed(hw_cold_ledger *lg, cold_ledger_index *ix, const hw_cold_entry *entry) {
+	if (ix->cap == 0) {
+		if (cold_index_rebuild(ix, lg, 64) != 0) return hw_cold_ledger_upsert(lg, entry);
+	}
+	size_t hit = cold_index_find(ix, lg, entry);
+	if (hit != SIZE_MAX) {
+		lg->entries[hit] = *entry;
+		if (entry->id[0]) cold_index_insert_raw(ix->by_id, ix->cap, cold_fnv1a(entry->id), hit);
+		if (entry->rel_path[0]) cold_index_insert_raw(ix->by_path, ix->cap, cold_fnv1a(entry->rel_path), hit);
+		return 0;
+	}
+	if (lg->count == lg->cap) {
+		size_t ncap = lg->cap ? lg->cap * 2 : 32;
+		hw_cold_entry *p = realloc(lg->entries, ncap * sizeof(*p));
+		if (!p) return -1;
+		lg->entries = p;
+		lg->cap = ncap;
+	}
+	size_t nidx = lg->count;
+	lg->entries[lg->count++] = *entry;
+	if ((lg->count + 1) * 10 >= ix->cap * 7) {
+		(void)cold_index_rebuild(ix, lg, ix->cap * 2);
+	} else {
+		if (entry->id[0]) cold_index_insert_raw(ix->by_id, ix->cap, cold_fnv1a(entry->id), nidx);
+		if (entry->rel_path[0]) cold_index_insert_raw(ix->by_path, ix->cap, cold_fnv1a(entry->rel_path), nidx);
+	}
+	return 0;
+}
+
 int hw_cold_ledger_upsert(hw_cold_ledger *lg, const hw_cold_entry *entry) {
 	if (!lg || !entry) return -1;
 	for (size_t i = 0; i < lg->count; i++) {
@@ -1225,35 +1406,49 @@ static const char *parse_entry_obj(const char *p, hw_cold_entry *e) {
 		if (*p != ':') return NULL;
 		p = json_skip_ws(p + 1);
 
+		size_t klen = strlen(key);
 		if (*p == '"') {
 			char val[512];
 			p = json_parse_str(p, val, sizeof(val));
 			if (!p) return NULL;
-			if (strcmp(key, "id") == 0)
-				copy_str(e->id, sizeof(e->id), val);
-			else if (strcmp(key, "rel_path") == 0)
-				copy_str(e->rel_path, sizeof(e->rel_path), val);
-			else if (strcmp(key, "sha256") == 0)
-				copy_str(e->sha256, sizeof(e->sha256), val);
-			else if (strcmp(key, "state") == 0)
-				copy_str(e->state, sizeof(e->state), val);
-			else if (strcmp(key, "label") == 0)
-				copy_str(e->label, sizeof(e->label), val);
-			else if (strcmp(key, "source") == 0)
-				copy_str(e->source, sizeof(e->source), val);
-			else if (strcmp(key, "volume_uuid") == 0)
-				copy_str(e->volume_uuid, sizeof(e->volume_uuid), val);
-			else if (strcmp(key, "volume_slot") == 0)
-				copy_str(e->volume_slot, sizeof(e->volume_slot), val);
-			else if (strcmp(key, "volume_label") == 0)
-				copy_str(e->volume_label, sizeof(e->volume_label), val);
-		} else if (strcmp(key, "size_bytes") == 0) {
+			switch (klen) {
+			case 2:
+				if (memcmp(key, "id", 2) == 0) copy_str(e->id, sizeof(e->id), val);
+				break;
+			case 5:
+				if (memcmp(key, "state", 5) == 0)
+					copy_str(e->state, sizeof(e->state), val);
+				else if (memcmp(key, "label", 5) == 0)
+					copy_str(e->label, sizeof(e->label), val);
+				break;
+			case 6:
+				if (memcmp(key, "sha256", 6) == 0)
+					copy_str(e->sha256, sizeof(e->sha256), val);
+				else if (memcmp(key, "source", 6) == 0)
+					copy_str(e->source, sizeof(e->source), val);
+				break;
+			case 8:
+				if (memcmp(key, "rel_path", 8) == 0) copy_str(e->rel_path, sizeof(e->rel_path), val);
+				break;
+			case 11:
+				if (memcmp(key, "volume_uuid", 11) == 0)
+					copy_str(e->volume_uuid, sizeof(e->volume_uuid), val);
+				else if (memcmp(key, "volume_slot", 11) == 0)
+					copy_str(e->volume_slot, sizeof(e->volume_slot), val);
+				break;
+			case 12:
+				if (memcmp(key, "volume_label", 12) == 0) copy_str(e->volume_label, sizeof(e->volume_label), val);
+				break;
+			default:
+				break;
+			}
+		} else if (klen == 10 && memcmp(key, "size_bytes", 10) == 0) {
 			p = json_parse_u64(p, &e->size_bytes);
 			if (!p) return NULL;
-		} else if (strcmp(key, "created_at") == 0) {
+		} else if (klen == 10 && memcmp(key, "created_at", 10) == 0) {
 			p = json_parse_i64(p, &e->created_at);
 			if (!p) return NULL;
-		} else if (strcmp(key, "verified_at") == 0) {
+		} else if (klen == 11 && memcmp(key, "verified_at", 11) == 0) {
 			p = json_parse_i64(p, &e->verified_at);
 			if (!p) return NULL;
 		} else {
@@ -1275,6 +1470,7 @@ int hw_cold_ledger_load(const char *path, hw_cold_ledger *out) {
 		errno = EINVAL;
 		return -1;
 	}
+	cold_ledger_index ix = {0};
 	p++;
 	while (*p) {
 		p = json_skip_ws(p);
@@ -1305,7 +1501,8 @@ int hw_cold_ledger_load(const char *path, hw_cold_ledger *out) {
 				hw_cold_entry e;
 				p = parse_entry_obj(p, &e);
 				if (!p) break;
-				if (hw_cold_ledger_upsert(out, &e) != 0) {
+				if (ledger_upsert_indexed(out, &ix, &e) != 0) {
+					cold_index_free(&ix);
 					free(buf);
 					return -1;
 				}
@@ -1342,6 +1539,7 @@ int hw_cold_ledger_load(const char *path, hw_cold_ledger *out) {
 			if (!p) break;
 		}
 	}
+	cold_index_free(&ix);
 	free(buf);
 	return 0;
 }
@@ -1349,12 +1547,11 @@ int hw_cold_ledger_load(const char *path, hw_cold_ledger *out) {
 int hw_cold_ledger_save(const char *path, const hw_cold_ledger *lg) {
 	if (!path || !lg) return -1;
 	str_buf sb = {0};
-	char num[64];
+	(void)sb_reserve(&sb, 512 + lg->count * 512);
 
-	sb_puts(&sb, "{\n");
-	snprintf(num, sizeof(num), "  \"schema_version\": %d,\n", lg->schema_version ? lg->schema_version : 1);
-	sb_puts(&sb, num);
-	sb_puts(&sb, "  \"volume_uuid\": ");
+	sb_puts(&sb, "{\n  \"schema_version\": ");
+	sb_append_i64(&sb, lg->schema_version ? lg->schema_version : 1);
+	sb_puts(&sb, ",\n  \"volume_uuid\": ");
 	sb_json_str(&sb, lg->volume_uuid);
 	sb_puts(&sb, ",\n  \"volume_slot\": ");
 	sb_json_str(&sb, lg->volume_slot);
@@ -1366,16 +1563,15 @@ int hw_cold_ledger_save(const char *path, const hw_cold_ledger *lg) {
 	sb_json_str(&sb, lg->last_state);
 	sb_puts(&sb, ",\n  \"last_mount\": ");
 	sb_json_str(&sb, lg->last_mount);
-	snprintf(num, sizeof(num), ",\n  \"last_seen_at\": %lld,\n", (long long)lg->last_seen_at);
-	sb_puts(&sb, num);
-	snprintf(num, sizeof(num), "  \"last_pull_at\": %lld,\n", (long long)lg->last_pull_at);
-	sb_puts(&sb, num);
-	sb_puts(&sb, "  \"entries\": [");
+	sb_puts(&sb, ",\n  \"last_seen_at\": ");
+	sb_append_i64(&sb, lg->last_seen_at);
+	sb_puts(&sb, ",\n  \"last_pull_at\": ");
+	sb_append_i64(&sb, lg->last_pull_at);
+	sb_puts(&sb, ",\n  \"entries\": [");
 
 	for (size_t i = 0; i < lg->count; i++) {
 		const hw_cold_entry *e = &lg->entries[i];
-		sb_puts(&sb, i == 0 ? "\n    {\n" : ",\n    {\n");
-		sb_puts(&sb, "      \"id\": ");
+		sb_puts(&sb, i == 0 ? "\n    {\n      \"id\": " : ",\n    {\n      \"id\": ");
 		sb_json_str(&sb, e->id);
 		sb_puts(&sb, ",\n      \"rel_path\": ");
 		sb_json_str(&sb, e->rel_path);
@@ -1393,12 +1589,13 @@ int hw_cold_ledger_save(const char *path, const hw_cold_ledger *lg) {
 		sb_json_str(&sb, e->volume_slot);
 		sb_puts(&sb, ",\n      \"volume_label\": ");
 		sb_json_str(&sb, e->volume_label);
-		snprintf(num, sizeof(num), ",\n      \"size_bytes\": %llu,\n", (unsigned long long)e->size_bytes);
-		sb_puts(&sb, num);
-		snprintf(num, sizeof(num), "      \"created_at\": %lld,\n", (long long)e->created_at);
-		sb_puts(&sb, num);
-		snprintf(num, sizeof(num), "      \"verified_at\": %lld\n    }", (long long)e->verified_at);
-		sb_puts(&sb, num);
+		sb_puts(&sb, ",\n      \"size_bytes\": ");
+		sb_append_u64(&sb, e->size_bytes);
+		sb_puts(&sb, ",\n      \"created_at\": ");
+		sb_append_i64(&sb, e->created_at);
+		sb_puts(&sb, ",\n      \"verified_at\": ");
+		sb_append_i64(&sb, e->verified_at);
+		sb_puts(&sb, "\n    }");
 	}
 	sb_puts(&sb, lg->count > 0 ? "\n  ]\n}\n" : "]\n}\n");
 
@@ -1422,30 +1619,42 @@ static int entry_newer(const hw_cold_entry *a, const hw_cold_entry *b) {
 int hw_cold_ledger_reconcile(hw_cold_ledger *local_lg, hw_cold_ledger *drive_lg) {
 	if (!local_lg || !drive_lg) return -1;
 
-	/* Pull newer/missing entries from drive -> local. */
+	cold_ledger_index local_ix = {0};
+	cold_ledger_index drive_ix = {0};
+	if (cold_index_rebuild(&local_ix, local_lg, 64) != 0 || cold_index_rebuild(&drive_ix, drive_lg, 64) != 0) {
+		cold_index_free(&local_ix);
+		cold_index_free(&drive_ix);
+		return -1;
+	}
+
+	/* Pull newer/missing entries from drive -> local in O(N). */
 	for (size_t i = 0; i < drive_lg->count; i++) {
 		const hw_cold_entry *de = &drive_lg->entries[i];
-		int matched = 0;
-		for (size_t j = 0; j < local_lg->count; j++) {
-			if ((de->id[0] && strcmp(local_lg->entries[j].id, de->id) == 0) ||
-			    (de->rel_path[0] && strcmp(local_lg->entries[j].rel_path, de->rel_path) == 0)) {
-				matched = 1;
-				if (entry_newer(de, &local_lg->entries[j])) local_lg->entries[j] = *de;
-				break;
+		size_t hit = cold_index_find(&local_ix, local_lg, de);
+		if (hit != SIZE_MAX) {
+			if (entry_newer(de, &local_lg->entries[hit])) local_lg->entries[hit] = *de;
+		} else {
+			if (ledger_upsert_indexed(local_lg, &local_ix, de) != 0) {
+				cold_index_free(&local_ix);
+				cold_index_free(&drive_ix);
+				return -1;
 			}
-		}
-		if (!matched) {
-			if (hw_cold_ledger_upsert(local_lg, de) != 0) return -1;
 		}
 	}
 
 	if (drive_lg->last_pull_at > local_lg->last_pull_at) local_lg->last_pull_at = drive_lg->last_pull_at;
 	if (drive_lg->last_seen_at > local_lg->last_seen_at) local_lg->last_seen_at = drive_lg->last_seen_at;
 
-	/* Mirror merged local -> drive so both ledgers are identical. */
+	/* Mirror merged local -> drive in O(N) so both ledgers are identical. */
 	for (size_t i = 0; i < local_lg->count; i++) {
-		if (hw_cold_ledger_upsert(drive_lg, &local_lg->entries[i]) != 0) return -1;
+		if (ledger_upsert_indexed(drive_lg, &drive_ix, &local_lg->entries[i]) != 0) {
+			cold_index_free(&local_ix);
+			cold_index_free(&drive_ix);
+			return -1;
+		}
 	}
+	cold_index_free(&local_ix);
+	cold_index_free(&drive_ix);
 	copy_str(drive_lg->volume_uuid, sizeof(drive_lg->volume_uuid), local_lg->volume_uuid);
 	copy_str(drive_lg->volume_slot, sizeof(drive_lg->volume_slot), local_lg->volume_slot);
 	copy_str(drive_lg->volume_label, sizeof(drive_lg->volume_label), local_lg->volume_label);
@@ -1570,8 +1779,56 @@ int hw_cold_mark_file(hw_cold_ledger *lg, const hw_cold_volume *vol, const char 
 	return 0;
 }
 
-static int walk_and_mark_dir(hw_cold_ledger *lg, const hw_cold_volume *vol, const char *dir_path, const char *label,
-                             const char *source, size_t *out_count, uint64_t *out_bytes) {
+static int mark_file_ctx(hw_cold_ledger *lg, cold_ledger_index *ix, const hw_cold_volume *vol, const char *path,
+                         const char *eff_mnt, size_t mlen, uint8_t *io, size_t io_cap, const char *label,
+                         const char *source, int64_t now, hw_cold_entry *out_entry) {
+	char sha[65];
+	uint64_t fsize = 0;
+	if (sha256_file_buf(path, io, io_cap, sha, &fsize) != 0) return -1;
+
+	char real_file[PATH_MAX];
+	const char *eff_path = realpath(path, real_file) ? real_file : path;
+
+	char rel[512];
+	if (eff_mnt && mlen > 0 && strncmp(eff_path, eff_mnt, mlen) == 0 &&
+	    (eff_path[mlen] == '/' || eff_path[mlen] == '\0')) {
+		const char *sub = eff_path + mlen;
+		while (*sub == '/') sub++;
+		copy_str(rel, sizeof(rel), sub);
+	} else {
+		copy_str(rel, sizeof(rel), eff_path);
+	}
+
+	hw_cold_entry e;
+	memset(&e, 0, sizeof(e));
+	const char *base = strrchr(rel, '/');
+	base = base ? base + 1 : rel;
+	snprintf(e.id, sizeof(e.id), "%.48s@%.12s", base, sha);
+	copy_str(e.rel_path, sizeof(e.rel_path), rel);
+	copy_str(e.sha256, sizeof(e.sha256), sha);
+	copy_str(e.state, sizeof(e.state), "COLD");
+	copy_str(e.label, sizeof(e.label), (label && label[0]) ? label : "-");
+	copy_str(e.source, sizeof(e.source), (source && source[0]) ? source : "local");
+	copy_str(e.volume_uuid, sizeof(e.volume_uuid), vol->uuid);
+	copy_str(e.volume_slot, sizeof(e.volume_slot), vol->slot);
+	copy_str(e.volume_label, sizeof(e.volume_label), vol->label);
+	e.size_bytes = fsize;
+	e.created_at = now;
+	e.verified_at = now;
+
+	if (ix) {
+		if (ledger_upsert_indexed(lg, ix, &e) != 0) return -1;
+	} else {
+		if (hw_cold_ledger_upsert(lg, &e) != 0) return -1;
+	}
+	if (out_entry) *out_entry = e;
+	return 0;
+}
+
+static int walk_and_mark_dir_rec(hw_cold_ledger *lg, cold_ledger_index *ix, const hw_cold_volume *vol,
+                                 const char *dir_path, const char *eff_mnt, size_t mlen, uint8_t *io, size_t io_cap,
+                                 const char *label, const char *source, int64_t now, size_t *out_count,
+                                 uint64_t *out_bytes) {
 	DIR *dir = opendir(dir_path);
 	if (!dir) return -1;
 	struct dirent *de;
@@ -1582,13 +1839,21 @@ static int walk_and_mark_dir(hw_cold_ledger *lg, const hw_cold_volume *vol, cons
 		int n = snprintf(child, sizeof(child), "%s/%s", dir_path, de->d_name);
 		if (n < 0 || (size_t)n >= sizeof(child)) continue;
 
-		struct stat st;
-		if (lstat(child, &st) != 0) continue;
-		if (S_ISDIR(st.st_mode)) {
-			(void)walk_and_mark_dir(lg, vol, child, label, source, out_count, out_bytes);
-		} else if (S_ISREG(st.st_mode)) {
+		unsigned char dt = de->d_type;
+		int is_dir = (dt == DT_DIR);
+		int is_reg = (dt == DT_REG);
+		if (!is_dir && !is_reg && dt == DT_UNKNOWN) {
+			struct stat st;
+			if (lstat(child, &st) != 0) continue;
+			is_dir = S_ISDIR(st.st_mode);
+			is_reg = S_ISREG(st.st_mode);
+		}
+		if (is_dir) {
+			(void)walk_and_mark_dir_rec(lg, ix, vol, child, eff_mnt, mlen, io, io_cap, label, source, now, out_count,
+			                            out_bytes);
+		} else if (is_reg) {
 			hw_cold_entry e;
-			if (hw_cold_mark_file(lg, vol, child, label, source, &e) == 0) {
+			if (mark_file_ctx(lg, ix, vol, child, eff_mnt, mlen, io, io_cap, label, source, now, &e) == 0) {
 				if (out_count) (*out_count)++;
 				if (out_bytes) (*out_bytes) += e.size_bytes;
 			}
@@ -1598,11 +1863,37 @@ static int walk_and_mark_dir(hw_cold_ledger *lg, const hw_cold_volume *vol, cons
 	return 0;
 }
 
+static int walk_and_mark_dir(hw_cold_ledger *lg, const hw_cold_volume *vol, const char *dir_path, const char *label,
+                             const char *source, size_t *out_count, uint64_t *out_bytes) {
+	uint8_t *io = malloc(COLD_IO_BUF_SIZE);
+	if (!io) return -1;
+	cold_ledger_index ix = {0};
+	(void)cold_index_rebuild(&ix, lg, 64);
+
+	char real_mnt[PATH_MAX];
+	const char *eff_mnt = NULL;
+	size_t mlen = 0;
+	if (vol->mount_point[0]) {
+		eff_mnt = realpath(vol->mount_point, real_mnt) ? real_mnt : vol->mount_point;
+		mlen = strlen(eff_mnt);
+		while (mlen > 1 && eff_mnt[mlen - 1] == '/') mlen--;
+	}
+	int64_t now = (int64_t)time(NULL);
+	int rc = walk_and_mark_dir_rec(lg, &ix, vol, dir_path, eff_mnt, mlen, io, COLD_IO_BUF_SIZE, label, source, now,
+	                               out_count, out_bytes);
+	cold_index_free(&ix);
+	free(io);
+	return rc;
+}
+
 int hw_cold_verify_entries(hw_cold_ledger *lg, const hw_cold_volume *vol, int color, FILE *out, size_t *out_ok,
                            size_t *out_fail, size_t *out_missing) {
 	if (!lg || !vol) return -1;
 	size_t n_ok = 0, n_fail = 0, n_miss = 0;
 	int64_t now = (int64_t)time(NULL);
+
+	uint8_t *io = malloc(COLD_IO_BUF_SIZE);
+	if (!io) return -1;
 
 	for (size_t i = 0; i < lg->count; i++) {
 		hw_cold_entry *e = &lg->entries[i];
@@ -1615,21 +1906,21 @@ int hw_cold_verify_entries(hw_cold_ledger *lg, const hw_cold_volume *vol, int co
 			copy_str(full, sizeof(full), e->rel_path);
 		}
 
-		struct stat st;
-		if (stat(full, &st) != 0) {
-			n_miss++;
-			if (out) {
-				fprintf(out, "  %sMISSING %s  %s\n", c_yellow(color), c_reset(color), e->rel_path);
-			}
-			continue;
-		}
-
+		/* Open + read directly without redundant stat() syscall. */
 		char actual[65];
 		uint64_t asize = 0;
-		if (hw_cold_sha256_file(full, actual, &asize) != 0) {
-			n_fail++;
-			if (out) {
-				fprintf(out, "  %sIO-ERR  %s  %s (%s)\n", c_red(color), c_reset(color), e->rel_path, strerror(errno));
+		if (sha256_file_buf(full, io, COLD_IO_BUF_SIZE, actual, &asize) != 0) {
+			if (errno == ENOENT || errno == ENOTDIR) {
+				n_miss++;
+				if (out) {
+					fprintf(out, "  %sMISSING %s  %s\n", c_yellow(color), c_reset(color), e->rel_path);
+				}
+			} else {
+				n_fail++;
+				if (out) {
+					fprintf(out, "  %sIO-ERR  %s  %s (%s)\n", c_red(color), c_reset(color), e->rel_path,
+					        strerror(errno));
+				}
 			}
 			continue;
 		}
@@ -1654,6 +1945,7 @@ int hw_cold_verify_entries(hw_cold_ledger *lg, const hw_cold_volume *vol, int co
 		}
 	}
 
+	free(io);
 	if (out_ok) *out_ok = n_ok;
 	if (out_fail) *out_fail = n_fail;
 	if (out_missing) *out_missing = n_miss;

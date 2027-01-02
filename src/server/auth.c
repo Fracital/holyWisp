@@ -19,8 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define AUTH_THREADS   2
-#define AUTH_QUEUE_MAX 64 // checks waiting their turn; past it a login is turned away, not queued
+#define AUTH_THREADS      2
+#define AUTH_QUEUE_MAX    64 // checks waiting their turn; past it a login is turned away, not queued
+#define AUTH_FREELIST_MAX 64 // recycled request structs to avoid per-login malloc/free
 
 struct hw_auth_req {
 	hw_auth *auth;
@@ -32,7 +33,9 @@ struct hw_auth_req {
 	int ok;
 	char pass[256];
 	char stored[256];
-	struct hw_auth_req *next;     // pending queue
+	size_t pass_len;
+	size_t stored_len;
+	struct hw_auth_req *next;     // pending queue or freelist
 	struct hw_auth_req *all_prev; // every live request, for auth_free
 	struct hw_auth_req *all_next;
 };
@@ -45,6 +48,8 @@ struct hw_auth {
 	hw_auth_req *head;
 	hw_auth_req *tail;
 	hw_auth_req *all;
+	hw_auth_req *freelist;
+	int freelist_count;
 	int pending;
 	int stop;
 };
@@ -76,15 +81,40 @@ static void deliver_cb(hw_loop *loop, void *ud) {
 	hw_auth *a = req->auth;
 	pthread_mutex_lock(&a->lock);
 	all_unlink(a, req);
+	int cancelled = req->cancelled;
+	int ok = req->ok;
+	hw_auth_cb cb = req->cb;
+	void *cb_ud = req->ud;
+	int pooled = 0;
+	if (!a->stop && a->freelist_count < AUTH_FREELIST_MAX) {
+		req->pass_len = 0;
+		req->stored_len = 0;
+		req->next = a->freelist;
+		a->freelist = req;
+		a->freelist_count++;
+		pooled = 1;
+	}
 	pthread_mutex_unlock(&a->lock);
-	if (!req->cancelled) req->cb(loop, req->ok, req->ud);
-	req_free(req);
+	if (!pooled) req_free(req);
+	if (!cancelled) cb(loop, ok, cb_ud);
 }
 
 static int same(const char *x, const char *y, size_t n) {
+	uint64_t diff64 = 0;
+	size_t i = 0;
+	while (i + 8 <= n) {
+		uint64_t a, b;
+		memcpy(&a, x + i, 8);
+		memcpy(&b, y + i, 8);
+		diff64 |= a ^ b;
+		i += 8;
+	}
 	unsigned char diff = 0;
-	for (size_t i = 0; i < n; i++) diff |= (unsigned char)(x[i] ^ y[i]);
-	return diff == 0;
+	while (i < n) {
+		diff |= (unsigned char)(x[i] ^ y[i]);
+		i++;
+	}
+	return (diff64 == 0) & (diff == 0);
 }
 
 static void *auth_loop(hw_auth *a) {
@@ -103,10 +133,10 @@ static void *auth_loop(hw_auth *a) {
 
 		char got[256];
 		int hashed = hw_sys_crypt(req->pass, req->stored, got, sizeof(got)) == 0;
-		size_t gl = hashed ? strlen(got) : 0;
-		size_t sl = strlen(req->stored);
+		size_t gl = hashed ? strnlen(got, sizeof(got)) : 0;
+		size_t sl = req->stored_len;
 		req->ok = hashed && req->known && gl == sl && same(got, req->stored, gl);
-		wipe(req->pass, sizeof(req->pass));
+		wipe(req->pass, req->pass_len + 1);
 		wipe(got, sizeof(got));
 
 		// No memory for the task: the answer is lost and the connection's handshake timer ends the
@@ -150,6 +180,9 @@ void auth_free(hw_auth *a) {
 		req_free(req);
 		req = next;
 	}
+	hw_auth_req *fl = a->freelist;
+	a->freelist = NULL;
+	a->freelist_count = 0;
 	pthread_cond_broadcast(&a->cond);
 	pthread_mutex_unlock(&a->lock);
 	for (int i = 0; i < a->nthreads; i++) pthread_join(a->threads[i], NULL);
@@ -159,6 +192,11 @@ void auth_free(hw_auth *a) {
 		req_free(req);
 		req = next;
 	}
+	while (fl) {
+		hw_auth_req *next = fl->next;
+		req_free(fl);
+		fl = next;
+	}
 	pthread_cond_destroy(&a->cond);
 	pthread_mutex_destroy(&a->lock);
 	free(a);
@@ -166,24 +204,39 @@ void auth_free(hw_auth *a) {
 
 hw_auth_req *auth_check(hw_auth *a, hw_loop *loop, const char *pass, const char *stored, int known, hw_auth_cb cb,
                         void *ud) {
-	if (strlen(pass) >= sizeof(((hw_auth_req *)0)->pass) || strlen(stored) >= sizeof(((hw_auth_req *)0)->stored)) {
+	size_t pass_len = strnlen(pass, sizeof(((hw_auth_req *)0)->pass));
+	if (pass_len >= sizeof(((hw_auth_req *)0)->pass)) return NULL;
+	size_t stored_len = strnlen(stored, sizeof(((hw_auth_req *)0)->stored));
+	if (stored_len >= sizeof(((hw_auth_req *)0)->stored)) return NULL;
+	pthread_mutex_lock(&a->lock);
+	if (a->pending >= AUTH_QUEUE_MAX) {
+		pthread_mutex_unlock(&a->lock);
 		return NULL;
 	}
-	hw_auth_req *req = calloc(1, sizeof(*req));
-	if (!req) return NULL;
+	hw_auth_req *req = a->freelist;
+	if (req) {
+		a->freelist = req->next;
+		a->freelist_count--;
+	} else {
+		req = malloc(sizeof(*req));
+		if (!req) {
+			pthread_mutex_unlock(&a->lock);
+			return NULL;
+		}
+	}
 	req->auth = a;
 	req->loop = loop;
 	req->cb = cb;
 	req->ud = ud;
+	req->cancelled = 0;
 	req->known = known;
-	memcpy(req->pass, pass, strlen(pass) + 1);
-	memcpy(req->stored, stored, strlen(stored) + 1);
-	pthread_mutex_lock(&a->lock);
-	if (a->pending >= AUTH_QUEUE_MAX) {
-		pthread_mutex_unlock(&a->lock);
-		req_free(req);
-		return NULL;
-	}
+	req->ok = 0;
+	req->pass_len = pass_len;
+	req->stored_len = stored_len;
+	req->next = NULL;
+	req->all_prev = NULL;
+	memcpy(req->pass, pass, pass_len + 1);
+	memcpy(req->stored, stored, stored_len + 1);
 	a->pending++;
 	req->all_next = a->all;
 	if (a->all) a->all->all_prev = req;
