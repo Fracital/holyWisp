@@ -8,20 +8,27 @@
 #include "holywisp/hw.h"
 #include "holywisp/sha256.h"
 
-#include <ctype.h>
-#include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
 // ---- Small helpers ---------------------------------------------------------------------------
 
+static const char HEX_LOWER[] = "0123456789abcdef";
+
+static inline unsigned char ascii_lower(unsigned char ch) {
+	return (ch >= 'A' && ch <= 'Z') ? (unsigned char)(ch + ('a' - 'A')) : ch;
+}
+
+static inline int ascii_is_alnum(unsigned char ch) {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+}
+
 static void hex_encode_lower(const uint8_t *src, size_t n, char *out) {
-	static const char HEX[] = "0123456789abcdef";
 	for (size_t i = 0; i < n; i++) {
-		out[i * 2] = HEX[src[i] >> 4];
-		out[i * 2 + 1] = HEX[src[i] & 0x0f];
+		out[i * 2] = HEX_LOWER[src[i] >> 4];
+		out[i * 2 + 1] = HEX_LOWER[src[i] & 0x0f];
 	}
 	out[n * 2] = '\0';
 }
@@ -38,94 +45,171 @@ static void sha256_hex_12(const void *data, size_t len, char out[13]) {
 	hex_encode_lower(digest, 6, out);
 }
 
-static uint16_t read_u16_be(const uint8_t *p) {
+static inline uint16_t read_u16_be(const uint8_t *p) {
 	return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
-static uint32_t read_u24_be(const uint8_t *p) {
+static inline uint32_t read_u24_be(const uint8_t *p) {
 	return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
 }
 
 // RFC 8701 GREASE values: 0x?a?a where both nibbles match (0x0a0a, 0x1a1a, ..., 0xfafa).
-static int is_grease_u16(uint16_t v) {
+static inline int is_grease_u16(uint16_t v) {
 	return (v & 0x0f0fu) == 0x0a0au && ((v >> 8) == (v & 0x00ffu));
 }
 
-static int cmp_u16(const void *a, const void *b) {
-	uint16_t va = *(const uint16_t *)a;
-	uint16_t vb = *(const uint16_t *)b;
-	return (va > vb) - (va < vb);
+// Insertion sort is branch-predictable and beats libc qsort for <= 64 uint16_t values.
+static void sort_u16(uint16_t *arr, size_t n) {
+	for (size_t i = 1; i < n; i++) {
+		uint16_t key = arr[i];
+		size_t j = i;
+		while (j > 0 && arr[j - 1] > key) {
+			arr[j] = arr[j - 1];
+			j--;
+		}
+		arr[j] = key;
+	}
+}
+
+static inline uint64_t has_zero_byte_u64(uint64_t w) {
+	return (w - 0x0101010101010101ull) & ~w & 0x8080808080808080ull;
 }
 
 static int contains_crlf_or_nul(const char *s, size_t len) {
-	for (size_t i = 0; i < len; i++) {
+	size_t i = 0;
+	while (i + 8u <= len) {
+		uint64_t w;
+		memcpy(&w, s + i, 8u);
+		if (has_zero_byte_u64(w) || has_zero_byte_u64(w ^ 0x0d0d0d0d0d0d0d0dull) ||
+		    has_zero_byte_u64(w ^ 0x0a0a0a0a0a0a0a0aull)) {
+			return 1;
+		}
+		i += 8u;
+	}
+	for (; i < len; i++) {
 		if (s[i] == '\r' || s[i] == '\n' || s[i] == '\0') return 1;
 	}
 	return 0;
 }
 
-static int ascii_icontains(const char *hay, const char *needle) {
-	size_t nlen = strlen(needle);
+static inline int mem_contains(const char *hay, size_t hlen, const char *needle, size_t nlen) {
 	if (nlen == 0) return 1;
-	size_t hlen = strlen(hay);
 	if (nlen > hlen) return 0;
-	for (size_t i = 0; i + nlen <= hlen; i++) {
-		size_t j = 0;
-		while (j < nlen && tolower((unsigned char)hay[i + j]) == tolower((unsigned char)needle[j])) j++;
-		if (j == nlen) return 1;
+	const char *p = hay;
+	size_t rem = hlen - nlen + 1u;
+	int first = (unsigned char)needle[0];
+	while (rem > 0) {
+		const char *hit = memchr(p, first, rem);
+		if (!hit) return 0;
+		if (nlen == 1u || memcmp(hit + 1, needle + 1, nlen - 1u) == 0) return 1;
+		size_t adv = (size_t)(hit - p) + 1u;
+		p += adv;
+		rem -= adv;
 	}
 	return 0;
 }
 
-static int buf_appendf(char *buf, size_t cap, size_t *pos, const char *fmt, ...) HW_PRINTF(4, 5);
-
-static int buf_appendf(char *buf, size_t cap, size_t *pos, const char *fmt, ...) {
-	if (*pos >= cap) return -1;
-	va_list ap;
-	va_start(ap, fmt);
-	int n = vsnprintf(buf + *pos, cap - *pos, fmt, ap);
-	va_end(ap);
-	if (n < 0 || (size_t)n >= cap - *pos) {
-		*pos = cap - 1;
+static inline int buf_append_bytes(char *buf, size_t cap, size_t *pos, const void *data, size_t n) {
+	if (*pos >= cap || n >= cap - *pos) {
+		*pos = cap > 0 ? cap - 1u : 0;
 		return -1;
 	}
-	*pos += (size_t)n;
+	if (n > 0) memcpy(buf + *pos, data, n);
+	*pos += n;
+	buf[*pos] = '\0';
 	return 0;
+}
+
+static inline int buf_append_char(char *buf, size_t cap, size_t *pos, char ch) {
+	if (*pos + 1u >= cap) {
+		*pos = cap > 0 ? cap - 1u : 0;
+		return -1;
+	}
+	buf[(*pos)++] = ch;
+	buf[*pos] = '\0';
+	return 0;
+}
+
+static inline int buf_append_u16_dec(char *buf, size_t cap, size_t *pos, unsigned v) {
+	char tmp[8];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10u));
+		v /= 10u;
+	} while (v > 0);
+	if (*pos + n >= cap) {
+		*pos = cap > 0 ? cap - 1u : 0;
+		return -1;
+	}
+	char *dst = buf + *pos;
+	for (size_t i = 0; i < n; i++) dst[i] = tmp[n - 1u - i];
+	*pos += n;
+	buf[*pos] = '\0';
+	return 0;
+}
+
+static inline int buf_append_u16_hex4(char *buf, size_t cap, size_t *pos, uint16_t v) {
+	if (*pos + 4u >= cap) {
+		*pos = cap > 0 ? cap - 1u : 0;
+		return -1;
+	}
+	char *dst = buf + *pos;
+	dst[0] = HEX_LOWER[(v >> 12) & 0x0fu];
+	dst[1] = HEX_LOWER[(v >> 8) & 0x0fu];
+	dst[2] = HEX_LOWER[(v >> 4) & 0x0fu];
+	dst[3] = HEX_LOWER[v & 0x0fu];
+	*pos += 4u;
+	buf[*pos] = '\0';
+	return 0;
+}
+
+static inline void write_u2_dec(char out[2], unsigned v) {
+	if (v > 99u) v = 99u;
+	out[0] = (char)('0' + (v / 10u));
+	out[1] = (char)('0' + (v % 10u));
 }
 
 // ---- TLS ClientHello (JA3 / JA4) -------------------------------------------------------------
 
-static const char *tls_ver_tag(uint16_t ver) {
+static inline void tls_ver_tag(uint16_t ver, char out[2]) {
 	switch (ver) {
 	case 0x0304:
-		return "13";
+		out[0] = '1';
+		out[1] = '3';
+		break;
 	case 0x0303:
-		return "12";
+		out[0] = '1';
+		out[1] = '2';
+		break;
 	case 0x0302:
-		return "11";
+		out[0] = '1';
+		out[1] = '1';
+		break;
 	case 0x0301:
-		return "10";
+		out[0] = '1';
+		out[1] = '0';
+		break;
 	case 0x0300:
-		return "s3";
+		out[0] = 's';
+		out[1] = '3';
+		break;
 	default:
-		return "00";
+		out[0] = '0';
+		out[1] = '0';
+		break;
 	}
 }
 
-static void tls_alpn_tag(const hw_fp_tls *t, char out[3]) {
+static void tls_alpn_tag(const hw_fp_tls *t, char out[2]) {
 	if (t->alpn_count == 0 || !t->alpn[0][0]) {
 		out[0] = '0';
 		out[1] = '0';
-		out[2] = '\0';
 		return;
 	}
 	const char *p = t->alpn[0];
 	size_t n = strlen(p);
-	char a = isalnum((unsigned char)p[0]) ? p[0] : '0';
-	char b = isalnum((unsigned char)p[n - 1]) ? p[n - 1] : '0';
-	out[0] = a;
-	out[1] = b;
-	out[2] = '\0';
+	out[0] = ascii_is_alnum((unsigned char)p[0]) ? p[0] : '0';
+	out[1] = ascii_is_alnum((unsigned char)p[n - 1u]) ? p[n - 1u] : '0';
 }
 
 static void tls_compute_hashes(hw_fp_tls *out) {
@@ -133,22 +217,26 @@ static void tls_compute_hashes(hw_fp_tls *out) {
 	//    (wire order preserved, GREASE excluded).
 	size_t pos = 0;
 	out->ja3_raw[0] = '\0';
-	(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, "%u,", (unsigned)out->legacy_version);
+	(void)buf_append_u16_dec(out->ja3_raw, sizeof(out->ja3_raw), &pos, out->legacy_version);
+	(void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, ',');
 	for (size_t i = 0; i < out->cipher_count; i++) {
-		(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, "%s%u", i ? "-" : "", (unsigned)out->ciphers[i]);
+		if (i > 0) (void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, '-');
+		(void)buf_append_u16_dec(out->ja3_raw, sizeof(out->ja3_raw), &pos, out->ciphers[i]);
 	}
-	(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, ",");
+	(void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, ',');
 	for (size_t i = 0; i < out->extension_count; i++) {
-		(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, "%s%u", i ? "-" : "", (unsigned)out->extensions[i]);
+		if (i > 0) (void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, '-');
+		(void)buf_append_u16_dec(out->ja3_raw, sizeof(out->ja3_raw), &pos, out->extensions[i]);
 	}
-	(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, ",");
+	(void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, ',');
 	for (size_t i = 0; i < out->group_count; i++) {
-		(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, "%s%u", i ? "-" : "", (unsigned)out->groups[i]);
+		if (i > 0) (void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, '-');
+		(void)buf_append_u16_dec(out->ja3_raw, sizeof(out->ja3_raw), &pos, out->groups[i]);
 	}
-	(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, ",");
+	(void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, ',');
 	for (size_t i = 0; i < out->ec_point_format_count; i++) {
-		(void)buf_appendf(out->ja3_raw, sizeof(out->ja3_raw), &pos, "%s%u", i ? "-" : "",
-		                  (unsigned)out->ec_point_formats[i]);
+		if (i > 0) (void)buf_append_char(out->ja3_raw, sizeof(out->ja3_raw), &pos, '-');
+		(void)buf_append_u16_dec(out->ja3_raw, sizeof(out->ja3_raw), &pos, out->ec_point_formats[i]);
 	}
 	sha256_hex_full(out->ja3_raw, pos, out->ja3_sha256);
 
@@ -156,21 +244,24 @@ static void tls_compute_hashes(hw_fp_tls *out) {
 	//    <proto><ver><sni><cc><ec><alpn>_<sha256_12(sorted_ciphers)>_<sha256_12(sorted_exts_no_sni_alpn + "_" +
 	//    sigalgs)>
 	uint16_t sorted_ciphers[HW_FP_MAX_CIPHERS];
-	if (out->cipher_count > 0) {
-		memcpy(sorted_ciphers, out->ciphers, out->cipher_count * sizeof(uint16_t));
-		qsort(sorted_ciphers, out->cipher_count, sizeof(uint16_t), cmp_u16);
-	}
 	char cbuf[HW_FP_MAX_CIPHERS * 5 + 1];
 	size_t cpos = 0;
-	cbuf[0] = '\0';
-	for (size_t i = 0; i < out->cipher_count; i++) {
-		(void)buf_appendf(cbuf, sizeof(cbuf), &cpos, "%s%04x", i ? "," : "", (unsigned)sorted_ciphers[i]);
+	if (out->cipher_count > 0) {
+		memcpy(sorted_ciphers, out->ciphers, out->cipher_count * sizeof(uint16_t));
+		sort_u16(sorted_ciphers, out->cipher_count);
+		for (size_t i = 0; i < out->cipher_count; i++) {
+			if (i > 0) cbuf[cpos++] = ',';
+			cbuf[cpos++] = HEX_LOWER[(sorted_ciphers[i] >> 12) & 0x0fu];
+			cbuf[cpos++] = HEX_LOWER[(sorted_ciphers[i] >> 8) & 0x0fu];
+			cbuf[cpos++] = HEX_LOWER[(sorted_ciphers[i] >> 4) & 0x0fu];
+			cbuf[cpos++] = HEX_LOWER[sorted_ciphers[i] & 0x0fu];
+		}
 	}
 	char c_hash[13];
 	if (cpos > 0) {
 		sha256_hex_12(cbuf, cpos, c_hash);
 	} else {
-		snprintf(c_hash, sizeof(c_hash), "000000000000");
+		memcpy(c_hash, "000000000000", 13);
 	}
 
 	uint16_t sorted_exts[HW_FP_MAX_EXTS];
@@ -180,33 +271,44 @@ static void tls_compute_hashes(hw_fp_tls *out) {
 		if (ext == 0x0000u || ext == 0x0010u) continue; // JA4 excludes SNI (0x0000) and ALPN (0x0010)
 		sorted_exts[filt_ext_count++] = ext;
 	}
-	if (filt_ext_count > 0) qsort(sorted_exts, filt_ext_count, sizeof(uint16_t), cmp_u16);
-
 	char ebuf[(HW_FP_MAX_EXTS + HW_FP_MAX_SIGALGS) * 5 + 4];
 	size_t epos = 0;
-	ebuf[0] = '\0';
-	for (size_t i = 0; i < filt_ext_count; i++) {
-		(void)buf_appendf(ebuf, sizeof(ebuf), &epos, "%s%04x", i ? "," : "", (unsigned)sorted_exts[i]);
+	if (filt_ext_count > 0) {
+		sort_u16(sorted_exts, filt_ext_count);
+		for (size_t i = 0; i < filt_ext_count; i++) {
+			if (i > 0) ebuf[epos++] = ',';
+			ebuf[epos++] = HEX_LOWER[(sorted_exts[i] >> 12) & 0x0fu];
+			ebuf[epos++] = HEX_LOWER[(sorted_exts[i] >> 8) & 0x0fu];
+			ebuf[epos++] = HEX_LOWER[(sorted_exts[i] >> 4) & 0x0fu];
+			ebuf[epos++] = HEX_LOWER[sorted_exts[i] & 0x0fu];
+		}
 	}
 	if (out->sig_alg_count > 0) {
-		(void)buf_appendf(ebuf, sizeof(ebuf), &epos, "_");
+		ebuf[epos++] = '_';
 		for (size_t i = 0; i < out->sig_alg_count; i++) {
-			(void)buf_appendf(ebuf, sizeof(ebuf), &epos, "%s%04x", i ? "," : "", (unsigned)out->sig_algs[i]);
+			if (i > 0) ebuf[epos++] = ',';
+			(void)buf_append_u16_hex4(ebuf, sizeof(ebuf), &epos, out->sig_algs[i]);
 		}
 	}
 	char e_hash[13];
 	if (epos > 0) {
 		sha256_hex_12(ebuf, epos, e_hash);
 	} else {
-		snprintf(e_hash, sizeof(e_hash), "000000000000");
+		memcpy(e_hash, "000000000000", 13);
 	}
 
-	char alpn2[3];
-	tls_alpn_tag(out, alpn2);
-	unsigned cc = out->cipher_count > 99 ? 99u : (unsigned)out->cipher_count;
-	unsigned ec = out->extension_count > 99 ? 99u : (unsigned)out->extension_count;
-	snprintf(out->ja4_tls, sizeof(out->ja4_tls), "%c%s%c%02u%02u%s_%s_%s", out->is_quic ? 'q' : 't',
-	         tls_ver_tag(out->max_version), out->has_sni ? 'd' : 'i', cc, ec, alpn2, c_hash, e_hash);
+	char *j = out->ja4_tls;
+	j[0] = out->is_quic ? 'q' : 't';
+	tls_ver_tag(out->max_version, j + 1);
+	j[3] = out->has_sni ? 'd' : 'i';
+	write_u2_dec(j + 4, (unsigned)out->cipher_count);
+	write_u2_dec(j + 6, (unsigned)out->extension_count);
+	tls_alpn_tag(out, j + 8);
+	j[10] = '_';
+	memcpy(j + 11, c_hash, 12);
+	j[23] = '_';
+	memcpy(j + 24, e_hash, 12);
+	j[36] = '\0';
 }
 
 static void parse_sni_ext(const uint8_t *p, size_t len, hw_fp_tls *out) {
@@ -231,7 +333,7 @@ static void parse_sni_ext(const uint8_t *p, size_t len, hw_fp_tls *out) {
 						ok = 0;
 						break;
 					}
-					out->sni[i] = (char)tolower(ch);
+					out->sni[i] = (char)ascii_lower(ch);
 				}
 				if (ok) {
 					out->sni[n] = '\0';
@@ -438,12 +540,15 @@ int hw_fp_tls_from_meta(const char *sni, const char *alpn, uint16_t tls_version,
 	if (sni && *sni) {
 		size_t n = strlen(sni);
 		if (n >= sizeof(out->sni)) n = sizeof(out->sni) - 1u;
-		for (size_t i = 0; i < n; i++) out->sni[i] = (char)tolower((unsigned char)sni[i]);
+		for (size_t i = 0; i < n; i++) out->sni[i] = (char)ascii_lower((unsigned char)sni[i]);
 		out->sni[n] = '\0';
 		out->has_sni = 1;
 	}
 	if (alpn && *alpn) {
-		snprintf(out->alpn[0], sizeof(out->alpn[0]), "%s", alpn);
+		size_t n = strlen(alpn);
+		if (n >= sizeof(out->alpn[0])) n = sizeof(out->alpn[0]) - 1u;
+		memcpy(out->alpn[0], alpn, n);
+		out->alpn[0][n] = '\0';
 		out->alpn_count = 1;
 		out->has_alpn = 1;
 	}
@@ -472,7 +577,7 @@ static void extract_accept_lang_tag(const char *val, char out[16]) {
 	size_t n = 0;
 	for (size_t i = 0; val[i] && val[i] != ',' && val[i] != ';' && n < 4u; i++) {
 		unsigned char ch = (unsigned char)val[i];
-		if (isalnum(ch)) out[n++] = (char)tolower(ch);
+		if (ascii_is_alnum(ch)) out[n++] = (char)ascii_lower(ch);
 	}
 	while (n < 4u) out[n++] = '0';
 	out[4] = '\0';
@@ -498,32 +603,56 @@ static void parse_cookie_names(const char *val, hw_fp_http *out) {
 	}
 }
 
+static const uint8_t *find_crlf(const uint8_t *p, const uint8_t *end) {
+	while (p + 1u < end) {
+		const uint8_t *cr = memchr(p, '\r', (size_t)(end - p - 1u));
+		if (!cr) return NULL;
+		if (cr[1] == '\n') return cr;
+		p = cr + 1u;
+	}
+	return NULL;
+}
+
 int hw_fp_http_parse(const uint8_t *raw, size_t len, hw_fp_transport transport, hw_fp_http *out) {
 	if (!raw || len == 0 || !out) return -1;
-	memset(out, 0, sizeof(*out));
+
+	// Avoid zeroing the ~27 KiB headers[] and cookie_names[] arrays; initialize all scalar fields.
+	out->present = 0;
 	out->transport = transport;
+	out->method[0] = '\0';
+	out->version[0] = '\0';
+	out->header_count = 0;
+	out->cookie_count = 0;
+	out->user_agent[0] = '\0';
+	memcpy(out->accept_lang, "0000", 5);
+	out->has_host = 0;
+	out->has_accept = 0;
+	out->has_accept_encoding = 0;
+	out->has_accept_language = 0;
+	out->has_sec_fetch_site = 0;
+	out->has_sec_fetch_mode = 0;
+	out->has_sec_ch_ua = 0;
+	out->has_sec_ch_ua_mobile = 0;
+	out->has_sec_ch_ua_platform = 0;
+	out->has_upgrade_insecure = 0;
+	out->has_referer = 0;
+	out->has_cookie = 0;
 	out->host_index = -1;
 	out->user_agent_index = -1;
 	out->accept_index = -1;
-	snprintf(out->accept_lang, sizeof(out->accept_lang), "0000");
+	out->header_order_hash[0] = '\0';
+	out->ja4h[0] = '\0';
 
-	// Find end of request line (\r\n).
-	size_t pos = 0;
-	size_t line_end = 0;
-	int found_eol = 0;
-	for (size_t i = 0; i + 1u < len; i++) {
-		if (raw[i] == '\r' && raw[i + 1u] == '\n') {
-			line_end = i;
-			found_eol = 1;
-			break;
-		}
-	}
-	if (!found_eol || line_end == 0) return -1;
+	const uint8_t *buf_end = raw + len;
+	const uint8_t *req_eol = find_crlf(raw, buf_end);
+	if (!req_eol || req_eol == raw) return -1;
+	size_t line_end = (size_t)(req_eol - raw);
 
 	// Parse request line: METHOD SP target SP VERSION
-	size_t sp1 = 0;
-	while (sp1 < line_end && raw[sp1] != ' ') sp1++;
-	if (sp1 == 0 || sp1 >= sizeof(out->method) || sp1 >= line_end) return -1;
+	const uint8_t *sp1p = memchr(raw, ' ', line_end);
+	if (!sp1p || sp1p == raw) return -1;
+	size_t sp1 = (size_t)(sp1p - raw);
+	if (sp1 >= sizeof(out->method) || sp1 >= line_end) return -1;
 	memcpy(out->method, raw, sp1);
 	out->method[sp1] = '\0';
 
@@ -535,111 +664,125 @@ int hw_fp_http_parse(const uint8_t *raw, size_t len, hw_fp_transport transport, 
 	memcpy(out->version, raw + sp2, vlen);
 	out->version[vlen] = '\0';
 
-	pos = line_end + 2u;
+	hw_sha256_ctx ord_ctx;
+	hw_sha256_ctx ja4_hdr_ctx;
+	hw_sha256_init(&ord_ctx);
+	hw_sha256_init(&ja4_hdr_ctx);
+	size_t ja4_hdr_count = 0;
 
-	// Parse headers in exact wire order until blank line (\r\n).
+	const uint8_t *p = req_eol + 2u;
 	int saw_end = 0;
-	while (pos + 1u < len) {
-		if (raw[pos] == '\r' && raw[pos + 1u] == '\n') {
+	while (p + 1u < buf_end) {
+		if (p[0] == '\r' && p[1] == '\n') {
 			saw_end = 1;
 			break;
 		}
-		size_t eol = pos;
-		int has_crlf = 0;
-		while (eol + 1u < len) {
-			if (raw[eol] == '\r' && raw[eol + 1u] == '\n') {
-				has_crlf = 1;
-				break;
-			}
-			eol++;
-		}
-		if (!has_crlf) return -1;
+		const uint8_t *eol = find_crlf(p, buf_end);
+		if (!eol) return -1;
 
-		size_t colon = pos;
-		while (colon < eol && raw[colon] != ':') colon++;
-		if (colon == pos || colon >= eol) return -1;
+		const uint8_t *colon = memchr(p, ':', (size_t)(eol - p));
+		if (!colon || colon == p) return -1;
 
-		size_t nlen = colon - pos;
-		size_t vstart = colon + 1u;
-		while (vstart < eol && (raw[vstart] == ' ' || raw[vstart] == '\t')) vstart++;
-		size_t vend = eol;
-		while (vend > vstart && (raw[vend - 1u] == ' ' || raw[vend - 1u] == '\t')) vend--;
-		size_t val_len = vend - vstart;
+		size_t nlen = (size_t)(colon - p);
+		const uint8_t *vstart = colon + 1u;
+		while (vstart < eol && (*vstart == ' ' || *vstart == '\t')) vstart++;
+		const uint8_t *vend = eol;
+		while (vend > vstart && (vend[-1] == ' ' || vend[-1] == '\t')) vend--;
+		size_t val_len = (size_t)(vend - vstart);
 
 		if (out->header_count < HW_FP_MAX_HEADERS) {
 			hw_fp_hdr *h = &out->headers[out->header_count];
 			size_t cn = nlen < sizeof(h->name) - 1u ? nlen : sizeof(h->name) - 1u;
 			for (size_t i = 0; i < cn; i++) {
-				unsigned char ch = raw[pos + i];
+				unsigned char ch = p[i];
 				h->name[i] = (char)ch;
-				h->name_lower[i] = (char)tolower(ch);
+				h->name_lower[i] = (char)ascii_lower(ch);
 			}
 			h->name[cn] = '\0';
 			h->name_lower[cn] = '\0';
 
 			size_t cv = val_len < sizeof(h->value) - 1u ? val_len : sizeof(h->value) - 1u;
-			if (cv > 0) memcpy(h->value, raw + vstart, cv);
+			if (cv > 0) memcpy(h->value, vstart, cv);
 			h->value[cv] = '\0';
 
 			int idx = (int)out->header_count;
-			if (strcmp(h->name_lower, "host") == 0) {
-				out->has_host = 1;
-				if (out->host_index < 0) out->host_index = idx;
-			} else if (strcmp(h->name_lower, "user-agent") == 0) {
-				if (out->user_agent_index < 0) {
-					out->user_agent_index = idx;
-					snprintf(out->user_agent, sizeof(out->user_agent), "%s", h->value);
+			int skip_ja4h = 0;
+			const char *nl = h->name_lower;
+			switch (cn) {
+			case 4:
+				if (memcmp(nl, "host", 4) == 0) {
+					out->has_host = 1;
+					if (out->host_index < 0) out->host_index = idx;
 				}
-			} else if (strcmp(h->name_lower, "accept") == 0) {
-				out->has_accept = 1;
-				if (out->accept_index < 0) out->accept_index = idx;
-			} else if (strcmp(h->name_lower, "accept-encoding") == 0) {
-				out->has_accept_encoding = 1;
-			} else if (strcmp(h->name_lower, "accept-language") == 0) {
-				out->has_accept_language = 1;
-				extract_accept_lang_tag(h->value, out->accept_lang);
-			} else if (strcmp(h->name_lower, "sec-fetch-site") == 0) {
-				out->has_sec_fetch_site = 1;
-			} else if (strcmp(h->name_lower, "sec-fetch-mode") == 0) {
-				out->has_sec_fetch_mode = 1;
-			} else if (strcmp(h->name_lower, "sec-ch-ua") == 0) {
-				out->has_sec_ch_ua = 1;
-			} else if (strcmp(h->name_lower, "sec-ch-ua-mobile") == 0) {
-				out->has_sec_ch_ua_mobile = 1;
-			} else if (strcmp(h->name_lower, "sec-ch-ua-platform") == 0) {
-				out->has_sec_ch_ua_platform = 1;
-			} else if (strcmp(h->name_lower, "upgrade-insecure-requests") == 0) {
-				out->has_upgrade_insecure = 1;
-			} else if (strcmp(h->name_lower, "referer") == 0) {
-				out->has_referer = 1;
-			} else if (strcmp(h->name_lower, "cookie") == 0) {
-				out->has_cookie = 1;
-				parse_cookie_names(h->value, out);
+				break;
+			case 6:
+				if (nl[0] == 'a' && memcmp(nl, "accept", 6) == 0) {
+					out->has_accept = 1;
+					if (out->accept_index < 0) out->accept_index = idx;
+				} else if (nl[0] == 'c' && memcmp(nl, "cookie", 6) == 0) {
+					out->has_cookie = 1;
+					skip_ja4h = 1;
+					parse_cookie_names(h->value, out);
+				}
+				break;
+			case 7:
+				if (memcmp(nl, "referer", 7) == 0) {
+					out->has_referer = 1;
+					skip_ja4h = 1;
+				}
+				break;
+			case 9:
+				if (memcmp(nl, "sec-ch-ua", 9) == 0) out->has_sec_ch_ua = 1;
+				break;
+			case 10:
+				if (memcmp(nl, "user-agent", 10) == 0) {
+					if (out->user_agent_index < 0) {
+						out->user_agent_index = idx;
+						memcpy(out->user_agent, h->value, cv + 1u);
+					}
+				}
+				break;
+			case 14:
+				if (nl[10] == 's' && memcmp(nl, "sec-fetch-site", 14) == 0) {
+					out->has_sec_fetch_site = 1;
+				} else if (nl[10] == 'm' && memcmp(nl, "sec-fetch-mode", 14) == 0) {
+					out->has_sec_fetch_mode = 1;
+				}
+				break;
+			case 15:
+				if (nl[7] == 'e' && memcmp(nl, "accept-encoding", 15) == 0) {
+					out->has_accept_encoding = 1;
+				} else if (nl[7] == 'l' && memcmp(nl, "accept-language", 15) == 0) {
+					out->has_accept_language = 1;
+					extract_accept_lang_tag(h->value, out->accept_lang);
+				}
+				break;
+			case 16:
+				if (memcmp(nl, "sec-ch-ua-mobile", 16) == 0) out->has_sec_ch_ua_mobile = 1;
+				break;
+			case 18:
+				if (memcmp(nl, "sec-ch-ua-platform", 18) == 0) out->has_sec_ch_ua_platform = 1;
+				break;
+			case 25:
+				if (memcmp(nl, "upgrade-insecure-requests", 25) == 0) out->has_upgrade_insecure = 1;
+				break;
+			default:
+				break;
+			}
+
+			// Feed both hashes inline to avoid a second pass over headers[].
+			if (idx > 0) hw_sha256_update(&ord_ctx, ",", 1);
+			hw_sha256_update(&ord_ctx, h->name, cn);
+			if (!skip_ja4h) {
+				if (ja4_hdr_count > 0) hw_sha256_update(&ja4_hdr_ctx, ",", 1);
+				hw_sha256_update(&ja4_hdr_ctx, nl, cn);
+				ja4_hdr_count++;
 			}
 			out->header_count++;
 		}
-		pos = eol + 2u;
+		p = eol + 2u;
 	}
 	if (!saw_end) return -1;
-
-	// Compute header-order hash (wire order of header names + casing) and JA4H hash.
-	hw_sha256_ctx ord_ctx;
-	hw_sha256_ctx ja4_hdr_ctx;
-	hw_sha256_init(&ord_ctx);
-	hw_sha256_init(&ja4_hdr_ctx);
-
-	size_t ja4_hdr_count = 0;
-	for (size_t i = 0; i < out->header_count; i++) {
-		const hw_fp_hdr *h = &out->headers[i];
-		if (i > 0) hw_sha256_update(&ord_ctx, ",", 1);
-		hw_sha256_update(&ord_ctx, h->name, strlen(h->name));
-
-		// JA4H excludes cookie & referer from the ordered header-name hash (they have dedicated flags/hash).
-		if (strcmp(h->name_lower, "cookie") == 0 || strcmp(h->name_lower, "referer") == 0) continue;
-		if (ja4_hdr_count > 0) hw_sha256_update(&ja4_hdr_ctx, ",", 1);
-		hw_sha256_update(&ja4_hdr_ctx, h->name_lower, strlen(h->name_lower));
-		ja4_hdr_count++;
-	}
 
 	uint8_t ord_dig[HW_SHA256_LEN];
 	hw_sha256_final(&ord_ctx, ord_dig);
@@ -651,7 +794,7 @@ int hw_fp_http_parse(const uint8_t *raw, size_t len, hw_fp_transport transport, 
 		hw_sha256_final(&ja4_hdr_ctx, hdig);
 		hex_encode_lower(hdig, 6, h_hash);
 	} else {
-		snprintf(h_hash, sizeof(h_hash), "000000000000");
+		memcpy(h_hash, "000000000000", 13);
 	}
 
 	char ck_hash[13];
@@ -666,22 +809,39 @@ int hw_fp_http_parse(const uint8_t *raw, size_t len, hw_fp_transport transport, 
 		hw_sha256_final(&ck_ctx, cdig);
 		hex_encode_lower(cdig, 6, ck_hash);
 	} else {
-		snprintf(ck_hash, sizeof(ck_hash), "000000000000");
+		memcpy(ck_hash, "000000000000", 13);
 	}
 
-	char m0 = (char)tolower((unsigned char)out->method[0]);
-	char m1 = out->method[1] ? (char)tolower((unsigned char)out->method[1]) : '0';
+	char m0 = (char)ascii_lower((unsigned char)out->method[0]);
+	char m1 = out->method[1] ? (char)ascii_lower((unsigned char)out->method[1]) : '0';
 	const char *vtag = "11";
-	if (strcmp(out->version, "HTTP/1.0") == 0) {
+	if (vlen == 8u && memcmp(out->version, "HTTP/1.0", 8) == 0) {
 		vtag = "10";
-	} else if (strcmp(out->version, "HTTP/2") == 0 || strcmp(out->version, "HTTP/2.0") == 0) {
+	} else if ((vlen == 6u && memcmp(out->version, "HTTP/2", 6) == 0) ||
+	           (vlen == 8u && memcmp(out->version, "HTTP/2.0", 8) == 0)) {
 		vtag = "20";
-	} else if (strcmp(out->version, "HTTP/3") == 0 || strcmp(out->version, "HTTP/3.0") == 0) {
+	} else if ((vlen == 6u && memcmp(out->version, "HTTP/3", 6) == 0) ||
+	           (vlen == 8u && memcmp(out->version, "HTTP/3.0", 8) == 0)) {
 		vtag = "30";
 	}
-	unsigned hc = ja4_hdr_count > 99 ? 99u : (unsigned)ja4_hdr_count;
-	snprintf(out->ja4h, sizeof(out->ja4h), "%c%c%s%c%c%02u%s_%s_%s_%s", m0, m1, vtag, out->has_cookie ? 'c' : 'n',
-	         out->has_referer ? 'r' : 'n', hc, out->accept_lang, h_hash, ck_hash, transport_tag(transport));
+	char *j = out->ja4h;
+	j[0] = m0;
+	j[1] = m1;
+	j[2] = vtag[0];
+	j[3] = vtag[1];
+	j[4] = out->has_cookie ? 'c' : 'n';
+	j[5] = out->has_referer ? 'r' : 'n';
+	write_u2_dec(j + 6, (unsigned)ja4_hdr_count);
+	memcpy(j + 8, out->accept_lang, 4);
+	j[12] = '_';
+	memcpy(j + 13, h_hash, 12);
+	j[25] = '_';
+	memcpy(j + 26, ck_hash, 12);
+	j[38] = '_';
+	const char *tr = transport_tag(transport);
+	j[39] = tr[0];
+	j[40] = tr[1];
+	j[41] = '\0';
 
 	out->present = 1;
 	return 0;
@@ -713,11 +873,85 @@ int hw_fp_client_finalize(hw_fp_client *fp) {
 
 // ---- Server-side bot scoring -----------------------------------------------------------------
 
-static const char *const BOT_UA_TOKENS[] = {
-    "HeadlessChrome", "PhantomJS",       "SlimerJS",      "Playwright",     "Puppeteer",   "Selenium", "curl/",
-    "Wget/",          "python-requests", "python-urllib", "Go-http-client", "libwww-perl", "Scrapy",   "HttpClient",
-    "axios/",         "node-fetch",      "undici",        "aiohttp",        "okhttp/",     "Java/",
-};
+// Single-pass scan over ASCII-lowercased UA for all 20 BOT_UA_TOKENS and 6 mobile browser tokens.
+static void scan_ua_lower(const char *ua_lower, size_t ua_len, int *bot_hit_out, int *mobile_hit_out) {
+	int bot_hit = 0;
+	int mobile_hit = 0;
+	for (size_t i = 0; i < ua_len; i++) {
+		const char *p = ua_lower + i;
+		size_t rem = ua_len - i;
+		if (rem < 5u) break;
+		switch ((unsigned char)*p) {
+		case 'a':
+			if (!bot_hit && ((rem >= 6u && memcmp(p, "axios/", 6) == 0) ||
+			                 (rem >= 7u && memcmp(p, "aiohttp", 7) == 0))) {
+				bot_hit = 1;
+			}
+			if (!mobile_hit && rem >= 7u && memcmp(p, "android", 7) == 0) mobile_hit = 1;
+			break;
+		case 'c':
+			if (!bot_hit && memcmp(p, "curl/", 5) == 0) bot_hit = 1;
+			if (!mobile_hit && memcmp(p, "crios", 5) == 0) mobile_hit = 1;
+			break;
+		case 'e':
+			if (!mobile_hit && rem >= 6u && memcmp(p, "edgios", 6) == 0) mobile_hit = 1;
+			break;
+		case 'f':
+			if (!mobile_hit && memcmp(p, "fxios", 5) == 0) mobile_hit = 1;
+			break;
+		case 'g':
+			if (!bot_hit && rem >= 14u && memcmp(p, "go-http-client", 14) == 0) bot_hit = 1;
+			break;
+		case 'h':
+			if (!bot_hit && ((rem >= 10u && memcmp(p, "httpclient", 10) == 0) ||
+			                 (rem >= 14u && memcmp(p, "headlesschrome", 14) == 0))) {
+				bot_hit = 1;
+			}
+			break;
+		case 'j':
+			if (!bot_hit && memcmp(p, "java/", 5) == 0) bot_hit = 1;
+			break;
+		case 'l':
+			if (!bot_hit && rem >= 11u && memcmp(p, "libwww-perl", 11) == 0) bot_hit = 1;
+			break;
+		case 'm':
+			if (!mobile_hit && rem >= 6u && memcmp(p, "mobile", 6) == 0) mobile_hit = 1;
+			break;
+		case 'n':
+			if (!bot_hit && rem >= 10u && memcmp(p, "node-fetch", 10) == 0) bot_hit = 1;
+			break;
+		case 'o':
+			if (!bot_hit && rem >= 7u && memcmp(p, "okhttp/", 7) == 0) bot_hit = 1;
+			if (!mobile_hit && memcmp(p, "opios", 5) == 0) mobile_hit = 1;
+			break;
+		case 'p':
+			if (!bot_hit && ((rem >= 9u && (memcmp(p, "phantomjs", 9) == 0 || memcmp(p, "puppeteer", 9) == 0)) ||
+			                 (rem >= 10u && memcmp(p, "playwright", 10) == 0) ||
+			                 (rem >= 13u && memcmp(p, "python-urllib", 13) == 0) ||
+			                 (rem >= 15u && memcmp(p, "python-requests", 15) == 0))) {
+				bot_hit = 1;
+			}
+			break;
+		case 's':
+			if (!bot_hit && ((rem >= 6u && memcmp(p, "scrapy", 6) == 0) ||
+			                 (rem >= 8u && (memcmp(p, "slimerjs", 8) == 0 || memcmp(p, "selenium", 8) == 0)))) {
+				bot_hit = 1;
+			}
+			break;
+		case 'u':
+			if (!bot_hit && rem >= 6u && memcmp(p, "undici", 6) == 0) bot_hit = 1;
+			break;
+		case 'w':
+			if (!bot_hit && memcmp(p, "wget/", 5) == 0) bot_hit = 1;
+			break;
+		default:
+			break;
+		}
+		if (bot_hit && mobile_hit) break;
+	}
+	*bot_hit_out = bot_hit;
+	*mobile_hit_out = mobile_hit;
+}
 
 static void add_signal(hw_fp_score_result *res, const char *id, int weight, int hard, const char *detail) {
 	if (res->signal_count >= HW_FP_MAX_SIGNALS) return;
@@ -726,7 +960,10 @@ static void add_signal(hw_fp_score_result *res, const char *id, int weight, int 
 	s->weight = weight;
 	s->hard = hard;
 	if (detail && *detail) {
-		snprintf(s->detail, sizeof(s->detail), "%.*s", (int)(sizeof(s->detail) - 1), detail);
+		size_t n = strlen(detail);
+		if (n >= sizeof(s->detail)) n = sizeof(s->detail) - 1u;
+		memcpy(s->detail, detail, n);
+		s->detail[n] = '\0';
 	} else {
 		s->detail[0] = '\0';
 	}
@@ -746,19 +983,9 @@ static int parse_chrome_major(const char *ua) {
 	return v;
 }
 
-static int is_desktop_chrome_ua(const char *ua) {
-	int maj = parse_chrome_major(ua);
-	if (maj < 90) return 0;
-	if (ascii_icontains(ua, "Android") || ascii_icontains(ua, "Mobile") || ascii_icontains(ua, "CriOS") ||
-	    ascii_icontains(ua, "EdgiOS") || ascii_icontains(ua, "FxiOS") || ascii_icontains(ua, "OPiOS")) {
-		return 0;
-	}
-	return 1;
-}
-
-static int tls_has_alpn_proto(const hw_fp_tls *tls, const char *proto) {
+static int tls_has_alpn_proto(const hw_fp_tls *tls, const char *proto, size_t plen) {
 	for (size_t i = 0; i < tls->alpn_count; i++) {
-		if (strcmp(tls->alpn[i], proto) == 0) return 1;
+		if (memcmp(tls->alpn[i], proto, plen + 1u) == 0) return 1;
 	}
 	return 0;
 }
@@ -773,7 +1000,13 @@ void hw_fp_profile_defaults(hw_fp_profile *profile) {
 
 int hw_fingerprint_score(const hw_fp_client *fp, const hw_fp_profile *profile_in, hw_fp_score_result *out) {
 	if (!fp || !out) return -1;
-	memset(out, 0, sizeof(*out));
+	out->score = 0;
+	out->raw_score = 0;
+	out->hard_fail = 0;
+	out->challenge_required = 0;
+	out->verdict = HW_FP_VERDICT_HUMAN;
+	out->signals_hash[0] = '\0';
+	out->signal_count = 0;
 
 	hw_fp_profile prof;
 	if (profile_in) {
@@ -796,13 +1029,19 @@ int hw_fingerprint_score(const hw_fp_client *fp, const hw_fp_profile *profile_in
 		if (!ua[0]) {
 			add_signal(out, "missing-ua", 45, 0, "no User-Agent header");
 		} else {
-			for (size_t i = 0; i < HW_ARRAY_LEN(BOT_UA_TOKENS); i++) {
-				if (ascii_icontains(ua, BOT_UA_TOKENS[i])) {
-					add_signal(out, "headless-ua", 60, 1, ua);
-					break;
-				}
+			char ua_lower[HW_FP_HDR_VAL_MAX];
+			size_t ua_len = 0;
+			while (ua[ua_len] && ua_len < HW_FP_HDR_VAL_MAX - 1u) {
+				ua_lower[ua_len] = (char)ascii_lower((unsigned char)ua[ua_len]);
+				ua_len++;
 			}
-			is_chrome = is_desktop_chrome_ua(ua);
+			ua_lower[ua_len] = '\0';
+
+			int bot_hit = 0;
+			int mobile_hit = 0;
+			scan_ua_lower(ua_lower, ua_len, &bot_hit, &mobile_hit);
+			if (bot_hit) add_signal(out, "headless-ua", 60, 1, ua);
+			is_chrome = !mobile_hit && parse_chrome_major(ua) >= 90;
 			is_modern_browser_ua = is_chrome || strstr(ua, "Firefox/") != NULL || strstr(ua, "Safari/") != NULL;
 		}
 
@@ -851,7 +1090,7 @@ int hw_fingerprint_score(const hw_fp_client *fp, const hw_fp_profile *profile_in
 				add_signal(out, "tls-no-alpn", 15, 0, "ClientHello missing ALPN");
 			}
 		}
-		if (is_modern_browser_ua && t->has_alpn && !tls_has_alpn_proto(t, "h2") && !tls_has_alpn_proto(t, "h3")) {
+		if (is_modern_browser_ua && t->has_alpn && !tls_has_alpn_proto(t, "h2", 2) && !tls_has_alpn_proto(t, "h3", 2)) {
 			add_signal(out, "tls-ua-mismatch", 35, 0, "browser UA without h2/h3 ALPN");
 		}
 	} else if (prof.require_tls) {
@@ -873,8 +1112,15 @@ int hw_fingerprint_score(const hw_fp_client *fp, const hw_fp_profile *profile_in
 	size_t spos = 0;
 	sig_list[0] = '\0';
 	for (size_t i = 0; i < out->signal_count; i++) {
-		(void)buf_appendf(sig_list, sizeof(sig_list), &spos, "%s%s:%d", i ? "," : "", out->signals[i].id,
-		                  out->signals[i].weight);
+		if (i > 0) (void)buf_append_char(sig_list, sizeof(sig_list), &spos, ',');
+		(void)buf_append_bytes(sig_list, sizeof(sig_list), &spos, out->signals[i].id, strlen(out->signals[i].id));
+		(void)buf_append_char(sig_list, sizeof(sig_list), &spos, ':');
+		int w = out->signals[i].weight;
+		if (w < 0) {
+			(void)buf_append_char(sig_list, sizeof(sig_list), &spos, '-');
+			w = -w;
+		}
+		(void)buf_append_u16_dec(sig_list, sizeof(sig_list), &spos, (unsigned)w);
 	}
 	uint8_t sdig[HW_SHA256_LEN];
 	hw_sha256(sig_list, spos, sdig);
@@ -1061,22 +1307,96 @@ int hw_fp_mimic_select_ua(hw_fp_mimic_mode mode, uint32_t seed, const char **ua_
 	return 0;
 }
 
-static const char *find_extra_header(const hw_fp_hdr *extra, size_t extra_count, const char *name_ci,
-                                     uint8_t *used_mask) {
-	for (size_t i = 0; i < extra_count; i++) {
-		if (strcasecmp(extra[i].name, name_ci) == 0) {
-			if (used_mask && i < HW_FP_MAX_HEADERS) used_mask[i] = 1;
-			return extra[i].value;
+static int chrome_slot_index(const char *name, size_t nlen, int include_sec_fetch) {
+	switch (nlen) {
+	case 4:
+		if (strncasecmp(name, "host", 4) == 0) return 0;
+		break;
+	case 6:
+		if (strncasecmp(name, "accept", 6) == 0) return 7;
+		break;
+	case 9:
+		if (strncasecmp(name, "sec-ch-ua", 9) == 0) return 2;
+		break;
+	case 10:
+		if (strncasecmp(name, "connection", 10) == 0) return 1;
+		if (strncasecmp(name, "user-agent", 10) == 0) return 6;
+		break;
+	case 14:
+		if (include_sec_fetch) {
+			if (strncasecmp(name, "sec-fetch-site", 14) == 0) return 8;
+			if (strncasecmp(name, "sec-fetch-mode", 14) == 0) return 9;
+			if (strncasecmp(name, "sec-fetch-user", 14) == 0) return 10;
+			if (strncasecmp(name, "sec-fetch-dest", 14) == 0) return 11;
 		}
+		break;
+	case 15:
+		if (strncasecmp(name, "accept-encoding", 15) == 0) return 12;
+		if (strncasecmp(name, "accept-language", 15) == 0) return 13;
+		break;
+	case 16:
+		if (strncasecmp(name, "sec-ch-ua-mobile", 16) == 0) return 3;
+		break;
+	case 18:
+		if (strncasecmp(name, "sec-ch-ua-platform", 18) == 0) return 4;
+		break;
+	case 25:
+		if (strncasecmp(name, "upgrade-insecure-requests", 25) == 0) return 5;
+		break;
+	default:
+		break;
 	}
-	return NULL;
+	return -1;
 }
 
-static int emit_hdr(char *out, size_t cap, size_t *pos, const char *name, const char *value) {
-	size_t nlen = strlen(name);
+static inline int emit_hdr_len(char *out, size_t cap, size_t *pos, const char *name, size_t nlen, const char *value) {
 	size_t vlen = strlen(value);
 	if (nlen == 0 || contains_crlf_or_nul(name, nlen) || contains_crlf_or_nul(value, vlen)) return -1;
-	return buf_appendf(out, cap, pos, "%s: %s\r\n", name, value);
+	size_t need = nlen + 2u + vlen + 2u;
+	if (*pos + need >= cap) {
+		*pos = cap > 0 ? cap - 1u : 0;
+		return -1;
+	}
+	char *dst = out + *pos;
+	memcpy(dst, name, nlen);
+	dst += nlen;
+	dst[0] = ':';
+	dst[1] = ' ';
+	dst += 2u;
+	if (vlen > 0) memcpy(dst, value, vlen);
+	dst += vlen;
+	dst[0] = '\r';
+	dst[1] = '\n';
+	dst[2] = '\0';
+	*pos += need;
+	return 0;
+}
+
+static inline int emit_hdr(char *out, size_t cap, size_t *pos, const char *name, const char *value) {
+	return emit_hdr_len(out, cap, pos, name, strlen(name), value);
+}
+
+static inline int emit_hdr_lit(char *out, size_t cap, size_t *pos, const char *name, size_t nlen, const char *value) {
+	size_t vlen = strlen(value);
+	if (contains_crlf_or_nul(value, vlen)) return -1;
+	size_t need = nlen + 2u + vlen + 2u;
+	if (*pos + need >= cap) {
+		*pos = cap > 0 ? cap - 1u : 0;
+		return -1;
+	}
+	char *dst = out + *pos;
+	memcpy(dst, name, nlen);
+	dst += nlen;
+	dst[0] = ':';
+	dst[1] = ' ';
+	dst += 2u;
+	if (vlen > 0) memcpy(dst, value, vlen);
+	dst += vlen;
+	dst[0] = '\r';
+	dst[1] = '\n';
+	dst[2] = '\0';
+	*pos += need;
+	return 0;
 }
 
 int hw_fp_mimic_format_http1(const hw_fp_mimic_config *cfg, const char *method, const char *path, const char *host,
@@ -1084,8 +1404,10 @@ int hw_fp_mimic_format_http1(const hw_fp_mimic_config *cfg, const char *method, 
 	if (!method || !*method || !path || !*path || !host || !*host || !out || cap < 32u) return -1;
 	if (extra_count > 0 && !extra) return -1;
 	if (extra_count > HW_FP_MAX_HEADERS) return -1;
-	if (contains_crlf_or_nul(method, strlen(method)) || contains_crlf_or_nul(path, strlen(path)) ||
-	    contains_crlf_or_nul(host, strlen(host))) {
+	size_t mlen = strlen(method);
+	size_t plen = strlen(path);
+	size_t hlen = strlen(host);
+	if (contains_crlf_or_nul(method, mlen) || contains_crlf_or_nul(path, plen) || contains_crlf_or_nul(host, hlen)) {
 		return -1;
 	}
 
@@ -1096,16 +1418,25 @@ int hw_fp_mimic_format_http1(const hw_fp_mimic_config *cfg, const char *method, 
 		hw_fp_mimic_config_defaults(&local_cfg);
 	}
 
-	size_t pos = 0;
-	if (buf_appendf(out, cap, &pos, "%s %s HTTP/1.1\r\n", method, path) != 0) return -1;
+	// Emit request line: "<method> <path> HTTP/1.1\r\n"
+	size_t rl_need = mlen + 1u + plen + 11u;
+	if (rl_need >= cap) return -1;
+	char *dst = out;
+	memcpy(dst, method, mlen);
+	dst += mlen;
+	*dst++ = ' ';
+	memcpy(dst, path, plen);
+	dst += plen;
+	memcpy(dst, " HTTP/1.1\r\n", 12u);
+	size_t pos = rl_need;
 
 	if (local_cfg.mode == HW_FP_MIMIC_OFF) {
-		if (emit_hdr(out, cap, &pos, "Host", host) != 0) return -1;
+		if (emit_hdr_lit(out, cap, &pos, "Host", 4, host) != 0) return -1;
 		for (size_t i = 0; i < extra_count; i++) {
 			if (strcasecmp(extra[i].name, "Host") == 0) continue;
 			if (emit_hdr(out, cap, &pos, extra[i].name, extra[i].value) != 0) return -1;
 		}
-		if (buf_appendf(out, cap, &pos, "\r\n") != 0) return -1;
+		if (buf_append_bytes(out, cap, &pos, "\r\n", 2) != 0) return -1;
 		if (out_len) *out_len = pos;
 		return 0;
 	}
@@ -1115,10 +1446,21 @@ int hw_fp_mimic_format_http1(const hw_fp_mimic_config *cfg, const char *method, 
 	const char *platform = NULL;
 	if (hw_fp_mimic_select_ua(local_cfg.mode, local_cfg.ua_rotation_seed, &ua, &sec_ch_ua, &platform) != 0) return -1;
 
+	// Single pass over extra[] to slot overrides and mark used entries (first match wins).
+	const char *slots[14] = {0};
 	uint8_t used[HW_FP_MAX_HEADERS];
-	memset(used, 0, sizeof(used));
+	if (extra_count > 0) {
+		memset(used, 0, extra_count);
+		for (size_t i = 0; i < extra_count; i++) {
+			int si = chrome_slot_index(extra[i].name, strlen(extra[i].name), local_cfg.include_sec_fetch);
+			if (si >= 0 && !slots[si]) {
+				slots[si] = extra[i].value;
+				used[i] = 1;
+			}
+		}
+	}
 
-	const char *accept_default =
+	static const char ACCEPT_DEFAULT[] =
 	    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,"
 	    "application/signed-exchange;v=b3;q=0.7";
 	const char *accept_lang = (local_cfg.accept_lang && local_cfg.accept_lang[0]) ? local_cfg.accept_lang
@@ -1130,50 +1472,26 @@ int hw_fp_mimic_format_http1(const hw_fp_mimic_config *cfg, const char *method, 
 	                                                                                : "document";
 
 	// Emit headers in exact CHROME_HTTP1_HEADER_ORDER with exact Chrome wire casing.
-	const char *v;
-	(void)find_extra_header(extra, extra_count, "Host", used);
-	if (emit_hdr(out, cap, &pos, "Host", host) != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "Connection", used);
-	if (emit_hdr(out, cap, &pos, "Connection", v ? v : "keep-alive") != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "sec-ch-ua", used);
-	if (emit_hdr(out, cap, &pos, "sec-ch-ua", v ? v : sec_ch_ua) != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "sec-ch-ua-mobile", used);
-	if (emit_hdr(out, cap, &pos, "sec-ch-ua-mobile", v ? v : "?0") != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "sec-ch-ua-platform", used);
-	if (emit_hdr(out, cap, &pos, "sec-ch-ua-platform", v ? v : platform) != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "Upgrade-Insecure-Requests", used);
-	if (emit_hdr(out, cap, &pos, "Upgrade-Insecure-Requests", v ? v : "1") != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "User-Agent", used);
-	if (emit_hdr(out, cap, &pos, "User-Agent", v ? v : ua) != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "Accept", used);
-	if (emit_hdr(out, cap, &pos, "Accept", v ? v : accept_default) != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "Host", 4, host) != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "Connection", 10, slots[1] ? slots[1] : "keep-alive") != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "sec-ch-ua", 9, slots[2] ? slots[2] : sec_ch_ua) != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "sec-ch-ua-mobile", 16, slots[3] ? slots[3] : "?0") != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "sec-ch-ua-platform", 18, slots[4] ? slots[4] : platform) != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "Upgrade-Insecure-Requests", 25, slots[5] ? slots[5] : "1") != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "User-Agent", 10, slots[6] ? slots[6] : ua) != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "Accept", 6, slots[7] ? slots[7] : ACCEPT_DEFAULT) != 0) return -1;
 
 	if (local_cfg.include_sec_fetch) {
-		v = find_extra_header(extra, extra_count, "Sec-Fetch-Site", used);
-		if (emit_hdr(out, cap, &pos, "Sec-Fetch-Site", v ? v : sf_site) != 0) return -1;
-
-		v = find_extra_header(extra, extra_count, "Sec-Fetch-Mode", used);
-		if (emit_hdr(out, cap, &pos, "Sec-Fetch-Mode", v ? v : sf_mode) != 0) return -1;
-
-		v = find_extra_header(extra, extra_count, "Sec-Fetch-User", used);
-		if (emit_hdr(out, cap, &pos, "Sec-Fetch-User", v ? v : "?1") != 0) return -1;
-
-		v = find_extra_header(extra, extra_count, "Sec-Fetch-Dest", used);
-		if (emit_hdr(out, cap, &pos, "Sec-Fetch-Dest", v ? v : sf_dest) != 0) return -1;
+		if (emit_hdr_lit(out, cap, &pos, "Sec-Fetch-Site", 14, slots[8] ? slots[8] : sf_site) != 0) return -1;
+		if (emit_hdr_lit(out, cap, &pos, "Sec-Fetch-Mode", 14, slots[9] ? slots[9] : sf_mode) != 0) return -1;
+		if (emit_hdr_lit(out, cap, &pos, "Sec-Fetch-User", 14, slots[10] ? slots[10] : "?1") != 0) return -1;
+		if (emit_hdr_lit(out, cap, &pos, "Sec-Fetch-Dest", 14, slots[11] ? slots[11] : sf_dest) != 0) return -1;
 	}
 
-	v = find_extra_header(extra, extra_count, "Accept-Encoding", used);
-	if (emit_hdr(out, cap, &pos, "Accept-Encoding", v ? v : "gzip, deflate, br, zstd") != 0) return -1;
-
-	v = find_extra_header(extra, extra_count, "Accept-Language", used);
-	if (emit_hdr(out, cap, &pos, "Accept-Language", v ? v : accept_lang) != 0) return -1;
+	if (emit_hdr_lit(out, cap, &pos, "Accept-Encoding", 15, slots[12] ? slots[12] : "gzip, deflate, br, zstd") != 0) {
+		return -1;
+	}
+	if (emit_hdr_lit(out, cap, &pos, "Accept-Language", 15, slots[13] ? slots[13] : accept_lang) != 0) return -1;
 
 	// Append remaining caller-supplied headers (e.g. Cookie, Referer, Content-Type) in caller order.
 	for (size_t i = 0; i < extra_count; i++) {
@@ -1181,7 +1499,7 @@ int hw_fp_mimic_format_http1(const hw_fp_mimic_config *cfg, const char *method, 
 		if (emit_hdr(out, cap, &pos, extra[i].name, extra[i].value) != 0) return -1;
 	}
 
-	if (buf_appendf(out, cap, &pos, "\r\n") != 0) return -1;
+	if (buf_append_bytes(out, cap, &pos, "\r\n", 2) != 0) return -1;
 	if (out_len) *out_len = pos;
 	return 0;
 }

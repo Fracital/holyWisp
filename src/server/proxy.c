@@ -26,7 +26,12 @@
 // ---------------------------------------------------------------------------------- config
 
 int proxy_config_parse(const char *url, hw_proxy_config *out, char *err, size_t err_cap) {
-	memset(out, 0, sizeof(*out));
+	out->kind = PROXY_NONE;
+	out->host[0] = '\0';
+	out->port = 0;
+	out->user[0] = '\0';
+	out->pass[0] = '\0';
+	out->addr_len = 0;
 	if (!url || !*url) return 0;
 	const char *p;
 	if (!strncmp(url, "socks5://", 9)) {
@@ -48,11 +53,17 @@ int proxy_config_parse(const char *url, hw_proxy_config *out, char *err, size_t 
 		snprintf(err, err_cap, "proxy: scheme must be socks5://, socks5h:// or http://");
 		return -1;
 	}
-	if (strchr(p, '/') || strchr(p, '?') || strchr(p, '#')) {
-		snprintf(err, err_cap, "proxy: URL may not have a path, query or fragment");
-		return -1;
+	// Single pass: reject '/', '?', '#', track last '@', and measure total length.
+	const char *at = NULL;
+	const char *q = p;
+	for (; *q; q++) {
+		char ch = *q;
+		if (HW_UNLIKELY(ch == '/' || ch == '?' || ch == '#')) {
+			snprintf(err, err_cap, "proxy: URL may not have a path, query or fragment");
+			return -1;
+		}
+		if (ch == '@') at = q;
 	}
-	const char *at = strrchr(p, '@');
 	if (at) {
 		const char *colon = memchr(p, ':', (size_t)(at - p));
 		size_t ul = colon ? (size_t)(colon - p) : (size_t)(at - p);
@@ -62,46 +73,74 @@ int proxy_config_parse(const char *url, hw_proxy_config *out, char *err, size_t 
 			return -1;
 		}
 		memcpy(out->user, p, ul);
+		out->user[ul] = '\0';
 		if (pl) memcpy(out->pass, colon + 1, pl);
+		out->pass[pl] = '\0';
 		p = at + 1;
 	}
-	char hostport[320];
-	if (strlen(p) >= sizeof(hostport)) {
+	size_t plen = (size_t)(q - p);
+	if (plen >= 320u) {
 		snprintf(err, err_cap, "proxy: host too long");
 		return -1;
 	}
-	memcpy(hostport, p, strlen(p) + 1);
-	char *host = hostport;
-	char *port_str = NULL;
-	if (host[0] == '[') {
-		char *close = strchr(host, ']');
+	const char *host = p;
+	size_t hlen = plen;
+	const char *port_str = NULL;
+	if (plen > 0 && p[0] == '[') {
+		const char *close = memchr(p, ']', plen);
 		if (!close) {
 			snprintf(err, err_cap, "proxy: unbalanced [ ]");
 			return -1;
 		}
-		*close = '\0';
-		host++;
+		host = p + 1;
+		hlen = (size_t)(close - host);
 		if (close[1] == ':') port_str = close + 2;
 	} else {
-		char *colon = strrchr(host, ':');
+		const char *colon = NULL;
+		for (size_t i = plen; i > 0; i--) {
+			if (p[i - 1] == ':') {
+				colon = p + i - 1;
+				break;
+			}
+		}
 		if (colon) {
-			*colon = '\0';
+			hlen = (size_t)(colon - p);
 			port_str = colon + 1;
 		}
 	}
-	if (!*host || strlen(host) >= sizeof(out->host)) {
+	if (hlen == 0 || hlen >= sizeof(out->host)) {
 		snprintf(err, err_cap, "proxy: missing host");
 		return -1;
 	}
-	memcpy(out->host, host, strlen(host) + 1);
+	memcpy(out->host, host, hlen);
+	out->host[hlen] = '\0';
 	if (port_str) {
-		char *end;
-		long n = strtol(port_str, &end, 10);
-		if (end == port_str || *end || n < 1 || n > 65535) {
-			snprintf(err, err_cap, "proxy: bad port");
-			return -1;
+		unsigned d = (unsigned)(unsigned char)port_str[0] - '0';
+		if (HW_LIKELY(d <= 9u)) {
+			unsigned long n = d;
+			const char *ps = port_str + 1;
+			while ((d = (unsigned)(unsigned char)*ps - '0') <= 9u) {
+				n = n * 10u + d;
+				if (HW_UNLIKELY(n > 65535u)) {
+					snprintf(err, err_cap, "proxy: bad port");
+					return -1;
+				}
+				ps++;
+			}
+			if (HW_UNLIKELY(*ps != '\0' || n < 1u)) {
+				snprintf(err, err_cap, "proxy: bad port");
+				return -1;
+			}
+			out->port = (uint16_t)n;
+		} else {
+			char *end;
+			long n = strtol(port_str, &end, 10);
+			if (end == port_str || *end || n < 1 || n > 65535) {
+				snprintf(err, err_cap, "proxy: bad port");
+				return -1;
+			}
+			out->port = (uint16_t)n;
 		}
-		out->port = (uint16_t)n;
 	}
 	return 0;
 }
@@ -154,13 +193,33 @@ static const struct sockaddr *target_addr(const hw_stream *s) {
 	return (const struct sockaddr *)&s->dial->addrs[s->dial->addr_idx - 1];
 }
 
+static size_t append_u16(char *dst, uint16_t v) {
+	char tmp[5];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10));
+		v /= 10;
+	} while (v);
+	for (size_t i = 0; i < n; i++) dst[i] = tmp[n - 1 - i];
+	return n;
+}
+
 // "host:port" for an HTTP CONNECT line: the name as the client gave it, or the literal address.
-static void target_str(const hw_stream *s, char *buf, size_t cap) {
+static size_t target_str(const hw_stream *s, char *buf, size_t cap) {
 	if (s->dial->literal_host) {
 		hw_addr_str(target_addr(s), buf, cap);
-	} else {
-		snprintf(buf, cap, "%s:%u", s->dial->host, s->port);
+		return strlen(buf);
 	}
+	size_t hl = strlen(s->dial->host);
+	if (hl + 7 >= cap) {
+		int n = snprintf(buf, cap, "%s:%u", s->dial->host, s->port);
+		return n > 0 ? (size_t)n : 0;
+	}
+	memcpy(buf, s->dial->host, hl);
+	buf[hl++] = ':';
+	hl += append_u16(buf + hl, s->port);
+	buf[hl] = '\0';
+	return hl;
 }
 
 static int socks5_send_connect(hw_stream *s) {
@@ -215,25 +274,62 @@ int proxy_start(hw_stream *s) {
 	}
 	// HTTP CONNECT host:port
 	char dest[sizeof(s->dial->host) + 8];
-	target_str(s, dest, sizeof(dest));
-	char auth[512] = "";
+	size_t dlen = target_str(s, dest, sizeof(dest));
+	char auth[512];
+	size_t alen = 0;
 	if (user[0]) {
 		char cred[260];
-		int cl = snprintf(cred, sizeof(cred), "%s:%s", user, p->pass);
-		char b64[HW_BASE64_LEN(sizeof(cred))];
-		hw_base64_encode((const uint8_t *)cred, (size_t)cl, b64, sizeof(b64));
-		snprintf(auth, sizeof(auth), "Proxy-Authorization: Basic %s\r\n", b64);
+		size_t ul = strlen(user), pl = strlen(p->pass);
+		size_t cl = 0;
+		if (ul + 1 + pl < sizeof(cred)) {
+			memcpy(cred, user, ul);
+			cred[ul] = ':';
+			memcpy(cred + ul + 1, p->pass, pl);
+			cl = ul + 1 + pl;
+		} else {
+			int w = snprintf(cred, sizeof(cred), "%s:%s", user, p->pass);
+			cl = w > 0 ? (size_t)w : 0;
+		}
+		static const char prefix[] = "Proxy-Authorization: Basic ";
+		memcpy(auth, prefix, sizeof(prefix) - 1);
+		alen = sizeof(prefix) - 1;
+		size_t b64_n = hw_base64_encode((const uint8_t *)cred, cl, auth + alen, sizeof(auth) - alen - 3);
+		alen += b64_n;
+		auth[alen++] = '\r';
+		auth[alen++] = '\n';
 	}
 	char req[1024];
-	int n = snprintf(req, sizeof(req),
-	                 "CONNECT %s HTTP/1.1\r\n"
-	                 "Host: %s\r\n"
-	                 "Proxy-Connection: Keep-Alive\r\n"
-	                 "%s"
-	                 "\r\n",
-	                 dest, dest, auth);
+	size_t n = 0;
+	if (8 + dlen + 17 + dlen + 33 + alen + 2 <= sizeof(req)) {
+		memcpy(req + n, "CONNECT ", 8);
+		n += 8;
+		memcpy(req + n, dest, dlen);
+		n += dlen;
+		memcpy(req + n, " HTTP/1.1\r\nHost: ", 17);
+		n += 17;
+		memcpy(req + n, dest, dlen);
+		n += dlen;
+		memcpy(req + n, "\r\nProxy-Connection: Keep-Alive\r\n", 32);
+		n += 32;
+		if (alen) {
+			memcpy(req + n, auth, alen);
+			n += alen;
+		}
+		req[n++] = '\r';
+		req[n++] = '\n';
+	} else {
+		auth[alen] = '\0';
+		int w = snprintf(req, sizeof(req),
+		                 "CONNECT %s HTTP/1.1\r\n"
+		                 "Host: %s\r\n"
+		                 "Proxy-Connection: Keep-Alive\r\n"
+		                 "%s"
+		                 "\r\n",
+		                 dest, dest, auth);
+		n = w > 0 ? (size_t)w : 0;
+	}
 	s->dial->proxy_phase = PROXY_PHASE_CONNECT;
-	return proxy_send(s, (const uint8_t *)req, (size_t)n);
+	return proxy_send(s, (const uint8_t *)req, n);
 }
 
 static int socks5_reply_len(const uint8_t *d, size_t len) {
@@ -332,10 +428,17 @@ static int http_step(hw_stream *s, size_t *consumed) {
 	size_t len = hw_buf_avail(&s->dial->pin);
 	*consumed = 0;
 	size_t head = 0;
-	for (size_t i = 3; i < len; i++) {
-		if (d[i - 3] == '\r' && d[i - 2] == '\n' && d[i - 1] == '\r' && d[i] == '\n') {
-			head = i + 1;
-			break;
+	if (len >= 4) {
+		const uint8_t *cur = d;
+		const uint8_t *limit = d + len - 3;
+		while (cur < limit) {
+			const uint8_t *cr = memchr(cur, '\r', (size_t)(limit - cur));
+			if (!cr) break;
+			if (cr[1] == '\n' && cr[2] == '\r' && cr[3] == '\n') {
+				head = (size_t)(cr - d) + 4;
+				break;
+			}
+			cur = cr + 1;
 		}
 	}
 	if (!head) {
@@ -352,11 +455,14 @@ static int http_step(hw_stream *s, size_t *consumed) {
 	}
 	// Three digits, read as such: the head is not a string, and strtol would skip a missing status
 	// as white space and run on past the end of what was received.
-	if (d[8] != ' ' || !isdigit(d[9]) || !isdigit(d[10]) || !isdigit(d[11])) {
+	unsigned d0 = (unsigned)(d[9] - '0');
+	unsigned d1 = (unsigned)(d[10] - '0');
+	unsigned d2 = (unsigned)(d[11] - '0');
+	if (d[8] != ' ' || d0 > 9u || d1 > 9u || d2 > 9u) {
 		proxy_fail(s, "http proxy: not an HTTP response", HW_CLOSE_NETWORK_ERROR);
 		return -1;
 	}
-	int status = (d[9] - '0') * 100 + (d[10] - '0') * 10 + (d[11] - '0');
+	int status = (int)(d0 * 100u + d1 * 10u + d2);
 	if (status < 200 || status > 299) {
 		char why[48];
 		snprintf(why, sizeof(why), "http proxy: CONNECT returned %d", status);

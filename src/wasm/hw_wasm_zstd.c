@@ -521,10 +521,28 @@ static int huf_decode_1stream(const uint8_t *src, uint32_t len, uint8_t *dst, ui
 	uint32_t ptr = len - 1u;
 	uint64_t buf = (uint64_t)(last & ((1u << hb) - 1u));
 	uint32_t in_buf = hb;
-	int64_t bits_left = (int64_t)hb + (int64_t)ptr * 8;
 	uint32_t mask = (1u << tlog) - 1u;
+	uint32_t i = 0u;
 
-	for (uint32_t i = 0u; i < out_n; i++) {
+	// Fast path: while >= 4 bytes remain, refill 32 bits at a time so in_buf >= 32 >= tlog.
+	// Decodes 2 symbols per refill check with zero 64-bit bits_left accounting.
+	while (ptr >= 4u && i + 2u <= out_n) {
+		if (in_buf <= 32u) {
+			ptr -= 4u;
+			buf = (buf << 32) | (uint64_t)hw_wasm_le32(src + ptr);
+			in_buf += 32u;
+		}
+		uint16_t e0 = tab[(uint32_t)(buf >> (in_buf - tlog)) & mask];
+		in_buf -= e0 & 0xFFu;
+		dst[i] = (uint8_t)(e0 >> 8);
+		uint16_t e1 = tab[(uint32_t)(buf >> (in_buf - tlog)) & mask];
+		in_buf -= e1 & 0xFFu;
+		dst[i + 1u] = (uint8_t)(e1 >> 8);
+		i += 2u;
+	}
+
+	int64_t bits_left = (int64_t)in_buf + (int64_t)ptr * 8;
+	for (; i < out_n; i++) {
 		if (in_buf < tlog) {
 			if (in_buf <= 32u && ptr >= 4u) {
 				ptr -= 4u;
@@ -682,7 +700,12 @@ static inline void z_win_write(uint8_t *win, uint32_t wcap, uint32_t wmask, uint
 	uint32_t dpos = (uint32_t)wp & wmask;
 	uint32_t room = wcap - dpos;
 	if (n <= room) {
-		__builtin_memcpy(win + dpos, src, n);
+		if (n <= 16u) {
+			uint8_t *dp = win + dpos;
+			for (uint32_t k = 0u; k < n; k++) dp[k] = src[k];
+		} else {
+			__builtin_memcpy(win + dpos, src, n);
+		}
 	} else {
 		__builtin_memcpy(win + dpos, src, room);
 		__builtin_memcpy(win, src + room, n - room);
@@ -711,7 +734,13 @@ static inline void z_win_copy_match(uint8_t *win, uint32_t wcap, uint32_t wmask,
 			return;
 		}
 		if (ml <= wcap - spos && ((spos < dpos ? (dpos - spos) : (spos - dpos)) >= ml)) {
-			__builtin_memcpy(win + dpos, win + spos, ml);
+			if (ml <= 16u) {
+				uint8_t *dp = win + dpos;
+				const uint8_t *sp = win + spos;
+				for (uint32_t k = 0u; k < ml; k++) dp[k] = sp[k];
+			} else {
+				__builtin_memcpy(win + dpos, win + spos, ml);
+			}
 			return;
 		}
 		if (offset <= dpos && offset >= 8u) {
@@ -886,6 +915,58 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 
 		z_rbit rb;
 		if (rbit_init(&rb, p, rem) != 0) return -1;
+		const uint8_t *rsrc = rb.src;
+		uint32_t rptr = rb.ptr;
+		uint64_t rbuf = rb.buf;
+		uint32_t rin = rb.in_buf;
+		int64_t rleft = rb.bits_left;
+// Caller guarantees 0 <= n_ <= 31 (OF_MAX_SYM=31, LL/ML bits<=16, FSE log<=9).
+#define ZR_REFILL()                                                          \
+	do {                                                                     \
+		if (rin <= 32u && rptr >= 4u) {                                      \
+			rptr -= 4u;                                                      \
+			rbuf = (rbuf << 32) | (uint64_t)hw_wasm_le32(rsrc + rptr);       \
+			rin += 32u;                                                      \
+		} else {                                                             \
+			while (rin <= 56u && rptr > 0u) {                                \
+				rptr--;                                                      \
+				rbuf = (rbuf << 8) | (uint64_t)rsrc[rptr];                   \
+				rin += 8u;                                                   \
+			}                                                                \
+		}                                                                    \
+	} while (0)
+#define ZR_READ(n_, dst_)                                                    \
+	do {                                                                     \
+		uint32_t _n = (n_);                                                  \
+		if (_n == 0u) {                                                      \
+			(dst_) = 0u;                                                     \
+		} else {                                                             \
+			if (rin < _n) ZR_REFILL();                                       \
+			rleft -= (int64_t)_n;                                            \
+			uint32_t _m = (1u << _n) - 1u;                                   \
+			if (rin >= _n) {                                                 \
+				rin -= _n;                                                   \
+				(dst_) = (uint32_t)(rbuf >> rin) & _m;                       \
+			} else {                                                         \
+				(dst_) = (uint32_t)(rbuf & ((1u << rin) - 1u)) << (_n - rin);\
+				rin = 0u;                                                    \
+			}                                                                \
+		}                                                                    \
+	} while (0)
+		// Fast read when caller already ensured rin >= n_ (after ZR_REFILL with rptr >= 4u).
+#define ZR_READ_FAST(n_, dst_)                                               \
+	do {                                                                     \
+		uint32_t _n = (n_);                                                  \
+		if (_n == 0u) {                                                      \
+			(dst_) = 0u;                                                     \
+		} else {                                                             \
+			rin -= _n;                                                       \
+			(dst_) = (uint32_t)(rbuf >> rin) & ((1u << _n) - 1u);            \
+		}                                                                    \
+	} while (0)
+		uint8_t *win = s->win;
+		uint32_t wcap = s->win_cap;
+		uint64_t fout = s->frame_out;
 		const fse_ent *ll_tab = s->ll_tbl.tab;
 		const fse_ent *of_tab = s->of_tbl.tab;
 		const fse_ent *ml_tab = s->ml_tbl.tab;
@@ -894,10 +975,11 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 		uint32_t ml_rle = s->ml_tbl.rle, ml_rsym = s->ml_tbl.rle_sym, ml_mask = (1u << s->ml_tbl.alog);
 		uint32_t fwin = s->frame_win, bmax = s->blk_max;
 		uint32_t rep0 = s->rep[0], rep1 = s->rep[1], rep2 = s->rep[2];
-		uint32_t ll_st = ll_rle ? 0u : rbit_read(&rb, s->ll_tbl.alog);
-		uint32_t of_st = of_rle ? 0u : rbit_read(&rb, s->of_tbl.alog);
-		uint32_t ml_st = ml_rle ? 0u : rbit_read(&rb, s->ml_tbl.alog);
-		if (rb.bits_left < 0) return -1;
+		uint32_t ll_st = 0u, of_st = 0u, ml_st = 0u;
+		if (!ll_rle) ZR_READ(s->ll_tbl.alog, ll_st);
+		if (!of_rle) ZR_READ(s->of_tbl.alog, of_st);
+		if (!ml_rle) ZR_READ(s->ml_tbl.alog, ml_st);
+		if (rleft < 0) return -1;
 
 		for (uint32_t i = 0u; i < nseq; i++) {
 			uint32_t ll_sym = ll_rle ? ll_rsym : ll_tab[ll_st].sym;
@@ -909,10 +991,27 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 			z_ll_info(ll_sym, &ll_base, &ll_nb);
 			z_ml_info(ml_sym, &ml_base, &ml_nb);
 
-			uint64_t off_val = (1ULL << of_sym) + (uint64_t)rbit_read(&rb, of_sym);
-			uint32_t ml = ml_base + rbit_read(&rb, ml_nb);
-			uint32_t ll = ll_base + rbit_read(&rb, ll_nb);
-			if (rb.bits_left < 0) return -1;
+			uint32_t of_ex, ml_ex, ll_ex;
+			uint32_t tot_ex = of_sym + ml_nb + ll_nb;
+			if (rptr >= 4u && (rin >= tot_ex || (rin <= 32u && rin + 32u >= tot_ex))) {
+				if (rin < tot_ex) {
+					rptr -= 4u;
+					rbuf = (rbuf << 32) | (uint64_t)hw_wasm_le32(rsrc + rptr);
+					rin += 32u;
+				}
+				rleft -= (int64_t)tot_ex;
+				ZR_READ_FAST(of_sym, of_ex);
+				ZR_READ_FAST(ml_nb, ml_ex);
+				ZR_READ_FAST(ll_nb, ll_ex);
+			} else {
+				ZR_READ(of_sym, of_ex);
+				ZR_READ(ml_nb, ml_ex);
+				ZR_READ(ll_nb, ll_ex);
+				if (rleft < 0) return -1;
+			}
+			uint64_t off_val = (1ULL << of_sym) + (uint64_t)of_ex;
+			uint32_t ml = ml_base + ml_ex;
+			uint32_t ll = ll_base + ll_ex;
 
 			uint32_t offset;
 			if (off_val > 3ULL) {
@@ -947,37 +1046,74 @@ static int z_decode_comp_block(hw_zstd_stream *s, const uint8_t *blk, uint32_t b
 			if (ll > regen - lpos) return -1;
 			if (produced + ll > bmax || ml > bmax - produced - ll) return -1;
 			if (ll > 0u) {
-				z_win_write(s->win, s->win_cap, wmask, wp, lits + lpos, ll);
+				z_win_write(win, wcap, wmask, wp, lits + lpos, ll);
 				wp += ll;
 				lpos += ll;
 				produced += ll;
 			}
 
-			if (offset == 0u || offset > fwin || (uint64_t)offset > s->frame_out + produced) return -1;
-			z_win_copy_match(s->win, s->win_cap, wmask, wp, offset, ml);
+			if (offset == 0u || offset > fwin || (uint64_t)offset > fout + produced) return -1;
+			z_win_copy_match(win, wcap, wmask, wp, offset, ml);
 			wp += ml;
 			produced += ml;
 
 			if (i + 1u < nseq) {
-				if (!ll_rle) {
-					ll_st = (uint32_t)ll_tab[ll_st].base + rbit_read(&rb, ll_tab[ll_st].nbits);
-					if (ll_st >= ll_mask) return -1;
+				// All 3 FSE state transitions take at most 9 + 9 + 8 = 26 bits <= 32.
+				if (rin < 26u && rptr >= 4u) {
+					rptr -= 4u;
+					rbuf = (rbuf << 32) | (uint64_t)hw_wasm_le32(rsrc + rptr);
+					rin += 32u;
 				}
-				if (!ml_rle) {
-					ml_st = (uint32_t)ml_tab[ml_st].base + rbit_read(&rb, ml_tab[ml_st].nbits);
-					if (ml_st >= ml_mask) return -1;
+				uint32_t ex;
+				if (rin >= 26u) {
+					if (!ll_rle) {
+						uint32_t nb = ll_tab[ll_st].nbits;
+						rleft -= (int64_t)nb;
+						ZR_READ_FAST(nb, ex);
+						ll_st = (uint32_t)ll_tab[ll_st].base + ex;
+						if (ll_st >= ll_mask) return -1;
+					}
+					if (!ml_rle) {
+						uint32_t nb = ml_tab[ml_st].nbits;
+						rleft -= (int64_t)nb;
+						ZR_READ_FAST(nb, ex);
+						ml_st = (uint32_t)ml_tab[ml_st].base + ex;
+						if (ml_st >= ml_mask) return -1;
+					}
+					if (!of_rle) {
+						uint32_t nb = of_tab[of_st].nbits;
+						rleft -= (int64_t)nb;
+						ZR_READ_FAST(nb, ex);
+						of_st = (uint32_t)of_tab[of_st].base + ex;
+						if (of_st >= of_mask) return -1;
+					}
+				} else {
+					if (!ll_rle) {
+						ZR_READ(ll_tab[ll_st].nbits, ex);
+						ll_st = (uint32_t)ll_tab[ll_st].base + ex;
+						if (ll_st >= ll_mask) return -1;
+					}
+					if (!ml_rle) {
+						ZR_READ(ml_tab[ml_st].nbits, ex);
+						ml_st = (uint32_t)ml_tab[ml_st].base + ex;
+						if (ml_st >= ml_mask) return -1;
+					}
+					if (!of_rle) {
+						ZR_READ(of_tab[of_st].nbits, ex);
+						of_st = (uint32_t)of_tab[of_st].base + ex;
+						if (of_st >= of_mask) return -1;
+					}
+					if (rleft < 0) return -1;
 				}
-				if (!of_rle) {
-					of_st = (uint32_t)of_tab[of_st].base + rbit_read(&rb, of_tab[of_st].nbits);
-					if (of_st >= of_mask) return -1;
-				}
-				if (rb.bits_left < 0) return -1;
 			}
 		}
+#undef ZR_READ_FAST
+#undef ZR_READ
+#undef ZR_REFILL
 		s->rep[0] = rep0;
 		s->rep[1] = rep1;
 		s->rep[2] = rep2;
-		if (rb.bits_left != 0) return -1;
+		if (rleft != 0) return -1;
 	}
 
 	uint32_t lrem = regen - lpos;

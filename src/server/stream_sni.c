@@ -38,89 +38,122 @@
 
 // ---- TLS ClientHello SNI parser --------------------------------------------------------------
 
+static inline uint16_t sni_load_be16(const uint8_t *p) {
+	return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+// 256-byte LUT: 0 for disallowed bytes (<= 0x20 or >= 0x7f), otherwise ASCII-lowercased byte.
+static const uint8_t SNI_CHAR_LUT[256] = {
+    [0x21] = '!', [0x22] = '"', [0x23] = '#', [0x24] = '$', [0x25] = '%', [0x26] = '&', [0x27] = '\'',
+    [0x28] = '(', [0x29] = ')', [0x2a] = '*', [0x2b] = '+', [0x2c] = ',', [0x2d] = '-', [0x2e] = '.',
+    [0x2f] = '/', [0x30] = '0', [0x31] = '1', [0x32] = '2', [0x33] = '3', [0x34] = '4', [0x35] = '5',
+    [0x36] = '6', [0x37] = '7', [0x38] = '8', [0x39] = '9', [0x3a] = ':', [0x3b] = ';', [0x3c] = '<',
+    [0x3d] = '=', [0x3e] = '>', [0x3f] = '?', [0x40] = '@', [0x41] = 'a', [0x42] = 'b', [0x43] = 'c',
+    [0x44] = 'd', [0x45] = 'e', [0x46] = 'f', [0x47] = 'g', [0x48] = 'h', [0x49] = 'i', [0x4a] = 'j',
+    [0x4b] = 'k', [0x4c] = 'l', [0x4d] = 'm', [0x4e] = 'n', [0x4f] = 'o', [0x50] = 'p', [0x51] = 'q',
+    [0x52] = 'r', [0x53] = 's', [0x54] = 't', [0x55] = 'u', [0x56] = 'v', [0x57] = 'w', [0x58] = 'x',
+    [0x59] = 'y', [0x5a] = 'z', [0x5b] = '[', [0x5c] = '\\', [0x5d] = ']', [0x5e] = '^', [0x5f] = '_',
+    [0x60] = '`', [0x61] = 'a', [0x62] = 'b', [0x63] = 'c', [0x64] = 'd', [0x65] = 'e', [0x66] = 'f',
+    [0x67] = 'g', [0x68] = 'h', [0x69] = 'i', [0x6a] = 'j', [0x6b] = 'k', [0x6c] = 'l', [0x6d] = 'm',
+    [0x6e] = 'n', [0x6f] = 'o', [0x70] = 'p', [0x71] = 'q', [0x72] = 'r', [0x73] = 's', [0x74] = 't',
+    [0x75] = 'u', [0x76] = 'v', [0x77] = 'w', [0x78] = 'x', [0x79] = 'y', [0x7a] = 'z', [0x7b] = '{',
+    [0x7c] = '|', [0x7d] = '}', [0x7e] = '~',
+};
+
+// SWAR validate (all bytes in 0x21..0x7e) and ASCII-lowercase src[0..n) into dst[0..n).
+static inline int sni_copy_lower(const uint8_t *src, size_t n, char *dst) {
+	size_t i = 0;
+	while (i + 8 <= n) {
+		uint64_t w;
+		memcpy(&w, src + i, 8);
+		uint64_t bad = (w | (w - 0x2121212121212121ULL) | (w + 0x0101010101010101ULL)) & 0x8080808080808080ULL;
+		if (HW_UNLIKELY(bad != 0)) return -1;
+		uint64_t is_upper = ((w + 0x3f3f3f3f3f3f3f3fULL) & ~(w + 0x2525252525252525ULL)) & 0x8080808080808080ULL;
+		w |= (is_upper >> 2);
+		memcpy(dst + i, &w, 8);
+		i += 8;
+	}
+	for (; i < n; i++) {
+		uint8_t lc = SNI_CHAR_LUT[src[i]];
+		if (HW_UNLIKELY(lc == 0)) return -1;
+		dst[i] = (char)lc;
+	}
+	dst[n] = '\0';
+	return 0;
+}
+
 int hw_stream_sni_parse_client_hello(const uint8_t *buf, size_t len, char *sni_out, size_t sni_cap) {
-	if (!buf || !sni_out || sni_cap == 0) return -1;
+	if (HW_UNLIKELY(!buf || !sni_out || sni_cap == 0)) return -1;
 	sni_out[0] = '\0';
 
-	if (len == 0) return 0;
-	if (buf[0] != 0x16) return -1; // not a TLS Handshake record
-	if (len == 1) return 0;
-	if (buf[1] != 0x03) return -1; // not SSL 3.0 / TLS 1.x record version
-	if (len < 5u) return 0;
-	if (buf[2] > 0x04) return -1;
+	if (len < 5u) {
+		if (len == 0) return 0;
+		if (buf[0] != 0x16) return -1;
+		if (len >= 2u && buf[1] != 0x03) return -1;
+		if (len >= 3u && buf[2] > 0x04) return -1;
+		return 0;
+	}
+	if (HW_UNLIKELY(buf[0] != 0x16 || buf[1] != 0x03 || buf[2] > 0x04)) return -1;
 
-	uint16_t rec_len = (uint16_t)(((uint16_t)buf[3] << 8) | buf[4]);
-	if (rec_len < 4u || rec_len > 16384u) return -1;
+	uint16_t rec_len = sni_load_be16(buf + 3);
+	if (HW_UNLIKELY(rec_len < 4u || rec_len > 16384u)) return -1;
 	if (len < 5u + rec_len) return 0; // incomplete TLS record
 
 	// Handshake header (4 bytes): type=0x01 (ClientHello) + 24-bit length.
-	if (buf[5] != 0x01) return -1;
+	if (HW_UNLIKELY(buf[5] != 0x01)) return -1;
 	uint32_t hs_len = ((uint32_t)buf[6] << 16) | ((uint32_t)buf[7] << 8) | buf[8];
-	if (hs_len > (uint32_t)(rec_len - 4u)) return -1;
+	if (HW_UNLIKELY(hs_len > (uint32_t)(rec_len - 4u))) return -1;
 
 	size_t hs_end = 9u + (size_t)hs_len;
 	size_t pos = 9u;
 
-	// client_version (2) + random (32)
-	if (pos + 34u > hs_end) return -1;
+	// client_version (2) + random (32) + session_id length (1)
+	if (HW_UNLIKELY(pos + 35u > hs_end)) return -1;
 	pos += 34u;
-
-	// session_id
-	if (pos + 1u > hs_end) return -1;
 	uint8_t sid_len = buf[pos++];
-	if (sid_len > 32u || pos + sid_len > hs_end) return -1;
+	if (HW_UNLIKELY(sid_len > 32u || pos + sid_len + 2u > hs_end)) return -1;
 	pos += sid_len;
 
 	// cipher_suites
-	if (pos + 2u > hs_end) return -1;
-	uint16_t cs_len = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
+	uint16_t cs_len = sni_load_be16(buf + pos);
 	pos += 2u;
-	if (cs_len < 2u || (cs_len & 1u) != 0 || pos + cs_len > hs_end) return -1;
+	if (HW_UNLIKELY(cs_len < 2u || (cs_len & 1u) != 0 || pos + cs_len + 1u > hs_end)) return -1;
 	pos += cs_len;
 
 	// compression_methods
-	if (pos + 1u > hs_end) return -1;
 	uint8_t comp_len = buf[pos++];
-	if (comp_len < 1u || pos + comp_len > hs_end) return -1;
+	if (HW_UNLIKELY(comp_len < 1u || pos + comp_len > hs_end)) return -1;
 	pos += comp_len;
 
 	// extensions (optional in SSLv3/TLS 1.0, required for SNI)
-	if (pos == hs_end) return -1;
-	if (pos + 2u > hs_end) return -1;
-	uint16_t ext_total = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
+	if (HW_UNLIKELY(pos + 2u > hs_end)) return -1;
+	uint16_t ext_total = sni_load_be16(buf + pos);
 	pos += 2u;
-	if (pos + ext_total > hs_end) return -1;
+	if (HW_UNLIKELY(pos + ext_total > hs_end)) return -1;
 	size_t ext_end = pos + ext_total;
 
-	while (pos < ext_end) {
-		if (pos + 4u > ext_end) return -1;
-		uint16_t ext_type = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
-		uint16_t ext_len = (uint16_t)(((uint16_t)buf[pos + 2] << 8) | buf[pos + 3]);
+	while (pos + 4u <= ext_end) {
+		uint16_t ext_type = sni_load_be16(buf + pos);
+		uint16_t ext_len = sni_load_be16(buf + pos + 2u);
 		pos += 4u;
-		if (pos + ext_len > ext_end) return -1;
+		if (HW_UNLIKELY(pos + ext_len > ext_end)) return -1;
 
 		if (ext_type == 0x0000) {
-			if (ext_len < 2u) return -1;
-			uint16_t list_len = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
-			if (2u + list_len > ext_len) return -1;
+			if (HW_UNLIKELY(ext_len < 2u)) return -1;
+			uint16_t list_len = sni_load_be16(buf + pos);
+			if (HW_UNLIKELY(2u + list_len > ext_len)) return -1;
 			size_t p = pos + 2u;
 			size_t list_end = p + list_len;
-			while (p < list_end) {
-				if (p + 3u > list_end) return -1;
+			while (p + 3u <= list_end) {
 				uint8_t name_type = buf[p];
-				uint16_t name_len = (uint16_t)(((uint16_t)buf[p + 1] << 8) | buf[p + 2]);
+				uint16_t name_len = sni_load_be16(buf + p + 1u);
 				p += 3u;
-				if (p + name_len > list_end) return -1;
+				if (HW_UNLIKELY(p + name_len > list_end)) return -1;
 				if (name_type == 0x00) {
 					size_t out_len = name_len;
 					while (out_len > 0 && buf[p + out_len - 1] == '.') out_len--;
-					if (out_len == 0 || out_len > 253u || out_len >= sni_cap) return -1;
-					for (size_t i = 0; i < out_len; i++) {
-						unsigned char ch = buf[p + i];
-						if (ch <= 0x20 || ch >= 0x7f) return -1;
-						sni_out[i] = (char)tolower(ch);
-					}
-					sni_out[out_len] = '\0';
+					if (HW_UNLIKELY(out_len == 0 || out_len > 253u || out_len >= sni_cap)) return -1;
+					if (HW_UNLIKELY(sni_copy_lower(buf + p, out_len, sni_out) != 0)) return -1;
 					return 1;
 				}
 				p += name_len;
@@ -214,8 +247,16 @@ typedef struct sni_conn {
 	struct sni_conn *free_next;
 } sni_conn;
 
+#define STREAM_SNI_FREE_CAP 64
+
+typedef struct sni_route_meta {
+	size_t match_len; // exact len for exact routes, suffix len (excluding '*') for wildcards
+	uint8_t is_wild;
+} sni_route_meta;
+
 struct hw_stream_sni {
 	hw_stream_sni_config cfg;
+	sni_route_meta route_meta[HW_STREAM_SNI_MAX_ROUTES];
 	int listen_fd;
 	int epoll_fd;
 	int wakeup_fd;
@@ -227,27 +268,28 @@ struct hw_stream_sni {
 	sni_conn *conns_head;
 	size_t conn_count;
 	sni_conn *deferred_free;
+	sni_conn *free_pool;
+	size_t free_pool_count;
 
 	_Atomic int stop_flag;
 	pthread_t thread;
 	int thread_started;
 };
 
-static int sni_match_route(const hw_stream_sni_config *cfg, const char *sni, const char **host_out,
-                           uint16_t *port_out) {
+static int sni_match_route(const hw_stream_sni *s, const char *sni, const char **host_out, uint16_t *port_out) {
+	const hw_stream_sni_config *cfg = &s->cfg;
 	if (sni && *sni) {
 		size_t slen = strlen(sni);
 		for (size_t i = 0; i < cfg->route_count; i++) {
 			const hw_stream_sni_route *r = &cfg->routes[i];
-			if (r->sni[0] == '*' && r->sni[1] == '.') {
-				const char *suffix = r->sni + 1; // ".example.com"
-				size_t suflen = strlen(suffix);
-				if (slen > suflen && strcmp(sni + slen - suflen, suffix) == 0) {
+			const sni_route_meta *m = &s->route_meta[i];
+			if (m->is_wild) {
+				if (slen > m->match_len && memcmp(sni + slen - m->match_len, r->sni + 1, m->match_len) == 0) {
 					*host_out = r->target_host;
 					*port_out = r->target_port;
 					return 0;
 				}
-			} else if (strcmp(r->sni, sni) == 0) {
+			} else if (slen == m->match_len && memcmp(r->sni, sni, slen) == 0) {
 				*host_out = r->target_host;
 				*port_out = r->target_port;
 				return 0;
@@ -304,7 +346,13 @@ static void flush_deferred_frees(hw_stream_sni *s) {
 	s->deferred_free = NULL;
 	while (c) {
 		sni_conn *next = c->free_next;
-		free(c);
+		if (s->free_pool_count < STREAM_SNI_FREE_CAP) {
+			c->free_next = s->free_pool;
+			s->free_pool = c;
+			s->free_pool_count++;
+		} else {
+			free(c);
+		}
 		c = next;
 	}
 }
@@ -372,10 +420,10 @@ static void conn_update_relay_events(hw_stream_sni *s, sni_conn *c) {
 	ep_set(s->epoll_fd, c->upstream_fd, &c->upstream_ev, uev, &c->upstream_ref);
 }
 
-static void conn_start_upstream(hw_stream_sni *s, sni_conn *c, const char *sni) {
+static void conn_start_upstream(hw_stream_sni *s, sni_conn *c, const char *sni, uint64_t now) {
 	const char *host = NULL;
 	uint16_t port = 0;
-	if (sni_match_route(&s->cfg, sni, &host, &port) != 0) {
+	if (sni_match_route(s, sni, &host, &port) != 0) {
 		conn_close(s, c);
 		return;
 	}
@@ -393,18 +441,18 @@ static void conn_start_upstream(hw_stream_sni *s, sni_conn *c, const char *sni) 
 
 	if (in_progress) {
 		c->state = SNI_STATE_CONNECTING;
-		c->deadline_ms = hw_now_ms() + (uint64_t)s->cfg.connect_timeout_ms;
+		c->deadline_ms = now + (uint64_t)s->cfg.connect_timeout_ms;
 		// Pause client reads until upstream connect finishes.
 		ep_set(s->epoll_fd, c->client_fd, &c->client_ev, EPOLLRDHUP, &c->client_ref);
 		ep_set(s->epoll_fd, c->upstream_fd, &c->upstream_ev, EPOLLOUT | EPOLLERR | EPOLLHUP, &c->upstream_ref);
 	} else {
 		c->state = SNI_STATE_RELAYING;
-		c->deadline_ms = hw_now_ms() + (uint64_t)s->cfg.idle_timeout_ms;
+		c->deadline_ms = now + (uint64_t)s->cfg.idle_timeout_ms;
 		conn_update_relay_events(s, c);
 	}
 }
 
-static void conn_on_peek(hw_stream_sni *s, sni_conn *c) {
+static void conn_on_peek(hw_stream_sni *s, sni_conn *c, uint64_t now) {
 	size_t cap = STREAM_SNI_PEEK_MAX < STREAM_SNI_BUF_SIZE ? STREAM_SNI_PEEK_MAX : STREAM_SNI_BUF_SIZE;
 	while (c->c2u_len < cap) {
 		ssize_t n = recv(c->client_fd, c->c2u + c->c2u_len, cap - c->c2u_len, MSG_DONTWAIT);
@@ -425,17 +473,17 @@ static void conn_on_peek(hw_stream_sni *s, sni_conn *c) {
 	char sni[256];
 	int rc = hw_stream_sni_parse_client_hello(c->c2u, c->c2u_len, sni, sizeof(sni));
 	if (rc == 1) {
-		conn_start_upstream(s, c, sni);
+		conn_start_upstream(s, c, sni, now);
 	} else if (rc == 0 && c->c2u_len < cap) {
 		// Incomplete ClientHello; wait for more bytes until peek_timeout_ms.
 		return;
 	} else {
 		// Non-TLS, missing SNI, or ClientHello larger than peek buffer: route to default target.
-		conn_start_upstream(s, c, NULL);
+		conn_start_upstream(s, c, NULL, now);
 	}
 }
 
-static void conn_on_connect_done(hw_stream_sni *s, sni_conn *c) {
+static void conn_on_connect_done(hw_stream_sni *s, sni_conn *c, uint64_t now) {
 	int err = 0;
 	socklen_t err_len = sizeof(err);
 	if (getsockopt(c->upstream_fd, SOL_SOCKET, SO_ERROR, &err, &err_len) != 0 || err != 0) {
@@ -443,7 +491,7 @@ static void conn_on_connect_done(hw_stream_sni *s, sni_conn *c) {
 		return;
 	}
 	c->state = SNI_STATE_RELAYING;
-	c->deadline_ms = hw_now_ms() + (uint64_t)s->cfg.idle_timeout_ms;
+	c->deadline_ms = now + (uint64_t)s->cfg.idle_timeout_ms;
 	conn_update_relay_events(s, c);
 }
 
@@ -509,7 +557,7 @@ static int relay_pump(int from_fd, int to_fd, uint8_t *buf, size_t *off, size_t 
 	return 0;
 }
 
-static void conn_on_relay(hw_stream_sni *s, sni_conn *c) {
+static void conn_on_relay(hw_stream_sni *s, sni_conn *c, uint64_t now) {
 	if (relay_pump(c->client_fd, c->upstream_fd, c->c2u, &c->c2u_off, &c->c2u_len, &c->client_eof,
 	               &c->upstream_shut_wr) != 0) {
 		conn_close(s, c);
@@ -524,11 +572,11 @@ static void conn_on_relay(hw_stream_sni *s, sni_conn *c) {
 		conn_close(s, c);
 		return;
 	}
-	c->deadline_ms = hw_now_ms() + (uint64_t)s->cfg.idle_timeout_ms;
+	c->deadline_ms = now + (uint64_t)s->cfg.idle_timeout_ms;
 	conn_update_relay_events(s, c);
 }
 
-static void accept_incoming(hw_stream_sni *s) {
+static void accept_incoming(hw_stream_sni *s, uint64_t now) {
 	for (;;) {
 		int cfd = hw_sys_accept(s->listen_fd, NULL, NULL);
 		if (cfd < 0) {
@@ -542,17 +590,40 @@ static void accept_incoming(hw_stream_sni *s) {
 		int one = 1;
 		(void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
-		sni_conn *c = calloc(1, sizeof(*c));
-		if (!c) {
-			close(cfd);
-			continue;
+		// Reuse pooled struct or malloc without zeroing the 32 KiB relay buffers.
+		sni_conn *c;
+		if (s->free_pool) {
+			c = s->free_pool;
+			s->free_pool = c->free_next;
+			s->free_pool_count--;
+		} else {
+			c = malloc(sizeof(*c));
+			if (!c) {
+				close(cfd);
+				continue;
+			}
 		}
 		c->client_fd = cfd;
 		c->upstream_fd = -1;
 		c->state = SNI_STATE_PEEKING;
-		c->deadline_ms = hw_now_ms() + (uint64_t)s->cfg.peek_timeout_ms;
+		c->closing = 0;
+		c->deadline_ms = now + (uint64_t)s->cfg.peek_timeout_ms;
+		c->client_ev = 0;
+		c->upstream_ev = 0;
 		c->client_ref.kind = SNI_FD_CLIENT;
 		c->client_ref.conn = c;
+		c->upstream_ref.kind = SNI_FD_UPSTREAM;
+		c->upstream_ref.conn = NULL;
+		c->c2u_off = 0;
+		c->c2u_len = 0;
+		c->u2c_off = 0;
+		c->u2c_len = 0;
+		c->client_eof = 0;
+		c->upstream_eof = 0;
+		c->client_shut_wr = 0;
+		c->upstream_shut_wr = 0;
+		c->prev = NULL;
+		c->free_next = NULL;
 
 		c->next = s->conns_head;
 		if (s->conns_head) s->conns_head->prev = c;
@@ -577,6 +648,7 @@ static void sweep_timeouts(hw_stream_sni *s, uint64_t now) {
 static void *stream_sni_thread(void *arg) {
 	hw_stream_sni *s = (hw_stream_sni *)arg;
 	struct epoll_event events[STREAM_SNI_EVENTS];
+	uint64_t last_sweep_ms = hw_now_ms();
 
 	while (!atomic_load_explicit(&s->stop_flag, memory_order_acquire)) {
 		int n = epoll_wait(s->epoll_fd, events, STREAM_SNI_EVENTS, 250);
@@ -584,6 +656,7 @@ static void *stream_sni_thread(void *arg) {
 			if (errno == EINTR) continue;
 			break;
 		}
+		uint64_t now = hw_now_ms();
 		for (int i = 0; i < n; i++) {
 			sni_fd_ref *ref = (sni_fd_ref *)events[i].data.ptr;
 			if (!ref) continue;
@@ -594,7 +667,7 @@ static void *stream_sni_thread(void *arg) {
 				continue;
 			}
 			if (ref->kind == SNI_FD_LISTEN) {
-				accept_incoming(s);
+				accept_incoming(s, now);
 				continue;
 			}
 			sni_conn *c = ref->conn;
@@ -606,23 +679,32 @@ static void *stream_sni_thread(void *arg) {
 			}
 
 			if (c->state == SNI_STATE_PEEKING) {
-				conn_on_peek(s, c);
+				conn_on_peek(s, c, now);
 			} else if (c->state == SNI_STATE_CONNECTING) {
 				if (ref->kind == SNI_FD_UPSTREAM) {
-					conn_on_connect_done(s, c);
+					conn_on_connect_done(s, c, now);
 				} else if (events[i].events & (EPOLLHUP | EPOLLRDHUP)) {
 					conn_close(s, c);
 				}
 			} else {
-				conn_on_relay(s, c);
+				conn_on_relay(s, c, now);
 			}
 		}
-		sweep_timeouts(s, hw_now_ms());
+		if (now - last_sweep_ms >= 250) {
+			sweep_timeouts(s, now);
+			last_sweep_ms = now;
+		}
 		flush_deferred_frees(s);
 	}
 
 	while (s->conns_head) conn_close(s, s->conns_head);
 	flush_deferred_frees(s);
+	while (s->free_pool) {
+		sni_conn *next = s->free_pool->free_next;
+		free(s->free_pool);
+		s->free_pool = next;
+	}
+	s->free_pool_count = 0;
 	return NULL;
 }
 
@@ -688,6 +770,16 @@ hw_stream_sni *hw_stream_sni_start(const hw_stream_sni_config *cfg) {
 	hw_stream_sni *s = calloc(1, sizeof(*s));
 	if (!s) return NULL;
 	s->cfg = *cfg;
+	for (size_t i = 0; i < s->cfg.route_count && i < HW_STREAM_SNI_MAX_ROUTES; i++) {
+		const char *pat = s->cfg.routes[i].sni;
+		if (pat[0] == '*' && pat[1] == '.') {
+			s->route_meta[i].is_wild = 1;
+			s->route_meta[i].match_len = strlen(pat + 1);
+		} else {
+			s->route_meta[i].is_wild = 0;
+			s->route_meta[i].match_len = strlen(pat);
+		}
+	}
 	if (!s->cfg.bind_host[0]) snprintf(s->cfg.bind_host, sizeof(s->cfg.bind_host), "0.0.0.0");
 	if (s->cfg.peek_timeout_ms <= 0) s->cfg.peek_timeout_ms = 3000;
 	if (s->cfg.connect_timeout_ms <= 0) s->cfg.connect_timeout_ms = 5000;

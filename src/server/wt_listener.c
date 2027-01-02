@@ -745,6 +745,17 @@ static int wt_route_ok(const hw_server_config *cfg, const char *authority, const
 	return 0;
 }
 
+static void wt_u64_to_dec(char out[24], uint64_t v) {
+	char tmp[24];
+	size_t n = 0;
+	do {
+		tmp[n++] = (char)('0' + (v % 10));
+		v /= 10;
+	} while (v != 0);
+	for (size_t i = 0; i < n; i++) out[i] = tmp[n - 1 - i];
+	out[n] = '\0';
+}
+
 static int wt_path_is(const char *target, const char *path) {
 	if (!target) return 0;
 	size_t n = strlen(path);
@@ -810,16 +821,17 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			return 1;
 		}
 	}
+	const int is_get = req->method && strcmp(req->method, "GET") == 0;
+	const int is_head = req->method && strcmp(req->method, "HEAD") == 0;
+	const int is_options = req->method && strcmp(req->method, "OPTIONS") == 0;
 	int exact_override = (route && route->match == HW_ROUTE_EXACT);
-	if (!exact_override && req->method && (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0)) {
-		int is_head_req = strcmp(req->method, "HEAD") == 0;
+	if (!exact_override && (is_get || is_head)) {
 		if (wt_path_is(req->path, "/webtransport.json")) {
 			char body[512];
 			size_t n = wt_json(w, body, sizeof(body));
 			const char *hn[] = {"content-type", "cache-control", "access-control-allow-origin"};
 			const char *hv[] = {"application/json", "no-store", "*"};
-			hw_wt_h3_respond(s->wt, stream_id, 200, hn, hv, 3, is_head_req ? NULL : (const uint8_t *)body,
-			                 is_head_req ? 0 : n);
+			hw_wt_h3_respond(s->wt, stream_id, 200, hn, hv, 3, is_head ? NULL : (const uint8_t *)body, is_head ? 0 : n);
 			session_touch(s);
 			return 1;
 		}
@@ -827,8 +839,8 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			static const char ok[] = "{\"status\":\"ok\"}\n";
 			const char *hn[] = {"content-type"};
 			const char *hv[] = {"application/json"};
-			hw_wt_h3_respond(s->wt, stream_id, 200, hn, hv, 1, is_head_req ? NULL : (const uint8_t *)ok,
-			                 is_head_req ? 0 : sizeof(ok) - 1);
+			hw_wt_h3_respond(s->wt, stream_id, 200, hn, hv, 1, is_head ? NULL : (const uint8_t *)ok,
+			                 is_head ? 0 : sizeof(ok) - 1);
 			session_touch(s);
 			return 1;
 		}
@@ -842,9 +854,6 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	char route_custom_lower[HW_SITE_MAX_HEADERS][64];
 	char clen_buf[32], crange_buf[96];
 
-	int is_options = strcmp(req->method, "OPTIONS") == 0;
-	int is_head = strcmp(req->method, "HEAD") == 0;
-
 	// Helper macro to push a non-empty HTTP/3 lowercase response header.
 #define H3_PUSH(k, v)               \
 	do {                            \
@@ -857,31 +866,32 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	} while (0)
 
 	const int rcount = (route && route->headers) ? route->header_count : 0;
-	if (!hw_site_route_has_header(route, "Cross-Origin-Opener-Policy")) {
+#define H3_ROUTE_HAS(nm) (rcount > 0 && hw_site_route_has_header(route, (nm)))
+	if (!H3_ROUTE_HAS("Cross-Origin-Opener-Policy")) {
 		H3_PUSH("cross-origin-opener-policy", site->coop);
 	}
-	if (!hw_site_route_has_header(route, "Cross-Origin-Embedder-Policy")) {
+	if (!H3_ROUTE_HAS("Cross-Origin-Embedder-Policy")) {
 		H3_PUSH("cross-origin-embedder-policy", site->coep);
 	}
-	if (!hw_site_route_has_header(route, "Cross-Origin-Resource-Policy")) {
+	if (!H3_ROUTE_HAS("Cross-Origin-Resource-Policy")) {
 		H3_PUSH("cross-origin-resource-policy", site->corp);
 	}
-	if (!hw_site_route_has_header(route, "Strict-Transport-Security")) {
+	if (!H3_ROUTE_HAS("Strict-Transport-Security")) {
 		H3_PUSH("strict-transport-security", site->hsts);
 	}
-	if (!hw_site_route_has_header(route, "Content-Security-Policy")) {
+	if (!H3_ROUTE_HAS("Content-Security-Policy")) {
 		H3_PUSH("content-security-policy", site->csp);
 	}
-	if (!hw_site_route_has_header(route, "Referrer-Policy")) {
+	if (!H3_ROUTE_HAS("Referrer-Policy")) {
 		H3_PUSH("referrer-policy", site->referrer_policy);
 	}
-	if (!hw_site_route_has_header(route, "X-Frame-Options")) {
+	if (!H3_ROUTE_HAS("X-Frame-Options")) {
 		H3_PUSH("x-frame-options", site->x_frame_options);
 	}
-	if (!hw_site_route_has_header(route, "X-Content-Type-Options")) {
+	if (!H3_ROUTE_HAS("X-Content-Type-Options")) {
 		H3_PUSH("x-content-type-options", site->x_content_type_options);
 	}
-	int route_has_acao = hw_site_route_has_header(route, "Access-Control-Allow-Origin");
+	int route_has_acao = H3_ROUTE_HAS("Access-Control-Allow-Origin");
 	if (site->cors_origin[0]) {
 		if (!route_has_acao) {
 			int need_vary = 0;
@@ -890,17 +900,18 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			if (need_vary) H3_PUSH("vary", "Origin");
 		}
 		if (is_options) {
-			if (!hw_site_route_has_header(route, "Access-Control-Allow-Methods")) {
+			if (!H3_ROUTE_HAS("Access-Control-Allow-Methods")) {
 				H3_PUSH("access-control-allow-methods", site->cors_methods);
 			}
-			if (!hw_site_route_has_header(route, "Access-Control-Allow-Headers")) {
+			if (!H3_ROUTE_HAS("Access-Control-Allow-Headers")) {
 				H3_PUSH("access-control-allow-headers", site->cors_headers);
 			}
-			if (!hw_site_route_has_header(route, "Access-Control-Max-Age")) {
+			if (!H3_ROUTE_HAS("Access-Control-Max-Age")) {
 				H3_PUSH("access-control-max-age", "86400");
 			}
 		}
 	}
+#undef H3_ROUTE_HAS
 	for (int i = 0; i < site->header_count && nh < 70; i++) {
 		if (rcount > 0 && hw_site_route_has_header(route, site->headers[i].name)) continue;
 		size_t nl = strlen(site->headers[i].name);
@@ -957,8 +968,7 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	}
 	if (route && (route->action == HW_ACTION_WISP || route->action == HW_ACTION_KRUNK_RAW_UDP)) {
 		const hw_server *srv = s->ww->w->server;
-		if (route->action == HW_ACTION_WISP && srv->cfg.serve_webclient &&
-		    (strcmp(req->method, "GET") == 0 || strcmp(req->method, "HEAD") == 0) &&
+		if (route->action == HW_ACTION_WISP && srv->cfg.serve_webclient && (is_get || is_head) &&
 		    (strcmp(req->path, "/") == 0 || strncmp(req->path, "/?", 2) == 0)) {
 			const uint8_t *page = srv->webclient_page ? srv->webclient_page : hw_webclient_html;
 			size_t page_len = srv->webclient_page ? srv->webclient_page_len : hw_webclient_html_len;
@@ -979,8 +989,7 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 	// Non-GET/HEAD requests (POST/PUT/DELETE carrying headers/bodies) return 0 so HTTP/3 emits
 	// 421 Misdirected Request + alt-svc: clear and clients retry over TCP with full headers/bodies.
 	if (site->apps && hw_app_registry_count(site->apps) > 0 && req->path) {
-		if ((req->method && strcmp(req->method, "GET") != 0 && strcmp(req->method, "HEAD") != 0) ||
-		    strncmp(req->path, "/api/", 5) == 0 || strncmp(req->path, "/identity", 9) == 0 ||
+		if ((req->method && !is_get && !is_head) || strncmp(req->path, "/api/", 5) == 0 || strncmp(req->path, "/identity", 9) == 0 ||
 		    strncmp(req->path, "/notifications", 14) == 0 || strncmp(req->path, "/alive", 6) == 0 ||
 		    strncmp(req->path, "/sends", 6) == 0 || strncmp(req->path, "/icons/", 7) == 0 ||
 		    strncmp(req->path, "/attachments/", 13) == 0 || strncmp(req->path, "/invite", 7) == 0 ||
@@ -1023,7 +1032,6 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		}
 		if (handled == 1) {
 			char extra_names[HW_APP_MAX_HEADERS][64];
-			char extra_vals[HW_APP_MAX_HEADERS][HW_APP_MAX_HDR_LINE];
 			if (aresp.content_type[0] && !strchr(aresp.content_type, '\r') && !strchr(aresp.content_type, '\n')) {
 				H3_PUSH("content-type", aresp.content_type);
 			}
@@ -1040,8 +1048,7 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 				extra_names[i][nl] = '\0';
 				const char *v = colon + 1;
 				while (*v == ' ' || *v == '\t') v++;
-				snprintf(extra_vals[i], sizeof(extra_vals[0]), "%s", v);
-				H3_PUSH(extra_names[i], extra_vals[i]);
+				H3_PUSH(extra_names[i], v);
 			}
 			// A file-backed response (roblox_portal, roblox_web, roblox_krunk serve their
 			// static assets through resp->file_fd) has no in-memory body: the body lives in
@@ -1051,6 +1058,7 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			const uint8_t *h3_body = aresp.body;
 			size_t h3_body_len = aresp.body_len;
 			uint8_t *h3_file_buf = NULL;
+			int h3_file_heap = 0;
 			if (!is_head && aresp.file_fd >= 0 && aresp.file_size > 0) {
 				if (aresp.file_size > WT_H3_STATIC_READ_MAX) {
 					// Fall back to HTTP/1.1 zero-copy sendfile for very large files so the
@@ -1059,7 +1067,12 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 					return 0;
 				}
 				size_t flen = (size_t)aresp.file_size;
-				h3_file_buf = malloc(flen);
+				if (flen <= HW_WT_SCRATCH_LEN && s->ww->pkt) {
+					h3_file_buf = s->ww->pkt;
+				} else {
+					h3_file_buf = malloc(flen);
+					h3_file_heap = 1;
+				}
 				if (!h3_file_buf) {
 					hw_app_http_resp_free(&aresp);
 					hw_wt_h3_respond(s->wt, stream_id, 503, NULL, NULL, 0, (const uint8_t *)"service unavailable\n",
@@ -1079,12 +1092,12 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 			}
 			char h3_cl_buf[32];
 			if (is_head && aresp.has_head_len && aresp.body_len == 0) {
-				snprintf(h3_cl_buf, sizeof(h3_cl_buf), "%llu", (unsigned long long)aresp.head_content_length);
+				wt_u64_to_dec(h3_cl_buf, (uint64_t)aresp.head_content_length);
 				H3_PUSH("content-length", h3_cl_buf);
 			}
 			hw_wt_h3_respond(s->wt, stream_id, aresp.status, hnames, hvals, nh, is_head ? NULL : h3_body,
 			                 is_head ? 0 : h3_body_len);
-			free(h3_file_buf);
+			if (h3_file_heap) free(h3_file_buf);
 			hw_app_http_resp_free(&aresp);
 			session_touch(s);
 			return 1;
@@ -1153,7 +1166,7 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		}
 		goto serve_h3_static;
 	}
-	if (!is_head && strcmp(req->method, "GET") != 0) {
+	if (!is_head && !is_get) {
 		H3_PUSH("allow", "GET, HEAD, OPTIONS");
 		hw_wt_h3_respond(s->wt, stream_id, 405, hnames, hvals, nh, (const uint8_t *)"method not allowed\n", 19);
 		session_touch(s);
@@ -1173,13 +1186,13 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		hw_asset_entry_unref(cached);
 		cached = NULL;
 	}
+	const char *etag = NULL;
 	if (cached) {
-		memset(&target, 0, sizeof(target));
 		target.status = 200;
 		target.fd = -1;
 		target.size = cached->len;
 		target.mtime = cached->mtime;
-		snprintf(target.etag, sizeof(target.etag), "%s", cached->etag);
+		etag = cached->etag;
 		target.content_type = cached->content_type;
 		target.content_encoding = cached->content_encoding[0] ? cached->content_encoding : NULL;
 		target.cache_control = cached->cache_control[0] ? cached->cache_control : NULL;
@@ -1205,18 +1218,20 @@ static int w_http_request(void *ud, uint64_t stream_id, const hw_h3_http_req *re
 		if (route && route->etag_sha256 && target.status == 200 && target.fd >= 0) {
 			hw_static_apply_sha256_etag(&target);
 		}
+		etag = target.etag;
 	}
 serve_h3_static:
+	if (!cached && !etag) etag = target.etag;
 	if (!cached && target.fd < 0) {
 		H3_PUSH("content-type", "text/plain; charset=utf-8");
 		hw_wt_h3_respond(s->wt, stream_id, 404, hnames, hvals, nh, (const uint8_t *)"not found\n", 10);
 		session_touch(s);
 		return 1;
 	}
-	if (target.status == 200 && hw_etag_matches(req->if_none_match, target.etag)) {
+	if (target.status == 200 && hw_etag_matches(req->if_none_match, etag)) {
 		if (target.fd >= 0) close(target.fd);
 		hw_asset_entry_unref(cached);
-		H3_PUSH("etag", target.etag);
+		H3_PUSH("etag", etag);
 		H3_PUSH("cache-control", target.cache_control ? target.cache_control : "public, max-age=0");
 		H3_PUSH("vary", "Accept-Encoding");
 		hw_wt_h3_respond(s->wt, stream_id, 304, hnames, hvals, nh, NULL, 0);
@@ -1248,11 +1263,11 @@ serve_h3_static:
 		}
 	}
 
-	snprintf(clen_buf, sizeof(clen_buf), "%llu", (unsigned long long)len);
+	wt_u64_to_dec(clen_buf, len);
 	H3_PUSH("content-type", target.content_type);
 	H3_PUSH("content-length", clen_buf);
 	H3_PUSH("accept-ranges", "bytes");
-	H3_PUSH("etag", target.etag);
+	H3_PUSH("etag", etag);
 	H3_PUSH("cache-control", target.cache_control ? target.cache_control : "public, max-age=0");
 	H3_PUSH("content-encoding", target.content_encoding);
 	H3_PUSH("vary", "Accept-Encoding");
@@ -1299,7 +1314,7 @@ serve_h3_static:
 			got += (size_t)nr;
 		}
 		blen = got;
-		snprintf(clen_buf, sizeof(clen_buf), "%llu", (unsigned long long)blen);
+		wt_u64_to_dec(clen_buf, blen);
 		if (ac && cache_key_len > 0 && target.status == 200 && off == 0 && blen == target.size &&
 		    target.size <= WT_H3_ASSET_CACHE_MAX) {
 			(void)hw_asset_cache_put(ac, cache_key, body, blen, target.etag, target.content_type,
@@ -1766,12 +1781,15 @@ static void initial_new(wt_worker *ww, hw_sys_dgram *d, const hw_quic_header *h,
 static void datagram_in(wt_worker *ww, hw_sys_dgram *d, uint64_t now_us) {
 	// Fast path for 1-RTT short-header packets: match the 64-bit DCID directly without
 	// zeroing hw_quic_header and parsing the header twice. Unknown DCIDs fall through below.
-	if (d->len >= 1 + HW_QUIC_CID_LEN && (d->buf[0] & 0xc0) == 0x40) {
+	if (HW_LIKELY(d->len >= 1 + HW_QUIC_CID_LEN && (d->buf[0] & 0xc0) == 0x40)) {
 		uint64_t k = cid64_load(d->buf + 1);
-		wt_session *s = (ww->last_session && k == ww->last_cid) ? ww->last_session : cid64_get(&ww->cid64, k);
-		if (s) {
-			ww->last_cid = k;
-			ww->last_session = s;
+		wt_session *last = ww->last_session;
+		wt_session *s = (last && k == ww->last_cid) ? last : cid64_get(&ww->cid64, k);
+		if (HW_LIKELY(s != NULL)) {
+			if (s != last) {
+				ww->last_cid = k;
+				ww->last_session = s;
+			}
 			session_input(s, d, now_us);
 			return;
 		}

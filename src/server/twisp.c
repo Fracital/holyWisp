@@ -23,6 +23,11 @@
 
 #define TWISP_MAX_ARGS 64
 
+// 1 for shell delimiter/quote/escape bytes ('\\', '\'', '"', ' ', '\t').
+static const uint8_t TWISP_SPECIAL[256] = {
+    ['\\'] = 1, ['\''] = 1, ['"'] = 1, [' '] = 1, ['\t'] = 1,
+};
+
 // Split a command line into argv. Single quotes are literal; double quotes allow backslash
 // escapes; a bare backslash escapes the next character. Returns the count, or -1 on an unmatched
 // quote. The storage for the strings is `store` (command is copied in), argv points into it.
@@ -30,10 +35,25 @@ static int shell_split(const char *command, size_t len, char *store, char **argv
 	int argc = 0;
 	size_t o = 0;
 	int in_single = 0, in_double = 0, in_word = 0;
-	for (size_t i = 0; i < len; i++) {
-		char ch = command[i];
+	for (size_t i = 0; i < len;) {
+		unsigned char uch = (unsigned char)command[i];
+		if (!TWISP_SPECIAL[uch]) {
+			if (!in_word) {
+				in_word = 1;
+				if (argc >= TWISP_MAX_ARGS) return -1;
+				argv[argc++] = store + o;
+			}
+			size_t start = i++;
+			while (i < len && !TWISP_SPECIAL[(unsigned char)command[i]]) i++;
+			size_t run = i - start;
+			memcpy(store + o, command + start, run);
+			o += run;
+			continue;
+		}
+		char ch = (char)uch;
+		i++;
 		if (ch == '\\' && !in_single) {
-			if (i + 1 < len) ch = command[++i];
+			if (i < len) ch = command[i++];
 		} else if (ch == '\'' && !in_double) {
 			in_single = !in_single;
 			if (!in_word) {

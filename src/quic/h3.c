@@ -68,20 +68,41 @@ size_t hw_h3_tlv_step(hw_h3_tlv *r, const uint8_t *p, size_t len, hw_h3_tlv_ev *
 	}
 	// The header: two varints, at most 16 bytes, gathered across calls.
 	size_t used = 0;
-	if (HW_LIKELY(r->hdr_len == 0 && len >= 16)) {
-		uint64_t type = 0, flen = 0;
-		size_t a = h3_vget(p, len, &type);
-		size_t b = h3_vget(p + a, len - a, &flen);
-		r->type = type;
-		r->len = r->left = flen;
-		r->in_body = 1;
-		ev->kind = HW_H3_TLV_START;
-		ev->type = type;
-		ev->len = flen;
-		ev->data = NULL;
-		ev->n = 0;
-		ev->end = 0;
-		return a + b;
+	if (HW_LIKELY(r->hdr_len == 0)) {
+		if (HW_LIKELY(len >= 16)) {
+			uint64_t type = 0, flen = 0;
+			size_t a = h3_vget(p, len, &type);
+			size_t b = h3_vget(p + a, len - a, &flen);
+			r->type = type;
+			r->len = r->left = flen;
+			r->in_body = 1;
+			ev->kind = HW_H3_TLV_START;
+			ev->type = type;
+			ev->len = flen;
+			ev->data = NULL;
+			ev->n = 0;
+			ev->end = 0;
+			return a + b;
+		}
+		if (len >= 2) {
+			uint64_t type = 0, flen = 0;
+			size_t a = h3_vget(p, len, &type);
+			if (a) {
+				size_t b = h3_vget(p + a, len - a, &flen);
+				if (b) {
+					r->type = type;
+					r->len = r->left = flen;
+					r->in_body = 1;
+					ev->kind = HW_H3_TLV_START;
+					ev->type = type;
+					ev->len = flen;
+					ev->data = NULL;
+					ev->n = 0;
+					ev->end = 0;
+					return a + b;
+				}
+			}
+		}
 	}
 	while (used < len) {
 		r->hdr[r->hdr_len++] = p[used++];
@@ -287,7 +308,7 @@ size_t hw_h3_close_capsule_frame(uint8_t *out, size_t cap, uint32_t code, const 
 	out[n++] = (uint8_t)(code >> 8);
 	out[n++] = (uint8_t)code;
 	// The reason goes on the wire without its NUL.
-	for (size_t i = 0; i < rlen; i++) out[n + i] = (uint8_t)reason[i];
+	if (rlen) memcpy(out + n, reason, rlen);
 	return n + rlen;
 }
 
@@ -300,10 +321,6 @@ int hw_h3_close_capsule_parse(const uint8_t *v, size_t n, uint32_t *code, char *
 }
 
 // ---- Requests and responses -----------------------------------------------------------------
-
-static int field_is(const hw_qpack_field *f, const char *name) {
-	return strcmp(f->name, name) == 0;
-}
 
 // RFC 9110 tchar, lower case only (RFC 9114 section 4.2: an upper-case name is malformed).
 static const uint8_t H3_TCHAR_LOWER[256] = {
@@ -325,7 +342,8 @@ static int name_ok(const hw_qpack_field *f, int pseudo) {
 
 static int value_ok(const hw_qpack_field *f) {
 	for (size_t i = 0; i < f->value_len; i++) {
-		if (f->value[i] == '\r' || f->value[i] == '\n' || f->value[i] == '\0') return 0;
+		unsigned char c = (unsigned char)f->value[i];
+		if (HW_UNLIKELY(c <= '\r' && (c == '\r' || c == '\n' || c == '\0'))) return 0;
 	}
 	return 1;
 }
@@ -334,63 +352,106 @@ int hw_h3_request_parse(const hw_qpack_field *f, size_t n, char *join, size_t jo
 	memset(r, 0, sizeof(*r));
 	int regular = 0;
 	size_t join_len = 0;
+	size_t protocols_len = 0;
 	int joined = 0;
 	for (size_t i = 0; i < n; i++) {
-		if (!value_ok(&f[i])) return -1;
-		if (f[i].name_len && f[i].name[0] == ':') {
-			if (regular || !name_ok(&f[i], 1)) return -1;
+		if (HW_UNLIKELY(!value_ok(&f[i]))) return -1;
+		size_t nl = f[i].name_len;
+		const char *nm = f[i].name;
+		if (nl && nm[0] == ':') {
+			if (HW_UNLIKELY(regular)) return -1;
 			const char **slot;
-			if (field_is(&f[i], ":method")) {
-				slot = &r->method;
-			} else if (field_is(&f[i], ":scheme")) {
-				slot = &r->scheme;
-			} else if (field_is(&f[i], ":authority")) {
-				slot = &r->authority;
-			} else if (field_is(&f[i], ":path")) {
+			switch (nl) {
+			case 5:
+				if (memcmp(nm + 1, "path", 4) != 0) return -1;
 				slot = &r->path;
-			} else if (field_is(&f[i], ":protocol")) {
+				break;
+			case 7:
+				if (memcmp(nm + 1, "method", 6) == 0) {
+					slot = &r->method;
+				} else if (memcmp(nm + 1, "scheme", 6) == 0) {
+					slot = &r->scheme;
+				} else {
+					return -1;
+				}
+				break;
+			case 9:
+				if (memcmp(nm + 1, "protocol", 8) != 0) return -1;
 				slot = &r->protocol;
-			} else {
+				break;
+			case 10:
+				if (memcmp(nm + 1, "authority", 9) != 0) return -1;
+				slot = &r->authority;
+				break;
+			default:
 				return -1;
 			}
-			if (*slot) return -1;
+			if (HW_UNLIKELY(*slot != NULL)) return -1;
 			*slot = f[i].value;
 			continue;
 		}
 		regular = 1;
-		if (!name_ok(&f[i], 0)) return -1;
-		if (field_is(&f[i], "connection") || field_is(&f[i], "keep-alive") || field_is(&f[i], "proxy-connection") ||
-		    field_is(&f[i], "transfer-encoding") || field_is(&f[i], "upgrade")) {
-			return -1;
-		}
-		if (field_is(&f[i], "te") && strcmp(f[i].value, "trailers") != 0) return -1;
-		if (field_is(&f[i], "origin")) {
-			if (!r->origin) r->origin = f[i].value;
-		} else if (field_is(&f[i], "sec-webtransport-http3-draft02")) {
-			if (!r->draft02) r->draft02 = f[i].value;
-		} else if (field_is(&f[i], "wt-available-protocols")) {
-			if (!r->protocols) {
-				r->protocols = f[i].value;
+		switch (nl) {
+		case 2:
+			if (memcmp(nm, "te", 2) == 0) {
+				if (strcmp(f[i].value, "trailers") != 0) return -1;
 				continue;
 			}
-			// A list split over several lines is one list (RFC 9110 section 5.3).
-			if (!joined) {
-				size_t l = strlen(r->protocols);
-				if (l + 1 > join_cap) return -1;
-				memcpy(join, r->protocols, l);
-				join_len = l;
-				joined = 1;
+			break;
+		case 6:
+			if (memcmp(nm, "origin", 6) == 0) {
+				if (!r->origin) r->origin = f[i].value;
+				continue;
 			}
-			if (join_len + 2 + f[i].value_len + 1 > join_cap) return -1;
-			memcpy(join + join_len, ", ", 2);
-			memcpy(join + join_len + 2, f[i].value, f[i].value_len);
-			join_len += 2 + f[i].value_len;
-			join[join_len] = '\0';
-			r->protocols = join;
+			break;
+		case 7:
+			if (memcmp(nm, "upgrade", 7) == 0) return -1;
+			break;
+		case 10:
+			if (memcmp(nm, "connection", 10) == 0 || memcmp(nm, "keep-alive", 10) == 0) return -1;
+			break;
+		case 16:
+			if (memcmp(nm, "proxy-connection", 16) == 0) return -1;
+			break;
+		case 17:
+			if (memcmp(nm, "transfer-encoding", 17) == 0) return -1;
+			break;
+		case 22:
+			if (memcmp(nm, "wt-available-protocols", 22) == 0) {
+				if (!r->protocols) {
+					r->protocols = f[i].value;
+					protocols_len = f[i].value_len;
+					continue;
+				}
+				// A list split over several lines is one list (RFC 9110 section 5.3).
+				if (!joined) {
+					if (protocols_len + 1 > join_cap) return -1;
+					memcpy(join, r->protocols, protocols_len);
+					join_len = protocols_len;
+					joined = 1;
+				}
+				if (join_len + 2 + f[i].value_len + 1 > join_cap) return -1;
+				memcpy(join + join_len, ", ", 2);
+				memcpy(join + join_len + 2, f[i].value, f[i].value_len);
+				join_len += 2 + f[i].value_len;
+				join[join_len] = '\0';
+				r->protocols = join;
+				continue;
+			}
+			break;
+		case 30:
+			if (memcmp(nm, "sec-webtransport-http3-draft02", 30) == 0) {
+				if (!r->draft02) r->draft02 = f[i].value;
+				continue;
+			}
+			break;
+		default:
+			break;
 		}
+		if (HW_UNLIKELY(!name_ok(&f[i], 0))) return -1;
 	}
-	if (!r->method) return -1;
-	if (strcmp(r->method, "CONNECT") == 0) {
+	if (HW_UNLIKELY(!r->method)) return -1;
+	if (r->method[0] == 'C' && strcmp(r->method, "CONNECT") == 0) {
 		if (!r->authority || !*r->authority) return -1;
 		if (r->protocol) {
 			if (!r->scheme || !r->path || !*r->path) return -1;
@@ -406,7 +467,7 @@ int hw_h3_request_parse(const hw_qpack_field *f, size_t n, char *join, size_t jo
 int hw_h3_response_parse(const hw_qpack_field *f, size_t n, int *status, const char **wt_protocol) {
 	*status = 0;
 	*wt_protocol = NULL;
-	if (n == 0 || strcmp(f[0].name, ":status") != 0) return -1;
+	if (n == 0 || f[0].name_len != 7 || memcmp(f[0].name, ":status", 7) != 0) return -1;
 	const char *v = f[0].value;
 	if (f[0].value_len != 3) return -1;
 	for (int i = 0; i < 3; i++) {
@@ -415,10 +476,13 @@ int hw_h3_response_parse(const hw_qpack_field *f, size_t n, int *status, const c
 	int st = (v[0] - '0') * 100 + (v[1] - '0') * 10 + (v[2] - '0');
 	if (st < 100) return -1;
 	for (size_t i = 1; i < n; i++) {
-		if (!value_ok(&f[i])) return -1;
-		if (f[i].name_len && f[i].name[0] == ':') return -1;
-		if (!name_ok(&f[i], 0)) return -1;
-		if (field_is(&f[i], "wt-protocol") && !*wt_protocol) *wt_protocol = f[i].value;
+		if (HW_UNLIKELY(!value_ok(&f[i]))) return -1;
+		if (HW_UNLIKELY(f[i].name_len && f[i].name[0] == ':')) return -1;
+		if (f[i].name_len == 11 && memcmp(f[i].name, "wt-protocol", 11) == 0) {
+			if (!*wt_protocol) *wt_protocol = f[i].value;
+			continue;
+		}
+		if (HW_UNLIKELY(!name_ok(&f[i], 0))) return -1;
 	}
 	*status = st;
 	return 0;
@@ -447,17 +511,28 @@ int hw_h3_lp_mid(const hw_h3_lp *r) {
 int hw_h3_lp_next(hw_h3_lp *r, const uint8_t *p, size_t len, size_t *used, const uint8_t **pkt, size_t *pkt_len) {
 	size_t off = 0;
 	*used = 0;
-	if (!r->in_packet) {
+	if (HW_LIKELY(!r->in_packet)) {
 		// Between packets: a large buffer the last one needed is not kept for the next (the packet
 		// it held was valid only until this call).
-		if (r->buf_cap > H3_LP_KEEP) {
+		if (HW_UNLIKELY(r->buf_cap > H3_LP_KEEP)) {
 			free(r->buf);
 			r->buf = NULL;
 			r->buf_cap = 0;
 		}
-		// The length, whole in the input, or gathered across calls.
-		if (r->hdr_len == 0 && len >= 4) {
-			r->need = hw_le32(p);
+		// Zero-write fast path: complete length and whole packet already present in p.
+		if (HW_LIKELY(r->hdr_len == 0 && len >= 4)) {
+			uint32_t need = hw_le32(p);
+			if (HW_UNLIKELY(need > r->max_packet)) {
+				*used = 4;
+				return HW_ERR_TOOBIG;
+			}
+			if (HW_LIKELY(len - 4 >= need)) {
+				*pkt = p + 4;
+				*pkt_len = need;
+				*used = 4 + need;
+				return 1;
+			}
+			r->need = need;
 			off = 4;
 		} else {
 			while (r->hdr_len < 4 && off < len) r->hdr[r->hdr_len++] = p[off++];
@@ -465,30 +540,31 @@ int hw_h3_lp_next(hw_h3_lp *r, const uint8_t *p, size_t len, size_t *used, const
 				*used = off;
 				return 0;
 			}
-			r->need = hw_le32(r->hdr);
+			uint32_t need = hw_le32(r->hdr);
+			r->need = need;
 			r->hdr_len = 0;
-		}
-		if (r->need > r->max_packet) {
-			*used = off;
-			return HW_ERR_TOOBIG;
+			if (HW_UNLIKELY(need > r->max_packet)) {
+				*used = off;
+				return HW_ERR_TOOBIG;
+			}
+			if (len - off >= need) {
+				*pkt = p + off;
+				*pkt_len = need;
+				*used = off + need;
+				return 1;
+			}
 		}
 		r->in_packet = 1;
 		r->have = 0;
-		// Whole in the input: handed out in place, no copy.
-		if (len - off >= r->need) {
-			*pkt = p + off;
-			*pkt_len = r->need;
-			*used = off + r->need;
-			r->in_packet = 0;
-			return 1;
-		}
 	}
-	size_t take = HW_MIN(len - off, r->need - r->have);
-	if (r->have + take > r->buf_cap) {
+	size_t need = r->need;
+	size_t have = r->have;
+	size_t take = HW_MIN(len - off, need - have);
+	if (have + take > r->buf_cap) {
 		// Grown with what has arrived, never to what the length claims before it has: a client
 		// that names max_packet and then trickles costs what it sent.
-		size_t cap = HW_MAX(HW_MAX(r->buf_cap * 2, r->have + take), (size_t)H3_LP_GROW_MIN);
-		cap = HW_MIN(cap, r->need);
+		size_t cap = HW_MAX(HW_MAX(r->buf_cap * 2, have + take), (size_t)H3_LP_GROW_MIN);
+		cap = HW_MIN(cap, need);
 		uint8_t *nb = realloc(r->buf, cap);
 		if (!nb) {
 			*used = off;
@@ -497,13 +573,14 @@ int hw_h3_lp_next(hw_h3_lp *r, const uint8_t *p, size_t len, size_t *used, const
 		r->buf = nb;
 		r->buf_cap = cap;
 	}
-	if (take) memcpy(r->buf + r->have, p + off, take);
-	r->have += take;
+	if (take) memcpy(r->buf + have, p + off, take);
+	have += take;
+	r->have = have;
 	off += take;
 	*used = off;
-	if (r->have < r->need) return 0;
+	if (have < need) return 0;
 	r->in_packet = 0;
 	*pkt = r->buf;
-	*pkt_len = r->need;
+	*pkt_len = need;
 	return 1;
 }

@@ -474,15 +474,7 @@ uint32_t ws_encode_masked_frame(uint32_t out_ptr, uint32_t opcode, uint32_t payl
 	}
 	hw_wasm_put_le32(out + off, mask_key);
 	off += 4u;
-	if (payload_len) {
-		uint8_t *dst = out + off;
-		const uint8_t *src = (const uint8_t *)(uintptr_t)payload_ptr;
-		if (dst != src && dst > src && (uint32_t)(dst - src) < payload_len) {
-			__builtin_memmove(dst, src, payload_len);
-			src = dst;
-		}
-		ws_mask_simd(dst, src, payload_len, mask_key);
-	}
+	if (payload_len) ws_mask_copy(out_ptr + off, payload_ptr, payload_len, mask_key, 0u);
 	return off + payload_len;
 }
 

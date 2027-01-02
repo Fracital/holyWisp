@@ -43,8 +43,11 @@
 #define WT_CAPSULE_MAX       65536                         // a capsule's value
 #define WT_FIELDS_MAX        64                            // fields in one header block
 #define WT_PROTOCOL_MAX      512                           // a subprotocol name (Chrome's limit)
-#define WT_BLOCK_MAX         2048                          // a header block we encode
-#define WT_LANE_FIRST_MAX    64                            // a LANE packet, its reserved bytes included
+#define WT_BLOCK_MAX           2048 // a header block we encode
+#define WT_LANE_FIRST_MAX      64   // a LANE packet, its reserved bytes included
+#define WT_SEND_COALESCE_MAX   512  // pack 4-byte Wisp len prefix + small payload into 1 stream_write
+#define WT_SCRATCH_SMALL_ARENA 4096 // stack QPACK decode arena fast path
+#define WT_SCRATCH_SMALL_JOIN  1024 // stack wt-available-protocols join buffer fast path
 // The GREASE capsule the client sends after its request, as Chrome does: 0x29 * n + 0x17.
 #define WT_GREASE_CAPSULE (0x29 * 0x2full + 0x17)
 
@@ -128,12 +131,15 @@ struct hw_wt {
 	wt_stream *streams_inline[WT_STREAMS_INLINE];
 	wt_stream **streams;
 	size_t n_streams, streams_cap;
-	size_t hdr_bytes; // header block bytes buffered across streams
+	wt_stream *last_stream; // 1-entry cache for stream_find
+	size_t hdr_bytes;       // header block bytes buffered across streams
 	int peer_ctrl, peer_enc, peer_dec;
 	int settings_seen;
 	hw_h3_settings peer;
 	int session; // SESSION_*
 	uint64_t session_id;
+	uint8_t qsid_bytes[8]; // cached varint encoding of session_id / 4
+	uint8_t qsid_len;
 	wt_stream *conn_s; // the session's CONNECT stream
 	wt_lane lane0;     // lane 0 (the Wisp stream) inline; lanes 1..HW_WT_LANES_MAX-1 allocated lazily
 	wt_lane *extra_lanes;
@@ -276,9 +282,18 @@ static int stream_is_bidi(uint64_t id) {
 	return (id & 2) == 0;
 }
 
+static void wt_cache_qsid(hw_wt *w) {
+	w->qsid_len = (uint8_t)hw_qw_varint_put(w->qsid_bytes, sizeof(w->qsid_bytes), w->session_id / 4);
+}
+
 static wt_stream *stream_find(hw_wt *w, uint64_t id) {
+	if (w->lane0.s && w->lane0.s->id == id) return w->lane0.s;
+	if (w->last_stream && w->last_stream->id == id) return w->last_stream;
 	for (size_t i = 0; i < w->n_streams; i++) {
-		if (w->streams[i]->id == id) return w->streams[i];
+		if (w->streams[i]->id == id) {
+			w->last_stream = w->streams[i];
+			return w->streams[i];
+		}
 	}
 	return NULL;
 }
@@ -328,6 +343,7 @@ static void stream_body_release(hw_wt *w, wt_stream *s) {
 }
 
 static void stream_free(hw_wt *w, wt_stream *s) {
+	if (w->last_stream == s) w->last_stream = NULL;
 	stream_body_release(w, s);
 	hw_buf_free(&s->capbody);
 	hw_buf_free(&s->out.tx);
@@ -398,6 +414,10 @@ static size_t block_put(uint8_t *out, size_t cap, const char *name, const char *
 	return hw_qpack_field_put(out, cap, name, strlen(name), value, strlen(value));
 }
 
+#define BLOCK_PUT_LIT(out, cap, name, val) hw_qpack_field_put((out), (cap), (name), sizeof(name) - 1, (val), strlen(val))
+#define BLOCK_PUT_LITS(out, cap, name, val) \
+	hw_qpack_field_put((out), (cap), (name), sizeof(name) - 1, (val), sizeof(val) - 1)
+
 // Quote a subprotocol as a structured-field string; 0 for one that cannot be one.
 static int sf_quote(const char *in, char *out, size_t cap) {
 	char bare[WT_PROTOCOL_MAX];
@@ -425,16 +445,16 @@ static void respond(hw_wt *w, wt_stream *s, int status, const char *protocol, in
 	uint8_t block[WT_BLOCK_MAX];
 	char st[4] = {(char)('0' + status / 100 % 10), (char)('0' + status / 10 % 10), (char)('0' + status % 10), 0};
 	size_t n = hw_qpack_prefix_put(block, sizeof(block));
-	n += block_put(block + n, sizeof(block) - n, ":status", st);
+	n += hw_qpack_field_put(block + n, sizeof(block) - n, ":status", 7, st, 3);
 	// A request for a page lands here when a browser holds an h3 alternative service for this
 	// host from somewhere else (a CDN that was in front of it). 421 makes Chrome and Firefox send
 	// it again over TCP without the alternative, and the clear drops what they hold.
-	if (status == 421) n += block_put(block + n, sizeof(block) - n, "alt-svc", "clear");
+	if (status == 421) n += BLOCK_PUT_LITS(block + n, sizeof(block) - n, "alt-svc", "clear");
 	if (status == 200) {
-		n += block_put(block + n, sizeof(block) - n, "sec-webtransport-http3-draft", "draft02");
+		n += BLOCK_PUT_LITS(block + n, sizeof(block) - n, "sec-webtransport-http3-draft", "draft02");
 		char quoted[2 * WT_PROTOCOL_MAX + 3];
 		if (protocol && *protocol && sf_quote(protocol, quoted, sizeof(quoted))) {
-			n += block_put(block + n, sizeof(block) - n, "wt-protocol", quoted);
+			n += BLOCK_PUT_LIT(block + n, sizeof(block) - n, "wt-protocol", quoted);
 			char pbuf[WT_PROTOCOL_MAX];
 			if (hw_wt_protocol_first(quoted, pbuf, sizeof(pbuf)) == 0) {
 				wt_protocol_set(w, pbuf);
@@ -463,10 +483,30 @@ typedef struct {
 	hw_qpack_field fields[WT_FIELDS_MAX];
 } wt_scratch;
 
-// Decode s->body; returns the field count, or -1 when the connection was closed for it.
-static int headers_decode(hw_wt *w, wt_stream *s, wt_scratch *sc) {
-	int n = hw_qpack_decode(hw_buf_head(&s->body) ? hw_buf_head(&s->body) : EMPTY, hw_buf_avail(&s->body), sc->arena,
-	                        sizeof(sc->arena), sc->fields, WT_FIELDS_MAX);
+typedef struct {
+	char arena[WT_SCRATCH_SMALL_ARENA];
+	char join[WT_SCRATCH_SMALL_JOIN];
+	hw_qpack_field fields[WT_FIELDS_MAX];
+} wt_scratch_small;
+
+static int fields_have_dup_wt_proto(const hw_qpack_field *f, int n) {
+	int count = 0;
+	for (int i = 0; i < n; i++) {
+		if (f[i].name_len == 22 && memcmp(f[i].name, "wt-available-protocols", 22) == 0) {
+			if (++count >= 2) return 1;
+		}
+	}
+	return 0;
+}
+
+// Decode s->body into caller-provided arena/fields; returns field count, or -1 on error (with
+// s->body released).
+static int headers_decode_into(hw_wt *w, wt_stream *s, char *arena, size_t arena_cap, hw_qpack_field *fields,
+                               int allow_retry) {
+	const uint8_t *src = hw_buf_head(&s->body) ? hw_buf_head(&s->body) : EMPTY;
+	size_t slen = hw_buf_avail(&s->body);
+	int n = hw_qpack_decode(src, slen, arena, arena_cap, fields, WT_FIELDS_MAX);
+	if (n == HW_ERR_TOOBIG && allow_retry) return HW_ERR_TOOBIG;
 	stream_body_release(w, s);
 	if (n == HW_ERR_TOOBIG) {
 		wt_fail(w, HW_H3_EXCESSIVE_LOAD, "header block too large");
@@ -518,18 +558,44 @@ static void server_request(hw_wt *w, wt_stream *s) {
 		return;
 	}
 	s->deferred = 0;
-	wt_scratch *sc = malloc(sizeof(*sc));
-	if (!sc) {
-		wt_fail(w, HW_H3_INTERNAL_ERROR, "out of memory");
-		return;
+	wt_scratch_small sm;
+	wt_scratch *heap = NULL;
+	char *join_heap = NULL;
+	hw_qpack_field *fields = sm.fields;
+	char *join = sm.join;
+	size_t join_cap = sizeof(sm.join);
+	int n = HW_ERR_TOOBIG;
+	if (HW_LIKELY(hw_buf_avail(&s->body) <= sizeof(sm.arena))) {
+		n = headers_decode_into(w, s, sm.arena, sizeof(sm.arena), sm.fields, 1);
+		if (n < 0 && n != HW_ERR_TOOBIG) return;
 	}
-	int n = headers_decode(w, s, sc);
-	if (n < 0) goto done;
+	if (n == HW_ERR_TOOBIG) {
+		heap = malloc(sizeof(*heap));
+		if (!heap) {
+			wt_fail(w, HW_H3_INTERNAL_ERROR, "out of memory");
+			return;
+		}
+		fields = heap->fields;
+		join = heap->join;
+		join_cap = sizeof(heap->join);
+		n = headers_decode_into(w, s, heap->arena, sizeof(heap->arena), heap->fields, 0);
+		if (n < 0) goto done;
+	}
 	hw_h3_request r;
-	if (hw_h3_request_parse(sc->fields, (size_t)n, sc->join, sizeof(sc->join), &r) < 0) {
+	if (hw_h3_request_parse(fields, (size_t)n, join, join_cap, &r) < 0) {
+		// Retry with full join buffer only when small stack join could have overflowed.
+		if (!heap && fields_have_dup_wt_proto(fields, n)) {
+			join_heap = malloc(HW_H3_FIELD_SECTION_MAX);
+			if (!join_heap) {
+				wt_fail(w, HW_H3_INTERNAL_ERROR, "out of memory");
+				goto done;
+			}
+			if (hw_h3_request_parse(fields, (size_t)n, join_heap, HW_H3_FIELD_SECTION_MAX, &r) == 0) goto parsed;
+		}
 		stream_refuse(w, s, HW_H3_MESSAGE_ERROR);
 		goto done;
 	}
+parsed:
 	if (strcmp(r.method, "CONNECT") != 0) {
 		if (w->cb.http_request) {
 			hw_h3_http_req hreq;
@@ -539,12 +605,13 @@ static void server_request(hw_wt *w, wt_stream *s) {
 			hreq.path = r.path;
 			hreq.origin = r.origin;
 			for (int i = 0; i < n; i++) {
-				if (strcmp(sc->fields[i].name, "accept-encoding") == 0) {
-					hreq.accept_encoding = sc->fields[i].value;
-				} else if (strcmp(sc->fields[i].name, "if-none-match") == 0) {
-					hreq.if_none_match = sc->fields[i].value;
-				} else if (strcmp(sc->fields[i].name, "range") == 0) {
-					hreq.range = sc->fields[i].value;
+				size_t nl = fields[i].name_len;
+				if (nl == 15 && memcmp(fields[i].name, "accept-encoding", 15) == 0) {
+					hreq.accept_encoding = fields[i].value;
+				} else if (nl == 13 && memcmp(fields[i].name, "if-none-match", 13) == 0) {
+					hreq.if_none_match = fields[i].value;
+				} else if (nl == 5 && memcmp(fields[i].name, "range", 5) == 0) {
+					hreq.range = fields[i].value;
 				}
 			}
 			if (w->cb.http_request(w->cb.ud, s->id, &hreq)) {
@@ -576,6 +643,7 @@ static void server_request(hw_wt *w, wt_stream *s) {
 	}
 	w->session = SESSION_OPEN;
 	w->session_id = s->id;
+	wt_cache_qsid(w);
 	w->conn_s = s;
 	w->owes_closed = 1;
 	s->kind = SK_CONNECT;
@@ -584,7 +652,8 @@ static void server_request(hw_wt *w, wt_stream *s) {
 	// A request that waited for SETTINGS may have seen its stream end meanwhile.
 	if (!w->dead && s->rx_done) peer_closed(w, 0, "");
 done:
-	free(sc);
+	free(join_heap);
+	free(heap);
 }
 
 static void client_start(hw_wt *w) {
@@ -660,16 +729,27 @@ static void client_lane0(hw_wt *w) {
 }
 
 static void client_response(hw_wt *w, wt_stream *s) {
-	wt_scratch *sc = malloc(sizeof(*sc));
-	if (!sc) {
-		wt_fail(w, HW_H3_INTERNAL_ERROR, "out of memory");
-		return;
+	wt_scratch_small sm;
+	wt_scratch *heap = NULL;
+	hw_qpack_field *fields = sm.fields;
+	int n = HW_ERR_TOOBIG;
+	if (HW_LIKELY(hw_buf_avail(&s->body) <= sizeof(sm.arena))) {
+		n = headers_decode_into(w, s, sm.arena, sizeof(sm.arena), sm.fields, 1);
+		if (n < 0 && n != HW_ERR_TOOBIG) return;
 	}
-	int n = headers_decode(w, s, sc);
-	if (n < 0) goto done;
+	if (n == HW_ERR_TOOBIG) {
+		heap = malloc(sizeof(*heap));
+		if (!heap) {
+			wt_fail(w, HW_H3_INTERNAL_ERROR, "out of memory");
+			return;
+		}
+		fields = heap->fields;
+		n = headers_decode_into(w, s, heap->arena, sizeof(heap->arena), heap->fields, 0);
+		if (n < 0) goto done;
+	}
 	int status;
 	const char *protocol;
-	if (hw_h3_response_parse(sc->fields, (size_t)n, &status, &protocol) < 0) {
+	if (hw_h3_response_parse(fields, (size_t)n, &status, &protocol) < 0) {
 		wt_fail(w, HW_H3_MESSAGE_ERROR, "malformed response");
 		goto done;
 	}
@@ -686,6 +766,7 @@ static void client_response(hw_wt *w, wt_stream *s) {
 	}
 	w->session = SESSION_OPEN;
 	w->session_id = s->id;
+	wt_cache_qsid(w);
 	char pbuf[WT_PROTOCOL_MAX];
 	if (protocol && hw_wt_protocol_first(protocol, pbuf, sizeof(pbuf)) == 0) {
 		wt_protocol_set(w, pbuf);
@@ -714,7 +795,7 @@ static void client_response(hw_wt *w, wt_stream *s) {
 	w->ready = 1;
 	if (w->cb.writable) w->cb.writable(w->cb.ud);
 done:
-	free(sc);
+	free(heap);
 }
 
 // ---- The Wisp stream ------------------------------------------------------------------------------
@@ -784,7 +865,7 @@ static void wisp_drain_all(hw_wt *w) {
 // session (draft-02), and Chrome resets its streams as it closes, so a reset may overtake the
 // close capsule that carries the code and reason. It is reported (lane_end) for the caller.
 static void wisp_input(hw_wt *w, wt_stream *s, const uint8_t *d, size_t n) {
-	wt_lane *l = wt_lane_get(w, s->lane);
+	wt_lane *l = s->lane == 0 ? &w->lane0 : wt_lane_get(w, s->lane);
 	if (!l) return;
 	// A client holds what the server's stream brings before the 200 says it is lane 0.
 	int early = w->is_client && w->session == SESSION_PENDING;
@@ -1203,7 +1284,7 @@ void hw_wt_h3_respond(hw_wt *w, uint64_t stream_id, int status, const char *cons
 	uint8_t block[4096];
 	char st[4] = {(char)('0' + status / 100 % 10), (char)('0' + status / 10 % 10), (char)('0' + status % 10), 0};
 	size_t n = hw_qpack_prefix_put(block, sizeof(block));
-	n += block_put(block + n, sizeof(block) - n, ":status", st);
+	n += hw_qpack_field_put(block + n, sizeof(block) - n, ":status", 7, st, 3);
 	for (size_t i = 0; i < nhdrs; i++) {
 		if (!hdr_names[i] || !hdr_vals[i] || !hdr_vals[i][0]) continue;
 		size_t f = block_put(block + n, sizeof(block) - n, hdr_names[i], hdr_vals[i]);
@@ -1213,13 +1294,30 @@ void hw_wt_h3_respond(hw_wt *w, uint64_t stream_id, int status, const char *cons
 		}
 		n += f;
 	}
-	uint8_t frame[4096 + 16];
+	uint8_t frame[4096 + 32];
 	size_t h = hw_h3_frame_header_put(frame, sizeof(frame), HW_H3_FRAME_HEADERS, n);
 	memcpy(frame + h, block, n);
-	out_write(w, &s->out, frame, h + n, send_body == 0);
-	if (send_body > 0 && !w->dead) {
+	size_t flen = h + n;
+	if (send_body == 0) {
+		out_write(w, &s->out, frame, flen, 1);
+		return;
+	}
+	// Coalesce HEADERS + DATA header (+ body when it fits) into a single hw_quic_stream_write.
+	size_t dhl = hw_h3_frame_header_put(frame + flen, sizeof(frame) - flen, HW_H3_FRAME_DATA, send_body);
+	if (dhl > 0 && flen + dhl + send_body <= sizeof(frame)) {
+		memcpy(frame + flen + dhl, body, send_body);
+		out_write(w, &s->out, frame, flen + dhl + send_body, 1);
+		return;
+	}
+	if (dhl > 0) {
+		out_write(w, &s->out, frame, flen + dhl, 0);
+		if (!w->dead) out_write(w, &s->out, body, send_body, 1);
+		return;
+	}
+	out_write(w, &s->out, frame, flen, 0);
+	if (!w->dead) {
 		uint8_t dhdr[16];
-		size_t dhl = hw_h3_frame_header_put(dhdr, sizeof(dhdr), HW_H3_FRAME_DATA, send_body);
+		dhl = hw_h3_frame_header_put(dhdr, sizeof(dhdr), HW_H3_FRAME_DATA, send_body);
 		out_write(w, &s->out, dhdr, dhl, 0);
 		out_write(w, &s->out, body, send_body, 1);
 	}
@@ -1291,10 +1389,17 @@ void hw_wt_on_stream_data(hw_wt *w, uint64_t id, const uint8_t *data, size_t len
 	}
 	if (s->rx_done) return;
 	if (s->kind == SK_PENDING) {
+		hw_h3_stream_kind k;
+		if (HW_LIKELY(s->pre_len == 0) && hw_h3_stream_kind_parse(data, len, stream_is_bidi(id), &k)) {
+			if (k.prefix) hw_quic_stream_consumed(w->q, id, k.prefix);
+			if (stream_classify(w, s, &k) < 0) return;
+			stream_input(w, s, data + k.prefix, len - k.prefix, fin);
+			if (w->dead) return;
+			goto sweep;
+		}
 		size_t take = HW_MIN(len, sizeof(s->pre) - s->pre_len);
 		memcpy(s->pre + s->pre_len, data, take);
 		s->pre_len += take;
-		hw_h3_stream_kind k;
 		if (!hw_h3_stream_kind_parse(s->pre, s->pre_len, stream_is_bidi(id), &k)) {
 			// take == len here: 16 bytes always hold a prefix.
 			if (fin) {
@@ -1306,7 +1411,7 @@ void hw_wt_on_stream_data(hw_wt *w, uint64_t id, const uint8_t *data, size_t len
 			}
 			goto sweep;
 		}
-		hw_quic_stream_consumed(w->q, id, k.prefix);
+		if (k.prefix) hw_quic_stream_consumed(w->q, id, k.prefix);
 		if (stream_classify(w, s, &k) < 0) return;
 		int last = take == len;
 		stream_input(w, s, s->pre + k.prefix, s->pre_len - k.prefix, fin && last);
@@ -1368,12 +1473,18 @@ void hw_wt_on_stream_stop(hw_wt *w, uint64_t id, uint64_t app_error) {
 
 void hw_wt_on_stream_writable(hw_wt *w, uint64_t id) {
 	if (w->dead) return;
-	wt_out *mine[] = {&w->ctrl, &w->enc, &w->dec};
-	for (size_t i = 0; i < HW_ARRAY_LEN(mine); i++) {
-		if (mine[i]->id == (int64_t)id) {
-			out_flush(w, mine[i]);
-			return;
-		}
+	int64_t sid = (int64_t)id;
+	if (sid == w->ctrl.id) {
+		out_flush(w, &w->ctrl);
+		return;
+	}
+	if (sid == w->enc.id) {
+		out_flush(w, &w->enc);
+		return;
+	}
+	if (sid == w->dec.id) {
+		out_flush(w, &w->dec);
+		return;
 	}
 	wt_stream *s = stream_find(w, id);
 	if (!s) return;
@@ -1388,7 +1499,17 @@ void hw_wt_on_stream_writable(hw_wt *w, uint64_t id) {
 }
 
 void hw_wt_on_datagram(hw_wt *w, const uint8_t *data, size_t len) {
-	if (w->dead) return;
+	if (HW_UNLIKELY(w->dead)) return;
+	// Fast path: match cached quarter-stream-id varint bytes directly (RFC 9297 section 2.1).
+	size_t qlen = w->qsid_len;
+	if (HW_LIKELY(w->session == SESSION_OPEN && qlen > 0 && len >= qlen &&
+	              (qlen == 1 ? data[0] == w->qsid_bytes[0] : memcmp(data, w->qsid_bytes, qlen) == 0))) {
+		if (HW_UNLIKELY((!w->ready && !w->raw_datagram) || w->paused)) return;
+		if (HW_UNLIKELY(len - qlen > w->max_packet)) return;
+		w->rx_lane = -1;
+		if (HW_LIKELY(w->cb.packet != NULL)) w->cb.packet(w->cb.ud, data + qlen, len - qlen, 1);
+		return;
+	}
 	uint64_t qsid;
 	size_t p = hw_qw_varint_get(data, len, &qsid);
 	// A quarter stream id past the largest stream id / 4 is an error (RFC 9297 section 2.1).
@@ -1426,7 +1547,7 @@ size_t hw_wt_datagram_max(const hw_wt *w) {
 	int ok = hw_wt_ready(w) || (w->raw_datagram && !w->dead && w->session == SESSION_OPEN);
 	if (!ok || !w->peer.h3_datagram) return 0;
 	size_t m = hw_quic_datagram_max(w->q);
-	size_t pre = hw_qw_varint_len(w->session_id / 4);
+	size_t pre = w->qsid_len ? w->qsid_len : hw_qw_varint_len(w->session_id / 4);
 	if (m <= pre) return 0;
 	m -= pre;
 	if (m > HW_QUIC_MAX_DGRAM) m = HW_QUIC_MAX_DGRAM;
@@ -1490,25 +1611,40 @@ int hw_wt_send(hw_wt *w, const uint8_t *pkt, size_t len, int unreliable) {
 }
 
 int hw_wt_send_lane(hw_wt *w, int lane, const uint8_t *pkt, size_t len, int unreliable) {
-	if (!hw_wt_ready(w) || len > UINT32_MAX) return -1;
-	wt_lane *l = wt_lane_get(w, lane);
-	if (!l || !l->s) return -1;
-	if (unreliable && len <= hw_wt_datagram_max(w)) {
-		uint8_t prefix[8];
-		size_t p = hw_qw_varint_put(prefix, sizeof(prefix), w->session_id / 4);
-		(void)hw_quic_datagram_send_parts(w->q, prefix, p, pkt, len); // a drop is a lost datagram
-		return 0;
+	if (HW_UNLIKELY(!hw_wt_ready(w) || len > UINT32_MAX)) return -1;
+	wt_lane *l = lane == 0 ? &w->lane0 : wt_lane_get(w, lane);
+	if (HW_UNLIKELY(!l || !l->s)) return -1;
+	if (unreliable && w->peer.h3_datagram && w->qsid_len) {
+		size_t m = hw_quic_datagram_max(w->q);
+		size_t pre = w->qsid_len;
+		if (m > pre) {
+			m -= pre;
+			if (m > HW_QUIC_MAX_DGRAM) m = HW_QUIC_MAX_DGRAM;
+			if (m > w->max_packet) m = w->max_packet;
+			if (len <= m) {
+				(void)hw_quic_datagram_send_parts(w->q, w->qsid_bytes, pre, pkt, len);
+				return 0;
+			}
+		}
 	}
 	wt_out *o = &l->s->out;
-	if (o->dead || o->fin || o->fin_sent) return -1;
+	if (HW_UNLIKELY(o->dead || o->fin || o->fin_sent)) return -1;
 	if (w->send_max && hw_buf_avail(&o->tx) >= w->send_max) {
 		w->send_refused = 1;
 		return 1;
 	}
-	uint8_t hdr[4];
-	hw_put_le32(hdr, (uint32_t)len);
-	out_write(w, o, hdr, sizeof(hdr), 0);
-	if (len) out_write(w, o, pkt, len, 0);
+	// Coalesce length prefix and payload into one hw_quic_stream_write for typical packets.
+	if (HW_LIKELY(len <= WT_SEND_COALESCE_MAX)) {
+		uint8_t frame[4 + WT_SEND_COALESCE_MAX];
+		hw_put_le32(frame, (uint32_t)len);
+		if (len) memcpy(frame + 4, pkt, len);
+		out_write(w, o, frame, 4 + len, 0);
+	} else {
+		uint8_t hdr[4];
+		hw_put_le32(hdr, (uint32_t)len);
+		out_write(w, o, hdr, sizeof(hdr), 0);
+		out_write(w, o, pkt, len, 0);
+	}
 	return w->dead ? -1 : 0;
 }
 
@@ -1518,10 +1654,22 @@ void hw_wt_set_raw_datagram(hw_wt *w, int on) {
 }
 
 int hw_wt_send_datagram(hw_wt *w, const uint8_t *pkt, size_t len) {
-	if (!w || w->dead || w->session != SESSION_OPEN || len > hw_wt_datagram_max(w)) return -1;
-	uint8_t prefix[8];
-	size_t p = hw_qw_varint_put(prefix, sizeof(prefix), w->session_id / 4);
-	(void)hw_quic_datagram_send_parts(w->q, prefix, p, len && pkt ? pkt : NULL, len && pkt ? len : 0);
+	if (!w || w->dead || w->session != SESSION_OPEN || !w->peer.h3_datagram) return -1;
+	size_t pre = w->qsid_len ? w->qsid_len : hw_qw_varint_len(w->session_id / 4);
+	size_t m = hw_quic_datagram_max(w->q);
+	if (m <= pre) return -1;
+	m -= pre;
+	if (m > HW_QUIC_MAX_DGRAM) m = HW_QUIC_MAX_DGRAM;
+	if (m > w->max_packet) m = w->max_packet;
+	if (len > m) return -1;
+	if (HW_LIKELY(w->qsid_len > 0)) {
+		(void)hw_quic_datagram_send_parts(w->q, w->qsid_bytes, w->qsid_len, len && pkt ? pkt : NULL,
+		                                  len && pkt ? len : 0);
+	} else {
+		uint8_t prefix[8];
+		size_t p = hw_qw_varint_put(prefix, sizeof(prefix), w->session_id / 4);
+		(void)hw_quic_datagram_send_parts(w->q, prefix, p, len && pkt ? pkt : NULL, len && pkt ? len : 0);
+	}
 	return 0;
 }
 

@@ -75,37 +75,26 @@ static inline void chacha_transpose_xor4(v128_t r0, v128_t r1, v128_t r2, v128_t
 	wasm_v128_store(out + col_off + 192, wasm_v128_xor(wasm_v128_load(in + col_off + 192), b3));
 }
 
-static void chacha20_core_block(const uint32_t s[16], uint8_t out[64]) {
-	uint32_t x0 = s[0], x1 = s[1], x2 = s[2], x3 = s[3];
-	uint32_t x4 = s[4], x5 = s[5], x6 = s[6], x7 = s[7];
-	uint32_t x8 = s[8], x9 = s[9], x10 = s[10], x11 = s[11];
-	uint32_t x12 = s[12], x13 = s[13], x14 = s[14], x15 = s[15];
+static inline void chacha20_core_block(const uint32_t s[16], uint8_t out[64]) {
+	v128_t s0 = wasm_v128_load(s);
+	v128_t s1 = wasm_v128_load(s + 4);
+	v128_t s2 = wasm_v128_load(s + 8);
+	v128_t s3 = wasm_v128_load(s + 12);
+	v128_t r0 = s0, r1 = s1, r2 = s2, r3 = s3;
 	for (int i = 0; i < 10; i++) {
-		QR_SCALAR(x0, x4, x8, x12);
-		QR_SCALAR(x1, x5, x9, x13);
-		QR_SCALAR(x2, x6, x10, x14);
-		QR_SCALAR(x3, x7, x11, x15);
-		QR_SCALAR(x0, x5, x10, x15);
-		QR_SCALAR(x1, x6, x11, x12);
-		QR_SCALAR(x2, x7, x8, x13);
-		QR_SCALAR(x3, x4, x9, x14);
+		QR_V128(r0, r1, r2, r3);
+		r1 = wasm_i32x4_shuffle(r1, r1, 1, 2, 3, 0);
+		r2 = wasm_i32x4_shuffle(r2, r2, 2, 3, 0, 1);
+		r3 = wasm_i32x4_shuffle(r3, r3, 3, 0, 1, 2);
+		QR_V128(r0, r1, r2, r3);
+		r1 = wasm_i32x4_shuffle(r1, r1, 3, 0, 1, 2);
+		r2 = wasm_i32x4_shuffle(r2, r2, 2, 3, 0, 1);
+		r3 = wasm_i32x4_shuffle(r3, r3, 1, 2, 3, 0);
 	}
-	hw_wasm_put_le32(out + 0, x0 + s[0]);
-	hw_wasm_put_le32(out + 4, x1 + s[1]);
-	hw_wasm_put_le32(out + 8, x2 + s[2]);
-	hw_wasm_put_le32(out + 12, x3 + s[3]);
-	hw_wasm_put_le32(out + 16, x4 + s[4]);
-	hw_wasm_put_le32(out + 20, x5 + s[5]);
-	hw_wasm_put_le32(out + 24, x6 + s[6]);
-	hw_wasm_put_le32(out + 28, x7 + s[7]);
-	hw_wasm_put_le32(out + 32, x8 + s[8]);
-	hw_wasm_put_le32(out + 36, x9 + s[9]);
-	hw_wasm_put_le32(out + 40, x10 + s[10]);
-	hw_wasm_put_le32(out + 44, x11 + s[11]);
-	hw_wasm_put_le32(out + 48, x12 + s[12]);
-	hw_wasm_put_le32(out + 52, x13 + s[13]);
-	hw_wasm_put_le32(out + 56, x14 + s[14]);
-	hw_wasm_put_le32(out + 60, x15 + s[15]);
+	wasm_v128_store(out, wasm_i32x4_add(r0, s0));
+	wasm_v128_store(out + 16, wasm_i32x4_add(r1, s1));
+	wasm_v128_store(out + 32, wasm_i32x4_add(r2, s2));
+	wasm_v128_store(out + 48, wasm_i32x4_add(r3, s3));
 }
 
 static void chacha20_init_state(uint32_t s[16], const uint8_t key[32], uint32_t counter, const uint8_t nonce[12]) {
@@ -1174,7 +1163,7 @@ static void ghash_key_init(ghash_key *k, const uint8_t h[16]) {
 	k->r2 = k->r0 ^ k->r1;
 }
 
-static inline void ghash_mul_step(uint64_t *yh, uint64_t *yl, const ghash_key *k) {
+static __attribute__((minsize, noinline)) void ghash_mul_step(uint64_t *yh, uint64_t *yl, const ghash_key *k) {
 	uint64_t a = *yh, b = *yl;
 	uint64_t ra = ghash_rev64(a), rb = ghash_rev64(b);
 	uint64_t l0 = ghash_bmul64_lo(b, k->h1);
@@ -1232,7 +1221,7 @@ static inline v128_t ghash_red128_deferred(v128_t z_hi, v128_t z_lo) {
 	return wasm_v128_xor(z_hi, wasm_i64x2_make((int64_t)(hi_a ^ lo_b), (int64_t)hi_b));
 }
 
-static inline v128_t ghash_s8v_block1(v128_t y, const uint8_t b[16], v128_t zero) {
+static __attribute__((noinline)) v128_t ghash_s8v_block1(v128_t y, const uint8_t b[16], v128_t zero) {
 	uint8_t b0[16];
 	wasm_v128_store(b0, wasm_v128_xor(wasm_v128_load(b), ghash_bswap128(y)));
 	v128_t z_hi = zero, z_lo = zero;
@@ -1502,12 +1491,10 @@ typedef struct {
 
 #define SHA256_RND4(wk, a, b, c, d, e, f, g, h)            \
 	do {                                                   \
-		uint32_t t_[4];                                    \
-		wasm_v128_store(t_, (wk));                         \
-		SHA256_RND_OPT(a, b, c, d, e, f, g, h, t_[0]);     \
-		SHA256_RND_OPT(h, a, b, c, d, e, f, g, t_[1]);     \
-		SHA256_RND_OPT(g, h, a, b, c, d, e, f, t_[2]);     \
-		SHA256_RND_OPT(f, g, h, a, b, c, d, e, t_[3]);     \
+		SHA256_RND_OPT(a, b, c, d, e, f, g, h, (uint32_t)wasm_i32x4_extract_lane((wk), 0)); \
+		SHA256_RND_OPT(h, a, b, c, d, e, f, g, (uint32_t)wasm_i32x4_extract_lane((wk), 1)); \
+		SHA256_RND_OPT(g, h, a, b, c, d, e, f, (uint32_t)wasm_i32x4_extract_lane((wk), 2)); \
+		SHA256_RND_OPT(f, g, h, a, b, c, d, e, (uint32_t)wasm_i32x4_extract_lane((wk), 3)); \
 		uint32_t ta_ = (a), tb_ = (b), tc_ = (c), td_ = (d); \
 		uint32_t te_ = (e), tf_ = (f), tg_ = (g), th_ = (h); \
 		(a) = te_; (b) = tf_; (c) = tg_; (d) = th_;        \
