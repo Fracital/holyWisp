@@ -127,9 +127,15 @@ static int pow_has_leading_zeros(const char *ray_id, const char *nonce, uint64_t
 }
 
 static const char *req_hdr(const hw_app_http_req *req, const char *name) {
-	if (!req || !req->headers) return NULL;
+	if (!req || !req->headers || !name) return NULL;
+	unsigned char n0 = (unsigned char)name[0];
+	unsigned char nl = (n0 >= 'A' && n0 <= 'Z') ? (unsigned char)(n0 + 32) : n0;
 	for (size_t i = 0; i < req->header_count; i++) {
-		if (req->headers[i].name && strcasecmp(req->headers[i].name, name) == 0) return req->headers[i].value;
+		const char *hn = req->headers[i].name;
+		if (!hn) continue;
+		unsigned char h0 = (unsigned char)hn[0];
+		if (h0 >= 'A' && h0 <= 'Z') h0 = (unsigned char)(h0 + 32);
+		if (h0 == nl && strcasecmp(hn, name) == 0) return req->headers[i].value;
 	}
 	return NULL;
 }

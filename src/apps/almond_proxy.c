@@ -245,9 +245,15 @@ static int url_decode_param(const char *query, const char *name, char *out, size
 }
 
 static const char *req_hdr(const hw_app_http_req *req, const char *name) {
-	if (!req || !req->headers) return NULL;
+	if (!req || !req->headers || !name) return NULL;
+	unsigned char n0 = (unsigned char)name[0];
+	unsigned char nl = (n0 >= 'A' && n0 <= 'Z') ? (unsigned char)(n0 + 32) : n0;
 	for (size_t i = 0; i < req->header_count; i++) {
-		if (req->headers[i].name && strcasecmp(req->headers[i].name, name) == 0) return req->headers[i].value;
+		const char *hn = req->headers[i].name;
+		if (!hn) continue;
+		unsigned char h0 = (unsigned char)hn[0];
+		if (h0 >= 'A' && h0 <= 'Z') h0 = (unsigned char)(h0 + 32);
+		if (h0 == nl && strcasecmp(hn, name) == 0) return req->headers[i].value;
 	}
 	return NULL;
 }
@@ -1056,7 +1062,7 @@ static int ap_on_ws(void *state, hw_app_ws_conn *conn, const hw_app_ws_frame *fr
 
 static int set_text_resp(hw_app_http_resp *resp, int status, const char *text) {
 	resp->status = status;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/plain");
+	memcpy(resp->content_type, "text/plain", 11);
 	return hw_app_http_resp_set_body(resp, text, strlen(text));
 }
 
@@ -1139,7 +1145,7 @@ static int ap_on_http(void *state, const hw_app_http_req *req, hw_app_http_resp 
 			snprintf(resp->extra_headers[resp->extra_header_count++], HW_APP_MAX_HDR_LINE, "Cache-Control: no-store");
 		}
 		resp->status = 200;
-		snprintf(resp->content_type, sizeof(resp->content_type), "text/plain; version=0.0.4; charset=utf-8");
+		memcpy(resp->content_type, "text/plain; version=0.0.4; charset=utf-8", 41);
 		hw_app_http_resp_set_body(resp, body, (size_t)blen);
 		return 1;
 	}

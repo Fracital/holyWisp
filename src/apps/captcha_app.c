@@ -320,9 +320,25 @@ static void fingerprint_request(const captcha_app_state *st, const hw_app_http_r
 	const char *method = (req && req->method && req->method[0]) ? req->method : "GET";
 	const char *path = (req && req->path && req->path[0]) ? req->path : "/";
 
-	int n = snprintf(raw, sizeof(raw), "%s %s%s%s HTTP/1.1\r\n", method, path, (req && req->query) ? "?" : "",
-	                 (req && req->query) ? req->query : "");
-	if (n > 0 && (size_t)n < sizeof(raw)) pos = (size_t)n;
+	size_t mlen = strlen(method);
+	size_t plen = strlen(path);
+	const char *q = (req && req->query) ? req->query : "";
+	size_t qlen = q[0] ? strlen(q) : 0;
+	size_t rneed = mlen + 1u + plen + (qlen ? 1u + qlen : 0u) + 11u;
+	if (rneed < sizeof(raw)) {
+		memcpy(raw + pos, method, mlen);
+		pos += mlen;
+		raw[pos++] = ' ';
+		memcpy(raw + pos, path, plen);
+		pos += plen;
+		if (qlen) {
+			raw[pos++] = '?';
+			memcpy(raw + pos, q, qlen);
+			pos += qlen;
+		}
+		memcpy(raw + pos, " HTTP/1.1\r\n", 11);
+		pos += 11;
+	}
 
 	int saw_host = 0;
 	if (req && req->headers) {
@@ -330,15 +346,30 @@ static void fingerprint_request(const captcha_app_state *st, const hw_app_http_r
 			const char *hn = req->headers[i].name;
 			const char *hv = req->headers[i].value ? req->headers[i].value : "";
 			if (!hn || !hn[0]) continue;
-			if (strcasecmp(hn, "Host") == 0) saw_host = 1;
-			int wn = snprintf(raw + pos, sizeof(raw) - pos, "%s: %s\r\n", hn, hv);
-			if (wn <= 0 || pos + (size_t)wn >= sizeof(raw) - 4) break;
-			pos += (size_t)wn;
+			if ((hn[0] == 'H' || hn[0] == 'h') && strcasecmp(hn, "Host") == 0) saw_host = 1;
+			size_t hnl = strlen(hn);
+			size_t hvl = strlen(hv);
+			if (pos + hnl + 2u + hvl + 2u >= sizeof(raw) - 4) break;
+			memcpy(raw + pos, hn, hnl);
+			pos += hnl;
+			raw[pos++] = ':';
+			raw[pos++] = ' ';
+			memcpy(raw + pos, hv, hvl);
+			pos += hvl;
+			raw[pos++] = '\r';
+			raw[pos++] = '\n';
 		}
 	}
 	if (!saw_host && req && req->host && req->host[0] && pos + 16 < sizeof(raw)) {
-		int wn = snprintf(raw + pos, sizeof(raw) - pos, "Host: %s\r\n", req->host);
-		if (wn > 0 && pos + (size_t)wn < sizeof(raw) - 4) pos += (size_t)wn;
+		size_t hl = strlen(req->host);
+		if (pos + 6u + hl + 2u < sizeof(raw) - 4) {
+			memcpy(raw + pos, "Host: ", 6);
+			pos += 6;
+			memcpy(raw + pos, req->host, hl);
+			pos += hl;
+			raw[pos++] = '\r';
+			raw[pos++] = '\n';
+		}
 	}
 	if (pos + 2 < sizeof(raw)) {
 		raw[pos++] = '\r';
@@ -752,7 +783,7 @@ static int handle_image(captcha_app_state *st, const hw_app_http_req *req, hw_ap
 	}
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+	memcpy(resp->content_type, "image/png", 10);
 	int set_rc = hw_app_http_resp_set_body(resp, png, png_len);
 	free(png);
 	if (set_rc != 0) {
@@ -1185,7 +1216,7 @@ static int handle_mcp_sheet(captcha_app_state *st, const hw_app_http_req *req, h
 	}
 
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "image/png");
+	memcpy(resp->content_type, "image/png", 10);
 	if (hw_app_http_resp_set_body(resp, png, png_len) != 0) {
 		free(png);
 		hw_app_http_resp_set_json(resp, 500, "{\"ok\":false,\"error\":\"oom\"}\n");

@@ -40,8 +40,14 @@ typedef struct ci_app_state {
 
 static const char *find_req_hdr(const hw_app_http_req *req, const char *name) {
 	if (!req || !req->headers || !name) return NULL;
+	unsigned char n0 = (unsigned char)name[0];
+	unsigned char nl = (n0 >= 'A' && n0 <= 'Z') ? (unsigned char)(n0 + 32) : n0;
 	for (size_t i = 0; i < req->header_count; i++) {
-		if (req->headers[i].name && strcasecmp(req->headers[i].name, name) == 0) {
+		const char *hn = req->headers[i].name;
+		if (!hn) continue;
+		unsigned char h0 = (unsigned char)hn[0];
+		if (h0 >= 'A' && h0 <= 'Z') h0 = (unsigned char)(h0 + 32);
+		if (h0 == nl && strcasecmp(hn, name) == 0) {
 			return req->headers[i].value ? req->headers[i].value : "";
 		}
 	}
@@ -185,7 +191,7 @@ static int serve_file_fd(const char *filepath, hw_app_http_resp *resp) {
 		return 0;
 	}
 	resp->status = 200;
-	snprintf(resp->content_type, sizeof(resp->content_type), "text/html; charset=utf-8");
+	memcpy(resp->content_type, "text/html; charset=utf-8", 25);
 	add_hdr(resp, "Cache-Control: no-cache");
 	resp->file_fd = fd;
 	resp->file_size = (uint64_t)st.st_size;
