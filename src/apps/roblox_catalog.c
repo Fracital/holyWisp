@@ -3390,6 +3390,22 @@ typedef struct thumb_batch_item {
 	int kind; // 1=game, 2=asset, 3=badge, 4=pass, 5=avatar_head, 6=avatar, 7=avatar_bust, 8=group, 9=other
 } thumb_batch_item;
 
+static size_t fmt_i64(char out[24], int64_t v) {
+	char tmp[24];
+	size_t n = 0;
+	int neg = (v < 0);
+	uint64_t uv = neg ? (uint64_t)(-(v + 1)) + 1u : (uint64_t)v;
+	do {
+		tmp[n++] = (char)('0' + (uv % 10u));
+		uv /= 10u;
+	} while (uv != 0);
+	size_t pos = 0;
+	if (neg) out[pos++] = '-';
+	for (size_t i = n; i-- > 0;) out[pos++] = tmp[i];
+	out[pos] = '\0';
+	return pos;
+}
+
 // POST /roblox/thumbnails/batch (compatible with thumbnails.roblox.com/v1/batch)
 // Accepts JSON array of `{requestId, targetId, type, size}` (up to 100 items) and resolves local thumbnails.
 static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_req *req, hw_app_http_resp *resp) {
@@ -3402,8 +3418,9 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 	if (p >= end || *p != '[') return resp_err(resp, 400, "body must be a JSON array");
 	p++;
 
-	thumb_batch_item *items = calloc(100, sizeof(*items));
-	if (!items) return -1;
+	thumb_batch_item stack_items[16];
+	memset(stack_items, 0, sizeof(stack_items));
+	thumb_batch_item *items = stack_items;
 
 	size_t count = 0;
 	int need_entries = 0;
@@ -3412,22 +3429,28 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 	for (;;) {
 		p = skip_ws(p, end);
 		if (p >= end) {
-			free(items);
+			if (items != stack_items) free(items);
 			return resp_err(resp, 400, "unterminated array");
 		}
 		if (*p == ']') break;
 		if (*p != '{') {
-			free(items);
+			if (items != stack_items) free(items);
 			return resp_err(resp, 400, "array element must be object");
 		}
 		const char *obj_end = skip_json_value(p, end);
 		if (!obj_end) {
-			free(items);
+			if (items != stack_items) free(items);
 			return resp_err(resp, 400, "malformed object in batch");
 		}
 		if (count >= 100) {
-			free(items);
+			if (items != stack_items) free(items);
 			return resp_err(resp, 400, "batch exceeds max 100 items");
+		}
+		if (count == 16 && items == stack_items) {
+			thumb_batch_item *heap_items = calloc(100, sizeof(*heap_items));
+			if (!heap_items) return -1;
+			memcpy(heap_items, stack_items, sizeof(stack_items));
+			items = heap_items;
 		}
 
 		size_t obj_len = (size_t)(obj_end - p);
@@ -3435,11 +3458,11 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 		memcpy(it->type, "GameIcon", sizeof("GameIcon"));
 		if (json_get_string(p, obj_len, "requestId", it->req_id, sizeof(it->req_id)) < 0 ||
 		    json_get_string(p, obj_len, "type", it->type, sizeof(it->type)) < 0) {
-			free(items);
+			if (items != stack_items) free(items);
 			return resp_err(resp, 400, "invalid requestId or type in batch");
 		}
 		if (json_get_i64(p, obj_len, "targetId", &it->target_id) != 1 || it->target_id <= 0) {
-			free(items);
+			if (items != stack_items) free(items);
 			return resp_err(resp, 400, "targetId must be positive");
 		}
 
@@ -3498,19 +3521,19 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 		if (p < end && *p == ',') {
 			p = skip_ws(p + 1, end);
 			if (p >= end || *p == ']') {
-				free(items);
+				if (items != stack_items) free(items);
 				return resp_err(resp, 400, "trailing comma in batch array");
 			}
 			continue;
 		}
 		if (p < end && *p == ']') {
 			if (skip_ws(p + 1, end) != end) {
-				free(items);
+				if (items != stack_items) free(items);
 				return resp_err(resp, 400, "unexpected trailing content after JSON array");
 			}
 			break;
 		}
-		free(items);
+		if (items != stack_items) free(items);
 		return resp_err(resp, 400, "expected ',' or ']' in batch");
 	}
 
@@ -3526,9 +3549,9 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 		size_t added = 0;
 		for (size_t i = 0; ok && i < count; i++) {
 			if (items[i].kind != 1 && items[i].kind != 2) continue;
-			char num[32];
-			snprintf(num, sizeof(num), "%s%" PRId64, added > 0 ? "," : "", items[i].target_id);
-			if (buf_puts(&id_arr, num) != 0) ok = 0;
+			char num[24];
+			size_t nlen = fmt_i64(num, items[i].target_id);
+			if ((added > 0 && buf_putc(&id_arr, ',') != 0) || hw_buf_append(&id_arr, num, nlen) != 0) ok = 0;
 			added++;
 		}
 		if (ok && added > 0 && buf_putc(&id_arr, '}') == 0 && buf_putc(&id_arr, '\0') == 0) {
@@ -3548,9 +3571,9 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 		size_t added = 0;
 		for (size_t i = 0; ok && i < count; i++) {
 			if (items[i].kind != 3) continue;
-			char num[32];
-			snprintf(num, sizeof(num), "%s%" PRId64, added > 0 ? "," : "", items[i].target_id);
-			if (buf_puts(&id_arr, num) != 0) ok = 0;
+			char num[24];
+			size_t nlen = fmt_i64(num, items[i].target_id);
+			if ((added > 0 && buf_putc(&id_arr, ',') != 0) || hw_buf_append(&id_arr, num, nlen) != 0) ok = 0;
 			added++;
 		}
 		if (ok && added > 0 && buf_putc(&id_arr, '}') == 0 && buf_putc(&id_arr, '\0') == 0) {
@@ -3568,9 +3591,9 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 		size_t added = 0;
 		for (size_t i = 0; ok && i < count; i++) {
 			if (items[i].kind != 4) continue;
-			char num[32];
-			snprintf(num, sizeof(num), "%s%" PRId64, added > 0 ? "," : "", items[i].target_id);
-			if (buf_puts(&id_arr, num) != 0) ok = 0;
+			char num[24];
+			size_t nlen = fmt_i64(num, items[i].target_id);
+			if ((added > 0 && buf_putc(&id_arr, ',') != 0) || hw_buf_append(&id_arr, num, nlen) != 0) ok = 0;
 			added++;
 		}
 		if (ok && added > 0 && buf_putc(&id_arr, '}') == 0 && buf_putc(&id_arr, '\0') == 0) {
@@ -3587,7 +3610,7 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 		pg_result_free(&entry_res);
 		pg_result_free(&badge_res);
 		pg_result_free(&pass_res);
-		free(items);
+		if (items != stack_items) free(items);
 		hw_buf_free(&b);
 		return -1;
 	}
@@ -3595,8 +3618,8 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 	for (size_t i = 0; i < count; i++) {
 		const thumb_batch_item *it = &items[i];
 		char image_url[520] = "";
-		char tid_s[32];
-		snprintf(tid_s, sizeof(tid_s), "%" PRId64, it->target_id);
+		char tid_s[24];
+		size_t tid_len = fmt_i64(tid_s, it->target_id);
 
 		if (it->kind == 1 || it->kind == 2) {
 			for (size_t r = 0; r < entry_res.row_count; r++) {
@@ -3665,18 +3688,19 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 			pg_result_free(&entry_res);
 			pg_result_free(&badge_res);
 			pg_result_free(&pass_res);
-			free(items);
+			if (items != stack_items) free(items);
 			hw_buf_free(&b);
 			return -1;
 		}
 		if (buf_puts(&b, "{\"requestId\":") != 0 || buf_json_str(&b, it->req_id) != 0 ||
-		    buf_puts(&b, ",\"errorCode\":0,\"errorMessage\":\"\",\"targetId\":") != 0 || buf_puts(&b, tid_s) != 0 ||
+		    buf_puts(&b, ",\"errorCode\":0,\"errorMessage\":\"\",\"targetId\":") != 0 ||
+		    hw_buf_append(&b, tid_s, tid_len) != 0 ||
 		    buf_puts(&b, ",\"state\":\"Completed\",\"imageUrl\":") != 0 || buf_json_str(&b, image_url) != 0 ||
 		    buf_puts(&b, ",\"version\":\"TN3\"}") != 0) {
 			pg_result_free(&entry_res);
 			pg_result_free(&badge_res);
 			pg_result_free(&pass_res);
-			free(items);
+			if (items != stack_items) free(items);
 			hw_buf_free(&b);
 			return -1;
 		}
@@ -3685,7 +3709,7 @@ static int handle_thumbnails_batch(const catalog_state *st, const hw_app_http_re
 	pg_result_free(&entry_res);
 	pg_result_free(&badge_res);
 	pg_result_free(&pass_res);
-	free(items);
+	if (items != stack_items) free(items);
 	if (buf_puts(&b, "]}") != 0) {
 		hw_buf_free(&b);
 		return -1;
