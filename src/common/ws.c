@@ -261,6 +261,16 @@ static inline void mask_run(uint8_t *dst, const uint8_t *src, size_t len, uint32
 	// and cleans up 16-byte chunks after AVX2/AVX-512 fallback.
 	if (len - i >= 16) {
 		__m128i key = _mm_set1_epi32((int)m32);
+		for (; len - i >= 64; i += 64) {
+			__m128i v0 = _mm_loadu_si128((const __m128i *)(src + i));
+			__m128i v1 = _mm_loadu_si128((const __m128i *)(src + i + 16));
+			__m128i v2 = _mm_loadu_si128((const __m128i *)(src + i + 32));
+			__m128i v3 = _mm_loadu_si128((const __m128i *)(src + i + 48));
+			_mm_storeu_si128((__m128i *)(dst + i), _mm_xor_si128(v0, key));
+			_mm_storeu_si128((__m128i *)(dst + i + 16), _mm_xor_si128(v1, key));
+			_mm_storeu_si128((__m128i *)(dst + i + 32), _mm_xor_si128(v2, key));
+			_mm_storeu_si128((__m128i *)(dst + i + 48), _mm_xor_si128(v3, key));
+		}
 		for (; len - i >= 16; i += 16) {
 			__m128i v = _mm_loadu_si128((const __m128i *)(src + i));
 			_mm_storeu_si128((__m128i *)(dst + i), _mm_xor_si128(v, key));

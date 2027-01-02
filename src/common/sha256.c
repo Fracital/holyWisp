@@ -25,7 +25,15 @@ static uint32_t rotr32(uint32_t x, unsigned n) {
 static void sha256_block_scalar(hw_sha256_ctx *c, const uint8_t *p) {
 	uint32_t w[64];
 	for (int i = 0; i < 16; i++) {
+		uint32_t v;
+		memcpy(&v, p + 4 * i, 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		w[i] = __builtin_bswap32(v);
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+		w[i] = v;
+#else
 		w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+#endif
 	}
 	for (int i = 16; i < 64; i++) {
 		uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
