@@ -49,25 +49,34 @@ static void buf_printf(hw_buf *b, const char *fmt, ...) {
 }
 
 static void buf_json_str(hw_buf *b, const char *s) {
-	buf_puts(b, "\"");
-	for (const char *p = s ? s : ""; *p; p++) {
-		unsigned char c = (unsigned char)*p;
+	static const char HEX[] = "0123456789abcdef";
+	(void)hw_buf_append(b, "\"", 1);
+	const char *p = s ? s : "";
+	while (*p) {
+		const char *run = p;
+		while (*p) {
+			unsigned char c = (unsigned char)*p;
+			if (c < 0x20 || c == '"' || c == '\\') break;
+			p++;
+		}
+		if (p > run) (void)hw_buf_append(b, run, (size_t)(p - run));
+		if (!*p) break;
+		unsigned char c = (unsigned char)*p++;
 		if (c == '"' || c == '\\') {
 			char esc[2] = {'\\', (char)c};
 			(void)hw_buf_append(b, esc, 2);
 		} else if (c == '\n') {
-			buf_puts(b, "\\n");
+			(void)hw_buf_append(b, "\\n", 2);
 		} else if (c == '\r') {
-			buf_puts(b, "\\r");
+			(void)hw_buf_append(b, "\\r", 2);
 		} else if (c == '\t') {
-			buf_puts(b, "\\t");
-		} else if (c < 0x20) {
-			buf_printf(b, "\\u%04x", (unsigned)c);
+			(void)hw_buf_append(b, "\\t", 2);
 		} else {
-			(void)hw_buf_append_u8(b, c);
+			char uesc[6] = {'\\', 'u', '0', '0', HEX[(c >> 4) & 0x0f], HEX[c & 0x0f]};
+			(void)hw_buf_append(b, uesc, 6);
 		}
 	}
-	buf_puts(b, "\"");
+	(void)hw_buf_append(b, "\"", 1);
 }
 
 static const char *j_ws(const char *p) {
@@ -77,9 +86,14 @@ static const char *j_ws(const char *p) {
 
 static const char *j_find_key(const char *json, const char *key) {
 	if (!json || !key) return NULL;
+	size_t klen = strlen(key);
+	if (klen + 3 > 128) return NULL;
 	char needle[128];
-	int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
-	if (n <= 0 || (size_t)n >= sizeof(needle)) return NULL;
+	needle[0] = '"';
+	memcpy(needle + 1, key, klen);
+	needle[klen + 1] = '"';
+	needle[klen + 2] = '\0';
+	size_t n = klen + 2;
 	const char *p = json;
 	while ((p = strstr(p, needle)) != NULL) {
 		const char *after = j_ws(p + n);

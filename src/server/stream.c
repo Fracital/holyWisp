@@ -1630,10 +1630,12 @@ static int parse_ipv4_n(const char *s, size_t len, struct in_addr *addr) {
 static const hw_internal_route *match_internal_route(const hw_server_config *cfg, const char *host, size_t host_len,
                                                      uint16_t port) {
 	if (!cfg || cfg->internal_route_count <= 0 || !host || host_len == 0) return NULL;
+	unsigned char host_last = (unsigned char)host[host_len - 1] | 0x20u;
 	for (int i = 0; i < cfg->internal_route_count; i++) {
 		const hw_internal_route *r = &cfg->internal_routes[i];
 		if (r->match_port != 0 && r->match_port != port) continue;
 		size_t plen = strlen(r->pattern);
+		if (plen == 0 || ((unsigned char)r->pattern[plen - 1] | 0x20u) != host_last) continue;
 		if (plen >= 2 && r->pattern[0] == '*' && r->pattern[1] == '.') {
 			const char *suf = r->pattern + 1; // includes leading '.'
 			size_t slen = plen - 1;
