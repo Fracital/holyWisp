@@ -124,7 +124,7 @@ static int env_curl_ready(void) {
 static size_t env_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
 	hw_buf *b = (hw_buf *)ud;
 	size_t n = size * nmemb;
-	if (hw_buf_avail(b) + n > HW_ENV_MAX_BODY) return 0;
+	if (n > HW_ENV_MAX_BODY || hw_buf_avail(b) > HW_ENV_MAX_BODY - n) return 0;
 	if (hw_buf_append(b, ptr, n) != 0) return 0;
 	return n;
 }
@@ -161,25 +161,47 @@ static void buf_nul_terminate_view(hw_buf *b) {
 }
 
 static void buf_json_str_len(hw_buf *b, const char *s, size_t len) {
-	buf_puts(b, "\"");
+	static const char hex[] = "0123456789abcdef";
+	(void)hw_buf_append_u8(b, '"');
+	size_t start = 0;
 	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
-		if (c == '"' || c == '\\') {
-			char esc[2] = {'\\', (char)c};
-			(void)hw_buf_append(b, esc, 2);
+		const char *esc = NULL;
+		size_t elen = 0;
+		char ubuf[7];
+		if (c == '"') {
+			esc = "\\\"";
+			elen = 2;
+		} else if (c == '\\') {
+			esc = "\\\\";
+			elen = 2;
 		} else if (c == '\n') {
-			buf_puts(b, "\\n");
+			esc = "\\n";
+			elen = 2;
 		} else if (c == '\r') {
-			buf_puts(b, "\\r");
+			esc = "\\r";
+			elen = 2;
 		} else if (c == '\t') {
-			buf_puts(b, "\\t");
+			esc = "\\t";
+			elen = 2;
 		} else if (c < 0x20) {
-			buf_printf(b, "\\u%04x", (unsigned)c);
-		} else {
-			(void)hw_buf_append_u8(b, c);
+			ubuf[0] = '\\';
+			ubuf[1] = 'u';
+			ubuf[2] = '0';
+			ubuf[3] = '0';
+			ubuf[4] = hex[c >> 4];
+			ubuf[5] = hex[c & 0x0f];
+			esc = ubuf;
+			elen = 6;
+		}
+		if (esc) {
+			if (i > start) (void)hw_buf_append(b, s + start, i - start);
+			(void)hw_buf_append(b, esc, elen);
+			start = i + 1;
 		}
 	}
-	buf_puts(b, "\"");
+	if (len > start) (void)hw_buf_append(b, s + start, len - start);
+	(void)hw_buf_append_u8(b, '"');
 }
 
 static void buf_json_str(hw_buf *b, const char *s) {
@@ -252,6 +274,18 @@ static const char *j_find_key_obj(const char *obj, const char *key) {
 	}
 }
 
+static const int8_t ENV_HEX_VAL[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+    -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
 static int j_unescape_str_buf(const char *v, char *out, size_t cap) {
 	if (!out || cap == 0) return 0;
 	out[0] = '\0';
@@ -271,17 +305,29 @@ static int j_unescape_str_buf(const char *v, char *out, size_t cap) {
 				out[o++] = '\b';
 			else if (*v == 'f')
 				out[o++] = '\f';
-			else if (*v == 'u' && isxdigit((unsigned char)v[1]) && isxdigit((unsigned char)v[2]) &&
-			         isxdigit((unsigned char)v[3]) && isxdigit((unsigned char)v[4])) {
-				char hx[5] = {v[1], v[2], v[3], v[4], '\0'};
-				unsigned long cp = strtoul(hx, NULL, 16);
-				out[o++] = (cp < 0x80) ? (char)cp : '?';
-				v += 4;
+			else if (*v == 'u') {
+				int h0 = ENV_HEX_VAL[(unsigned char)v[1]];
+				int h1 = h0 >= 0 ? ENV_HEX_VAL[(unsigned char)v[2]] : -1;
+				int h2 = h1 >= 0 ? ENV_HEX_VAL[(unsigned char)v[3]] : -1;
+				int h3 = h2 >= 0 ? ENV_HEX_VAL[(unsigned char)v[4]] : -1;
+				if ((h0 | h1 | h2 | h3) >= 0) {
+					unsigned int cp = ((unsigned)h0 << 12) | ((unsigned)h1 << 8) | ((unsigned)h2 << 4) | (unsigned)h3;
+					out[o++] = (cp < 0x80u) ? (char)cp : '?';
+					v += 4;
+				} else {
+					out[o++] = *v;
+				}
 			} else
 				out[o++] = *v;
 			v++;
 		} else {
-			out[o++] = *v++;
+			const char *run = v;
+			while (*v && *v != '"' && *v != '\\') v++;
+			size_t avail = cap - 1 - o;
+			size_t take = (size_t)(v - run);
+			if (take > avail) take = avail;
+			memcpy(out + o, run, take);
+			o += take;
 		}
 	}
 	out[o] = '\0';
