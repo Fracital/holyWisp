@@ -1573,12 +1573,18 @@ static int glob_match_ci(const char *pattern, const char *str) {
 static int path_is_denied(const hw_site *site, const char *rel_path) {
 	if (!site || site->deny_glob_count <= 0 || !rel_path || !*rel_path) return 0;
 	char norm[PATH_MAX];
-	int n = rel_path[0] == '/' ? snprintf(norm, sizeof(norm), "%s", rel_path)
-	                           : snprintf(norm, sizeof(norm), "/%s", rel_path);
-	if (n <= 0 || (size_t)n >= sizeof(norm)) return 1;
+	size_t rlen = strlen(rel_path);
+	size_t n = (rel_path[0] == '/') ? rlen : rlen + 1u;
+	if (n == 0 || n >= sizeof(norm)) return 1;
+	if (rel_path[0] == '/') {
+		memcpy(norm, rel_path, rlen + 1u);
+	} else {
+		norm[0] = '/';
+		memcpy(norm + 1, rel_path, rlen + 1u);
+	}
 	char base[PATH_MAX];
-	memcpy(base, norm, (size_t)n + 1);
-	size_t blen = (size_t)n;
+	memcpy(base, norm, n + 1u);
+	size_t blen = n;
 	if (blen > 4 && strcasecmp(base + blen - 4, ".zst") == 0) {
 		base[blen - 4] = '\0';
 	} else if (blen > 3 && (strcasecmp(base + blen - 3, ".br") == 0 || strcasecmp(base + blen - 3, ".gz") == 0)) {

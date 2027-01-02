@@ -1804,6 +1804,7 @@ static int looks_like_html_block(const rf_resp *r) {
 		p++;
 		avail--;
 	}
+	if (avail == 0 || p[0] != '<') return 0;
 	if (avail >= 7 && strncasecmp((const char *)p, "<roblox", 7) == 0) return 0;
 	if (avail >= 5 && strncasecmp((const char *)p, "<?xml", 5) == 0) return 0;
 	if (avail >= 9 && strncasecmp((const char *)p, "<!doctype", 9) == 0) return 1;
